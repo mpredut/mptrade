@@ -3876,8 +3876,8 @@ def test_p0_breakout_rules_cold_warm_ssot_and_vp_distance_sign_convention() -> N
         assert _CRYPTO_BREAKOUT_CONFIRM_CONDITIONS in prompt_txt, f"Missing SSOT breakout conditions in {label}"
         assert _CRYPTO_BREAKOUT_EXEC_CLAUSE in prompt_txt, f"Missing SSOT breakout execution clause in {label}"
         exp_exec = _CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC if label == "cold" else _CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC
-        assert exp_exec in prompt_txt, f"Missing SSOT post-only LIMIT spec in {label}"
-        assert "never MARKET" in prompt_txt and "post-only" in prompt_txt
+        assert exp_exec in prompt_txt, f"Missing SSOT adaptive execution spec in {label}"
+        assert "MARKET" in prompt_txt and "post-only" in prompt_txt and "auto-TTL" in prompt_txt
         assert "VAL=130.6[-1.01%]" in prompt_txt, f"Expected VAL=-1.01% in {label}"
         assert "POC=131.65[-0.21%]" in prompt_txt, f"Expected POC=-0.21% in {label}"
         assert "VAH=132.67[+0.56%]" in prompt_txt, f"Expected VAH=+0.56% in {label}"

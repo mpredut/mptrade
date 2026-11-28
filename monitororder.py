@@ -65,7 +65,7 @@ MODULE_ORDER_TTLS = {
     "tradeall": required_float_env("TRADEALL_DEFAULT_ORDER_TTL_SEC"),       # 2 hours
     "spot_dca": required_float_env("SPOT_DCA_DEFAULT_ORDER_TTL_SEC"),     # 24 hours
     "manual": required_float_env("MANUAL_DEFAULT_ORDER_TTL_SEC"),         # 24 hours
-    "ai_executor": required_float_env("MANUAL_DEFAULT_ORDER_TTL_SEC"),    # 24 hours (derived from MANUAL_DEFAULT_ORDER_TTL_SEC)
+    "ai_executor": required_float_env("AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC"),  # 4 minutes default (per-order custom_ttl_map overrides for deep passive limits)
     "monitororder": required_float_env("TRADEALL_DEFAULT_ORDER_TTL_SEC"),   # 2 hours
 }
 
@@ -417,6 +417,7 @@ def _expire_open_order_if_ttl_exceeded(
     order_ts: float,
     custom_ttl_map: dict,
     initial_prices: dict,
+    venue: str | None = None,
 ) -> tuple[bool, float, float]:
     """Check order TTL expiration and cancel on venue when expired; return ``(expired_handled, age_sec, effective_ttl)``."""
     age_sec = 0.0
@@ -444,7 +445,17 @@ def _expire_open_order_if_ttl_exceeded(
                 print(f"[MONITORORDER] \U0001f6d1 Successfully canceled expired order {order_id}")
                 if oid_str not in _notified_expired_order_ids:
                     _notified_expired_order_ids.add(oid_str)
-                    _notify_order_expired(symbol, order_type, order_id, price, extract_order_qty(order), owner, age_str, ttl_str)
+                    _notify_order_expired(
+                        symbol,
+                        order_type,
+                        order_id,
+                        price,
+                        extract_order_qty(order),
+                        owner,
+                        age_str,
+                        ttl_str,
+                        venue=venue,
+                    )
             except Exception as exc:
                 print(f"[MONITORORDER] Failed to cancel expired order {order_id}: {exc}")
             return True, age_sec, effective_ttl
@@ -1053,6 +1064,7 @@ def monitor_open_orders_by_type(
             order_ts=order_ts,
             custom_ttl_map=custom_ttl_map,
             initial_prices=initial_prices,
+            venue=provider_name,
         )
         if expired_handled:
             continue

@@ -320,7 +320,7 @@ def _scan_matching_audit_records(
                             matched_records[iid] = rec
                     elif prev is None or str(prev.get("event") or "") == "submit_unknown":
                         matched_records[iid] = rec
-                elif ev in ("order_terminal", "order_terminal_retry"):
+                elif ev in ("order_terminal", "order_terminal_retry", "cancel_accepted"):
                     v_stat, l_stat, *_, is_fill = _extract_audit_fill_metrics(rec)
                     if is_fill:
                         if _should_replace_fill_record(prev, rec):
@@ -342,7 +342,7 @@ def _scan_matching_audit_records(
                         active_exec_oids[iid] = rec_oid
                         if not prev_exec_is_fill and (orig_oid is None or str(orig_oid) != str(rec_oid)):
                             matched_exec_records[iid] = rec
-                elif ev in ("order_status", "order_terminal", "order_terminal_retry"):
+                elif ev in ("order_status", "order_terminal", "order_terminal_retry", "cancel_accepted"):
                     cur_oid = active_exec_oids.get(iid)
                     if cur_oid is not None and rec_oid is not None and str(cur_oid) != str(rec_oid):
                         continue
@@ -351,7 +351,7 @@ def _scan_matching_audit_records(
                         if _should_replace_fill_record(prev_exec, rec):
                             matched_exec_records[iid] = rec
                     elif (
-                        ev in ("order_terminal", "order_terminal_retry")
+                        ev in ("order_terminal", "order_terminal_retry", "cancel_accepted")
                         and not prev_exec_is_fill
                         and is_cancel_or_expire_status(v_stat, l_stat)
                     ):
@@ -531,7 +531,7 @@ def _apply_executed_intent_audit_record(
             else "CANCELED"
         )
         exec_pay["status"] = norm_cancel
-        if ev == "order_terminal":
+        if ev in ("order_terminal", "cancel_accepted"):
             if rec_ts is not None:
                 exec_pay["terminal_ts"] = rec_ts
             exec_pay["reconciled_terminal"] = True

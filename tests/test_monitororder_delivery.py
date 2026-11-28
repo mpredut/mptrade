@@ -989,4 +989,72 @@ def test_reprice_refusal_cooldown_clamps_clock_rollback_and_unblocks_reprice():
     monitororder.reset_monitororder_state_for_test()
 
 
+def test_monitororder_expires_ai_executor_orders_by_ttl_without_repricing():
+    """Verify monitororder enforces AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC (4m) & custom deep TTL without repricing AI orders."""
+    monitororder.reset_monitororder_state_for_test()
+    assert monitororder.MODULE_ORDER_TTLS["ai_executor"] == pytest.approx(240.0)
+    assert monitororder.resolve_effective_order_ttl("1001", "AI_intent_1_buy_btcusdc") == pytest.approx(240.0)
+    assert monitororder.resolve_effective_order_ttl(
+        "900124", "0xabc123", owner="ai_executor", custom_ttl_map={"900124": 3600.0}
+    ) == pytest.approx(3600.0)
+
+    t0 = 1_796_000_000.0
+    clock_now = [t0 + 120.0]  # 2 minutes old (< 4m near-spot TTL)
+    hl_orders = [
+        {
+            "orderId": "900123",
+            "clientOrderId": "0x00000000000000000000000000000001",
+            "side": "BUY",
+            "price": "39.95",
+            "origQty": "10.0",
+            "timestamp": int(t0 * 1000),
+        },
+        {
+            "orderId": "900124",
+            "clientOrderId": "0x00000000000000000000000000000002",
+            "side": "BUY",
+            "price": "38.00",
+            "origQty": "10.0",
+            "timestamp": int(t0 * 1000),
+        },
+    ]
+    canceled = []
+    placed = []
+    notified = []
+
+    with (
+        patch.object(monitororder.time, "time", side_effect=lambda: clock_now[0]),
+        patch.object(monitororder.mkt, "open_orders", side_effect=lambda _s, **_kw: list(hl_orders)),
+        patch.object(monitororder.mkt, "get_current_price", return_value=40.50),
+        patch.object(monitororder.mkt, "cancel_order", side_effect=lambda sym, oid: (canceled.append((sym, oid)), True)[1]),
+        patch.object(monitororder.mkt, "place", side_effect=lambda *a, **kw: placed.append((a, kw))),
+        patch.object(monitororder, "_resolve_provider_name", return_value="hyperliquid"),
+        patch.object(monitororder, "_resolve_accepted_ttl_and_owner_maps", return_value=(
+            {"900123": 240.0, "900124": 3600.0},
+            {"900123": "ai_executor", "900124": "ai_executor"},
+        )),
+        patch.object(monitororder.order_retry, "resolve_accepted_order", return_value=None),
+        patch.object(monitororder, "_notify_order_expired", side_effect=lambda *a, **kw: notified.append((a, kw))),
+    ):
+        # At 2m: neither order is expired and neither AI order is repriced despite price moving away
+        monitororder.monitor_open_orders_by_type("HYPEUSDC", "BUY")
+        assert canceled == []
+        assert placed == []
+        assert notified == []
+
+        # At 4m 10s (250s): near-spot AI order (900123, TTL 240s) expires and cancels with venue="hyperliquid";
+        # deep passive AI order (900124, TTL 3600s) stays resting untouched.
+        clock_now[0] = t0 + 250.0
+        monitororder.monitor_open_orders_by_type("HYPEUSDC", "BUY")
+        assert canceled == [("HYPEUSDC", "900123")]
+        assert placed == []
+        assert len(notified) == 1
+        assert notified[0][0][0] == "HYPEUSDC"
+        assert notified[0][0][2] == "900123"
+        assert notified[0][0][5] == "ai_executor"
+        assert notified[0][1]["venue"] == "hyperliquid"
+    monitororder.reset_monitororder_state_for_test()
+
+
+
 

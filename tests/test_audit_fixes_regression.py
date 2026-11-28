@@ -2817,7 +2817,7 @@ def test_crypto_prompt_medium_minor_audit_fixes_2_1_to_2_4():
         max_usd=1000.0,
     )
     assert "for low maker fees" not in rules_txt
-    assert "SPOT FEE-AWARE 'LIMIT' EXECUTION IN THE ORDERBOOK" in rules_txt
+    assert "SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL)" in rules_txt
     assert "taker <= maker" in rules_txt
 
 

@@ -41,6 +41,7 @@ _NON_COUNTED_ZERO_FILL_STATUSES: frozenset[str] = TERMINAL_CANCEL_VENUE_STATUSES
 })
 
 DEFAULT_MAX_DAILY_BUYS_PER_SYMBOL: int = 12
+DEFAULT_MARKET_MIN_CONFIDENCE: float = 0.90
 DEFAULT_MAX_HOURLY_REPLACES_PER_SYMBOL: int = 6
 DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT: float = 0.25
 DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD: float = 20000.0
@@ -64,6 +65,10 @@ def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
     """Parse optional asymmetric ``by=AI`` circuit-breaker and survival guard parameters from ``order_guard.conf``."""
     cfg = conf if isinstance(conf, dict) else {}
     return {
+        "market_min_confidence": safe_nonneg_float(
+            cfg.get("autonomous_trading_market_min_confidence"),
+            default=DEFAULT_MARKET_MIN_CONFIDENCE,
+        ),
         "max_daily_buys_per_symbol": safe_nonneg_int(
             cfg.get("autonomous_trading_max_daily_buys_per_symbol"),
             default=DEFAULT_MAX_DAILY_BUYS_PER_SYMBOL,

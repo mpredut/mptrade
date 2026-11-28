@@ -78,6 +78,7 @@ class ProviderVenueMetadataMixin:
     _MERGES_AUDIT_TERMINAL_ORDERS: bool = False
     _USES_BARE_BASE_ORDER_SYMBOLS: bool = False
     _USES_SHARED_TRAILING_MAP: bool = False
+    _ALLOWS_AI_MARKET_EXECUTION: bool = False
     _POSITION_PRICE_DECIMALS: int = 6
     _VENUE_PROVIDER_SPECS: dict[str, tuple[str, str]] = VENUE_PROVIDER_SPECS
 
@@ -242,6 +243,7 @@ class ProviderVenueMetadataMixin:
     merges_audit_terminal_orders = _bind_venue_bool_capability("_MERGES_AUDIT_TERMINAL_ORDERS")
     uses_bare_base_order_symbols = _bind_venue_bool_capability("_USES_BARE_BASE_ORDER_SYMBOLS")
     uses_shared_trailing_map = _bind_venue_bool_capability("_USES_SHARED_TRAILING_MAP")
+    allows_ai_market_execution = _bind_venue_bool_capability("_ALLOWS_AI_MARKET_EXECUTION")
 
     @classmethod
     def resolve_venue_default_quote(cls, venue: Any, fallback: str = "USD") -> str:

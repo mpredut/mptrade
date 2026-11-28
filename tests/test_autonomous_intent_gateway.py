@@ -987,16 +987,17 @@ def test_passive_limit_orders_order_replacement_and_contrarian_dip_prompt(temp_w
     assert "brake=" not in prompt
     assert "risk_score=0.96 | summary=Headline shock" in prompt
     assert "CONTRARIAN DIP ACCUMULATION (SCALE-IN)" in prompt
-    assert "SPOT FEE-AWARE 'LIMIT' EXECUTION IN THE ORDERBOOK" in prompt
+    assert "SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL)" in prompt
     assert "do NOT sell minutes after a bot fill unless structure genuinely breaks down" in prompt
     assert "right at live BBO (`best_bid` for BUY / `best_ask` for SELL)" in prompt
-    assert '"order_type": "LIMIT"' in prompt
+    assert '"order_type": "LIMIT" | "MARKET"' in prompt
+    assert '"ttl_min": null' in prompt
     assert '"decision": "BUY" | "SELL" | "CANCEL" | "HOLD"' in prompt
     assert "BUY LIMIT" in prompt and "limit_px=79850.0" in prompt
 
     # 6. When a bot's open order locks wallet liquidity so free_balance is 0, replace_open_orders=True
     #    automatically cancels the locking bot order and re-clamps wallet balance so the AI can repair/reverse the trade
-    #    using a near-market spot LIMIT order at live_price.
+    #    using a high-conviction MARKET order on Binance (conf=0.93 >= 0.90).
     locked_inst = MagicMock(symbol="BTCUSDC", base="BTC", quote="USDC", provider_name="binance")
     locked_inst._provider.name = "binance"
     locked_inst._provider.get_current_price.return_value = 80000.0
@@ -1026,10 +1027,9 @@ def test_passive_limit_orders_order_replacement_and_contrarian_dip_prompt(temp_w
         }, source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"BTCUSDC": locked_inst})
 
     assert rec_unlock["status"] == "EXECUTED"
-    assert rec_unlock["order_type"] == "LIMIT"
-    assert rec_unlock["limit_price"] == pytest.approx(80000.0)
-    assert locked_inst.place.call_args.kwargs["market"] is False
-    assert locked_inst.place.call_args.kwargs["smart"] is False
+    assert rec_unlock["order_type"] == "MARKET"
+    assert "limit_price" not in rec_unlock
+    assert locked_inst.place.call_args.kwargs["market"] is True
     assert locked_inst.place.call_args.kwargs["price"] == pytest.approx(80000.0)
     assert rec_unlock["canceled_bot_open_orders"] == ["bot_locking_sell_99"]
     assert "bot_locking_sell_99" in rec_unlock["canceled_prior_open_orders"]
@@ -5028,7 +5028,7 @@ def test_circuit_breaker_and_reconciliation_handle_compound_terminal_and_orphan_
     """Circuit breaker ignores compound non-fill zero-fill statuses; reconciliation correlates iid=None orphan rows."""
     from providers.ai_circuit_breaker import evaluate_ai_intent_circuit_breaker
     from providers.order_id_context import derive_ai_intent_client_order_id, derive_venue_128bit_client_order_id
-    from providers.order_ledger import OrderEventType, OrderLedgerWriter
+    from providers.order_ledger import OrderEventType, OrderLedgerWriter, build_order_event
 
     now_s = 1_795_500_000.0
     # 1. Compound terminal non-fill status (MINTRADENTLREJECTED) with 0 fill must NOT count toward daily buy cap
@@ -6274,6 +6274,205 @@ def test_pass33_gateway_partial_fill_cancel_guard_and_xstock_cost_basis_future_f
     )
     assert isinstance(xs, dict)
     assert xs["alloc_price"] == pytest.approx(130.0)
+
+
+def test_high_conviction_market_execution_policy_ttl_and_ledger_cancel_reconciliation(temp_workspace):
+    """Verify polymorphic AI MARKET capability, confidence gating, formulaic LIMIT TTL forwarding, and OrderLedger CANCEL_ACK reconciliation."""
+    from providers.base import MarketDataProvider
+    from providers.intent_execution import (
+        AI_MARKET_MAX_SLIPPAGE_RATIO,
+        resolve_ai_limit_order_ttl_sec,
+    )
+    from providers.intent_reconciliation import reconcile_intents_from_execution_audit
+    from providers.intent_state import extract_intent_ttl_sec, normalize_trading_decisions
+    from providers.order_ledger import OrderEventType, OrderLedgerWriter, build_order_event
+
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    assert gw.market_min_confidence == pytest.approx(0.90)
+
+    # 1. Polymorphic venue capability (Open-Closed SSOT)
+    assert MarketDataProvider.allows_ai_market_execution("hyperliquid") is True
+    assert MarketDataProvider.allows_ai_market_execution("binance") is True
+    assert MarketDataProvider.allows_ai_market_execution("kraken") is False
+    assert MarketDataProvider.allows_ai_market_execution("t212") is False
+
+    # 2. Formulaic LIMIT TTL derivation & explicit ttl_min clamping
+    assert resolve_ai_limit_order_ttl_sec({}, limit_price=39.90, live_price=40.0, base_ttl_sec=240.0) == pytest.approx(240.0)
+    assert resolve_ai_limit_order_ttl_sec({}, limit_price=39.00, live_price=40.0, base_ttl_sec=240.0) == pytest.approx(3600.0)
+    assert resolve_ai_limit_order_ttl_sec({"ttl_min": 3}, limit_price=39.00, live_price=40.0, base_ttl_sec=240.0) == pytest.approx(180.0)
+    assert extract_intent_ttl_sec({"ttl_min": 0.2}) == pytest.approx(60.0)
+    assert extract_intent_ttl_sec({"ttl_min": 9999}) == pytest.approx(86400.0)
+    norm_decs = normalize_trading_decisions({
+        "market_trading_decisions": [
+            {"decision": "BUY", "symbol": "HYPEUSDC", "venue": "hyperliquid", "order_type": "LIMIT", "limit_price": 39.8, "ttl_min": 3.5, "confidence": 0.90, "suggested_notional_usd": 500.0},
+            {"decision": "BUY", "symbol": "BTCUSDC", "venue": "binance", "order_type": "MARKET", "ttl_min": 5.0, "confidence": 0.93, "suggested_notional_usd": 500.0},
+        ]
+    })
+    by_sym = {d["symbol"]: d for d in norm_decs}
+    assert by_sym["HYPEUSDC"]["ttl_min"] == pytest.approx(3.5)
+    assert "ttl_min" not in by_sym["BTCUSDC"]
+
+    # 3. Hyperliquid MARKET with high conviction (>= 0.90) submits native IOC MARKET with bounded slippage
+    hl_inst = _make_mock_inst(
+        "HYPEUSDC",
+        venue="hyperliquid",
+        base="HYPE",
+        quote="USDC",
+        price=40.0,
+        free_balance=2000.0,
+        place_return={"orderId": 991001, "ok": True, "msg": "filled"},
+    )
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        rec_hl_mkt = gw.submit(
+            {
+                "decision": "BUY",
+                "symbol": "HYPEUSDC",
+                "venue": "hyperliquid",
+                "order_type": "MARKET",
+                "confidence": 0.92,
+                "suggested_notional_usd": 400.0,
+                "target_px": 41.2,
+                "invalidation_px": 39.2,
+                "thesis": "High-conviction HYPE breakout",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"HYPEUSDC": hl_inst},
+        )
+    assert rec_hl_mkt["status"] == "EXECUTED"
+    assert rec_hl_mkt["order_type"] == "MARKET"
+    assert "order_ttl_sec" not in rec_hl_mkt
+    mkt_kw = hl_inst.place.call_args.kwargs
+    assert mkt_kw["market"] is True
+    assert mkt_kw["slippage"] == pytest.approx(AI_MARKET_MAX_SLIPPAGE_RATIO)
+    assert "ttl_sec" not in mkt_kw
+
+    # 4. Hyperliquid MARKET with conf=0.87 (< 0.90) downgrades to LIMIT and forwards 240s near-spot TTL
+    hl_inst.place.reset_mock()
+    hl_inst.place.return_value = {"orderId": 991002, "ok": True, "msg": "resting"}
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        rec_hl_down = gw.submit(
+            {
+                "decision": "BUY",
+                "symbol": "HYPEUSDC",
+                "venue": "hyperliquid",
+                "order_type": "MARKET",
+                "confidence": 0.87,
+                "suggested_notional_usd": 300.0,
+                "target_px": 41.2,
+                "invalidation_px": 39.2,
+                "thesis": "Moderate conviction HYPE entry",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"HYPEUSDC": hl_inst},
+        )
+    assert rec_hl_down["status"] == "EXECUTED"
+    assert rec_hl_down["order_type"] == "LIMIT"
+    assert rec_hl_down["order_ttl_sec"] == pytest.approx(240.0)
+    assert any(h.get("action") == "DOWNGRADED_MARKET_TO_LIMIT" and h.get("reason") == "confidence_below_market_threshold" for h in rec_hl_down["history"])
+    down_kw = hl_inst.place.call_args.kwargs
+    assert down_kw["market"] is False
+    assert down_kw["ttl_sec"] == pytest.approx(240.0)
+
+    # 5. Deep passive LIMIT (> 0.5% below live) forwards derived 3600s TTL; explicit ttl_min overrides
+    hl_inst.place.reset_mock()
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        rec_deep = gw.submit(
+            {
+                "decision": "BUY",
+                "symbol": "HYPEUSDC",
+                "venue": "hyperliquid",
+                "order_type": "LIMIT",
+                "limit_price": 38.5,
+                "confidence": 0.92,
+                "suggested_notional_usd": 300.0,
+                "target_px": 40.5,
+                "invalidation_px": 37.0,
+                "thesis": "Deep passive wall bid",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"HYPEUSDC": hl_inst},
+        )
+    assert rec_deep["order_ttl_sec"] == pytest.approx(3600.0)
+    assert hl_inst.place.call_args.kwargs["ttl_sec"] == pytest.approx(3600.0)
+
+    # 6. Kraken MARKET with conf=0.96 still downgrades cleanly to LIMIT (venue capability is False)
+    krk_inst = _make_mock_inst(
+        "HYPEUSD",
+        venue="kraken",
+        base="HYPE",
+        quote="USD",
+        price=40.0,
+        free_balance=1000.0,
+        place_return={"orderId": "OKRK-1", "status": "OPEN"},
+    )
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        rec_krk = gw.submit(
+            {
+                "decision": "BUY",
+                "symbol": "HYPEUSD",
+                "venue": "kraken",
+                "order_type": "MARKET",
+                "confidence": 0.96,
+                "suggested_notional_usd": 200.0,
+                "target_px": 42.0,
+                "invalidation_px": 38.5,
+                "thesis": "Kraken must remain passive LIMIT",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"HYPEUSD": krk_inst},
+        )
+    assert rec_krk["order_type"] == "LIMIT"
+    assert krk_inst.place.call_args.kwargs["market"] is False
+    assert any(h.get("action") == "DOWNGRADED_MARKET_TO_LIMIT" and h.get("reason") == "venue_disallows_market" for h in rec_krk["history"])
+
+    # 7. OrderLedger CANCEL_ACK (monitororder TTL cancel) reconciles resting EXECUTED AI intent to terminal CANCELED
+    from pathlib import Path
+    now_ts = 1_796_000_500.0
+    ledger_cdb = Path(ws) / "cachedb_ledger_cancel"
+    ledger_cdb.mkdir(parents=True, exist_ok=True)
+    writer = OrderLedgerWriter(cachedb_dir=str(ledger_cdb))
+    assert writer.append_event(
+        build_order_event(
+            OrderEventType.CANCEL_ACK,
+            venue="hyperliquid",
+            symbol="HYPEUSDC",
+            vid="991002",
+            ts=now_ts,
+            src="monitororder",
+        )
+    ) is True
+    intents = [
+        {
+            "intent_id": "intent_hl_ttl_expire",
+            "timestamp": now_ts - 260.0,
+            "decision": "BUY",
+            "symbol": "HYPEUSDC",
+            "venue": "hyperliquid",
+            "order_type": "LIMIT",
+            "limit_price": 39.95,
+            "order_ttl_sec": 240.0,
+            "status": "EXECUTED",
+            "execution_payload": {"orderId": 991002, "ok": True, "msg": "resting"},
+            "history": [],
+        }
+    ]
+    changed = reconcile_intents_from_execution_audit(
+        intents,
+        audit_dir=str(Path(ws) / "logger" / "execution_audit"),
+        cachedb_dir=str(ledger_cdb),
+    )
+    assert changed is True
+    ep = intents[0]["execution_payload"]
+    assert ep["status"] == "CANCELED"
+    assert ep["reconciled_terminal"] is True
+    assert ep["terminal_ts"] == pytest.approx(now_ts)
+    assert "msg" not in ep
+
 
 
 

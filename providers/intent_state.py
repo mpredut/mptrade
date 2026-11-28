@@ -325,6 +325,14 @@ def extract_intent_limit_price(data: dict[str, Any], default: Any = None) -> Any
     return default
 
 
+def has_explicit_market_order_type(data: Any) -> bool:
+    """Return True only when ``data`` explicitly requests ``order_type`` / ``type`` == ``'MARKET'``."""
+    if not isinstance(data, Mapping):
+        return False
+    norm_type = clean_upper_scalar(data.get("order_type")) or clean_upper_scalar(data.get("type")) or ""
+    return norm_type == "MARKET"
+
+
 def extract_intent_order_type(data: dict[str, Any]) -> str:
     """Resolve normalized order execution type ('MARKET' or 'LIMIT') for an intent."""
     if not isinstance(data, dict):
@@ -336,6 +344,24 @@ def extract_intent_order_type(data: dict[str, Any]) -> str:
     if norm_type == "LIMIT" or limit_px is not None:
         return "LIMIT"
     return "MARKET"
+
+
+_AI_ORDER_TTL_MIN_SEC: float = 60.0
+_AI_ORDER_TTL_MAX_SEC: float = 86400.0
+
+
+def extract_intent_ttl_sec(data: Any) -> Optional[float]:
+    """Extract optional explicit LIMIT order TTL in seconds (clamped to [60s, 86400s]) from ``ttl_min`` / ``ttl_sec``."""
+    if not isinstance(data, Mapping):
+        return None
+    for key, mult in (("ttl_min", 60.0), ("order_ttl_min", 60.0), ("ttl_sec", 1.0), ("order_ttl_sec", 1.0)):
+        raw = data.get(key)
+        if raw is None or isinstance(raw, bool):
+            continue
+        val = safe_pos_float(raw, default=None)
+        if val is not None:
+            return round(min(max(val * mult, _AI_ORDER_TTL_MIN_SEC), _AI_ORDER_TTL_MAX_SEC), 1)
+    return None
 
 
 _INVALIDATION_PX_KEYS: tuple[str, ...] = ("invalidation_px", "invalidation_price", "stop_loss_px")
@@ -590,6 +616,10 @@ def normalize_trading_decisions(plan: dict[str, Any]) -> list[dict[str, Any]]:
                 d["horizon_h"] = hor_h
             elif "horizon_h" in d:
                 d.pop("horizon_h", None)
+            if order_type == "LIMIT" and (ttl_s := extract_intent_ttl_sec(d)) is not None:
+                d["ttl_min"] = round(ttl_s / 60.0, 2)
+            elif "ttl_min" in d:
+                d.pop("ttl_min", None)
             if "replace_open_orders" in d:
                 d["replace_open_orders"] = _parse_bool_flag(d.get("replace_open_orders"), False)
             if "cancel_bot_open_orders" in d:
@@ -776,6 +806,9 @@ def validate_and_build_intent_dict(
         rec["target_px"] = tgt_px
     if (hor_h := extract_intent_horizon_hours(decision)) is not None:
         rec["horizon_h"] = hor_h
+    if order_type == "LIMIT" and (ttl_s := extract_intent_ttl_sec(decision)) is not None:
+        rec["ttl_min"] = round(ttl_s / 60.0, 2)
+        rec["order_ttl_sec"] = ttl_s
     if (mm := clean_scalar_str(max_mode)) is not None:
         rec["max_mode"] = mm
     if (mu := clean_scalar_str(decision.get("model_used"))) is not None:
@@ -997,7 +1030,9 @@ __all__ = [
     "extract_intent_side",
     "extract_intent_timestamp_s",
     "extract_intent_trade_plan_levels",
+    "extract_intent_ttl_sec",
     "generate_unique_intent_id",
+    "has_explicit_market_order_type",
     "intent_venue_client_order_ids",
     "is_non_fiat_btc_quote_instrument",
     "normalize_intent_fields",

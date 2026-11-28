@@ -53,6 +53,7 @@ from orchestratorOS.supervisor.prompt_sections import (
     _format_unified_markets_and_bellwethers_sections,
 )
 from providers.ai_circuit_breaker import (
+    DEFAULT_MARKET_MIN_CONFIDENCE,
     DEFAULT_MAX_HOURLY_REPLACES_PER_SYMBOL,
     DEFAULT_MIN_TARGET_RR,
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
@@ -64,6 +65,10 @@ from providers.ai_circuit_breaker import (
     DEFAULT_XSTOCK_SELL_MIN_PROFIT_PCT,
     DEFAULT_XSTOCK_SELL_MIN_TARGET_DROP_PCT,
     parse_intent_circuit_breaker_config,
+)
+from providers.intent_execution import (
+    resolve_ai_default_order_ttl_sec,
+    resolve_ai_limit_order_ttl_sec,
 )
 from providers.intent_telemetry import evaluate_open_order_front_run_rr
 
@@ -82,23 +87,65 @@ _LIVE_DOMAIN_AGE_KEYS = frozenset({
 })
 _TRIGGER_SYM_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]{2,18}\b")
 
-# SSOT breakout & fee-aware LIMIT execution policy clauses shared by cold (FULL_KEYFRAME) and warm (WARM_DELTA) prompts.
+# SSOT breakout & adaptive MARKET/LIMIT + auto-TTL execution policy clauses shared by cold (FULL_KEYFRAME) and warm (WARM_DELTA) prompts.
 _CRYPTO_BREAKOUT_CONFIRM_CONDITIONS = (
     "`vel_90s>0`, `vel_5m>0`, `acc_90s>=0`, `vs_6h>=1.2x` or `rvol>=1.2x` / strong `agg_spot_cvd_15m`, "
     "supportive `cvd`/`taker_ratio`, clear runway below ask walls"
 )
-_CRYPTO_BREAKOUT_EXEC_CLAUSE = (
-    "enter near-BBO `LIMIT` (marketable crossing `LIMIT` allowed on fee-inverted Binance USDC `taker<=maker`; "
-    'post-only maker `LIMIT` on HL/Kraken; explicit near-BBO `limit_price`, `urgency:"NORMAL"`, '
-    "positive-EV `target_px`, tight `invalidation_px`) even at high `pos_15m` (80\u2013100%); skip if wall-capped/distributing"
-)
-_CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC = (
-    'fee-aware `"order_type": "LIMIT"` (never MARKET; marketable crossing `LIMIT` when `taker<=maker` '
-    "e.g. Binance USDC `7.12bp<7.50bp`; post-only 1-tick maker step on HL/Kraken)"
-)
-_CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC = (
-    "fee-aware spot LIMIT (never MARKET; crossing allowed on Binance USDC `taker<=maker`, "
-    "post-only 1-tick maker step on HL/Kraken)"
+
+
+def _format_crypto_exec_clauses(
+    *,
+    market_min_conf: float,
+    near_ttl_min: float,
+    deep_ttl_min: float,
+) -> Tuple[str, str, str]:
+    """Build SSOT breakout, full-execution, and compact-execution clauses from configured thresholds."""
+    mkt_enabled = market_min_conf > 0.0
+    mkt_clause = (
+        f'high-conviction `conf>={market_min_conf:g}` on HL/Binance may use `"order_type":"MARKET"` (HL IOC 50bp cap); '
+        if mkt_enabled
+        else ""
+    )
+    breakout_clause = (
+        f"{mkt_clause}else near-BBO `LIMIT` (crossing on Binance USDC `taker<=maker`, post-only maker on HL/Kraken; "
+        'explicit `limit_price`, `urgency:"NORMAL"`, positive-EV `target_px`, tight `invalidation_px`) '
+        "even at high `pos_15m` (80\u2013100%); skip if wall-capped/distributing"
+    )
+    full_spec = (
+        f'adaptive `"order_type": "MARKET"` (`conf>={market_min_conf:g}` on HL/Binance; HL IOC 50bp cap) or fee-aware `"LIMIT"` '
+        f"(crossing <=+/-0.25% on Binance USDC `taker<=maker`; post-only maker on HL/Kraken; "
+        f"auto-TTL in `monitororder`: {near_ttl_min:g}m near-spot <=0.5%, {deep_ttl_min:g}m deep >0.5%, or `ttl_min`)"
+        if mkt_enabled
+        else (
+            'fee-aware `"order_type": "LIMIT"` (crossing on Binance USDC `taker<=maker`; post-only maker on HL/Kraken; '
+            f"auto-TTL {near_ttl_min:g}m near-spot / {deep_ttl_min:g}m deep or `ttl_min`)"
+        )
+    )
+    compact_spec = (
+        f"adaptive `MARKET` (`conf>={market_min_conf:g}` HL/Binance) or fee-aware `LIMIT` "
+        f"(crossing Binance, post-only HL/Kraken; auto-TTL {near_ttl_min:g}m/{deep_ttl_min:g}m)"
+        if mkt_enabled
+        else f"fee-aware `LIMIT` (crossing Binance, post-only HL/Kraken; auto-TTL {near_ttl_min:g}m/{deep_ttl_min:g}m)"
+    )
+    return breakout_clause, full_spec, compact_spec
+
+
+def _default_crypto_ttl_mins() -> Tuple[float, float]:
+    base_s = resolve_ai_default_order_ttl_sec()
+    deep_s = resolve_ai_limit_order_ttl_sec({}, limit_price=1.02, live_price=1.0, base_ttl_sec=base_s)
+    return round(base_s / 60.0, 1), round(deep_s / 60.0, 1)
+
+
+_DEFAULT_NEAR_TTL_MIN, _DEFAULT_DEEP_TTL_MIN = _default_crypto_ttl_mins()
+(
+    _CRYPTO_BREAKOUT_EXEC_CLAUSE,
+    _CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC,
+    _CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC,
+) = _format_crypto_exec_clauses(
+    market_min_conf=DEFAULT_MARKET_MIN_CONFIDENCE,
+    near_ttl_min=_DEFAULT_NEAR_TTL_MIN,
+    deep_ttl_min=_DEFAULT_DEEP_TTL_MIN,
 )
 
 
@@ -107,16 +154,17 @@ def _format_crypto_entry_playbook_clauses(
     full_max_usd: float,
     *,
     compact: bool,
+    breakout_exec_clause: str = _CRYPTO_BREAKOUT_EXEC_CLAUSE,
 ) -> str:
     """Render crypto deep-dip and confirmed-breakout entry rules from one SSOT definition for cold and warm prompts."""
     if compact:
         return (
             f"- Entry playbook: (1) Deep dips (deceleration+absorption): size decisively at ${half_max_usd:g}\u2013${full_max_usd:g} when cash is ample; "
-            f"(2) Confirmed breakouts ({_CRYPTO_BREAKOUT_CONFIRM_CONDITIONS}): {_CRYPTO_BREAKOUT_EXEC_CLAUSE}.\n"
+            f"(2) Confirmed breakouts ({_CRYPTO_BREAKOUT_CONFIRM_CONDITIONS}): {breakout_exec_clause}.\n"
         )
     return (
         f"1) Deep dips (deceleration+absorption): size decisively at ${half_max_usd:g}\u2013${full_max_usd:g} when cash is ample (no timid $500 tickets). "
-        f"2) Confirmed breakouts ({_CRYPTO_BREAKOUT_CONFIRM_CONDITIONS}): {_CRYPTO_BREAKOUT_EXEC_CLAUSE}. "
+        f"2) Confirmed breakouts ({_CRYPTO_BREAKOUT_CONFIRM_CONDITIONS}): {breakout_exec_clause}. "
         "3) De-risk on negative velocity + unabsorbed selling.\n"
     )
 
@@ -362,6 +410,9 @@ def _resolve_gateway_survival_prompt_thresholds(
         ),
         "replace_min_price_delta_pct": safe_nonneg_float(
             cb_cfg.get("replace_min_price_delta_pct"), default=DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT
+        ),
+        "market_min_confidence": safe_nonneg_float(
+            cb_cfg.get("market_min_confidence"), default=DEFAULT_MARKET_MIN_CONFIDENCE
         ),
     }
 
@@ -662,6 +713,13 @@ def build_supervisor_prompt(
     min_tgt_rr = gw_th["min_target_rr"]
     max_hr_rep = gw_th["max_hourly_replaces_per_symbol"]
     rep_min_delta_pct = gw_th["replace_min_price_delta_pct"]
+    mkt_min_conf = gw_th["market_min_confidence"]
+    near_ttl_m, deep_ttl_m = _default_crypto_ttl_mins()
+    crypto_breakout_clause, crypto_exec_spec, crypto_compact_spec = _format_crypto_exec_clauses(
+        market_min_conf=mkt_min_conf,
+        near_ttl_min=near_ttl_m,
+        deep_ttl_min=deep_ttl_m,
+    )
     xs_target_lbl = "tokenized xStocks"
     if spec.can_trade:
         target_desc, xs_target_lbl = _build_dynamic_target_desc(is_equities)
@@ -694,7 +752,9 @@ def build_supervisor_prompt(
             else (
                 "   - CONTRARIAN DIP ACCUMULATION (SCALE-IN), BREAKOUT MOMENTUM & KINEMATICS: Weigh `kinematics(vel_90s/5m, acc_90s/5m, kalman_z)`, `kalman_vel`, "
                 "`bottom_6h`, `vs_btc`, `cvd_5m/15m`, `spot_cvd_15m` (`[real_spot]` vs `[est:ob+15m]`, never double-count with `ob_imbalance` `[0..1, 0.5=neutral]`), `rvol`, `taker_ratio`, L2 walls. "
-                + _format_crypto_entry_playbook_clauses(half_max_usd, full_max_usd, compact=False)
+                + _format_crypto_entry_playbook_clauses(
+                    half_max_usd, full_max_usd, compact=False, breakout_exec_clause=crypto_breakout_clause
+                )
             )
         )
         limit_exec_rule = (
@@ -705,10 +765,10 @@ def build_supervisor_prompt(
             "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             if is_equities
             else (
-                f"   - SPOT FEE-AWARE 'LIMIT' EXECUTION IN THE ORDERBOOK: Submit {_CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC}: "
-                "(a) When `taker <= maker` (Binance USDC), crossing `LIMIT` (<= +/-0.25% of live, or `urgency:\"HIGH\"` `limit_price: null`) fills immediately at lower fee; passive limits for dips only. "
-                "(b) On HL/Kraken, post-only maker `LIMIT` rests at walls (swings) or BBO (breakouts); `[agg_X]` marks coarse aggregated zones. "
-                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and `mk15m`/`mk1h` (<0=adverse), `unf_miss1h` (>0=too passive), `arr_bps` (passive selection bias, NOT alpha), `unfilled_off_bps`, `fill_by_offset`: "
+                f"   - SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL): Submit {crypto_exec_spec}: "
+                "(a) High-conviction momentum/urgent exits on HL/Binance fill immediately via `MARKET` (7bp/7.12bp fee is negligible vs move); when `taker <= maker` (Binance USDC) crossing `LIMIT` also fills cheaper than maker; Kraken stays post-only `LIMIT`. "
+                "(b) Passive `LIMIT` rests at walls/BBO (`[agg_X]`=aggregated zones); unfilled limits auto-cancel in `monitororder` on TTL. "
+                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and `mk15m`/`mk1h` (<0=adverse), `unf_miss1h` (>0=too passive), `arr_bps` (selection bias, NOT alpha), `unfilled_off_bps`, `fill_by_offset`: "
                 "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) or wall-trapped (`front_run=` / `Note` wall flags) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             )
         )
@@ -776,9 +836,11 @@ def build_supervisor_prompt(
             "gateway clamps to free balance, zero artificial cooldowns or dedup locks beyond AI breakers), or a single `'HOLD'` entry. "
             "Set numeric `invalidation_px`, `target_px`, and optional `horizon_h` on BUY/SELL; active plans persist in Section 1."
         )
+        order_type_schema = '"LIMIT"' if is_equities else ('"LIMIT" | "MARKET"' if mkt_min_conf > 0.0 else '"LIMIT"')
+        ttl_schema_field = "" if is_equities else '"ttl_min": null, '
         schema.append(
             f'  "market_trading_decisions": [{{"decision": "BUY" | "SELL" | "CANCEL" | "HOLD", "symbol": {ex_sym}, '
-            f'"venue": {venue_schema}, "order_type": "LIMIT", "limit_price": null, '
+            f'"venue": {venue_schema}, "order_type": {order_type_schema}, "limit_price": null, {ttl_schema_field}'
             f'"invalidation_px": null, "target_px": null, "horizon_h": null, '
             f'"replace_open_orders": false, "cancel_bot_open_orders": false, "cancel_order_ids": [], '
             f'"confidence": 0.90, "suggested_notional_usd": 1000.0, "urgency": "NORMAL" | "HIGH", "thesis": "..."}}]'
@@ -806,7 +868,7 @@ def build_supervisor_prompt(
         compact_exec_desc = (
             "spot LIMIT execution, active open-order management"
             if is_equities
-            else f"{_CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC}, active orderbook management"
+            else f"{crypto_compact_spec}, active orderbook management"
         )
         surv_bits: List[str] = []
         if ev_fee_mult > 0:
@@ -823,13 +885,24 @@ def build_supervisor_prompt(
         compact_entry_bullet = (
             ""
             if is_equities
-            else _format_crypto_entry_playbook_clauses(compact_half_usd, compact_full_usd, compact=True)
+            else _format_crypto_entry_playbook_clauses(
+                compact_half_usd, compact_full_usd, compact=True, breakout_exec_clause=crypto_breakout_clause
+            )
+        )
+        compact_order_rule = (
+            "All AI orders submit as `LIMIT`;"
+            if is_equities
+            else (
+                f"`MARKET` only if `conf>={mkt_min_conf:g}` on HL/Binance (else `LIMIT`);"
+                if mkt_min_conf > 0.0
+                else "All AI orders submit as `LIMIT`;"
+            )
         )
         compact_prefix = (
             "CONTINUATION TURN (ACTIVE THREAD POLICY APPLIES):\n"
-            f"- Apply thread rules ({compact_exec_desc}, `by=BOT` vs `by=AI` supervision, `mptrade` read access to `cachedb/`, `statedb/`, `logs/` & `verify_tools/chart_view.py`; "
-            f"zero deterministic order_guard gates; AI survival breakers active: {compact_surv}; `conf>={min_conf:g}`, notional {min_usd:g}-{max_usd:g} USD{compact_xs_sfx}). "
-            "All AI orders submit as `LIMIT`; re-evaluate R:R from new `limit_price` on replace (use `CANCEL`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R).\n"
+            f"- Apply thread rules ({compact_exec_desc}, `by=BOT`/`by=AI` supervision, read access to `cachedb/`, `statedb/`, `logs/` & `verify_tools/chart_view.py`; "
+            f"zero deterministic order_guard gates; AI survival breakers active: {compact_surv}; `conf>={min_conf:g}`, {min_usd:g}-{max_usd:g} USD{compact_xs_sfx}). "
+            f"{compact_order_rule} re-evaluate R:R from new `limit_price` on replace (use `CANCEL`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R).\n"
             + compact_entry_bullet
             + "- Honor user chat instructions/overrides strictly for their stated instrument, action, and timeframe.\n"
             "- Format your response in TWO parts:\n"

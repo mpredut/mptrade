@@ -99,6 +99,7 @@ from providers.ai_circuit_breaker import (
     DEFAULT_XSTOCK_SELL_MIN_CONFIDENCE,
     DEFAULT_XSTOCK_SELL_MIN_PROFIT_PCT,
     DEFAULT_XSTOCK_SELL_MIN_TARGET_DROP_PCT,
+    DEFAULT_MARKET_MIN_CONFIDENCE,
     evaluate_ai_intent_circuit_breaker,
     parse_intent_circuit_breaker_config,
 )
@@ -214,6 +215,7 @@ class AutonomousIntentGateway:
             notify_enabled=notify_enabled,
         )
         cb_cfg = parse_intent_circuit_breaker_config(conf)
+        self.market_min_confidence: float = cb_cfg["market_min_confidence"]
         self.max_daily_buys_per_symbol: int = cb_cfg["max_daily_buys_per_symbol"]
         self.max_hourly_replaces_per_symbol: int = cb_cfg["max_hourly_replaces_per_symbol"]
         self.replace_min_price_delta_pct: float = cb_cfg["replace_min_price_delta_pct"]
@@ -1247,6 +1249,7 @@ class AutonomousIntentGateway:
             get_live_price_fn=self._get_live_price,
             instruments_map=instruments_map,
             now_ts=now,
+            market_min_confidence=getattr(self, "market_min_confidence", DEFAULT_MARKET_MIN_CONFIDENCE),
             fee_spec_resolver=fee_spec_resolver,
             log=logger,
         )

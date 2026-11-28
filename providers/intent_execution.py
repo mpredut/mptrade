@@ -1,6 +1,7 @@
 """Autonomous AI intent preflight, shadow observation, and live order execution."""
 from __future__ import annotations
 
+import os
 import time
 from typing import Any, Callable, Collection, Mapping, Optional
 
@@ -12,6 +13,7 @@ from botcore import (
     clean_scalar_str,
     clean_scale,
     clean_upper_scalar,
+    env_values_map,
     extract_order_id,
     extract_order_price,
     extract_order_side,
@@ -25,6 +27,7 @@ from botcore import (
 )
 from instrument_registry import canonical_display_symbol
 import notify_engine.ntfyapi as _ntfyapi
+from .ai_circuit_breaker import DEFAULT_MARKET_MIN_CONFIDENCE
 from .base import MarketDataProvider
 from .intent_state import (
     _extract_intent_id,
@@ -37,6 +40,8 @@ from .intent_state import (
     extract_intent_limit_price,
     extract_intent_order_type,
     extract_intent_trade_plan_levels,
+    extract_intent_ttl_sec,
+    has_explicit_market_order_type,
     intent_venue_client_order_ids,
     is_non_fiat_btc_quote_instrument,
     normalize_intent_fields,
@@ -53,6 +58,52 @@ from .order_ohlc_utils import (
 from .order_status_ssot import is_active_or_filled_status
 from .quantity import _floor_qty_decimals, round_provider_qty
 from .strategy_executor import OrderNotFound
+
+# Protective IOC slippage ceiling (50 bps) for high-conviction AI MARKET orders on venues with IOC-based market orders.
+AI_MARKET_MAX_SLIPPAGE_RATIO: float = 0.005
+# Distance ratio from live spot separating near-spot AI LIMIT orders (base TTL) from deep passive orders (derived multiplier).
+_AI_LIMIT_NEAR_SPOT_DIST_RATIO: float = 0.005
+_AI_LIMIT_DEEP_PASSIVE_TTL_MULT: float = 15.0
+_AI_LIMIT_TTL_MAX_SEC: float = 86400.0
+
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def resolve_ai_default_order_ttl_sec() -> float:
+    """Return the primary ``AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC`` anchor from env/``config.env`` without mutating ``os.environ``."""
+    raw = env_values_map(_REPO_ROOT, ("AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC",)).get("AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC")
+    val = safe_pos_float(raw, default=None)
+    if val is None:
+        raise ValueError(f"Missing or invalid required float env var: AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC={raw!r}")
+    return val
+
+
+def resolve_ai_limit_order_ttl_sec(
+    intent: Any,
+    *,
+    limit_price: float,
+    live_price: float,
+    base_ttl_sec: Optional[float] = None,
+) -> float:
+    """Resolve effective ``monitororder`` TTL (seconds) for an AI ``LIMIT`` order.
+
+    Explicit AI ``ttl_min``/``ttl_sec`` takes precedence (clamped to [60s, 86400s]).
+    Otherwise near-spot limits (<= 0.50% from live) inherit ``AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC``
+    and deep passive limits (> 0.50% from live) derive ``15x`` (capped at 24h).
+    """
+    if (explicit_ttl := extract_intent_ttl_sec(intent)) is not None:
+        return explicit_ttl
+    eff_base = safe_pos_float(base_ttl_sec, default=None)
+    if eff_base is None:
+        eff_base = resolve_ai_default_order_ttl_sec()
+    lim_px = safe_pos_float(limit_price, default=None)
+    live_px = safe_pos_float(live_price, default=None)
+    if lim_px is not None and live_px is not None:
+        dist_ratio = abs(lim_px - live_px) / live_px
+        if dist_ratio > _AI_LIMIT_NEAR_SPOT_DIST_RATIO:
+            return round(min(eff_base * _AI_LIMIT_DEEP_PASSIVE_TTL_MULT, _AI_LIMIT_TTL_MAX_SEC), 1)
+    return round(min(eff_base, _AI_LIMIT_TTL_MAX_SEC), 1)
 
 
 def resolve_intent_topic_tag(intent: dict[str, Any], venue: str) -> str:
@@ -123,7 +174,7 @@ def record_shadow_intent_observation(
         detail=(f"({ord_kind})", f"conf {confidence:.2f}", f"Preflight: {preflight_str}"),
     )
 
-    extra_limit = {"order_type": "LIMIT", "limit_price": price} if is_limit else {}
+    extra_limit = {"order_type": "LIMIT", "limit_price": price} if is_limit else {"order_type": "MARKET"}
     _record_intent_state(
         intent,
         "OBSERVED_SHADOW",
@@ -278,6 +329,10 @@ def execute_enforce_intent_order(
                 place_kwargs["smart"] = False
                 if intent.get("post_only") is False:
                     place_kwargs["post_only"] = False
+                if (ttl_s := safe_pos_float(intent.get("order_ttl_sec"), default=None)) is not None:
+                    place_kwargs["ttl_sec"] = ttl_s
+            else:
+                place_kwargs["slippage"] = AI_MARKET_MAX_SLIPPAGE_RATIO
             order_res = inst.place(**place_kwargs)
             if order_res:
                 break
@@ -321,7 +376,7 @@ def execute_enforce_intent_order(
                 )
             order_id_str = extract_order_id(order_res, default="N/A")
             intent["execution_payload"] = order_res
-            extra_limit: dict[str, Any] = {"order_type": "LIMIT", "limit_price": price} if is_limit else {}
+            extra_limit: dict[str, Any] = {"order_type": "LIMIT", "limit_price": price} if is_limit else {"order_type": "MARKET"}
             if order_id_str and order_id_str != "N/A":
                 extra_limit["order_id"] = order_id_str
             _record_intent_state(
@@ -793,14 +848,52 @@ def resolve_intent_execution_price(
     symbol: str,
     live_price: float,
     now_ts: float,
+    venue: str = "",
+    confidence: Optional[float] = None,
+    market_min_confidence: float = DEFAULT_MARKET_MIN_CONFIDENCE,
+    base_limit_ttl_sec: Optional[float] = None,
     fee_spec: Optional[Mapping[str, Any]] = None,
     log: Optional[Any] = None,
 ) -> tuple[bool, float, bool]:
-    """Validate and resolve spot LIMIT execution price against live_price (fee-aware crossing LIMIT when taker <= maker)."""
+    """Validate and resolve spot execution type/price: high-conviction ``MARKET`` on permitted venues or fee-aware ``LIMIT`` with auto-TTL."""
     live_px = safe_pos_float(live_price, default=None)
     dec_norm = normalize_side(decision)
     if not isinstance(intent, dict) or live_px is None or dec_norm not in ("BUY", "SELL"):
         return False, 0.0, False
+    explicit_market = has_explicit_market_order_type(intent)
+    if explicit_market:
+        eff_venue = clean_scalar_str(venue) or clean_scalar_str(intent.get("venue")) or ""
+        eff_conf = clean_scale(
+            confidence if confidence is not None else intent.get("confidence"),
+            default=0.0,
+            allow_percent=True,
+        )
+        mkt_min = safe_nonneg_float(market_min_confidence, default=DEFAULT_MARKET_MIN_CONFIDENCE)
+        venue_allows_mkt = bool(eff_venue) and MarketDataProvider.allows_ai_market_execution(eff_venue)
+        if mkt_min > 0.0 and eff_conf >= mkt_min and venue_allows_mkt:
+            intent["order_type"] = "MARKET"
+            intent.pop("limit_price", None)
+            intent.pop("post_only", None)
+            intent.pop("order_ttl_sec", None)
+            return True, live_px, False
+        downgrade_reason = (
+            "market_execution_disabled"
+            if mkt_min <= 0.0
+            else ("venue_disallows_market" if not venue_allows_mkt else "confidence_below_market_threshold")
+        )
+        if log:
+            log.info(
+                "[INTENT GATEWAY] Downgrading %s MARKET %s on %s to LIMIT (%s; conf=%.2f, min=%.2f)",
+                dec_norm, symbol, eff_venue or "unknown", downgrade_reason, eff_conf, mkt_min,
+            )
+        append_intent_history(intent, {
+            "ts": now_ts,
+            "action": "DOWNGRADED_MARKET_TO_LIMIT",
+            "reason": downgrade_reason,
+            "venue": eff_venue,
+            "confidence": eff_conf,
+            "market_min_confidence": mkt_min,
+        })
     order_type = extract_intent_order_type(intent)
     limit_px = extract_intent_limit_price(intent, default=None)
     is_urgent_reversal = (
@@ -852,6 +945,12 @@ def resolve_intent_execution_price(
         allow_crossing = True
     intent["order_type"] = "LIMIT"
     intent["limit_price"] = price
+    intent["order_ttl_sec"] = resolve_ai_limit_order_ttl_sec(
+        intent,
+        limit_price=price,
+        live_price=live_px,
+        base_ttl_sec=base_limit_ttl_sec,
+    )
     if allow_crossing:
         intent["post_only"] = False
     else:
@@ -869,6 +968,7 @@ def preflight_intent_and_resolve_price(
     get_live_price_fn: Callable[[Any], Any],
     instruments_map: Optional[dict[str, Any]],
     now_ts: float,
+    market_min_confidence: float = DEFAULT_MARKET_MIN_CONFIDENCE,
     fee_spec_resolver: Optional[Callable[[str, str], Optional[Mapping[str, Any]]]] = None,
     log: Optional[Any] = None,
 ) -> tuple[bool, str, str, str, str, float, Any, float, float, bool]:
@@ -931,6 +1031,9 @@ def preflight_intent_and_resolve_price(
         symbol=symbol,
         live_price=live_price,
         now_ts=now_ts,
+        venue=venue,
+        confidence=confidence,
+        market_min_confidence=market_min_confidence,
         fee_spec=fee_spec,
         log=log,
     )
@@ -1097,12 +1200,15 @@ def reconcile_open_intent_by_client_id(
 
 
 __all__ = [
+    "AI_MARKET_MAX_SLIPPAGE_RATIO",
     "cancel_existing_ai_open_orders",
     "execute_enforce_intent_order",
     "find_duplicate_ai_open_limit_order",
     "preflight_intent_and_resolve_price",
     "reconcile_open_intent_by_client_id",
     "record_shadow_intent_observation",
+    "resolve_ai_default_order_ttl_sec",
+    "resolve_ai_limit_order_ttl_sec",
     "resolve_intent_execution_price",
     "resolve_intent_topic_tag",
 ]

@@ -6468,8 +6468,8 @@ def test_iteration40_kraken_bot_fallback_unfilled_limit_status_dust_peak_and_ret
     # Only shifted by the 300s deferral window (19700 -> 20000), not reset to 20000.0
     assert updated_rec["ttl_started_ts"] == pytest.approx(1300.0)
 
-    # 5. monitororder grants ai_executor 24h TTL
-    assert monitororder.resolve_effective_order_ttl("1", "AI_intent_123_buy_btcusdc") == 86400.0
+    # 5. monitororder grants ai_executor the configured AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC (4m = 240s) default TTL
+    assert monitororder.resolve_effective_order_ttl("1", "AI_intent_123_buy_btcusdc") == 240.0
 
     # 6. harvest_bot_runtime_states & assetguardian._sell_campaign_tier clear dust (<$5) sell campaigns
 
