@@ -10811,7 +10811,8 @@ def test_prompt_audit_15_full_telemetry_and_clarity_fixes(tmp_path, monkeypatch)
     )
     assert "book_window=+/-0.07%[level_cap]" in sec3b_txt
     assert "[est:ob+15m]" in sec3b_txt
-    assert "src=model_est)" in sec3b_txt
+    assert "src=model_est)" not in sec3b_txt
+    assert "liq_clusters(" not in sec3b_txt
     spcx_line_3b = next(ln for ln in sec3b_txt.splitlines() if "SPCXxUSD" in ln)
     assert "perp_derivatives=N/A[spot_tokenized_equity]" in spcx_line_3b
     assert "whale_long_pct=None" not in spcx_line_3b
@@ -10882,8 +10883,10 @@ def test_prompt_audit_15_full_telemetry_and_clarity_fixes(tmp_path, monkeypatch)
         {"TAOUSDC": {"price": 195.95, "vol_1h_pct": 0.45, "span_24h_pct": 4.2}, "HYPEUSDC": {"price": 68.88, "vol_1h_pct": 0.8, "span_24h_pct": 5.0}},
         {},
     )
-    assert lim_orders[0]["fill_prob_1h_pct"] > 12.0
-    assert 1.0 < lim_orders[1]["fill_prob_1h_pct"] < 10.0
+    # Brownian reflection first-passage probability: +0.79% (~1.6 sigma) ~= 10.5% >> +1.76% (~3.6 sigma) ~= 0.1% >= +22.6%
+    assert lim_orders[0]["fill_prob_1h_pct"] > 8.0
+    assert lim_orders[0]["fill_prob_1h_pct"] > lim_orders[1]["fill_prob_1h_pct"]
+    assert 0.1 <= lim_orders[1]["fill_prob_1h_pct"] < 10.0
     assert lim_orders[2]["fill_prob_1h_pct"] <= 0.2
 
     # 9, 10, 11, 12. BY DESIGN: Preserve prior-cycle SL across cycle boundary (last_sell_ts < entry_ts), upgrade in-cycle sell SL -> TP,
@@ -12702,7 +12705,8 @@ def test_telemetry_audit_7_fixes_stale_ob_kinematics_rvol_us_open_ant_realized_l
     assert m_btc["realized_liq_15m_long_usd"] == pytest.approx(150_000.0)
     assert m_btc["realized_liq_15m_short_usd"] == pytest.approx(40_000.0)
     sec3b_liq = "\n".join(_format_microstructure_section({"BTCUSDC": m_btc}, {"BTCUSDC": {"price": 90_000.0}}, now_ts=now_s))
-    assert "src=model_est" in sec3b_liq
+    assert "src=model_est" not in sec3b_liq
+    assert "liq_clusters(" not in sec3b_liq
     assert "realized_liq_15m(long=$150.0K, short=$40.0K, n=2)" in sec3b_liq
 
     # 7. Compressed static prompt rules (>50% reduction vs 17.2KB/2300w baseline) & bounded sentiment_advisor summary
@@ -13426,7 +13430,7 @@ def test_etapa0_derivatives_short_horizon_deltas_and_rendering(tmp_path):
     # 4. Section 3B and Pretrade telemetry render compact delta suffixes
     sec_3b = "\n".join(_format_microstructure_section(out_m, prices_map, now_ts=now_s))
     assert "perp_basis=+6.5bps(d15m=+4.5bps)" in sec_3b
-    assert "funding_ann=+16.4%(d1h=+1.00bps)" in sec_3b
+    assert "funding_ann=+16.4%(d1h=+10.9pp)" in sec_3b
     assert "oi_15m_chg=+1.15%" in sec_3b
 
     pt_tel = {}
@@ -15642,9 +15646,8 @@ def test_iter3_premarket_lead_rollover_kinematics_impulse_capacity_and_limit_dus
         extract_intent_notional,
         prices_and_trends={"SPCXxUSD": {"price": 130.1}, "TAOUSDC": {"price": 185.8}},
     )
-    by_sym_plan = {row["symbol"]: row for row in plans}
-    assert by_sym_plan["SPCXxUSD"]["entry_px"] == 130.07
-    assert by_sym_plan["TAOUSDC"]["entry_px"] == 184.4
+    # Filled spot-only SELL exits into cash are excluded from active directional trade plans.
+    assert plans == []
 
     # 5. Locked-quote resting order capacity remains actionable; post-eval <0.35% price chop suppresses duplicate impulse wakeups
     from intelligence.globaltelemetry_collector import _filter_unmoved_since_eval_symbols
@@ -16557,7 +16560,7 @@ def test_iter7_sell_only_trade_plan_delta_gate_and_tranche_formatting():
     )
     plan_syms = {p["symbol"] for p in plans}
     assert "SPCXxUSD" not in plan_syms
-    assert "TAOUSD" in plan_syms
+    assert "TAOUSD" not in plan_syms
     assert "ANTxUSD" in plan_syms
 
     # 2. Delta-Gate ignores trade_plan_target_hit / invalidated on unactionable $0/$0 symbols (no high-effort wakeup)
@@ -16991,17 +16994,28 @@ def test_va_breakout_hold_duration_and_taker_ratio_cycle_delta() -> None:
     arb_line = next(ln for ln in sec_3a.splitlines() if "ARBUSDC" in ln)
     assert "above_vah=" not in arb_line and "below_val=" not in arb_line
 
-    # 5. taker_ratio_delta steps back to prior distinct 5m bar consistently with cvd_15m_delta and applies 0.05 prompt deadband
+    # 5. taker_ratio_delta computes true diff on distinct 5m bar, respects 0.05 prompt deadband,
+    #    and reports truthful 0.0 when ref_snap shares the exact same taker_bar_ts_ms (never fabricating a 15m diff as dt=6m).
     now_s = 1_795_100_000.0
     bar_prev_ms = int((now_s - 600.0) * 1000)
     bar_cur_ms = int((now_s - 180.0) * 1000)
     hist_tr = {
         "BTCUSDC": [
             {
-                "ts": now_s - 600.0,
+                "ts": now_s - 360.0,
                 "ob_imbalance": 0.48,
                 "cvd_15m_usd": -2_000_000.0,
                 "oi_usd": 5_000_000_000.0,
+                "taker_buy_sell_ratio": 0.82,
+                "taker_bar_ts_ms": bar_prev_ms,
+            },
+        ],
+        "ETHUSDC": [
+            {
+                "ts": now_s - 600.0,
+                "ob_imbalance": 0.48,
+                "cvd_15m_usd": -2_000_000.0,
+                "oi_usd": 2_000_000_000.0,
                 "taker_buy_sell_ratio": 0.82,
                 "taker_bar_ts_ms": bar_prev_ms,
             },
@@ -17009,7 +17023,7 @@ def test_va_breakout_hold_duration_and_taker_ratio_cycle_delta() -> None:
                 "ts": now_s - 360.0,
                 "ob_imbalance": 0.51,
                 "cvd_15m_usd": 3_000_000.0,
-                "oi_usd": 5_005_000_000.0,
+                "oi_usd": 2_005_000_000.0,
                 "taker_buy_sell_ratio": 1.18,
                 "taker_bar_ts_ms": bar_cur_ms,
             },
@@ -17033,6 +17047,13 @@ def test_va_breakout_hold_duration_and_taker_ratio_cycle_delta() -> None:
             "taker_buy_sell_ratio": 1.18,
             "_taker_bar_ts_ms": bar_cur_ms,
         },
+        "ETHUSDC": {
+            "ob_imbalance": 0.55,
+            "cvd_15m_usd": 3_005_000.0,
+            "oi_usd": 2_010_000_000.0,
+            "taker_buy_sell_ratio": 1.18,
+            "_taker_bar_ts_ms": bar_cur_ms,
+        },
         "ARBUSDC": {
             "ob_imbalance": 0.52,
             "cvd_15m_usd": 120_000.0,
@@ -17044,18 +17065,22 @@ def test_va_breakout_hold_duration_and_taker_ratio_cycle_delta() -> None:
     out_micro_tr, _, _ = evaluate_microstructure_cycle_deltas(micro_tr, hist_tr, now_ts=now_s)
     assert out_micro_tr["BTCUSDC"]["cycle_delta"]["taker_ratio_delta"] == pytest.approx(0.36)
     assert out_micro_tr["BTCUSDC"]["cycle_delta"]["cvd_15m_delta_usd"] == pytest.approx(5_005_000.0)
+    assert out_micro_tr["ETHUSDC"]["cycle_delta"]["taker_ratio_delta"] == pytest.approx(0.0)
+    assert out_micro_tr["ETHUSDC"]["cycle_delta"]["cvd_15m_delta_usd"] == pytest.approx(0.0)
     assert out_micro_tr["ARBUSDC"]["cycle_delta"]["taker_ratio_delta"] == pytest.approx(0.03)
 
     sec_3b = "\n".join(
         _format_microstructure_section(
             out_micro_tr,
-            {"BTCUSDC": {"price": 62000.0}, "ARBUSDC": {"price": 0.12}},
+            {"BTCUSDC": {"price": 62000.0}, "ETHUSDC": {"price": 2000.0}, "ARBUSDC": {"price": 0.12}},
             now_ts=now_s,
         )
     )
     btc_3b = next(ln for ln in sec_3b.splitlines() if "BTCUSDC" in ln)
+    eth_3b = next(ln for ln in sec_3b.splitlines() if "ETHUSDC" in ln)
     arb_3b = next(ln for ln in sec_3b.splitlines() if "ARBUSDC" in ln)
     assert "d_tr=+0.36" in btc_3b
+    assert "d_tr=" not in eth_3b
     assert "d_tr=" not in arb_3b
 
 

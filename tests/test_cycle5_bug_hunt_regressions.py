@@ -222,6 +222,7 @@ def test_cycle5_has_newer_buy_fill_respects_venue_isolation():
     ro_binance_only = {
         "BTCUSDC": {"venue": "binance", "last_buy": {"ts": base_ts + 300.0, "price": 60500.0}}
     }
+    # Filled spot-only SELL exits into cash are excluded from active trade plans regardless of cross-venue recent_orders.
     plans_keep = summarize_active_ai_trade_plans(
         intents,
         "crypto",
@@ -230,10 +231,8 @@ def test_cycle5_has_newer_buy_fill_respects_venue_isolation():
         tradable_positions=positions,
         recent_orders=ro_binance_only,
     )
-    assert len(plans_keep) == 1
-    assert plans_keep[0]["venue"] == "kraken"
+    assert plans_keep == []
 
-    # Newer Kraken BUY stored under "kraken:BTCUSD" MUST supersede Kraken's SELL plan.
     ro_kraken_buy = {
         "kraken:BTCUSD": {"venue": "kraken", "last_buy": {"ts": base_ts + 300.0, "price": 59000.0}}
     }

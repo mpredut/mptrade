@@ -987,7 +987,7 @@ def test_passive_limit_orders_order_replacement_and_contrarian_dip_prompt(temp_w
     assert "brake=" not in prompt
     assert "risk_score=0.96 | summary=Headline shock" in prompt
     assert "CONTRARIAN DIP ACCUMULATION (SCALE-IN)" in prompt
-    assert "SPOT MAKER 'LIMIT' EXECUTION IN THE ORDERBOOK" in prompt
+    assert "SPOT FEE-AWARE 'LIMIT' EXECUTION IN THE ORDERBOOK" in prompt
     assert "do NOT sell minutes after a bot fill unless structure genuinely breaks down" in prompt
     assert "right at live BBO (`best_bid` for BUY / `best_ask` for SELL)" in prompt
     assert '"order_type": "LIMIT"' in prompt
@@ -3676,26 +3676,26 @@ def test_ai_ping_pong_guard_and_scorecard_circuit_breaker(tmp_path):
             "clamped_notional_usd": 1000.0,
             "execution_payload": {"orderId": "ol1s", "status": "FILLED", "executedQty": "4.76", "avg_fill_price": 205.0},
         },
-        # Loss 2: unmatched SELL @ 0.15 -> higher reload BUY @ 0.156 (-4.0%)
-        {
-            "intent_id": "l2_s",
-            "timestamp": now_s - 7200.0,
-            "decision": "SELL",
-            "symbol": "ARBUSDC",
-            "venue": "binance",
-            "status": "EXECUTED",
-            "clamped_notional_usd": 500.0,
-            "execution_payload": {"orderId": "ol2s", "status": "FILLED", "executedQty": "3333", "avg_fill_price": 0.15},
-        },
+        # Loss 2: losing spot BUY @ 0.156 -> SELL @ 0.150 (-3.85%)
         {
             "intent_id": "l2_b",
-            "timestamp": now_s - 5400.0,
+            "timestamp": now_s - 7200.0,
             "decision": "BUY",
             "symbol": "ARBUSDC",
             "venue": "binance",
             "status": "EXECUTED",
             "clamped_notional_usd": 500.0,
             "execution_payload": {"orderId": "ol2b", "status": "FILLED", "executedQty": "3205", "avg_fill_price": 0.156},
+        },
+        {
+            "intent_id": "l2_s",
+            "timestamp": now_s - 5400.0,
+            "decision": "SELL",
+            "symbol": "ARBUSDC",
+            "venue": "binance",
+            "status": "EXECUTED",
+            "clamped_notional_usd": 480.75,
+            "execution_payload": {"orderId": "ol2s", "status": "FILLED", "executedQty": "3205", "avg_fill_price": 0.15},
         },
         # Loss 3: matured open BUY @ 80.0 now trading at 77.5 (-3.125%)
         {
@@ -6085,17 +6085,19 @@ def test_pass32_venue_prune_zero_fill_markers_future_ts_and_plan_bar_bounds():
     assert st_counts["INVALIDATED"] == 0
     assert newly_res == {}
 
+    # Filled spot SELL exits are excluded from active directional plans; resting SELL LIMIT plans remain active and ignore far-future bars.
     sell_plan_intent = {
         "intent_id": "i_plan_sell",
         "venue": "binance",
         "symbol": "BTCUSDC",
         "decision": "SELL",
-        "order_type": "MARKET",
+        "order_type": "LIMIT",
+        "limit_price": 60000.0,
         "status": "EXECUTED",
         "timestamp": now_ts - 1800.0,
         "invalidation_px": 64000.0,
         "target_px": 56000.0,
-        "execution_payload": {"orderId": "BN-SELL-1", "status": "FILLED", "executedQty": "0.01", "price": "60000.0"},
+        "execution_payload": {"orderId": "BN-SELL-1", "status": "NEW", "executedQty": "0.0", "price": "60000.0"},
     }
     plans_out = summarize_active_ai_trade_plans(
         [sell_plan_intent],
@@ -6103,11 +6105,13 @@ def test_pass32_venue_prune_zero_fill_markers_future_ts_and_plan_bar_bounds():
         now_ts,
         lambda it, default=None: it.get("suggested_notional_usd", default),
         tradable_positions=[{"venue": "binance", "symbol": "BTCUSDC", "price": 59500.0, "value_usd": 500.0, "effective_max_buy_usd": 500.0}],
+        open_orders=[{"venue": "binance", "symbol": "BTCUSDC", "side": "SELL", "order_id": "BN-SELL-1", "price": 60000.0, "status": "NEW"}],
         recent_orders={"binance:BTCUSDC": {"last_buy": {"ts_ms": int((now_ts + 30 * 86400.0) * 1000), "price": 59000.0}}},
         price_bars_by_symbol={"BTCUSDC": [[int((now_ts + 30 * 86400.0) * 1000), 90000.0, 1.0, 91000.0, 89000.0]]},
     )
     assert len(plans_out) == 1
     assert plans_out[0]["side"] == "SELL"
+    assert plans_out[0]["order_state"] == "RESTING"
     assert plans_out[0]["status"] == "ACTIVE"
 
     # 5. Pure invariant: resting order with filled_ts=0 must NOT promote updated_ts as a fill timestamp in build_last_cycle_execution_status.

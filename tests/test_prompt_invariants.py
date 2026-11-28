@@ -465,36 +465,36 @@ def test_frozen_resolved_plan_status_persists_write_once_and_survives_4h_bar_rol
     gw = AutonomousIntentGateway(workspace_dir=str(ws), cache_dir="cachedb", mode="shadow")
 
     t0 = 1_800_000_000.0
-    sell_intent = {
-        **_filled_intent("sell_plan_1", t0, "SELL", "ARBUSDC", "binance", 0.1100, 1000.0),
-        "target_px": 0.1080,
-        "invalidation_px": 0.1115,
+    buy_intent = {
+        **_filled_intent("buy_plan_1", t0, "BUY", "ARBUSDC", "binance", 0.1100, 1000.0),
+        "target_px": 0.1115,
+        "invalidation_px": 0.1080,
     }
-    assert gw.save_all_intents([sell_intent]) is True
+    assert gw.save_all_intents([buy_intent]) is True
 
     # 1. Within 24h on fine 5m bars ([ts, close, vol, high, low]):
-    #    bar 1 hits target (low=0.1075), bar 2 later rebounds past invalidation (high=0.1122).
+    #    bar 1 hits target (high=0.1122), bar 2 later reverses past invalidation (low=0.1075).
     fine_bars = [
-        [t0 + 300.0, 0.1082, 100.0, 0.1102, 0.1075],
-        [t0 + 600.0, 0.1118, 100.0, 0.1122, 0.1080],
+        [t0 + 300.0, 0.1118, 100.0, 0.1122, 0.1098],
+        [t0 + 600.0, 0.1078, 100.0, 0.1115, 0.1075],
     ]
     newly_resolved: dict[str, str] = {}
     cal_fine = evaluate_ai_calibration_feedback(
         gw.load_all_intents(),
         now_ts=t0 + 3600.0,
-        live_prices={"binance:ARBUSDC": 0.1118},
+        live_prices={"binance:ARBUSDC": 0.1078},
         price_bars_by_symbol={"ARBUSDC": fine_bars},
         lookback_days=7.0,
         scope="crypto",
         newly_resolved_out=newly_resolved,
     )
-    assert cal_fine["by_side"]["SELL"]["TARGET_HIT"] == 1
-    assert cal_fine["by_side"]["SELL"]["INVALIDATED"] == 0
-    assert newly_resolved == {"sell_plan_1": "TARGET_HIT"}
+    assert cal_fine["by_side"]["BUY"]["TARGET_HIT"] == 1
+    assert cal_fine["by_side"]["BUY"]["INVALIDATED"] == 0
+    assert newly_resolved == {"buy_plan_1": "TARGET_HIT"}
 
     # 2. Persist write-once via AutonomousIntentGateway; subsequent conflicting write must be ignored.
     assert gw.persist_resolved_trade_plan_statuses(newly_resolved, now_ts=t0 + 3600.0) == 1
-    assert gw.persist_resolved_trade_plan_statuses({"sell_plan_1": "INVALIDATED"}, now_ts=t0 + 7200.0) == 0
+    assert gw.persist_resolved_trade_plan_statuses({"buy_plan_1": "INVALIDATED"}, now_ts=t0 + 7200.0) == 0
 
     persisted = gw.load_all_intents()
     assert persisted[0]["resolved_plan_status"] == "TARGET_HIT"
@@ -503,30 +503,30 @@ def test_frozen_resolved_plan_status_persists_write_once_and_survives_4h_bar_rol
     # 3. Past 24h rollover into coarse 4h bar ([ts, close, vol, high, low]) spanning BOTH target and invalidation:
     #    verify unfrozen intent WOULD flip to INVALIDATED, while frozen persisted intent stays TARGET_HIT across all evaluators!
     coarse_4h_bars = [
-        [t0 + 14400.0, 0.1120, 5000.0, 0.1125, 0.1075],
+        [t0 + 14400.0, 0.1078, 5000.0, 0.1125, 0.1075],
     ]
     unfrozen_cal = evaluate_ai_calibration_feedback(
-        [sell_intent],
+        [buy_intent],
         now_ts=t0 + 90000.0,
-        live_prices={"binance:ARBUSDC": 0.1120},
+        live_prices={"binance:ARBUSDC": 0.1078},
         price_bars_by_symbol={"ARBUSDC": coarse_4h_bars},
         lookback_days=7.0,
         scope="crypto",
     )
-    assert unfrozen_cal["by_side"]["SELL"]["INVALIDATED"] == 1
+    assert unfrozen_cal["by_side"]["BUY"]["INVALIDATED"] == 1
 
     recheck_resolved: dict[str, str] = {}
     cal_4h = evaluate_ai_calibration_feedback(
         persisted,
         now_ts=t0 + 90000.0,
-        live_prices={"binance:ARBUSDC": 0.1120},
+        live_prices={"binance:ARBUSDC": 0.1078},
         price_bars_by_symbol={"ARBUSDC": coarse_4h_bars},
         lookback_days=7.0,
         scope="crypto",
         newly_resolved_out=recheck_resolved,
     )
-    assert cal_4h["by_side"]["SELL"]["TARGET_HIT"] == 1
-    assert cal_4h["by_side"]["SELL"]["INVALIDATED"] == 0
+    assert cal_4h["by_side"]["BUY"]["TARGET_HIT"] == 1
+    assert cal_4h["by_side"]["BUY"]["INVALIDATED"] == 0
     assert recheck_resolved == {}
 
     attr_4h = evaluate_ai_attribution(
@@ -3144,7 +3144,19 @@ def test_cycle25_limit_dust_snap_preserves_tick_fill_and_tight_slippage_bps_inva
     plans = summarize_active_ai_trade_plans(
         intents, "crypto", now_s, extract_intent_notional, prices_and_trends={"HYPEUSDC": {"price": 62.47}}
     )
-    assert plans[0]["entry_px"] == 62.651
+    # Filled spot-only SELL exits into cash are not tracked as active short trade plans.
+    assert plans == []
+    buy_snap_intent = {
+        **intents[0],
+        "intent_id": "hype_buy_snap",
+        "decision": "BUY",
+        "target_px": 64.5,
+        "invalidation_px": 61.2,
+    }
+    plans_buy = summarize_active_ai_trade_plans(
+        [buy_snap_intent], "crypto", now_s, extract_intent_notional, prices_and_trends={"HYPEUSDC": {"price": 62.47}}
+    )
+    assert plans_buy[0]["entry_px"] == 62.651
 
     clean_p = (
         "LIVE TELEMETRY SNAPSHOT:\n### 1. PORTFOLIO:\n"
@@ -3604,6 +3616,8 @@ def test_stale_spot_sell_reload_expiry_scorecard_consolidation_and_empty_prompt_
         _filled_intent("s_tact", now_s - 10.0 * h, "SELL", "TAOUSDC", "binance", 185.0, 5.0),
         _filled_intent("b_tact", now_s - 2.0 * h, "BUY", "TAOUSDC", "binance", 180.0, 5.0),
     ]
+    # Default spot-only scorecard (allow_sell_reloads=False) ignores synthetic SELL->BUY short reloads:
+    # scores only the 2 open BUY MTM positions (ARB + TAO) and records 3 unmatched cash SELL exits.
     sc_stale = evaluate_ai_decision_scorecard(
         intents_stale_sell,
         now_ts=now_s,
@@ -3612,18 +3626,32 @@ def test_stale_spot_sell_reload_expiry_scorecard_consolidation_and_empty_prompt_
         lookback_hours=48.0,
         scope="crypto",
     )
-    # Only 2 outcomes: TAO tactical reload WIN (+2.5%) + open ARB BUY_MTM WIN (+0.22% net) — zero phantom SELL->BUY losses!
     assert sc_stale["total_outcomes"] == 2
     assert sc_stale["losses"] == 0
-    assert sc_stale["wins"] == 2
+    assert sc_stale["unmatched_sells"] == 1
     assert sc_stale["buy_shadow_active"] is False
     assert sc_stale["net_usd"] > 0.0
+
+    # With explicit allow_sell_reloads=True, <=24h TAO reload matches as WIN while >24h stale ARB sells still expire.
+    sc_reload = evaluate_ai_decision_scorecard(
+        intents_stale_sell,
+        now_ts=now_s,
+        live_prices={"ARBUSDC": 0.1185, "TAOUSDC": 180.5},
+        window_trades=5,
+        lookback_hours=48.0,
+        scope="crypto",
+        allow_sell_reloads=True,
+    )
+    assert sc_reload["total_outcomes"] == 2
+    assert sc_reload["losses"] == 0
+    assert sc_reload["wins"] == 2
+    assert sc_reload["buy_shadow_active"] is False
+    assert sc_reload["net_usd"] > 0.0
     assert audit_scorecard_temporal_invariants(
         intents_stale_sell, t_early=now_s - 1.0 * h, t_late=now_s, scope="crypto", lookback_hours=48.0
     ) == []
 
-    # Attribution: stale >24h unmatched planned SELLs must NOT bleed perpetual short MTM into planned_performance,
-    # while a fresh (<24h) unmatched planned SELL still scores symmetrically.
+    # Attribution: spot-only SELL plans are excluded from directional short calibration.
     intents_attr = list(intents_stale_sell) + [
         {
             **_filled_intent("s_fresh_plan", now_s - 3.0 * h, "SELL", "HYPEUSDC", "hyperliquid", 65.0, 10.0),
@@ -3642,10 +3670,8 @@ def test_stale_spot_sell_reload_expiry_scorecard_consolidation_and_empty_prompt_
     assert rep["ai_summary"]["closed_trades"] == 1
     assert rep["ai_summary"]["open_mtm"] == 1
     assert rep["ai_summary"]["realized_net_usd"] > 0.0
-    # Planned performance includes ONLY the fresh HYPE planned SELL MTM (+3.0%), NOT the 2 stale 3d-old ARB SELLs (-7%).
     p_perf = rep["trade_plan_calibration"]["planned_performance"]
-    assert p_perf["scored"] == 1
-    assert p_perf["total_net_usd"] > 0.0
+    assert p_perf["scored"] == 0
 
     # 2. Split-order scorecard consolidation: ONE exit SELL closing 3 stacked DCA BUYs must count as 1 LOSS (not 3L cooldown!).
     intents_split = [

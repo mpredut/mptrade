@@ -591,6 +591,7 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
         )
         oi_usd = 0.0
         funding_rate = self._resolve_cached_funding_rate(symbol, now=now)
+        funding_rate_8h_equiv = funding_rate
         try:
             ws_hub = getattr(self, "ws_hub", None)
             ctx = ws_hub.get_hyperliquid_asset_ctx(symbol, now=now) if ws_hub is not None else None
@@ -601,9 +602,9 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
                 m_px = max(0.0, _clean_dict_float(ctx, "markPx", 0.0, "oraclePx"))
                 oi_usd = round(oi_c * m_px, 2)
                 if funding_rate is None:
-                    raw_hl_fr = _clean_dict_float(ctx, "funding", 0.0)
-                    # Hyperliquid quotes 1h funding; scale to 8h-equivalent for classify_regime thresholds.
-                    funding_rate = raw_hl_fr * 8.0
+                    funding_rate = _clean_dict_float(ctx, "funding", 0.0)
+                    # Hyperliquid quotes 1h funding; scale to 8h-equivalent only for classify_regime thresholds.
+                    funding_rate_8h_equiv = funding_rate * 8.0
         except Exception:
             pass
         _, oi_chg_pct, prev_reg = self._resolve_previous_whale_state(
@@ -613,7 +614,7 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
             price_1h_change_pct=price_1h_change_pct,
             oi_change_pct=oi_chg_pct,
             taker_ratio=taker_ratio,
-            funding_rate=funding_rate,
+            funding_rate=funding_rate_8h_equiv,
             prev_regime=prev_reg,
             top_long_pct=0.5,
         )

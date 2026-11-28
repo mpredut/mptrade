@@ -705,10 +705,10 @@ def build_supervisor_prompt(
             "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             if is_equities
             else (
-                f"   - SPOT FEE-AWARE 'LIMIT' EXECUTION IN THE ORDERBOOK: Submit {_CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC} matching each venue's live fee schedule in `Venue Specs & Fees`: "
-                "(a) On fee-inverted pairs where `taker <= maker` (e.g. Binance USDC `7.12bp < 7.50bp` with tight BBO spread), marketable crossing `LIMIT` (explicit `limit_price` up to +0.25% above live on BUY / -0.25% below on SELL, or `urgency:\"HIGH\"` `limit_price: null`) fills immediately at LOWER fee without post-only step-back; use passive limits only for intentional dip-catching. "
-                "(b) On maker-advantaged venues (`hyperliquid 4/7bp`, `kraken 22/38bp`), orders are post-only maker `LIMIT` (gateway steps 1 tick onto maker book): place passive `limit_price` at bid/ask walls for swings or BBO for breakouts (`[agg_X]` tags mark coarse aggregated zones, not single-tick walls). "
-                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and calibration `mk15m`/`mk1h` (post-fill edge; <0 = adverse selection), `unf_miss1h` (missed move on unfilled limits; >0 = too passive), `arr_bps` (selection bias on passive fills, NOT true alpha), `unfilled_off_bps` & `fill_by_offset`: "
+                f"   - SPOT FEE-AWARE 'LIMIT' EXECUTION IN THE ORDERBOOK: Submit {_CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC}: "
+                "(a) When `taker <= maker` (Binance USDC), crossing `LIMIT` (<= +/-0.25% of live, or `urgency:\"HIGH\"` `limit_price: null`) fills immediately at lower fee; passive limits for dips only. "
+                "(b) On HL/Kraken, post-only maker `LIMIT` rests at walls (swings) or BBO (breakouts); `[agg_X]` marks coarse aggregated zones. "
+                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and `mk15m`/`mk1h` (<0=adverse), `unf_miss1h` (>0=too passive), `arr_bps` (passive selection bias, NOT alpha), `unfilled_off_bps`, `fill_by_offset`: "
                 "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) or wall-trapped (`front_run=` / `Note` wall flags) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             )
         )

@@ -1618,7 +1618,7 @@ def _lookup_price_at_ts(
     for bar in price_bars:
         if isinstance(bar, (list, tuple)) and len(bar) >= 2:
             ts_s = normalize_epoch_sec(bar[0], default=None)
-            px_v = safe_pos_float(bar[4] if len(bar) >= 5 else bar[1], default=None)
+            px_v = safe_pos_float(bar[1], default=None)
         elif isinstance(bar, Mapping):
             ts_s = normalize_epoch_sec(bar.get("ts") if bar.get("ts") is not None else bar.get("time"), default=None)
             px_v = first_pos_float(bar.get("close"), bar.get("price"), bar.get("c"))

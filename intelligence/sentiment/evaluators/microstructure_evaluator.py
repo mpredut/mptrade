@@ -366,12 +366,11 @@ def enrich_microstructure_cvd(
     base_v1h = cur_v1h if cur_v1h is not None else p_v1h
     eff_v1h = base_v1h
     if eff_v15 is not None and base_v1h is not None:
-        reconciled_v1h = (
-            max(0.0, p_v1h - p_v15) + eff_v15
-            if (p_v1h is not None and p_v15 is not None)
-            else eff_v15
-        )
-        eff_v1h = max(reconciled_v1h, eff_v15)
+        if p_v1h is not None and p_v15 is not None:
+            reconciled_v1h = max(0.0, p_v1h - p_v15) + eff_v15
+            eff_v1h = max(reconciled_v1h, eff_v15)
+        else:
+            eff_v1h = max(base_v1h, eff_v15)
     if eff_v1h is not None:
         minfo["spot_vol_1h_usd"] = round(eff_v1h, 0)
     p_r1h = safe_pos_float(p_dict.get("rvol_1h"), default=None)

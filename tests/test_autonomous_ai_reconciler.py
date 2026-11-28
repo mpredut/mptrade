@@ -2956,8 +2956,8 @@ def test_volume_profile_liquidation_clusters_and_venue_fee_limits_telemetry(tmp_
     reconciler.run_cycle(topic_key="auto_cryptotrade_executor")
     full_prompt = auditor.last_prompt
     assert "vol_profile(POC=" in full_prompt
-    assert "liq_clusters(long_liq=$" in full_prompt
-    assert "short_liq=$" in full_prompt
+    # Synthetic model_est liquidation clusters are suppressed from the AI prompt.
+    assert "liq_clusters(" not in full_prompt
     assert "spread=4.97bps (bid=80480.0/ask=80520.0)" in full_prompt
     assert "| binance | BTCUSDC | VIP0 | 10 (10/10) | $5 |" in full_prompt
     assert "max_buy=$995.0, max_sell=$2000.0" in full_prompt
@@ -4148,8 +4148,7 @@ def test_iteration19_sibling_diverged_micro_px_and_lazy_prompt_vp_liq_formatting
         {"BTCUSDC": {"price": 80000.0, "vol_1h_pct": 1.5}},
     )
     joined_3b = "\n".join(lines_3b)
-    assert "liq_clusters(long_liq=$" in joined_3b
-    assert "short_liq=$" in joined_3b
+    assert "liq_clusters(" not in joined_3b
 
 
 def test_iteration20_apply_asset_scope_filter_positions_and_cash():
@@ -4376,6 +4375,7 @@ def test_iteration24_prompt_formatters_lazy_position_limits_and_partial_liq():
                 "long_liq_usd": 1_500_000.0,
                 "short_liq_px": 310.0,
                 "short_liq_usd": 2_000_000.0,
+                "liq_source": "coinglass",
             }
         },
         {"TAOUSDC": {"price": 300.0}},

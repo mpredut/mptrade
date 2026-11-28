@@ -2500,7 +2500,9 @@ def test_iter58_5m_series_vol_breadth_greed_percent_scales_and_tca_variants(tmp_
     }
     open_orders = [{"symbol": "TAOUSD", "side": "BUY", "price": 390.0, "venue": "kraken"}]
     enrich_open_limit_orders_tca(open_orders, prices_map, {})
-    assert open_orders[0]["fill_prob_1h_pct"] > 50.0
+    # At z = 2.5% / 2.5% = 1.0, Brownian reflection first-passage probability erfc(1/sqrt(2)) ~= 31.7%
+    # (vs < 5% if sibling vol_1h_pct=2.5 were not resolved and fallback vol_1h_pct=1.0 were used).
+    assert 25.0 < open_orders[0]["fill_prob_1h_pct"] < 40.0
 
     risk = compute_enterprise_portfolio_risk_metrics(
         {
@@ -7592,7 +7594,7 @@ def test_iter101_macro_benchmarks_24h_ext_px_cached_bals_ro_and_prompt_asset_sco
         )
     )
     assert "(+$12.0K)" in sec_3b
-    assert "liq_clusters(long_liq=$" in sec_3b
+    assert "liq_clusters(" not in sec_3b
 
     sec_3c = "\n".join(
         _format_portfolio_section(

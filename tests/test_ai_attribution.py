@@ -426,18 +426,15 @@ def test_ai_attribution_symmetric_sell_trade_plan_calibration():
         scope="crypto",
         live_prices={"TAOUSDC": 183.0, "HYPEUSD": 67.0},
     )
-    # Spot ai_summary remains untouched by unmatched cash SELL exits
+    # Spot ai_summary and directional trade_plan_calibration exclude unmatched spot-only cash SELL exits
     assert rep["ai_summary"]["scored"] == 0
-    # trade_plan_calibration scores all 3 planned SELL intents symmetrically
     plans = rep["trade_plan_calibration"]
-    assert plans["planned_filled"] == 3
-    assert plans["status_counts"] == {"TARGET_HIT": 1, "INVALIDATED": 1, "ACTIVE": 1, "CLOSED_EARLY": 0}
+    assert plans["planned_filled"] == 0
+    assert plans["status_counts"] == {"TARGET_HIT": 0, "INVALIDATED": 0, "ACTIVE": 0, "CLOSED_EARLY": 0}
     p_perf = plans["planned_performance"]
-    assert p_perf["scored"] == 2
+    assert p_perf["scored"] == 0
     assert p_perf["closed_trades"] == 0
-    assert p_perf["open_mtm"] == 2
-    assert p_perf["wins"] == 1 and p_perf["losses"] == 1
-    assert p_perf["win_rate_pct"] == pytest.approx(50.0)
+    assert p_perf["open_mtm"] == 0
 
 
 def test_delta_gate_log_summary_tracks_wake_reasons():
@@ -801,17 +798,18 @@ def test_faza4_closed_loop_calibration_feedback_and_section_3c_prompt():
         intents, now_ts=now_s, live_prices={"TAOUSD": 196.0}, lookback_days=7.0, scope="crypto"
     )
     assert cal_crypto["filled_total"] == 3
-    assert cal_crypto["planned_filled"] == 2
+    # Spot-only SELL exit (cal_s2) is excluded from directional plan calibration; BUY plan is scored cleanly.
+    assert cal_crypto["planned_filled"] == 1
     assert cal_crypto["by_side"]["BUY"]["TARGET_HIT"] == 1
-    assert cal_crypto["by_side"]["SELL"]["INVALIDATED"] == 1
-    assert cal_crypto["resolved_hit_rate_pct"] == pytest.approx(50.0)
+    assert cal_crypto["by_side"]["SELL"]["INVALIDATED"] == 0
+    assert cal_crypto["resolved_hit_rate_pct"] == pytest.approx(100.0)
     assert "t212" not in cal_crypto["venue_tca"]
     assert cal_crypto["venue_tca"]["binance"]["limit_filled"] == 2
     assert cal_crypto["venue_tca"]["binance"]["limit_unfilled"] == 1
 
     cal_line = format_ai_calibration_feedback_line(cal_crypto)
     assert cal_line.startswith("AI Execution & Plan Calibration (7d): ")
-    assert "plans=2 (BUY:1hit/0inv/0early/0open, SELL:0hit/1inv/0early/0open, hit=50%)" in cal_line
+    assert "plans=1 (BUY:1hit/0inv/0early/0open, hit=100%)" in cal_line
     assert "binance: LIM 2/3[67%]" in cal_line
     assert "kraken: LIM 1" in cal_line
     assert "t212" not in cal_line
@@ -881,18 +879,19 @@ def test_planned_reentry_exit_row_plans_are_evaluated_consistently():
     ]
     live_px = {"TAOUSDC": 175.1}
     cal = evaluate_ai_calibration_feedback(intents, now_ts=now_s, live_prices=live_px, lookback_days=7.0, scope="crypto")
-    assert cal["planned_filled"] == 2
-    assert sum(cal["status_counts"].values()) == 2
-    assert cal["by_side"]["SELL"]["TARGET_HIT"] == 1
+    # Spot-only SELL exit is excluded; the re-entry BUY leg's trade plan is still evaluated accurately.
+    assert cal["planned_filled"] == 1
+    assert sum(cal["status_counts"].values()) == 1
+    assert cal["by_side"]["SELL"]["TARGET_HIT"] == 0
     assert cal["by_side"]["BUY"]["INVALIDATED"] == 1
-    assert cal["resolved_hit_rate_pct"] == pytest.approx(50.0)
+    assert cal["resolved_hit_rate_pct"] == pytest.approx(0.0)
     line = format_ai_calibration_feedback_line(cal)
-    assert "plans=2 (BUY:0hit/1inv/0early/0open, SELL:1hit/0inv/0early/0open, hit=50%)" in line
+    assert "plans=1 (BUY:0hit/1inv/0early/0open, hit=0%)" in line
 
     attr = evaluate_ai_attribution(intents, now_ts=now_s, live_prices=live_px, lookback_days=7.0, scope="crypto")
     plans = attr["trade_plan_calibration"]
-    assert plans["planned_filled"] == 2
-    assert plans["status_counts"] == {"TARGET_HIT": 1, "INVALIDATED": 1, "ACTIVE": 0, "CLOSED_EARLY": 0}
+    assert plans["planned_filled"] == 1
+    assert plans["status_counts"] == {"TARGET_HIT": 0, "INVALIDATED": 1, "ACTIVE": 0, "CLOSED_EARLY": 0}
 
 
 def test_crypto_executor_prompt_coherence_active_plans_calibration_xstocks_and_deribit_budget(monkeypatch, tmp_path):
@@ -1006,40 +1005,40 @@ def test_crypto_executor_prompt_coherence_active_plans_calibration_xstocks_and_d
             "execution_payload": {"order_id": "XS-1", "status": "FILLED", "price": 130.0, "filled_qty": 2.0},
         },
         {
-            "intent_id": "tao_s1",
+            "intent_id": "tao_b1",
             "timestamp": now_s - 7200.0,
-            "decision": "SELL",
+            "decision": "BUY",
             "venue": "binance",
             "symbol": "TAOUSDC",
             "order_type": "LIMIT",
             "limit_price": 180.0,
-            "target_px": 174.0,
-            "invalidation_px": 184.0,
+            "target_px": 186.0,
+            "invalidation_px": 176.0,
             "status": "EXECUTED",
-            "execution_payload": {"order_id": "T-S1", "status": "FILLED", "avg_fill_price": 180.0, "executedQty": "2.0"},
+            "execution_payload": {"order_id": "T-B1", "status": "FILLED", "avg_fill_price": 180.0, "executedQty": "2.0"},
         },
         {
-            "intent_id": "tao_s2_breach",
+            "intent_id": "tao_b2_breach",
             "timestamp": now_s - 3600.0,
-            "decision": "SELL",
+            "decision": "BUY",
             "venue": "binance",
             "symbol": "TAOUSDC",
             "order_type": "LIMIT",
-            "limit_price": 186.0,
+            "limit_price": 174.0,
             "status": "EXECUTED",
-            "execution_payload": {"order_id": "T-S2", "status": "FILLED", "avg_fill_price": 186.0, "executedQty": "1.0"},
+            "execution_payload": {"order_id": "T-B2", "status": "FILLED", "avg_fill_price": 174.0, "executedQty": "1.0"},
         },
     ]
     cal_res = evaluate_ai_calibration_feedback(
-        cal_intents, now_ts=now_s, live_prices={"SPCXxUSD": 126.0, "TAOUSDC": 172.0}, lookback_days=7.0, scope="crypto"
+        cal_intents, now_ts=now_s, live_prices={"SPCXxUSD": 126.0, "TAOUSDC": 188.0}, lookback_days=7.0, scope="crypto"
     )
     assert cal_res["filled_total"] == 3
     assert cal_res["planned_filled"] == 1
-    assert cal_res["by_side"]["SELL"]["INVALIDATED"] == 1
-    assert cal_res["by_side"]["SELL"]["TARGET_HIT"] == 0
+    assert cal_res["by_side"]["BUY"]["INVALIDATED"] == 1
+    assert cal_res["by_side"]["BUY"]["TARGET_HIT"] == 0
     assert cal_res["venue_tca"]["kraken"]["limit_filled"] == 1
     attr_res = evaluate_ai_attribution(
-        cal_intents, now_ts=now_s, live_prices={"SPCXxUSD": 126.0, "TAOUSDC": 172.0}, lookback_days=7.0, scope="crypto"
+        cal_intents, now_ts=now_s, live_prices={"SPCXxUSD": 126.0, "TAOUSDC": 188.0}, lookback_days=7.0, scope="crypto"
     )
     assert attr_res["trade_plan_calibration"]["planned_filled"] == 1
     assert attr_res["trade_plan_calibration"]["status_counts"]["INVALIDATED"] == 1
@@ -1331,6 +1330,7 @@ def test_critical_path_aware_trade_plans_and_fee_adjusted_reload_scorecard():
         }
     ]
     tao_positions = [{"venue": "kraken", "symbol": "TAOUSD", "price": 186.96, "value_usd": 0.0}]
+    # Filled spot-only SELL exits into cash are never tracked as active directional short plans.
     plans_without_bars = summarize_active_ai_trade_plans(
         stale_tao_intents,
         "crypto",
@@ -1339,7 +1339,7 @@ def test_critical_path_aware_trade_plans_and_fee_adjusted_reload_scorecard():
         tradable_positions=tao_positions,
         prices_and_trends={"TAOUSD": {"price": 186.96}},
     )
-    assert len(plans_without_bars) == 1 and plans_without_bars[0]["status"] == "ACTIVE"
+    assert plans_without_bars == []
     plans_with_bars = summarize_active_ai_trade_plans(
         stale_tao_intents,
         "crypto",
@@ -1351,8 +1351,8 @@ def test_critical_path_aware_trade_plans_and_fee_adjusted_reload_scorecard():
     )
     assert plans_with_bars == []
 
-    # 2. Delta-Gate preserves already path-resolved non-resting status even if spot rebounded into the band
-    dg_states, dg_reason = _evaluate_delta_gate_trade_plans(
+    # 2. Delta-Gate ignores already-FILLED spot SELL exits while preserving path-resolved BUY statuses
+    dg_sell_states, dg_sell_reason = _evaluate_delta_gate_trade_plans(
         {
             "active_ai_trade_plans": [
                 {
@@ -1369,7 +1369,27 @@ def test_critical_path_aware_trade_plans_and_fee_adjusted_reload_scorecard():
         {"TAOUSD": 186.96},
         {"kraken:TAOUSD:SELL": "TARGET_HIT"},
     )
-    assert dg_states == {"kraken:TAOUSD:SELL": "TARGET_HIT"}
+    assert dg_sell_states == {}
+    assert dg_sell_reason == ""
+
+    dg_states, dg_reason = _evaluate_delta_gate_trade_plans(
+        {
+            "active_ai_trade_plans": [
+                {
+                    "venue": "kraken",
+                    "symbol": "TAOUSD",
+                    "side": "BUY",
+                    "order_state": "FILLED",
+                    "status": "TARGET_HIT",
+                    "target_px": 192.5,
+                    "invalidation_px": 184.2,
+                }
+            ]
+        },
+        {"TAOUSD": 186.96},
+        {"kraken:TAOUSD:BUY": "TARGET_HIT"},
+    )
+    assert dg_states == {"kraken:TAOUSD:BUY": "TARGET_HIT"}
     assert dg_reason == ""
 
     # 3. Path-aware calibration & attribution catch intermediate stop-breach (INVALIDATED vs CLOSED_EARLY) and target-hit rebound
@@ -1418,7 +1438,7 @@ def test_critical_path_aware_trade_plans_and_fee_adjusted_reload_scorecard():
     )
     assert cal_path["by_side"]["BUY"]["INVALIDATED"] == 1
     assert cal_path["by_side"]["BUY"]["CLOSED_EARLY"] == 0
-    assert cal_path["by_side"]["SELL"]["TARGET_HIT"] == 1
+    assert cal_path["by_side"]["SELL"]["TARGET_HIT"] == 0
     assert cal_path["by_side"]["SELL"]["ACTIVE"] == 0
     attr_path = evaluate_ai_attribution(
         path_intents,
@@ -1429,7 +1449,7 @@ def test_critical_path_aware_trade_plans_and_fee_adjusted_reload_scorecard():
         scope="crypto",
     )
     assert attr_path["trade_plan_calibration"]["status_counts"] == {
-        "TARGET_HIT": 1,
+        "TARGET_HIT": 0,
         "INVALIDATED": 1,
         "ACTIVE": 0,
         "CLOSED_EARLY": 0,
@@ -1480,11 +1500,22 @@ def test_critical_path_aware_trade_plans_and_fee_adjusted_reload_scorecard():
     assert sc_fee["avg_edge_pct"] == pytest.approx(-0.05, abs=0.01)
     assert sc_fee["net_usd"] == pytest.approx(-0.5, abs=0.05)
 
-    sc_reload_stop = evaluate_ai_decision_scorecard(sc_intents[4:7], now_ts=now_s, window_trades=5, scope="crypto")
+    # Default spot-only mode (allow_sell_reloads=False) counts only genuine BUY->SELL outcomes (no synthetic SELL->BUY short).
+    sc_spot_stop = evaluate_ai_decision_scorecard(sc_intents[4:7], now_ts=now_s, window_trades=5, scope="crypto")
+    assert sc_spot_stop["count"] == 1 and sc_spot_stop["losses"] == 1 and sc_spot_stop["unmatched_sells"] == 1
+    sc_spot_full = evaluate_ai_decision_scorecard(sc_intents, now_ts=now_s, window_trades=5, scope="crypto")
+    assert sc_spot_full["count"] == 5 and sc_spot_full["total_outcomes"] == 5 and sc_spot_full["unmatched_sells"] == 1
+
+    # Explicit allow_sell_reloads=True retains SELL->BUY reload scoring and renders last 5/6.
+    sc_reload_stop = evaluate_ai_decision_scorecard(
+        sc_intents[4:7], now_ts=now_s, window_trades=5, scope="crypto", allow_sell_reloads=True
+    )
     assert sc_reload_stop["count"] == 2 and sc_reload_stop["total_outcomes"] == 2
     assert sc_reload_stop["wins"] == 1 and sc_reload_stop["losses"] == 1 and sc_reload_stop["loss_streak"] == 1
 
-    sc_full = evaluate_ai_decision_scorecard(sc_intents, now_ts=now_s, window_trades=5, scope="crypto")
+    sc_full = evaluate_ai_decision_scorecard(
+        sc_intents, now_ts=now_s, window_trades=5, scope="crypto", allow_sell_reloads=True
+    )
     assert sc_full["count"] == 5
     assert sc_full["total_outcomes"] == 6
     assert sc_full["wins"] == 2 and sc_full["scratches"] == 1 and sc_full["losses"] == 2
@@ -1867,6 +1898,11 @@ def test_crypto_prompt_var_24_7_xstock_at_spot_arrival_shortfall_section_clock_a
         }
     }
     pt_3b = {"ADAUSDC": {"price": 0.1478}}
+    # Synthetic model_est liq_clusters are suppressed from the AI prompt; real exchange-backed liq_clusters share ob_mid anchor.
+    sec3b_synth = "\n".join(_format_microstructure_section(ms_3b, pt_3b, now_ts=eval_now, asset_scope="crypto"))
+    assert "bid_wall=0.147 ($19.6K, dist=-0.71%)" in sec3b_synth
+    assert "liq_clusters(" not in sec3b_synth
+    ms_3b["ADAUSDC"]["liq_source"] = "coinglass"
     sec3b_txt = "\n".join(_format_microstructure_section(ms_3b, pt_3b, now_ts=eval_now, asset_scope="crypto"))
     assert "bid_wall=0.147 ($19.6K, dist=-0.71%)" in sec3b_txt
     assert "long_liq=$0.144291[$453.7K, -2.54%]" in sec3b_txt
