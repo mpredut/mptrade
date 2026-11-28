@@ -187,14 +187,14 @@ class LiquidationCollectorBase(TelemetryCacheCollectorInterface, ABC):
 
     async def _run_with_reconnect(self) -> None:
         while not self._stop.is_set():
-            t0 = time.time()
+            t0 = time.monotonic()
             try:
                 await self._session()
             except Exception as e:
                 logger.warning("%s WS error: %s", self.cls_name, e)
             if self._stop.is_set():
                 break
-            if time.time() - t0 >= STABLE_SESSION_SEC:
+            if time.monotonic() - t0 >= STABLE_SESSION_SEC:
                 self._retry = WS_RETRY_INITIAL
             logger.info("%s reconnecting in %.1fs", self.cls_name, self._retry)
             await self._sleep(self._retry)
@@ -212,15 +212,13 @@ class LiquidationCollectorBase(TelemetryCacheCollectorInterface, ABC):
             if sub_msg is not None:
                 await ws.send(encode_json_payload(sub_msg) if isinstance(sub_msg, (dict, list)) else str(sub_msg))
             ping_msg = self._app_ping_payload()
-            last_ping = time.time()
+            last_ping = time.monotonic()
             while not self._stop.is_set():
-                now = time.time()
-                if now < last_ping:
-                    last_ping = now
-                if ping_msg is not None and now - last_ping >= WS_APP_PING_SEC:
+                now_mono = time.monotonic()
+                if ping_msg is not None and now_mono - last_ping >= WS_APP_PING_SEC:
                     await ws.send(encode_json_payload(ping_msg) if isinstance(ping_msg, (dict, list)) else str(ping_msg))
-                    last_ping = now
-                await self._on_session_tick(now)
+                    last_ping = now_mono
+                await self._on_session_tick(time.time())
                 try:
                     raw = await asyncio.wait_for(ws.recv(), timeout=WS_RECV_TIMEOUT)
                 except asyncio.TimeoutError:
@@ -441,7 +439,8 @@ class BybitLiquidationCollector(LiquidationCollectorBase):
             if v is not None and p is not None:
                 notional = safe_pos_float(v * p, default=None)
                 if notional is not None:
-                    self.record_event(item.get("s"), item.get("S"), notional, ts=now)
+                    ev_ts = normalize_epoch_sec(item.get("T") or msg.get("ts")) or now
+                    self.record_event(item.get("s"), item.get("S"), notional, ts=ev_ts)
 
 
 class BinanceFuturesLiquidationCollector(LiquidationCollectorBase):

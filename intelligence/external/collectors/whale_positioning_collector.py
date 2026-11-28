@@ -462,15 +462,18 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
             ws_hub = getattr(self, "ws_hub", None)
             if ws_hub is not None and hasattr(ws_hub, "get_binance_futures_flow"):
                 ws_flow = ws_hub.get_binance_futures_flow(lookup_sym, now=now)
-                if ws_flow is None and getattr(ws_hub, "binance_futures_kline_stream", None) is not None:
+                if (
+                    (ws_flow is None or ws_flow.get("taker_ratio_1h") is None)
+                    and getattr(ws_hub, "binance_futures_kline_stream", None) is not None
+                ):
                     try:
                         seed_url = f"https://fapi.binance.com/fapi/v1/klines?symbol={lookup_sym}&interval=5m&limit=13"
                         raw_seed = fetch_public_json(seed_url, timeout=3.0)
                         if isinstance(raw_seed, list) and raw_seed:
                             ws_hub.seed_binance_futures_bars(lookup_sym, raw_seed, now=now)
-                            ws_flow = ws_hub.get_binance_futures_flow(lookup_sym, now=now)
+                            ws_flow = ws_hub.get_binance_futures_flow(lookup_sym, now=now) or ws_flow
                     except Exception:
-                        ws_flow = None
+                        pass
                 if isinstance(ws_flow, dict):
                     taker_buy = ws_flow["taker_buy_vol_usd"]
                     taker_sell = ws_flow["taker_sell_vol_usd"]

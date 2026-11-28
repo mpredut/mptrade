@@ -157,6 +157,7 @@ class OrderbookDepthCollector(_DiskBackedSymbolCollector):
         self._preferred_url: Dict[str, str] = {}
         self._unlisted_xstock_until: Dict[str, float] = {}
         self._spot_cvd_memo: Dict[Tuple[str, str], Tuple[float, float, Optional[float]]] = {}
+        self._spot_cvd_from_ws: set[Tuple[str, str]] = set()
         self._agg_spot_cvd_memo: Dict[Tuple[str, str], Tuple[float, Optional[float], Optional[float], str]] = {}
         self._ob_state_lock = threading.RLock()
 
@@ -209,12 +210,14 @@ class OrderbookDepthCollector(_DiskBackedSymbolCollector):
             if (ws_hub is not None and req_spec is not None)
             else None
         )
+        ws_gap_reseed = False
         if ws_hub is not None and bn_kline_sym and req_spec is not None:
             ws_flow = ws_hub.get_binance_spot_flow_15m(bn_kline_sym, now=now)
             if ws_flow is not None:
                 cvd_f, vol_f = ws_flow
                 with self._get_ob_state_lock():
                     lru_dict_put(self._spot_cvd_memo, memo_key, (now, cvd_f, vol_f), 128)
+                    self._spot_cvd_from_ws.add(memo_key)
                 self._resolve_agg_spot_cvd_15m(
                     symbol,
                     venue=venue,
@@ -226,15 +229,32 @@ class OrderbookDepthCollector(_DiskBackedSymbolCollector):
                     deadline_mono=deadline_mono,
                 )
                 return cvd_f
+            with self._get_ob_state_lock():
+                ws_gap_reseed = memo_key in self._spot_cvd_from_ws
         with self._get_ob_state_lock():
             cached_cvd = self._spot_cvd_memo.get(memo_key)
-        if cached_cvd is not None and 0.0 <= (now - cached_cvd[0]) < ttl_sec:
+        if not ws_gap_reseed and cached_cvd is not None and 0.0 <= (now - cached_cvd[0]) < ttl_sec:
+            if ws_hub is not None and req_spec is not None:
+                self._resolve_agg_spot_cvd_15m(
+                    symbol,
+                    venue=venue,
+                    now=now,
+                    local_url=req_spec[0],
+                    local_cvd=cached_cvd[1],
+                    local_vol=cached_cvd[2],
+                    ttl_sec=ttl_sec,
+                    deadline_mono=deadline_mono,
+                    ws_only=True,
+                )
             return cached_cvd[1]
         if req_spec is None or not callable(extractor):
             return None
         rem_to = resolve_remaining_timeout_sec(deadline_mono, 3.5, min_timeout=self._SUBCALL_MIN_BUDGET_SEC)
         if rem_to is None:
             return cached_cvd[1] if cached_cvd is not None and 0.0 <= (now - cached_cvd[0]) < ttl_sec * 3.0 else None
+        if ws_gap_reseed:
+            with self._get_ob_state_lock():
+                self._spot_cvd_from_ws.discard(memo_key)
         url, post_body = req_spec
         try:
             raw_payload = self._call_spot_cvd_payload(url, post_body, rem_to)
@@ -276,6 +296,7 @@ class OrderbookDepthCollector(_DiskBackedSymbolCollector):
         local_vol: Optional[float],
         ttl_sec: float,
         deadline_mono: Optional[float] = None,
+        ws_only: bool = False,
     ) -> Optional[Tuple[float, Optional[float], str]]:
         """Combine venue-local USDC spot flow with deep primary-quote (USDT) spot flow when available."""
         memo_key = (venue, symbol)
@@ -297,6 +318,8 @@ class OrderbookDepthCollector(_DiskBackedSymbolCollector):
                 with self._get_ob_state_lock():
                     lru_dict_put(self._agg_spot_cvd_memo, memo_key, (now, tot_cvd, tot_vol, src_lbl), 128)
                 return tot_cvd, tot_vol, src_lbl
+        if ws_only:
+            return None
         with self._get_ob_state_lock():
             cached_agg = self._agg_spot_cvd_memo.get(memo_key)
         if cached_agg is not None:
@@ -344,10 +367,15 @@ class OrderbookDepthCollector(_DiskBackedSymbolCollector):
                 lru_dict_put(self._agg_spot_cvd_memo, memo_key, (now, None, None, ""), 128)
         except Exception as exc:
             logger.debug("Could not fetch aggregated 15m spot CVD for %s on %s: %s", symbol, venue, exc)
+            err_code = getattr(exc, "code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+            err_text = str(exc)
+            is_unlisted = err_code in (400, 404) or any(
+                tok in err_text for tok in ("HTTP 400", "HTTP Error 400", "HTTP 404", "HTTP Error 404", "Invalid symbol")
+            )
             with self._get_ob_state_lock():
-                if cached_agg is None or cached_agg[1] is None:
+                if is_unlisted and (cached_agg is None or cached_agg[1] is None):
                     lru_dict_put(self._agg_spot_cvd_memo, memo_key, (now, None, None, ""), 128)
-                elif (now - cached_agg[0]) >= ttl_sec * 3.0:
+                elif cached_agg is not None and (now - cached_agg[0]) >= ttl_sec * 3.0:
                     self._agg_spot_cvd_memo.pop(memo_key, None)
         return (
             (cached_agg[1], cached_agg[2], cached_agg[3])

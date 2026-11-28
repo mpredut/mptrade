@@ -93,6 +93,7 @@ WS_PING_TIMEOUT = 10
 WS_CLOSE_TIMEOUT = 0.5
 WS_RETRY_INITIAL = 1.0
 WS_RETRY_MAX = 60.0
+WS_FUTURE_SKEW_TOL_SEC = 60.0
 
 _ws_logger = logging.getLogger("providers.ws")
 
@@ -482,7 +483,7 @@ class JsonPublicWsStreamBase(AsyncReconnectStreamBase):
             if self._disconnected_since_ts > 0.0 and not self._connected:
                 return False
             last_ts = self._last_msg_ts
-        return last_ts > 0.0 and 0.0 <= (eff_now - last_ts) <= max_age
+        return last_ts > 0.0 and -WS_FUTURE_SKEW_TOL_SEC <= (eff_now - last_ts) <= max_age
 
     def _on_session_end(self, exc: Optional[Exception]) -> None:
         _ = exc

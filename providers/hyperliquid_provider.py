@@ -38,6 +38,7 @@ from botcore import (
     is_env_defined,
     load_env_stack,
     load_local_module,
+    normalize_epoch_sec,
     normalize_side,
     optional_env,
     required_bool_env,
@@ -998,14 +999,15 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
     def extract_spot_flow_15m_usd(
         cls, raw_data: Any, *, since_ts: float = 0.0
     ) -> Optional[tuple[float, Optional[float]]]:
-        _ = since_ts
         rows = raw_data.get("result_list") if isinstance(raw_data, dict) else raw_data
         if not isinstance(rows, list) or not rows:
             return None
+        since_s = safe_nonneg_float(since_ts, default=0.0) or 0.0
         buy_usd = 0.0
         sell_usd = 0.0
         prev_close = 0.0
         parsed_any = False
+        skipped_old = False
         for bar in rows[-15:]:
             if not isinstance(bar, dict):
                 continue
@@ -1016,12 +1018,21 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             vol = safe_nonneg_float(bar.get("v"), default=None)
             if o_p is None or h_p is None or l_p is None or c_p is None or vol is None:
                 continue
+            if since_s > 0.0:
+                raw_bar_ts = bar.get("T") if bar.get("T") is not None else bar.get("t")
+                bar_ts_s = normalize_epoch_sec(raw_bar_ts)
+                if bar_ts_s is not None and bar_ts_s < since_s:
+                    prev_close = c_p
+                    skipped_old = True
+                    continue
             parsed_any = True
             b_bar, s_bar = split_bar_clv_turnover_usd(o_p, h_p, l_p, c_p, vol, prev_close)
             buy_usd += b_bar
             sell_usd += s_bar
             prev_close = c_p
-        return (round(buy_usd - sell_usd, 0), round(buy_usd + sell_usd, 0)) if parsed_any else None
+        if parsed_any:
+            return (round(buy_usd - sell_usd, 0), round(buy_usd + sell_usd, 0))
+        return (0.0, 0.0) if skipped_old else None
 
     @classmethod
     def extract_spot_cvd_15m_usd(

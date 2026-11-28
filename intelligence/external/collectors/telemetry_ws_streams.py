@@ -27,7 +27,7 @@ from cachepaths import (
 from instrument_registry import resolve_symbol_identity, venue_for_symbol
 from providers.base import MarketDataProvider
 from providers.venue_ws_protocols import BinancePublicWsMixin, HyperliquidWsMixin
-from providers.ws_stream import JsonPublicWsStreamBase
+from providers.ws_stream import JsonPublicWsStreamBase, WS_FUTURE_SKEW_TOL_SEC
 
 logger = logging.getLogger("intelligence.external.telemetry_ws")
 
@@ -35,7 +35,6 @@ _KLINE_5M_STEP_MS: int = 300_000
 _KLINE_5M_MAX_BARS: int = 4
 _FUTURES_KLINE_5M_MAX_BARS: int = 13
 _KLINE_5M_FRESH_LAG_MS: int = 360_000
-_WS_FUTURE_SKEW_TOL_SEC: float = 60.0
 
 
 class BinanceFuturesMarkPriceStream(JsonPublicWsStreamBase):
@@ -91,7 +90,7 @@ class BinanceFuturesMarkPriceStream(JsonPublicWsStreamBase):
         if rec is None:
             return None
         ts_val, mark_px, index_px, fr = rec
-        if not (-_WS_FUTURE_SKEW_TOL_SEC <= (eff_now - ts_val) <= max_age_sec):
+        if not (-WS_FUTURE_SKEW_TOL_SEC <= (eff_now - ts_val) <= max_age_sec):
             return None
         return {
             "mark_price": mark_px,
@@ -111,7 +110,7 @@ class BinanceFuturesMarkPriceStream(JsonPublicWsStreamBase):
             "connected": bool(conn),
             "tracked": len(self._symbols),
             "ready": ready,
-            "last_msg_age_sec": round(max(0.0, eff_now - last_ts), 1) if 0.0 < last_ts <= eff_now + _WS_FUTURE_SKEW_TOL_SEC else None,
+            "last_msg_age_sec": round(max(0.0, eff_now - last_ts), 1) if 0.0 < last_ts <= eff_now + WS_FUTURE_SKEW_TOL_SEC else None,
         }
 
 
@@ -178,7 +177,7 @@ class HyperliquidAssetCtxStream(JsonPublicWsStreamBase):
         if rec is None:
             return None
         ts_val, ctx = rec
-        if not (-_WS_FUTURE_SKEW_TOL_SEC <= (eff_now - ts_val) <= max_age_sec):
+        if not (-WS_FUTURE_SKEW_TOL_SEC <= (eff_now - ts_val) <= max_age_sec):
             return None
         return dict(ctx)
 
@@ -193,7 +192,7 @@ class HyperliquidAssetCtxStream(JsonPublicWsStreamBase):
             "connected": bool(conn),
             "tracked": len(self._coins),
             "ready": ready,
-            "last_msg_age_sec": round(max(0.0, eff_now - last_ts), 1) if 0.0 < last_ts <= eff_now + _WS_FUTURE_SKEW_TOL_SEC else None,
+            "last_msg_age_sec": round(max(0.0, eff_now - last_ts), 1) if 0.0 < last_ts <= eff_now + WS_FUTURE_SKEW_TOL_SEC else None,
         }
 
 
@@ -292,8 +291,8 @@ class _BinanceKline5mStreamBase(JsonPublicWsStreamBase):
                 return None
             last_global = self._last_msg_ts
             sym_ts = self._sym_ts.get(sym, 0.0)
-            global_fresh = last_global > 0.0 and -_WS_FUTURE_SKEW_TOL_SEC <= (eff_now - last_global) <= max_age_sec
-            sym_fresh = sym_ts > 0.0 and -_WS_FUTURE_SKEW_TOL_SEC <= (eff_now - sym_ts) <= max_age_sec
+            global_fresh = last_global > 0.0 and -WS_FUTURE_SKEW_TOL_SEC <= (eff_now - last_global) <= max_age_sec
+            sym_fresh = sym_ts > 0.0 and -WS_FUTURE_SKEW_TOL_SEC <= (eff_now - sym_ts) <= max_age_sec
             if not (global_fresh or (not self._connected and last_global > 0.0 and sym_fresh)):
                 return None
             bucket = self._bars.get(sym)
@@ -347,7 +346,7 @@ class _BinanceKline5mStreamBase(JsonPublicWsStreamBase):
             "connected": bool(conn),
             "tracked": len(self._symbols),
             "ready": ready_3bars,
-            "last_msg_age_sec": round(max(0.0, eff_now - last_ts), 1) if 0.0 < last_ts <= eff_now + _WS_FUTURE_SKEW_TOL_SEC else None,
+            "last_msg_age_sec": round(max(0.0, eff_now - last_ts), 1) if 0.0 < last_ts <= eff_now + WS_FUTURE_SKEW_TOL_SEC else None,
         }
 
 

@@ -728,6 +728,316 @@ def test_ws_streams_accept_small_caller_skew_after_rest_calls_and_reject_far_fut
     assert hl_st.get_asset_ctx("HYPEUSDC", now=caller_now) is None
 
 
+def test_json_public_ws_stream_is_fresh_accepts_small_skew_and_rejects_far_future():
+    """JsonPublicWsStreamBase.is_fresh() must tolerate small negative caller skew while rejecting far-future or stale timestamps."""
+    caller_now = 1_760_045_000.0
+    st = BinanceFuturesMarkPriceStream(["BTCUSDT"])
+    st.ingest_raw_message(
+        {"stream": "btcusdt@markPrice@1s", "data": {"e": "markPriceUpdate", "s": "BTCUSDT", "p": "60000.0", "i": "59995.0", "r": "0.0001"}},
+        now_ts=caller_now + 1.5,
+    )
+    assert st.is_fresh(30.0, now=caller_now) is True
+    st._last_msg_ts = caller_now + 120.0
+    assert st.is_fresh(30.0, now=caller_now) is False
+    st._last_msg_ts = caller_now - 35.0
+    assert st.is_fresh(30.0, now=caller_now) is False
+
+
+def test_orderbook_ws_gap_reseed_non_binance_agg_refresh_and_transient_error_no_poison(tmp_path, monkeypatch):
+    """Verify immediate REST re-seed after WS dropout, 0-REST WS agg refresh for non-Binance venues, and no 5m negative cache on transient errors."""
+    t0_ms = 1_760_050_200_000
+    t1_ms = t0_ms + 300_000
+    t2_ms = t1_ms + 300_000
+    now_s = (t2_ms + 20_000) / 1000.0
+
+    # 1. Binance WS dropout immediately triggers REST re-seed instead of serving stale 60s WS memo, then respects 60s REST TTL
+    hub = TelemetryWsHub(["BTCUSDC"])
+    ob_col = OrderbookDepthCollector(cache_dir=str(tmp_path / "bn"), start_sync=True)
+    ob_col.ws_hub = hub
+    seed_rows = [
+        [t0_ms, "1", "1", "1", "1", "10", t0_ms + 299_999, "100000.0", 10, "6", "60000.0", "0"],
+        [t1_ms, "1", "1", "1", "1", "10", t1_ms + 299_999, "100000.0", 10, "6", "60000.0", "0"],
+        [t2_ms, "1", "1", "1", "1", "10", t2_ms + 299_999, "100000.0", 10, "6", "60000.0", "0"],
+    ]
+    reseed_rows = [
+        [t0_ms, "1", "1", "1", "1", "10", t0_ms + 299_999, "200000.0", 10, "8", "160000.0", "0"],
+        [t1_ms, "1", "1", "1", "1", "10", t1_ms + 299_999, "200000.0", 10, "8", "160000.0", "0"],
+        [t2_ms, "1", "1", "1", "1", "10", t2_ms + 299_999, "200000.0", 10, "8", "160000.0", "0"],
+    ]
+    hub.seed_binance_spot_bars("BTCUSDC", seed_rows, now=now_s)
+    hub.seed_binance_spot_bars("BTCUSDT", seed_rows, now=now_s)
+    hub.binance_spot_kline_stream._connected = True
+    hub.binance_spot_kline_stream.ingest_raw_message(
+        {"stream": "btcusdc@kline_5m", "data": {"e": "kline", "s": "BTCUSDC", "k": {"t": t2_ms, "s": "BTCUSDC", "i": "5m", "q": "100000.0", "Q": "60000.0"}}},
+        now_ts=now_s,
+    )
+    hub.binance_spot_kline_stream.ingest_raw_message(
+        {"stream": "btcusdt@kline_5m", "data": {"e": "kline", "s": "BTCUSDT", "k": {"t": t2_ms, "s": "BTCUSDT", "i": "5m", "q": "100000.0", "Q": "60000.0"}}},
+        now_ts=now_s,
+    )
+    rest_calls = []
+
+    def _fake_bn_rest(url, _body, timeout=3.5):
+        rest_calls.append(url)
+        return reseed_rows
+
+    monkeypatch.setattr(ob_col, "_fetch_spot_cvd_payload", _fake_bn_rest)
+    assert ob_col._resolve_real_spot_cvd_15m("BTCUSDC", venue="binance", now=now_s + 5.0) == pytest.approx(60000.0)
+    assert rest_calls == []
+
+    # Simulate WS disconnect just 15s later (still well within 60s memo TTL) -> must bypass WS memo and re-seed via REST
+    hub.binance_spot_kline_stream._on_session_end(RuntimeError("vpn_reset"))
+    cvd_reseed = ob_col._resolve_real_spot_cvd_15m("BTCUSDC", venue="binance", now=now_s + 20.0)
+    assert len(rest_calls) >= 1
+    assert cvd_reseed == pytest.approx(360000.0)
+
+    # Next tick 15s later while WS stays down -> honors 60s REST memo without hammering REST
+    rest_calls.clear()
+    cvd_cached = ob_col._resolve_real_spot_cvd_15m("BTCUSDC", venue="binance", now=now_s + 35.0)
+    assert rest_calls == []
+    assert cvd_cached == pytest.approx(360000.0)
+
+    # 2. Non-Binance venue (Hyperliquid HYPEUSDC) refreshes Binance USDT agg_spot_cvd from WS RAM during 60s local memo TTL with 0 REST calls
+    hub_hl = TelemetryWsHub(["HYPEUSDC"])
+    ob_hl = OrderbookDepthCollector(cache_dir=str(tmp_path / "hl"), start_sync=True)
+    ob_hl.ws_hub = hub_hl
+    hl_calls = []
+
+    def _fake_hl_and_bn(url, body, timeout=3.5):
+        hl_calls.append(url)
+        if body is not None:
+            return [{"t": t2_ms, "T": t2_ms + 59_999, "o": "50.0", "h": "51.0", "l": "50.0", "c": "51.0", "v": "100.0"}]
+        return seed_rows
+
+    monkeypatch.setattr(ob_hl, "_fetch_spot_cvd_payload", _fake_hl_and_bn)
+    local_1 = ob_hl._resolve_real_spot_cvd_15m("HYPEUSDC", venue="hyperliquid", now=now_s)
+    assert local_1 is not None
+    assert len(hl_calls) == 2
+
+    hub_hl.binance_spot_kline_stream._connected = True
+    hub_hl.binance_spot_kline_stream.ingest_raw_message(
+        {"stream": "hypeusdt@kline_5m", "data": {"e": "kline", "s": "HYPEUSDT", "k": {"t": t2_ms, "s": "HYPEUSDT", "i": "5m", "q": "200000.0", "Q": "180000.0"}}},
+        now_ts=now_s + 10.0,
+    )
+    hl_calls.clear()
+    local_2 = ob_hl._resolve_real_spot_cvd_15m("HYPEUSDC", venue="hyperliquid", now=now_s + 15.0)
+    assert hl_calls == []
+    assert local_2 == pytest.approx(local_1)
+    # Seeded bars: (100k,60k) + (100k,60k) + live WS (200k,180k) => tot=400k, buy=300k => sib_cvd=+200k
+    assert ob_hl._agg_spot_cvd_memo[("hyperliquid", "HYPEUSDC")][1] == pytest.approx(local_1 + 200000.0)
+
+    # 3. Transient TimeoutError must NOT poison _agg_spot_cvd_memo for 5 min, whereas HTTP 400 still caches negative
+    ob_err = OrderbookDepthCollector(cache_dir=str(tmp_path / "err"), start_sync=True)
+    attempts = {"BTCUSDC": 0, "ETHUSDC": 0}
+
+    class _Http400(Exception):
+        code = 400
+
+    def _fake_agg_errors(url, _body, timeout=3.5):
+        if "BTCUSDT" in url:
+            attempts["BTCUSDC"] += 1
+            if attempts["BTCUSDC"] == 1:
+                raise TimeoutError("transient_vpn_hiccup")
+            return seed_rows
+        attempts["ETHUSDC"] += 1
+        raise _Http400("HTTP Error 400: Bad Request")
+
+    monkeypatch.setattr(ob_err, "_fetch_spot_cvd_payload", _fake_agg_errors)
+    res_fail = ob_err._resolve_agg_spot_cvd_15m(
+        "BTCUSDC", venue="binance", now=now_s, local_url="https://api.binance.com/api/v3/klines?symbol=BTCUSDC&interval=5m&limit=3",
+        local_cvd=10000.0, local_vol=50000.0, ttl_sec=60.0,
+    )
+    assert res_fail is None
+    assert ("binance", "BTCUSDC") not in ob_err._agg_spot_cvd_memo
+
+    res_ok = ob_err._resolve_agg_spot_cvd_15m(
+        "BTCUSDC", venue="binance", now=now_s + 15.0, local_url="https://api.binance.com/api/v3/klines?symbol=BTCUSDC&interval=5m&limit=3",
+        local_cvd=10000.0, local_vol=50000.0, ttl_sec=60.0,
+    )
+    assert res_ok is not None
+    assert res_ok[0] == pytest.approx(70000.0)
+    assert attempts["BTCUSDC"] == 2
+
+    res_400_1 = ob_err._resolve_agg_spot_cvd_15m(
+        "ETHUSDC", venue="binance", now=now_s, local_url="https://api.binance.com/api/v3/klines?symbol=ETHUSDC&interval=5m&limit=3",
+        local_cvd=10000.0, local_vol=50000.0, ttl_sec=60.0,
+    )
+    assert res_400_1 is None
+    assert ob_err._agg_spot_cvd_memo[("binance", "ETHUSDC")][1] is None
+    res_400_2 = ob_err._resolve_agg_spot_cvd_15m(
+        "ETHUSDC", venue="binance", now=now_s + 15.0, local_url="https://api.binance.com/api/v3/klines?symbol=ETHUSDC&interval=5m&limit=3",
+        local_cvd=10000.0, local_vol=50000.0, ttl_sec=60.0,
+    )
+    assert res_400_2 is None
+    assert attempts["ETHUSDC"] == 1
+
+
+def test_whale_collector_reseeds_1h_ws_flow_and_preserves_live_15m_on_seed_error(tmp_path, monkeypatch):
+    """When BinanceFuturesKline5mStream has only 3 bars (no 1h stats yet), WhalePositioningCollector seeds 13 bars to unlock WS 1h flow and preserves live 5m/15m on seed error."""
+    import intelligence.external.collectors.whale_positioning_collector as wp_mod
+    from intelligence.external.collectors.whale_positioning_collector import WhalePositioningCollector
+
+    base_ms = 1_760_060_400_000
+    bars_13 = [
+        [base_ms + i * 300_000, "1", "1", "1", "1", "10", base_ms + i * 300_000 + 299_999, "100000.0", 20, "7", "70000.0", "0"]
+        for i in range(13)
+    ]
+    now_s = (bars_13[-1][0] + 30_000) / 1000.0
+
+    def _mock_latest_row(url, label, *_a, **_kw):
+        if "topLongShortPositionRatio" in url:
+            row = {"longShortRatio": "1.2", "longAccount": "0.55", "shortAccount": "0.45"}
+            return row, [row]
+        if "takerlongshortRatio" in url:
+            row = {"buyVol": "10.0", "sellVol": "10.0", "buySellRatio": "1.0", "timestamp": int((now_s - 600) * 1000)}
+            return row, [row]
+        oi_rows = [
+            {"sumOpenInterest": "1000", "sumOpenInterestValue": "60000000"},
+            {"sumOpenInterest": "1010", "sumOpenInterestValue": "60600000"},
+        ]
+        return oi_rows[-1], oi_rows
+
+    # 1. Successful 1h re-seed unlocks WS taker_ratio_1h / cvd_1h_usd
+    hub = TelemetryWsHub(["BTCUSDC"])
+    hub.seed_binance_futures_bars("BTCUSDT", bars_13[-3:], now=now_s)
+    hub.binance_futures_kline_stream._connected = True
+    hub.binance_futures_kline_stream.ingest_raw_message(
+        {"stream": "btcusdt@kline_5m", "data": {"e": "kline", "s": "BTCUSDT", "k": {"t": bars_13[-1][0], "s": "BTCUSDT", "i": "5m", "q": "100000.0", "Q": "70000.0"}}},
+        now_ts=now_s,
+    )
+    pre_flow = hub.get_binance_futures_flow("BTCUSDT", now=now_s)
+    assert pre_flow is not None and pre_flow.get("taker_ratio_1h") is None
+
+    wh_col = WhalePositioningCollector(cache_dir=str(tmp_path / "ok"), start_sync=True)
+    wh_col.ws_hub = hub
+    monkeypatch.setattr(wh_col, "_fetch_latest_json_row", _mock_latest_row)
+    seed_urls = []
+
+    def _fake_seed_ok(url, **_kw):
+        seed_urls.append(url)
+        return bars_13
+
+    monkeypatch.setattr(wp_mod, "fetch_public_json", _fake_seed_ok)
+    snap = wh_col.fetch("BTCUSDC", allow_network=True, now=now_s + 2.0)
+    assert snap is not None
+    assert len(seed_urls) == 1
+    assert snap.perp_flow_source == "ws_kline_5m"
+    assert snap.taker_ratio_1h == pytest.approx(70000.0 / 30000.0, rel=1e-3)
+    assert snap.cvd_1h_usd is not None and snap.cvd_1h_usd > 400_000.0
+
+    # 2. Failed 1h re-seed preserves live 5m/15m ws_flow rather than downgrading to stale REST
+    hub_err = TelemetryWsHub(["ETHUSDC"])
+    hub_err.seed_binance_futures_bars("ETHUSDT", bars_13[-3:], now=now_s)
+    hub_err.binance_futures_kline_stream._connected = True
+    hub_err.binance_futures_kline_stream.ingest_raw_message(
+        {"stream": "ethusdt@kline_5m", "data": {"e": "kline", "s": "ETHUSDT", "k": {"t": bars_13[-1][0], "s": "ETHUSDT", "i": "5m", "q": "100000.0", "Q": "70000.0"}}},
+        now_ts=now_s,
+    )
+    wh_err = WhalePositioningCollector(cache_dir=str(tmp_path / "err"), start_sync=True)
+    wh_err.ws_hub = hub_err
+    monkeypatch.setattr(wh_err, "_fetch_latest_json_row", _mock_latest_row)
+    monkeypatch.setattr(wp_mod, "fetch_public_json", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("seed_timeout")))
+    snap_err = wh_err.fetch("ETHUSDC", allow_network=True, now=now_s + 2.0)
+    assert snap_err is not None
+    assert snap_err.perp_flow_source == "ws_kline_5m"
+    assert snap_err.taker_buy_sell_ratio == pytest.approx(70000.0 / 30000.0, rel=1e-3)
+
+
+def test_microstructure_evaluator_normalizes_1h_and_4h_funding_rates_to_8h():
+    """Verify enrich_microstructure_cvd and compute_liquidation_clusters normalize 1h/4h funding to 8h-equivalent rate."""
+    from intelligence.sentiment.evaluators.microstructure_evaluator import (
+        compute_liquidation_clusters,
+        enrich_microstructure_cvd,
+    )
+
+    def _base_minfo(**overrides):
+        d = {
+            "best_bid": 59.99,
+            "best_ask": 60.01,
+            "ob_mid_price": 60.0,
+            "ob_imbalance": 0.66,
+            "spot_cvd_15m_usd": 150_000.0,
+            "spot_cvd_source": "real_spot",
+            "spot_vol_15m_usd": 400_000.0,
+            "cvd_15m_usd": -100_000.0,
+            "cvd_5m_usd": -20_000.0,
+            "cvd_1h_usd": -80_000.0,
+            "taker_buy_vol_usd": 150_000.0,
+            "taker_sell_vol_usd": 250_000.0,
+            "taker_buy_sell_ratio": 0.6,
+            "oi_usd": 15_000_000.0,
+            "whale_long_pct": 55.0,
+            "perp_flow_source": "ws_kline_5m",
+        }
+        d.update(overrides)
+        return d
+
+    pinfo = {"price": 60.0, "chg_15m_pct": 0.30, "vol_1h_pct": 1.5}
+
+    # Overheated Hyperliquid 1h funding (+0.00009/1h = +78.84%/yr, 8h-equiv +0.00072 >> 0.0001) must NOT trigger squeeze
+    m_hl_hot = _base_minfo(funding_rate=0.00009, funding_annualized_pct=78.84, funding_interval_hours=1)
+    enrich_microstructure_cvd(m_hl_hot, pinfo)
+    assert m_hl_hot["spot_perp_flow_regime"] != "INSTITUTIONAL_SPOT_ABSORPTION_SQUEEZE"
+
+    # Overheated 4h funding (+0.00009/4h = 8h-equiv +0.00018 > 0.0001) without annualized field must also block squeeze
+    m_4h_hot = _base_minfo(funding_rate=0.00009, funding_interval_hours=4)
+    enrich_microstructure_cvd(m_4h_hot, pinfo)
+    assert m_4h_hot["spot_perp_flow_regime"] != "INSTITUTIONAL_SPOT_ABSORPTION_SQUEEZE"
+
+    # Negative Hyperliquid 1h funding (-0.00001/1h = -8.76%/yr, 8h-equiv -0.00008 <= 0.0001) DOES trigger squeeze
+    m_hl_neg = _base_minfo(funding_rate=-0.00001, funding_annualized_pct=-8.76, funding_interval_hours=1)
+    enrich_microstructure_cvd(m_hl_neg, pinfo)
+    assert m_hl_neg["spot_perp_flow_regime"] == "INSTITUTIONAL_SPOT_ABSORPTION_SQUEEZE"
+
+    # compute_liquidation_clusters gives identical result with funding_interval_hours=1 vs funding_annualized_pct=87.6
+    c_itv = compute_liquidation_clusters(_base_minfo(funding_rate=0.0001, funding_interval_hours=1), pinfo)
+    c_ann = compute_liquidation_clusters(_base_minfo(funding_rate=0.0001, funding_annualized_pct=87.6), pinfo)
+    assert c_itv == c_ann
+
+
+def test_hyperliquid_extract_spot_flow_15m_respects_since_ts():
+    """HyperliquidProvider.extract_spot_flow_15m_usd must exclude bars older than since_ts while keeping legacy timestamp-less bars working."""
+    from providers.hyperliquid_provider import HyperliquidProvider
+
+    win_start_s = 1_760_070_000.0
+    stale_bar = {"t": int((win_start_s - 7200) * 1000), "T": int((win_start_s - 7140) * 1000), "o": "60.0", "h": "60.0", "l": "55.0", "c": "55.0", "v": "1000.0"}
+    fresh_bar = {"t": int((win_start_s + 60) * 1000), "T": int((win_start_s + 120) * 1000), "o": "55.0", "h": "56.0", "l": "55.0", "c": "56.0", "v": "100.0"}
+
+    # Stale bar excluded, fresh bar included
+    res_mix = HyperliquidProvider.extract_spot_flow_15m_usd([stale_bar, fresh_bar], since_ts=win_start_s)
+    assert res_mix is not None
+    assert res_mix[0] > 0.0
+    assert res_mix[1] == pytest.approx(5550.0, rel=0.05)
+
+    # All bars stale -> returns (0.0, 0.0) instead of stale CVD
+    assert HyperliquidProvider.extract_spot_flow_15m_usd([stale_bar], since_ts=win_start_s) == (0.0, 0.0)
+
+    # Legacy bars without timestamps remain supported
+    res_legacy = HyperliquidProvider.extract_spot_flow_15m_usd([{"o": "55.0", "h": "56.0", "l": "55.0", "c": "56.0", "v": "100.0"}], since_ts=win_start_s)
+    assert res_legacy is not None and res_legacy[0] > 0.0
+
+
+def test_bybit_liquidation_collector_uses_exchange_event_timestamp():
+    """BybitLiquidationCollector._ingest must use exchange item['T'] timestamp rather than local wall clock."""
+    from intelligence.external.collectors.bybit_liquidations_collector import BybitLiquidationCollector
+
+    col = BybitLiquidationCollector(symbols=["BTCUSDT"], start_sync=False)
+    ev_ts = 1_760_080_000.0
+    payload = encode_json_payload({
+        "topic": "allLiquidation.BTCUSDT",
+        "ts": int((ev_ts + 2.0) * 1000),
+        "data": [{"T": int(ev_ts * 1000), "s": "BTCUSDT", "S": "Sell", "v": "0.5", "p": "100000.0"}],
+    })
+    col._ingest(payload)
+    snap_fresh = col.get_summary("BTCUSDT", now=ev_ts + 5.0)
+    assert snap_fresh.events_count == 1
+    assert snap_fresh.short_liq_usd == pytest.approx(50000.0)
+    assert snap_fresh.last_event_ts == pytest.approx(ev_ts)
+    snap_aged = col.get_summary("BTCUSDT", now=ev_ts + 1000.0)
+    assert snap_aged.events_count == 0
+
+
+
 
 
 

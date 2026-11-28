@@ -309,6 +309,19 @@ def extract_bbo_and_mid(minfo: Dict[str, Any]) -> tuple[float, float, float]:
     return b_bid, b_ask, ob_mid
 
 
+def _normalize_funding_rate_8h(minfo: Dict[str, Any]) -> float:
+    """Normalize any venue funding cadence (e.g. Hyperliquid 1h, Binance 4h/8h) to canonical 8h-equivalent rate."""
+    fr_raw = safe_float(minfo.get("funding_rate"), default=0.0) or 0.0
+    funding_ann = safe_float(minfo.get("funding_annualized_pct"), default=None)
+    if funding_ann is not None and (funding_ann != 0.0 or fr_raw == 0.0):
+        return funding_ann / 109500.0
+    if fr_raw != 0.0:
+        f_itv = safe_pos_float(minfo.get("funding_interval_hours"), default=None)
+        if f_itv is not None:
+            return fr_raw * (8.0 / f_itv)
+    return fr_raw
+
+
 _extract_bbo_and_mid = extract_bbo_and_mid
 
 
@@ -386,7 +399,7 @@ def enrich_microstructure_cvd(
     elif minfo.get("rvol_1h") is None and p_r1h is not None:
         minfo["rvol_1h"] = round(p_r1h, 2)
     m_px = safe_pos_float(p_dict.get("price"), default=None) or (ob_mid if ob_mid > 0.0 else None)
-    funding_r = safe_float(minfo.get("funding_rate"), default=0.0) or 0.0
+    funding_r = _normalize_funding_rate_8h(minfo)
     if minfo.get("perp_spot_basis_bps") is None and m_px and m_px > 0.0:
         mark_p = safe_pos_float(minfo.get("mark_price"), default=None)
         if mark_p is not None and mark_p > 0.0:
@@ -675,12 +688,7 @@ def compute_liquidation_clusters(
         long_share = min(0.75, max(0.25, 0.50 + (raw_ls - 0.58) * 0.65))
     else:
         long_share = 0.50
-    funding_ann = safe_float(minfo.get("funding_annualized_pct"), default=None)
-    if funding_ann is not None:
-        # Normalize any venue funding cadence (e.g. Hyperliquid 1h vs Binance 8h) to canonical 8h-equivalent rate
-        funding_8h = funding_ann / 109500.0
-    else:
-        funding_8h = safe_float(minfo.get("funding_rate"), default=0.0) or 0.0
+    funding_8h = _normalize_funding_rate_8h(minfo)
     eff_long_share = min(0.80, max(0.20, long_share + max(-0.25, min(0.25, funding_8h * 1500.0)) * 0.45))
     eff_short_share = 1.0 - eff_long_share
 
