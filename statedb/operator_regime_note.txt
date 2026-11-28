@@ -11,5 +11,5 @@
 # Crypto is trading below the current year's open; treat rallies toward MA50 as resistance unless reclaimed on volume.
 
 TTL: 7d
-High-conviction support zone around $56,000 (Nov 21 low). Be aggressive on long entries near this level and tolerate normal drawdown/volatility without premature stop-outs, unless macro support breaks decisively on high volume.
+High-conviction support zone around $56,000 BTC (Nov 21 low). Be aggressive on long entries near this level and tolerate normal drawdown/volatility without premature stop-outs, unless macro support breaks decisively on high volume.
 
