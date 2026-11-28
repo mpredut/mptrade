@@ -155,7 +155,7 @@ from providers.order_ohlc_utils import extract_executed_qty, extract_remaining_q
 from providers.order_status_ssot import NON_FILL_ORDER_STATUSES
 from providers.portfolio_state_store import resolve_kraken_trade_cache_position
 from providers.quantity import clamp_notional_to_wallet_balance, resolve_assets
-from providers.venue_fee_maintenance import read_persisted_venue_fee_spec
+from providers.venue_fee_maintenance import build_persisted_venue_fee_resolver, read_persisted_venue_fee_spec
 from state_io import cachedb_exists, read_json_dict
 
 # Symmetric guard bypass set for autonomous AI orders across both BUY and SELL:
@@ -1224,6 +1224,9 @@ class AutonomousIntentGateway:
         if raw_cap is not None and mode in MODE_RANK:
             mode = min(mode, _normalize_max_mode(raw_cap), key=lambda m: MODE_RANK.get(m, 0))
         now = time.time()
+        fee_spec_resolver = build_persisted_venue_fee_resolver(
+            getattr(self, "cache_dir", None), now_ts=now
+        )
         (
             ok,
             intent_id,
@@ -1244,6 +1247,7 @@ class AutonomousIntentGateway:
             get_live_price_fn=self._get_live_price,
             instruments_map=instruments_map,
             now_ts=now,
+            fee_spec_resolver=fee_spec_resolver,
             log=logger,
         )
         if not ok:

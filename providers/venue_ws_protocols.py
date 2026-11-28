@@ -701,6 +701,18 @@ class BinancePublicWsMixin(VenueWsProtocolInterface):
                 streams.append(f"{sym_l}@kline_5m")
         return cls.build_ws_combined_stream_url(cls.SPOT_WS_URL, streams)
 
+    @classmethod
+    def build_ws_futures_kline_5m_url(cls, symbols: Sequence[str]) -> Optional[str]:
+        """Build Binance USD-M Futures ``@kline_5m`` combined stream URL for zero-lag Perp CVD/taker flow."""
+        streams: list[str] = []
+        seen: set[str] = set()
+        for raw_s in cls._iter_symbol_items(symbols):
+            sym_l = (clean_symbol_key(raw_s) or raw_s.strip()).lower()
+            if sym_l and sym_l not in seen:
+                seen.add(sym_l)
+                streams.append(f"{sym_l}@kline_5m")
+        return cls.build_ws_combined_stream_url(cls.FUTURES_WS_URL, streams)
+
     @staticmethod
     def _unwrap_combined_data(envelope: object) -> Optional[dict[str, Any]]:
         if not isinstance(envelope, dict):

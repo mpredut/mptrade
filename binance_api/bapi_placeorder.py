@@ -556,7 +556,7 @@ def adjust_price_and_cancel_opposite(order_type, symbol, price, cancel_opposite=
         return round(price, 8)
 
 
-def order_candidate_price(order_type, requested_price, current_price, *, market=False):
+def order_candidate_price(order_type, requested_price, current_price, *, market=False, post_only=True):
     """Return the exact price used by Binance filter normalization."""
     if _parse_bool_flag(market, False):
         return None
@@ -568,6 +568,8 @@ def order_candidate_price(order_type, requested_price, current_price, *, market=
     requested_price = safe_pos_float(requested_price, default=None)
     if requested_price is None:
         raise ValueError("requested_price must be finite and positive")
+    if not _parse_bool_flag(post_only, True):
+        return requested_price
     cp = safe_pos_float(current_price, default=None)
     if cp is None:
         return requested_price
@@ -613,7 +615,9 @@ def place_order_mechanics(order_type, symbol, price, qty, force=False,
         current_price = api.get_current_price(symbol)
         ref_price = safe_pos_float(current_price, default=None) or price
         rules = BinanceOrderRules.from_symbol_info(client.get_symbol_info(symbol))
-        candidate_price = order_candidate_price(order_type, price, current_price, market=is_market)
+        candidate_price = order_candidate_price(
+            order_type, price, current_price, market=is_market, post_only=kwargs.get("post_only", True)
+        )
         try:
             normalized_qty, normalized_price = rules.normalize(
                 quantity=qty, price=candidate_price, market=is_market,

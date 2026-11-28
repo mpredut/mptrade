@@ -74,8 +74,9 @@ MICRO_OB_LOCAL_KEYS: frozenset[str] = frozenset({
     "ob_mid_price", "best_bid", "best_ask", "ob_imbalance", "spread_bps",
     "bid_depth_usd", "ask_depth_usd", "depth_1pct_bid_usd", "depth_1pct_ask_usd",
     "book_span_pct", "bid_wall_usd", "ask_wall_usd", "bid_wall_px", "ask_wall_px",
+    "bid_wall_bucket_step", "ask_wall_bucket_step",
     "est_slip_2k_bps", "spot_cvd_15m_usd", "spot_cvd_source", "spot_perp_flow_regime",
-    "spot_vol_15m_usd", "spot_vol_1h_usd", "rvol_15m", "rvol_1h",
+    "spot_vol_15m_usd", "spot_vol_1h_usd", "rvol_15m", "rvol_15m_6h", "rvol_1h",
     "agg_spot_cvd_15m_usd", "agg_spot_vol_15m_usd", "agg_spot_cvd_source",
     "_ob_raw_ts", "_ob_ts",
 })
@@ -87,14 +88,14 @@ _FLOW_HORIZON_SPECS: Tuple[Tuple[str, str, str], ...] = (
 _SHARED_PERP_DERIV_KEYS: Tuple[str, ...] = (
     "oi_usd", "native_l1_oi_usd", "oi_1h_chg_pct", "mark_price", "index_price",
     "perp_spot_basis_bps", "funding_rate", "pred_funding_rate",
-    "predicted_funding_rate", "funding_annualized_pct", "_deriv_ts",
+    "predicted_funding_rate", "funding_annualized_pct", "funding_interval_hours", "_deriv_ts",
 )
 _SHARED_PERP_WHALE_KEYS: Tuple[str, ...] = (
     "whale_long_pct", "whale_long_ratio", "taker_buy_sell_ratio",
     "taker_buy_vol_usd", "taker_sell_vol_usd", "oi_1h_chg_pct", "oi_15m_chg_pct",
     "divergence_regime", "taker_ratio_5m", "taker_ratio_1h", "taker_ratio_4h",
     "cvd_5m_usd", "cvd_15m_usd", "cvd_1h_usd", "cvd_4h_usd",
-    "_whale_ts", "_taker_bar_ts_ms",
+    "_whale_ts", "_taker_bar_ts_ms", "perp_flow_source",
 )
 
 
@@ -124,7 +125,13 @@ def format_spot_volume_rvol_parts(
     )
     if v15 is not None:
         r15 = safe_nonneg_float(minfo.get("rvol_15m"), default=None)
-        parts.append(f"spot_vol_15m={fmt_usd(v15)}" + (f" (rvol_15m={r15:.2f}x)" if r15 is not None else ""))
+        r15_6h = safe_nonneg_float(minfo.get("rvol_15m_6h"), default=None)
+        r15_bits: List[str] = []
+        if r15 is not None:
+            r15_bits.append(f"rvol_15m={r15:.2f}x")
+        if r15_6h is not None and (r15 is None or abs(r15_6h - r15) >= 0.25):
+            r15_bits.append(f"vs_6h={r15_6h:.2f}x")
+        parts.append(f"spot_vol_15m={fmt_usd(v15)}" + (f" ({', '.join(r15_bits)})" if r15_bits else ""))
     elif (r15 := safe_pos_float(minfo.get("rvol_15m"), default=None)) is not None:
         parts.append(f"rvol_15m={r15:.2f}x")
     v1h = (
@@ -305,7 +312,12 @@ def extract_bbo_and_mid(minfo: Dict[str, Any]) -> tuple[float, float, float]:
 _extract_bbo_and_mid = extract_bbo_and_mid
 
 
-def enrich_microstructure_cvd(minfo: Dict[str, Any], pinfo: Optional[Dict[str, Any]] = None) -> None:
+def enrich_microstructure_cvd(
+    minfo: Dict[str, Any],
+    pinfo: Optional[Dict[str, Any]] = None,
+    *,
+    now_ts: Optional[float] = None,
+) -> None:
     """Populate 1% orderbook depth / $2k slippage and `cvd_15m_usd`, `cvd_15m_base`, `cvd_regime`, and cross-venue spot vs perp flow regime on `minfo`."""
     if not isinstance(minfo, dict):
         return
@@ -340,10 +352,15 @@ def enrich_microstructure_cvd(minfo: Dict[str, Any], pinfo: Optional[Dict[str, A
     if eff_v15 is not None:
         minfo["spot_vol_15m_usd"] = round(eff_v15, 0)
     avg_15m_base = safe_pos_float(p_dict.get("spot_vol_24h_avg_15m_usd"), default=None)
+    avg_6h_15m_base = safe_pos_float(p_dict.get("spot_vol_6h_avg_15m_usd"), default=None)
     if eff_v15 is not None and avg_15m_base is not None and avg_15m_base > 0.0:
         minfo["rvol_15m"] = round(eff_v15 / avg_15m_base, 2)
     elif minfo.get("rvol_15m") is None and (p_r15 := safe_pos_float(p_dict.get("rvol_15m"), default=None)) is not None:
         minfo["rvol_15m"] = round(p_r15, 2)
+    if eff_v15 is not None and avg_6h_15m_base is not None and avg_6h_15m_base > 0.0:
+        minfo["rvol_15m_6h"] = round(eff_v15 / avg_6h_15m_base, 2)
+    elif minfo.get("rvol_15m_6h") is None and (p_r15_6h := safe_pos_float(p_dict.get("rvol_15m_6h"), default=None)) is not None:
+        minfo["rvol_15m_6h"] = round(p_r15_6h, 2)
     p_v1h = safe_pos_float(p_dict.get("spot_vol_1h_usd"), default=None)
     cur_v1h = safe_pos_float(minfo.get("spot_vol_1h_usd"), default=None)
     base_v1h = cur_v1h if cur_v1h is not None else p_v1h
@@ -354,14 +371,14 @@ def enrich_microstructure_cvd(minfo: Dict[str, Any], pinfo: Optional[Dict[str, A
             if (p_v1h is not None and p_v15 is not None)
             else eff_v15
         )
-        eff_v1h = max(base_v1h, reconciled_v1h)
+        eff_v1h = max(reconciled_v1h, eff_v15)
     if eff_v1h is not None:
         minfo["spot_vol_1h_usd"] = round(eff_v1h, 0)
     p_r1h = safe_pos_float(p_dict.get("rvol_1h"), default=None)
     if (
         eff_v1h is not None
         and base_v1h is not None
-        and eff_v1h > base_v1h
+        and abs(eff_v1h - base_v1h) > 1e-6
     ):
         if avg_15m_base is not None and avg_15m_base > 0.0:
             minfo["rvol_1h"] = round(eff_v1h / (avg_15m_base * 4.0), 2)
@@ -536,17 +553,39 @@ def enrich_microstructure_cvd(minfo: Dict[str, Any], pinfo: Optional[Dict[str, A
     cvd_5m = safe_float(minfo.get("cvd_5m_usd"), default=0.0) or 0.0
     cvd_1h = safe_float(minfo.get("cvd_1h_usd"), default=0.0) or 0.0
 
+    ref_now_s = normalize_epoch_sec(now_ts, default=None) or normalize_epoch_sec(
+        minfo.get("_ob_raw_ts") or minfo.get("_ob_ts") or minfo.get("_whale_ts"),
+        default=None,
+    )
+    bar_ms_cur = normalize_timestamp_ms(
+        minfo.get("_taker_bar_ts_ms") or minfo.get("taker_bar_ts_ms"),
+        default=None,
+    )
+    perp_flow_src = str(minfo.get("perp_flow_source") or "").strip().lower()
+    # Guard against cross-clock divergence labels when upstream REST 5m perp bars lag >8m behind live spot.
+    perp_bar_stale = bool(
+        perp_flow_src != "ws_kline_5m"
+        and bar_ms_cur is not None
+        and bar_ms_cur > 0
+        and ref_now_s is not None
+        and (ref_now_s - (bar_ms_cur / 1000.0)) > 480.0
+    )
+    if perp_bar_stale:
+        if minfo.get("cvd_regime") in ("ask_absorbing", "spot_absorbing"):
+            minfo["cvd_regime"] = "balanced_flow"
     is_multi_horizon_selloff = cvd_usd < 0.0 and cvd_5m < 0.0 and cvd_1h < 0.0 and funding_r >= 0.0
     is_absorbing_cvd = minfo.get("cvd_regime") == "spot_absorbing"
     is_ask_absorbing_cvd = minfo.get("cvd_regime") == "ask_absorbing"
     strong_spot_absorption = (
-        is_absorbing_cvd
+        not perp_bar_stale
+        and is_absorbing_cvd
         and spot_cvd >= max(abs(cvd_usd) * 0.45, 5000.0)
         and (ob_imb >= 0.58 or funding_r < 0.0 or chg_15m >= 0.15)
         and (not is_multi_horizon_selloff or chg_15m >= 0.05)
     )
     strong_perp_trap = (
-        spot_cvd <= -max(abs(cvd_usd) * 0.25, 5000.0)
+        not perp_bar_stale
+        and spot_cvd <= -max(abs(cvd_usd) * 0.25, 5000.0)
         and (ob_imb <= 0.44 or chg_15m <= 0.02)
     )
     if spot_cvd > 0.0 and cvd_usd < 0.0 and funding_r <= 0.0001 and strong_spot_absorption:
@@ -1057,9 +1096,11 @@ def evaluate_microstructure_cycle_deltas(
             continue
         cur_ob = clean_scale(minfo.get("ob_imbalance"), default=None, allow_percent=True)
         cur_cvd = safe_float(minfo.get("cvd_15m_usd"), None)
+        cur_cvd_5m = safe_float(minfo.get("cvd_5m_usd"), None)
         cur_wl = clean_scale(minfo.get("whale_long_pct"), default=None, allow_percent=True)
         cur_oi = safe_pos_float(minfo.get("oi_usd"), default=None)
         cur_tr = safe_pos_float(minfo.get("taker_buy_sell_ratio"), default=None)
+        cur_tr_5m = safe_pos_float(minfo.get("taker_ratio_5m"), default=None)
         cur_fr = safe_float(minfo.get("funding_rate"), None)
         cur_fr_ann = safe_float(minfo.get("funding_annualized_pct"), None)
         cur_basis = safe_float(minfo.get("perp_spot_basis_bps"), None)
@@ -1070,13 +1111,14 @@ def evaluate_microstructure_cycle_deltas(
             and (safe_nonneg_float(minfo.get("taker_sell_vol_usd"), default=0.0) or 0.0) <= 0.0
         ):
             cur_tr = None
+            cur_tr_5m = None
             if cur_oi is None:
                 cur_wl = None
         cur_bar_ts_ms = normalize_timestamp_ms(
             minfo.get("_taker_bar_ts_ms") or minfo.get("taker_bar_ts_ms"),
             default=None,
         )
-        if all(v is None for v in (cur_ob, cur_cvd, cur_wl, cur_oi, cur_tr, cur_fr, cur_basis)):
+        if all(v is None for v in (cur_ob, cur_cvd, cur_cvd_5m, cur_wl, cur_oi, cur_tr, cur_fr, cur_basis)):
             continue
         canon_msym = canonical_display_symbol(msym) or msym
         own_h_list = _casefold_hist_list(canon_msym)
@@ -1106,20 +1148,14 @@ def evaluate_microstructure_cycle_deltas(
                 delta_d["ob_imbalance_delta"] = round(cur_ob - p_ob, 4)
                 delta_d["prev_ob_imbalance"] = round(p_ob, 4)
             ref_cvd_raw = safe_float(ref_snap.get("cvd_15m_usd"), None)
+            ref_cvd_5m_raw = safe_float(ref_snap.get("cvd_5m_usd"), None)
+            ref_bar_ts_ms = normalize_timestamp_ms(ref_snap.get("taker_bar_ts_ms"), default=None)
             same_taker_bar = _is_same_cvd_source_bar(cur_bar_ts_ms, cur_tr, cur_cvd, ref_snap)
             if cur_cvd is not None and same_taker_bar:
+                # Never fabricate a 15m lookback disguised under dt_min when no new taker bar arrived.
                 p_cvd = cur_cvd
-                for cand in reversed(h_list):
-                    if not isinstance(cand, dict):
-                        continue
-                    cand_ts = normalize_epoch_sec(cand.get("ts"), default=0.0) or 0.0
-                    if cand_ts > 0.0 and 180.0 <= (eff_now - cand_ts) <= 900.0:
-                        if _is_same_cvd_source_bar(cur_bar_ts_ms, cur_tr, cur_cvd, cand):
-                            continue
-                        cand_cvd = safe_float(cand.get("cvd_15m_usd"), None)
-                        if cand_cvd is not None and abs(cur_cvd - cand_cvd) >= 0.5:
-                            p_cvd = cand_cvd
-                            break
+            elif cur_bar_ts_ms is not None and ref_bar_ts_ms is not None:
+                p_cvd = ref_cvd_raw
             else:
                 p_cvd = _resolve_non_static_prev_metric(
                     h_list, eff_now, "cvd_15m_usd", cur_cvd, ref_cvd_raw,
@@ -1128,6 +1164,11 @@ def evaluate_microstructure_cycle_deltas(
             if cur_cvd is not None and p_cvd is not None:
                 delta_d["cvd_15m_delta_usd"] = round(cur_cvd - p_cvd, 2)
                 delta_d["prev_cvd_15m_usd"] = round(p_cvd, 2)
+            if cur_cvd_5m is not None:
+                p_cvd_5m = cur_cvd_5m if same_taker_bar else ref_cvd_5m_raw
+                if p_cvd_5m is not None:
+                    delta_d["cvd_5m_delta_usd"] = round(cur_cvd_5m - p_cvd_5m, 2)
+                    delta_d["prev_cvd_5m_usd"] = round(p_cvd_5m, 2)
             wl_ref_snap: Optional[Dict[str, Any]] = (
                 ref_snap
                 if not _is_unnormalized_zero_oi_whale_snap(ref_snap)
@@ -1172,19 +1213,11 @@ def evaluate_microstructure_cycle_deltas(
                     delta_d["oi_delta_pct"] = oi_d_pct
                     delta_d["prev_oi_usd"] = round(eff_p_oi, 2)
             ref_tr_raw = safe_pos_float(ref_snap.get("taker_buy_sell_ratio"), default=None)
+            ref_tr_5m_raw = safe_pos_float(ref_snap.get("taker_ratio_5m"), default=None)
             if cur_tr is not None and same_taker_bar:
                 p_tr = cur_tr
-                for cand in reversed(h_list):
-                    if not isinstance(cand, dict):
-                        continue
-                    cand_ts = normalize_epoch_sec(cand.get("ts"), default=0.0) or 0.0
-                    if cand_ts > 0.0 and 180.0 <= (eff_now - cand_ts) <= 900.0:
-                        if _is_same_cvd_source_bar(cur_bar_ts_ms, cur_tr, cur_cvd, cand):
-                            continue
-                        cand_tr = safe_pos_float(cand.get("taker_buy_sell_ratio"), default=None)
-                        if cand_tr is not None and abs(cur_tr - cand_tr) >= 1e-4:
-                            p_tr = cand_tr
-                            break
+            elif cur_bar_ts_ms is not None and ref_bar_ts_ms is not None:
+                p_tr = ref_tr_raw
             else:
                 p_tr = _resolve_non_static_prev_metric(
                     h_list, eff_now, "taker_buy_sell_ratio", cur_tr, ref_tr_raw,
@@ -1193,6 +1226,11 @@ def evaluate_microstructure_cycle_deltas(
             if cur_tr is not None and p_tr is not None:
                 delta_d["taker_ratio_delta"] = round(cur_tr - p_tr, 4)
                 delta_d["prev_taker_ratio"] = round(p_tr, 4)
+            if cur_tr_5m is not None:
+                p_tr_5m = cur_tr_5m if same_taker_bar else ref_tr_5m_raw
+                if p_tr_5m is not None:
+                    delta_d["taker_ratio_5m_delta"] = round(cur_tr_5m - p_tr_5m, 4)
+                    delta_d["prev_taker_ratio_5m"] = round(p_tr_5m, 4)
             if cur_basis is not None and (p_basis := _closest_snap_with_metric(h_list, 900.0, 480.0, 1800.0, "perp_spot_basis_bps")) is not None:
                 b_d15 = round(cur_basis - p_basis, 2) + 0.0
                 delta_d["basis_delta_15m_bps"] = b_d15
@@ -1226,8 +1264,11 @@ def evaluate_microstructure_cycle_deltas(
                                 best_fr_err, best_fr_bps = err_fr, cand_fr_bps
                 if best_fr_bps is not None:
                     f_d1h = round(cur_fr_8h_bps - best_fr_bps, 2) + 0.0
+                    f_d1h_ann = round((cur_fr_8h_bps - best_fr_bps) * 10.95, 2) + 0.0
                     delta_d["funding_delta_1h_bps"] = f_d1h
+                    delta_d["funding_delta_1h_ann_pct"] = f_d1h_ann
                     minfo["funding_delta_1h_bps"] = f_d1h
+                    minfo["funding_delta_1h_ann_pct"] = f_d1h_ann
             if len(delta_d) > 1:
                 minfo["cycle_delta"] = delta_d
         stale_case_keys = [hk for hk in list(mhist) if hk != canon_msym and str(hk).upper() == canon_msym.upper()]
@@ -1240,10 +1281,12 @@ def evaluate_microstructure_cycle_deltas(
             for k_rec, v_rec, dec_r in (
                 ("ob_imbalance", cur_ob, 4),
                 ("cvd_15m_usd", cur_cvd, 2),
+                ("cvd_5m_usd", cur_cvd_5m, 2),
                 ("whale_long_pct", cur_wl, 4),
                 ("oi_usd", cur_oi, 2),
                 ("native_l1_oi_usd", cur_l1_oi, 2),
                 ("taker_buy_sell_ratio", cur_tr, 4),
+                ("taker_ratio_5m", cur_tr_5m, 4),
                 ("funding_rate", cur_fr, 6),
                 ("funding_annualized_pct", cur_fr_ann, 4),
                 ("perp_spot_basis_bps", cur_basis, 2),
@@ -1282,12 +1325,14 @@ def evaluate_microstructure_cycle_deltas(
             ):
                 for shared_dk in (
                     "oi_delta_pct", "prev_oi_usd", "cvd_15m_delta_usd", "prev_cvd_15m_usd",
+                    "cvd_5m_delta_usd", "prev_cvd_5m_usd",
                     "whale_long_delta_pct", "prev_whale_long_pct", "taker_ratio_delta", "prev_taker_ratio",
-                    "basis_delta_15m_bps", "funding_delta_1h_bps",
+                    "taker_ratio_5m_delta", "prev_taker_ratio_5m",
+                    "basis_delta_15m_bps", "funding_delta_1h_bps", "funding_delta_1h_ann_pct",
                 ):
                     if shared_dk in prim_cd:
                         sib_cd[shared_dk] = prim_cd[shared_dk]
-                for shared_mk in ("oi_15m_chg_pct", "basis_delta_15m_bps", "funding_delta_1h_bps"):
+                for shared_mk in ("oi_15m_chg_pct", "basis_delta_15m_bps", "funding_delta_1h_bps", "funding_delta_1h_ann_pct"):
                     if shared_mk in prim_m_d:
                         sib_m_d[shared_mk] = prim_m_d[shared_mk]
     return microstructure, mhist, mhist_dirty
@@ -1739,7 +1784,7 @@ def sync_sibling_symbol_telemetry(
                 include_compact_equity=True,
             ),
         )
-        enrich_microstructure_cvd(minfo, p_match)
+        enrich_microstructure_cvd(minfo, p_match, now_ts=now_ts)
         if liq_res := compute_liquidation_clusters(p_match, minfo, symbol=msym):
             minfo.update(liq_res)
         elif is_equity_or_tokenized_symbol(msym):

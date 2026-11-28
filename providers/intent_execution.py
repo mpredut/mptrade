@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Callable, Collection, Optional
+from typing import Any, Callable, Collection, Mapping, Optional
 
 from botcore import (
     TOPIC_SPECS,
@@ -19,6 +19,7 @@ from botcore import (
     format_notify_qty,
     get_stale_cache_retry_delay_sec,
     normalize_side,
+    safe_nonneg_float,
     safe_nonneg_int,
     safe_pos_float,
 )
@@ -275,6 +276,8 @@ def execute_enforce_intent_order(
             }
             if is_limit:
                 place_kwargs["smart"] = False
+                if intent.get("post_only") is False:
+                    place_kwargs["post_only"] = False
             order_res = inst.place(**place_kwargs)
             if order_res:
                 break
@@ -790,9 +793,10 @@ def resolve_intent_execution_price(
     symbol: str,
     live_price: float,
     now_ts: float,
+    fee_spec: Optional[Mapping[str, Any]] = None,
     log: Optional[Any] = None,
 ) -> tuple[bool, float, bool]:
-    """Validate and resolve spot LIMIT execution price against live_price (near-market for reversals/MARKET)."""
+    """Validate and resolve spot LIMIT execution price against live_price (fee-aware crossing LIMIT when taker <= maker)."""
     live_px = safe_pos_float(live_price, default=None)
     dec_norm = normalize_side(decision)
     if not isinstance(intent, dict) or live_px is None or dec_norm not in ("BUY", "SELL"):
@@ -803,6 +807,12 @@ def resolve_intent_execution_price(
         (clean_upper_scalar(intent.get("urgency")) or "") == "HIGH"
         or _parse_bool_flag(intent.get("cancel_bot_open_orders"), False)
     )
+    maker_bps = safe_nonneg_float(fee_spec.get("maker_fee_bps"), default=None) if isinstance(fee_spec, Mapping) else None
+    taker_bps = safe_nonneg_float(fee_spec.get("taker_fee_bps"), default=None) if isinstance(fee_spec, Mapping) else None
+    taker_not_costlier = bool(
+        maker_bps is not None and taker_bps is not None and taker_bps <= maker_bps + 1e-9
+    )
+    allow_crossing = False
     price = live_px
     if order_type == "LIMIT":
         if limit_px is None or limit_px <= 0 or limit_px < live_px * 0.50 or limit_px > live_px * 2.00:
@@ -822,10 +832,30 @@ def resolve_intent_execution_price(
                     "fallback_limit_price": price,
                     "live_price": live_px,
                 })
-        elif not ((dec_norm == "BUY" and limit_px > live_px) or (dec_norm == "SELL" and limit_px < live_px)):
-            price = limit_px
+            elif taker_not_costlier:
+                # Fee-inverted venue (taker <= maker, e.g. Binance USDC): urgent limit_price=null uses bounded crossing LIMIT.
+                cross_mult = 1.0008 if dec_norm == "BUY" else 0.9992
+                price = round(live_px * cross_mult, 8)
+                allow_crossing = True
+        else:
+            is_crossing_req = (dec_norm == "BUY" and limit_px > live_px) or (dec_norm == "SELL" and limit_px < live_px)
+            if not is_crossing_req:
+                price = limit_px
+            elif taker_not_costlier:
+                # Honor explicit crossing LIMIT within a tight 0.25% slippage cap when taker <= maker fee.
+                cap_px = round(live_px * (1.0025 if dec_norm == "BUY" else 0.9975), 8)
+                price = min(limit_px, cap_px) if dec_norm == "BUY" else max(limit_px, cap_px)
+                allow_crossing = True
+    elif taker_not_costlier:
+        cross_mult = 1.0008 if dec_norm == "BUY" else 0.9992
+        price = round(live_px * cross_mult, 8)
+        allow_crossing = True
     intent["order_type"] = "LIMIT"
     intent["limit_price"] = price
+    if allow_crossing:
+        intent["post_only"] = False
+    else:
+        intent.pop("post_only", None)
     return True, price, True
 
 
@@ -839,6 +869,7 @@ def preflight_intent_and_resolve_price(
     get_live_price_fn: Callable[[Any], Any],
     instruments_map: Optional[dict[str, Any]],
     now_ts: float,
+    fee_spec_resolver: Optional[Callable[[str, str], Optional[Mapping[str, Any]]]] = None,
     log: Optional[Any] = None,
 ) -> tuple[bool, str, str, str, str, float, Any, float, float, bool]:
     """Validate intent fields, confidence, instrument, and live/limit price before order execution."""
@@ -892,6 +923,7 @@ def preflight_intent_and_resolve_price(
         return False, intent_id, decision, symbol, venue, confidence, inst, effective_usd, 0.0, False
 
     intent["reference_price"] = round(live_price, 8)
+    fee_spec = fee_spec_resolver(venue, symbol) if callable(fee_spec_resolver) else None
     px_ok, price, is_limit = resolve_intent_execution_price(
         intent,
         intent_id=intent_id,
@@ -899,6 +931,7 @@ def preflight_intent_and_resolve_price(
         symbol=symbol,
         live_price=live_price,
         now_ts=now_ts,
+        fee_spec=fee_spec,
         log=log,
     )
     if not px_ok:

@@ -82,18 +82,24 @@ _LIVE_DOMAIN_AGE_KEYS = frozenset({
 })
 _TRIGGER_SYM_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]{2,18}\b")
 
-# SSOT breakout & maker-LIMIT execution policy clauses shared by cold (FULL_KEYFRAME) and warm (WARM_DELTA) prompts.
+# SSOT breakout & fee-aware LIMIT execution policy clauses shared by cold (FULL_KEYFRAME) and warm (WARM_DELTA) prompts.
 _CRYPTO_BREAKOUT_CONFIRM_CONDITIONS = (
-    "`vel_90s>0`, `vel_5m>0`, `acc_90s>=0`, `rvol>=1.2x`, supportive `cvd`/`taker_ratio`, clear runway below ask walls"
+    "`vel_90s>0`, `vel_5m>0`, `acc_90s>=0`, `vs_6h>=1.2x` or `rvol>=1.2x` / strong `agg_spot_cvd_15m`, "
+    "supportive `cvd`/`taker_ratio`, clear runway below ask walls"
 )
 _CRYPTO_BREAKOUT_EXEC_CLAUSE = (
-    'enter near-BBO post-only maker `LIMIT` (explicit near-BBO `limit_price`, `urgency:"NORMAL"`, '
+    "enter near-BBO `LIMIT` (marketable crossing `LIMIT` allowed on fee-inverted Binance USDC `taker<=maker`; "
+    'post-only maker `LIMIT` on HL/Kraken; explicit near-BBO `limit_price`, `urgency:"NORMAL"`, '
     "positive-EV `target_px`, tight `invalidation_px`) even at high `pos_15m` (80\u2013100%); skip if wall-capped/distributing"
 )
 _CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC = (
-    'post-only `"order_type": "LIMIT"` (never MARKET; gateway re-checks live price & steps 1 tick onto maker book)'
+    'fee-aware `"order_type": "LIMIT"` (never MARKET; marketable crossing `LIMIT` when `taker<=maker` '
+    "e.g. Binance USDC `7.12bp<7.50bp`; post-only 1-tick maker step on HL/Kraken)"
 )
-_CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC = "post-only spot maker-LIMIT (never MARKET; 1-tick maker step)"
+_CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC = (
+    "fee-aware spot LIMIT (never MARKET; crossing allowed on Binance USDC `taker<=maker`, "
+    "post-only 1-tick maker step on HL/Kraken)"
+)
 
 
 def _format_crypto_entry_playbook_clauses(
@@ -695,13 +701,14 @@ def build_supervisor_prompt(
             "   - SPOT 'LIMIT' EXECUTION (PASSIVE OR NEAR-SPOT): Submit `\"order_type\": \"LIMIT\"` (never MARKET) to control fill price and spread: "
             "passive `limit_price` near `vol_profile`/`session_vwap` for swings; explicit near-spot `limit_price` (`urgency:\"NORMAL\"`) for momentum; `limit_price: null` (`urgency:\"HIGH\"`) only for urgent defensive exits/reversals. "
             "Audit `open_limit_orders` (`Dist`, `Fill1h`), "
-            "`last_cycle_execution_status` (`<=60m` fill/reject or `<=30m` resting), and calibration `arr_bps`/`slip_bps` (negative = favorable price improvement), `unfilled_off_bps`, & `fill_by_offset` fill-rate bands: "
+            "`last_cycle_execution_status` (`<=60m` fill/reject or `<=30m` resting), and calibration `mk15m`/`mk1h` (post-fill edge; <0 = adverse selection), `unf_miss1h` (1h missed move on unfilled limits; >0 = too passive), `arr_bps` (passive fill selection bias, NOT true alpha), `slip_bps`, `unfilled_off_bps`, & `fill_by_offset`: "
             "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             if is_equities
             else (
-                f"   - SPOT MAKER 'LIMIT' EXECUTION IN THE ORDERBOOK: Submit {_CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC} to capture spread and cut fees: "
-                "passive `limit_price` at bid/ask walls for swings; explicit BBO `limit_price` (`urgency:\"NORMAL\"`) for breakouts; `limit_price: null` (`urgency:\"HIGH\"`) only for urgent defensive exits/reversals. "
-                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and `arr_bps`/`slip_bps`/`unfilled_off_bps`/`fill_by_offset`: "
+                f"   - SPOT FEE-AWARE 'LIMIT' EXECUTION IN THE ORDERBOOK: Submit {_CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC} matching each venue's live fee schedule in `Venue Specs & Fees`: "
+                "(a) On fee-inverted pairs where `taker <= maker` (e.g. Binance USDC `7.12bp < 7.50bp` with tight BBO spread), marketable crossing `LIMIT` (explicit `limit_price` up to +0.25% above live on BUY / -0.25% below on SELL, or `urgency:\"HIGH\"` `limit_price: null`) fills immediately at LOWER fee without post-only step-back; use passive limits only for intentional dip-catching. "
+                "(b) On maker-advantaged venues (`hyperliquid 4/7bp`, `kraken 22/38bp`), orders are post-only maker `LIMIT` (gateway steps 1 tick onto maker book): place passive `limit_price` at bid/ask walls for swings or BBO for breakouts (`[agg_X]` tags mark coarse aggregated zones, not single-tick walls). "
+                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and calibration `mk15m`/`mk1h` (post-fill edge; <0 = adverse selection), `unf_miss1h` (missed move on unfilled limits; >0 = too passive), `arr_bps` (selection bias on passive fills, NOT true alpha), `unfilled_off_bps` & `fill_by_offset`: "
                 "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) or wall-trapped (`front_run=` / `Note` wall flags) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             )
         )
@@ -711,8 +718,8 @@ def build_supervisor_prompt(
             "(`SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y`, `Futures_Lead`, `IBIT`, `CB_Premium`, `BTC_DVOL/ETH_DVOL`, `BTC_Options` & `ETH_Options`; note `delayed=` on Yahoo futures/VIX; judge risk-on/off vs decoupling from the data; `Skew_25d`=Put_IV-Call_IV, >0 fear, <0 call demand).\n"
             if is_equities
             else (
-                "   - STRUCTURE, LIQUIDATIONS & CROSS-ASSET MACRO: Combine `vol_profile` (`POC`/`VAL`/`VAH`/`LVN`, `REAL_VOL` vs `TPO`), "
-                "`liq_clusters` (`src=model_est`; prioritize `realized_liq_15m`), `book_window` cap tags, venue fees/spread/`limits`, and Section 2 cross-asset telemetry "
+                "   - STRUCTURE, LIQUIDATIONS & CROSS-ASSET MACRO: Combine `vol_profile` (`POC`/`VAL`/`VAH`/`LVN`, `REAL_VOL` vs `TPO`; all distances `(level - spot)/spot`, `-` below / `+` above spot), "
+                "`realized_liq_15m` (live exchange forced liquidations), `book_window` cap tags, venue fees/spread/`limits`, and Section 2 cross-asset telemetry "
                 "(`SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y`, `Futures_Lead`, `IBIT`, `CB_Premium`, `BTC_DVOL/ETH_DVOL`, `BTC_Options` & `ETH_Options`; judge risk-on/off vs decoupling from the data; `Skew_25d`=Put_IV-Call_IV, >0 fear, <0 call demand).\n"
             )
         )

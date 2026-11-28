@@ -375,6 +375,14 @@ def detect_long_term_trend(
         return _store_trend_memo(cache_key, None)
 
     blocks = blocks[:confirm_pos + 1]
+    confirmed_end_px = safe_float(prices[cur_idx[1] - 1], default=0.0) or 0.0
+    confirmed_start_px = safe_float(prices[confirm_lo], default=0.0) or 0.0
+    if (
+        confirmed_end_px > 0.0
+        and confirmed_start_px > 0.0
+        and (confirmed_end_px - confirmed_start_px) * current_sign <= 0.0
+    ):
+        return _store_trend_memo(cache_key, None)
     confirmed_start = safe_float(timestamps[confirm_lo], default=0.0) or 0.0
     duration_seconds = (t_end - confirmed_start) + detection_lag_hours * 3600.0
     duration_seconds = min(duration_seconds, t_end - t_first)

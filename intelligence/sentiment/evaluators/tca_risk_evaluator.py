@@ -486,9 +486,8 @@ class OpenLimitOrdersTcaEvaluator(TcaRiskEvaluatorBase):
                     else:
                         o["wall_queue_pos"] = f"FRONT_OF_{w_tag}_WALL"
             z_dist = dist_pct / vol_1h
-            # BY DESIGN: Student-t (nu=3.5) barrier kernel matching exp(-0.5*z^2) near z<=1 (>50% at 1 sigma)
-            # with fat-tail continuity at 2-4 sigma once vol_1h uses Parkinson span_24h/8 rather than 0.20*span_24h.
-            touch_prob = (1.0 + (z_dist * z_dist) / 3.5) ** -1.75
+            # Reflection-principle Brownian first-passage hitting probability P(max_{t<=1h} |W_t| >= z) = erfc(z / sqrt(2)).
+            touch_prob = math.erfc(z_dist / math.sqrt(2.0))
             raw_prob = 100.0 * touch_prob * queue_penalty
             o["fill_prob_1h_pct"] = round(min(99.0, max(0.1, raw_prob)), 1)
         return open_orders

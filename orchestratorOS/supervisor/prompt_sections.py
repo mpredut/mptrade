@@ -1042,6 +1042,7 @@ def _build_market_price_symbol_record(
     obs_syms: set[str],
     compact_observe_only: bool,
     active_symbols: Optional[set[str]],
+    microstructure: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build reusable price/trend prompt parts for both single-line and unified-card market sections."""
     px = pinfo.get("price")
@@ -1056,15 +1057,31 @@ def _build_market_price_symbol_record(
     obs_lbl = " [OBSERVE-ONLY]" if is_obs_sym else ""
     sib_lbl = ""
     sib_syms: List[str] = []
+    sym_micro = microstructure.get(sym) if isinstance(microstructure, dict) else None
+    sync_peer_u = str(sym_micro.get("cross_venue_peer") or "").strip().upper() if isinstance(sym_micro, dict) else ""
+    sync_arb_bps = safe_float(sym_micro.get("cross_venue_arb_bps"), None) if isinstance(sym_micro, dict) else None
     if sib_specs:
         sib_parts: List[str] = []
         for sib_sym, s_px, diff_pct in sib_specs:
             sib_syms.append(str(sib_sym))
             if s_px > 0:
+                eff_diff_pct = diff_pct
+                if (
+                    eff_diff_pct is not None
+                    and sync_arb_bps is not None
+                    and sync_peer_u == str(sib_sym).strip().upper()
+                ):
+                    diff_bps = eff_diff_pct * 100.0
+                    # Suppress unsynchronized cross-clock sibling % delta when it contradicts synchronized arb_vs_<peer>.
+                    if (
+                        (abs(sync_arb_bps) >= 0.5 and abs(diff_bps) >= 0.5 and (diff_bps * (-sync_arb_bps)) < 0.0)
+                        or abs(diff_bps + sync_arb_bps) > 3.0
+                    ):
+                        eff_diff_pct = None
                 diff_s = (
                     ""
-                    if diff_pct is None
-                    else (f" [{fmt_signed(diff_pct * 100.0, 1)}bps]" if abs(diff_pct) < 0.005 else f" [{fmt_signed(diff_pct)}%]")
+                    if eff_diff_pct is None
+                    else (f" [{fmt_signed(eff_diff_pct * 100.0, 1)}bps]" if abs(eff_diff_pct) < 0.005 else f" [{fmt_signed(eff_diff_pct)}%]")
                 )
                 sib_parts.append(f"{sib_sym}={_fmt_px(s_px)}{diff_s}")
             else:
@@ -1281,11 +1298,25 @@ def _build_market_price_symbol_record(
     if kin_parts := format_kinematic_parts(pinfo, compact=True):
         extras.append(f"kinematics({', '.join(kin_parts)})")
     if pinfo.get("long_trend_dir"):
-        lt_str = f"long_trend={str(pinfo.get('long_trend_dir')).upper()}({pinfo.get('long_trend_hours')}h"
-        if pinfo.get("long_trend_est_rem_hours") is not None:
+        lt_dir_u = str(pinfo.get("long_trend_dir")).upper()
+        lt_h_v = safe_pos_float(pinfo.get("long_trend_hours"), default=None)
+        w_p90_v = safe_pos_float(pinfo.get("weibull_p90_d"), default=None)
+        lt_exhausted = bool(lt_h_v is not None and w_p90_v is not None and (lt_h_v / 24.0) > w_p90_v)
+        lt_str = f"long_trend={lt_dir_u}({pinfo.get('long_trend_hours')}h"
+        if lt_exhausted:
+            lt_str += ", EXHAUSTED(>p90)"
+        elif pinfo.get("long_trend_est_rem_hours") is not None:
             lt_str += f", est_rem={pinfo.get('long_trend_est_rem_hours')}h"
         if pinfo.get("weibull_median_d") is not None:
             lt_str += f", med_d={pinfo.get('weibull_median_d')}d/p90={pinfo.get('weibull_p90_d')}d"
+        chg_7d_v = safe_float(pinfo.get("chg_7d_pct"), default=None)
+        if (
+            lt_h_v is not None
+            and lt_h_v >= 120.0
+            and chg_7d_v is not None
+            and ((lt_dir_u == "DOWN" and chg_7d_v > 0.5) or (lt_dir_u == "UP" and chg_7d_v < -0.5))
+        ):
+            lt_str += ", diverges_7d"
         lt_str += ")"
         extras.append(lt_str)
     elif pinfo.get("weibull_median_d") is not None or pinfo.get("long_trend_neutral"):
@@ -1379,6 +1410,13 @@ def _format_3b_source_ages_suffix(
             itv_lbl = format_interval_sec_label(itv_s)
             tag = "[market_closed]" if eq_market_closed else "[stale]"
             stale_parts.append(f"{lbl}={format_age_sec_compact(age_clamped)}/{itv_lbl}{tag}")
+    if not ob_only and not is_equity and not no_flow:
+        pfs_s = str(minfo.get("perp_flow_source") or "").strip().lower()
+        bar_ms_3b = normalize_timestamp_ms(minfo.get("_taker_bar_ts_ms") or minfo.get("taker_bar_ts_ms"), default=None)
+        if pfs_s != "ws_kline_5m" and bar_ms_3b is not None and bar_ms_3b > 0:
+            bar_close_age_s = ref_now - (bar_ms_3b / 1000.0 + 300.0)
+            if (explicit_now is not None or 0.0 <= bar_close_age_s <= 7.0 * 86400.0) and bar_close_age_s > 360.0:
+                stale_parts.append(f"perp_bar={format_age_sec_compact(max(0.0, bar_close_age_s))}[lag]")
     if not stale_parts:
         return ""
     return f", source_ages({', '.join(stale_parts)})"
@@ -1470,6 +1508,10 @@ def _build_microstructure_symbol_record(
     aw_px_f = safe_float(aw_px, 0.0)
     bw_dist = f", dist={fmt_signed((bw_px_f - ob_ref_px) / ob_ref_px * 100.0)}%" if ob_ref_px > 0 and bw_px_f > 0 else ""
     aw_dist = f", dist={fmt_signed((aw_px_f - ob_ref_px) / ob_ref_px * 100.0)}%" if ob_ref_px > 0 and aw_px_f > 0 else ""
+    bw_step = safe_pos_float(minfo.get("bid_wall_bucket_step"), default=0.0) or 0.0
+    aw_step = safe_pos_float(minfo.get("ask_wall_bucket_step"), default=0.0) or 0.0
+    bw_agg_tag = f"[agg_{_fmt_plain_float(bw_step, compact=True)}]" if bw_step > 0.0 else ""
+    aw_agg_tag = f"[agg_{_fmt_plain_float(aw_step, compact=True)}]" if aw_step > 0.0 else ""
     spread_sfx = ""
     if not ob_is_frozen and minfo.get("spread_bps") is not None:
         ba_lbl = f" (bid={b_bid}/ask={b_ask})" if b_bid > 0 and b_ask > 0 else ""
@@ -1530,8 +1572,10 @@ def _build_microstructure_symbol_record(
         b_d15_s = f"(d15m={fmt_signed(b_d15, 1)}bps)" if (b_d15 is not None and abs(b_d15) >= 0.1) else ""
         basis_parts.append(f"perp_basis={fmt_signed(b_bps, 1)}bps{b_d15_s}")
     if caps.has_crypto_perpetuals and (f_ann := safe_float(minfo.get("funding_annualized_pct"), None)) is not None:
-        f_d1h = safe_float(minfo.get("funding_delta_1h_bps"), None)
-        f_d1h_s = f"(d1h={fmt_signed(f_d1h)}bps)" if (f_d1h is not None and abs(f_d1h) >= 0.05) else ""
+        f_d1h_ann = safe_float(minfo.get("funding_delta_1h_ann_pct"), None)
+        if f_d1h_ann is None and (f_d1h_bps := safe_float(minfo.get("funding_delta_1h_bps"), None)) is not None:
+            f_d1h_ann = round(f_d1h_bps * 10.95, 2)
+        f_d1h_s = f"(d1h={fmt_signed(f_d1h_ann, 1)}pp)" if (f_d1h_ann is not None and abs(f_d1h_ann) >= 0.5) else ""
         basis_parts.append(f"funding_ann={fmt_signed(f_ann, 1)}%{f_d1h_s}")
     if (arb_bps := safe_float(minfo.get("cross_venue_arb_bps"), None)) is not None and minfo.get("cross_venue_peer"):
         basis_parts.append(f"arb_vs_{minfo['cross_venue_peer']}={fmt_signed(arb_bps, 1)}bps")
@@ -1542,7 +1586,14 @@ def _build_microstructure_symbol_record(
         basis_sfx = f", {', '.join(basis_parts)}"
 
     liq_sfx = ""
-    if caps.has_liquidation_clusters and minfo.get("long_liq_px") is not None and minfo.get("short_liq_px") is not None:
+    liq_src_norm = str(minfo.get("liq_source") or "model_est").strip().lower()
+    has_real_liq_clusters = bool(liq_src_norm and liq_src_norm not in ("model_est", "synthetic", "none"))
+    if (
+        caps.has_liquidation_clusters
+        and has_real_liq_clusters
+        and minfo.get("long_liq_px") is not None
+        and minfo.get("short_liq_px") is not None
+    ):
         liq_ref_px = ob_ref_px if (ob_ref_px > 0 and not ob_is_frozen) else cur_px
         liq_parts: List[str] = []
         for l_lbl, px_k, usd_k, dist_k in (
@@ -1561,7 +1612,7 @@ def _build_microstructure_symbol_record(
             liq_parts.append(
                 f"{l_lbl}=${minfo.get(px_k)}[{_fmt_liq_usd(minfo.get(usd_k))}, {fmt_signed(l_d)}%]"
             )
-        liq_parts.append(f"src={minfo.get('liq_source') or 'model_est'}")
+        liq_parts.append(f"src={minfo.get('liq_source')}")
         liq_sfx = f", liq_clusters({', '.join(liq_parts)})"
     if caps.has_liquidation_clusters and (
         (rl_l := safe_float(minfo.get("realized_liq_15m_long_usd"), None)) is not None
@@ -1582,14 +1633,19 @@ def _build_microstructure_symbol_record(
         if (d_ob := safe_float(cd_map.get("ob_imbalance_delta"), None)) is not None and abs(d_ob) >= 0.0005:
             cd_parts.append(f"d_ob={fmt_signed(d_ob, 3)}")
         if shared_perp_sym is None:
-            if (d_cvd := safe_float(cd_map.get("cvd_15m_delta_usd"), None)) is not None and abs(d_cvd) >= 1.0:
+            d_cvd_5m = safe_float(cd_map.get("cvd_5m_delta_usd"), None)
+            if d_cvd_5m is not None:
+                if abs(d_cvd_5m) >= 1.0:
+                    cd_parts.append(f"d_cvd5m={_fmt_signed_usd(d_cvd_5m)}")
+            elif (d_cvd := safe_float(cd_map.get("cvd_15m_delta_usd"), None)) is not None and abs(d_cvd) >= 1.0:
                 cd_parts.append(f"d_cvd={_fmt_signed_usd(d_cvd)}")
-            if (
-                not no_flow
-                and (d_tr := safe_float(cd_map.get("taker_ratio_delta"), None)) is not None
-                and abs(d_tr) >= 0.05
-            ):
-                cd_parts.append(f"d_tr={fmt_signed(d_tr)}")
+            if not no_flow:
+                d_tr_5m = safe_float(cd_map.get("taker_ratio_5m_delta"), None)
+                if d_tr_5m is not None:
+                    if abs(d_tr_5m) >= 0.05:
+                        cd_parts.append(f"d_tr5m={fmt_signed(d_tr_5m)}")
+                elif (d_tr := safe_float(cd_map.get("taker_ratio_delta"), None)) is not None and abs(d_tr) >= 0.05:
+                    cd_parts.append(f"d_tr={fmt_signed(d_tr)}")
             if (
                 show_whale_long_delta
                 and (d_wl := safe_float(cd_map.get("whale_long_delta_pct"), None)) is not None
@@ -1612,8 +1668,8 @@ def _build_microstructure_symbol_record(
         else (
             f"{caps.book_source_prefix}ob_imbalance={minfo.get('ob_imbalance')} "
             f"(bid_depth={_fmt_liq_usd(b_dep_v)}, ask_depth={_fmt_liq_usd(a_dep_v)}){depth_1pct_sfx}, "
-            f"{caps.bid_zone_label}={bw_px} ({_fmt_liq_usd(minfo.get('bid_wall_usd'))}{bw_dist}), "
-            f"{caps.ask_zone_label}={aw_px} ({_fmt_liq_usd(minfo.get('ask_wall_usd'))}{aw_dist})"
+            f"{caps.bid_zone_label}={bw_px} ({_fmt_liq_usd(minfo.get('bid_wall_usd'))}{bw_agg_tag}{bw_dist}), "
+            f"{caps.ask_zone_label}={aw_px} ({_fmt_liq_usd(minfo.get('ask_wall_usd'))}{aw_agg_tag}{aw_dist})"
         )
     )
 
@@ -1672,7 +1728,8 @@ def _build_microstructure_symbol_record(
         fund_part = ""
         if has_ann_fund:
             if fr_v is not None and pfr_v is not None and abs(pfr_v - fr_v) > 1e-7:
-                fund_part = f", pred_funding_8h={_fmt_plain_float(pfr_v)}"
+                f_itv_lbl = f"{(safe_pos_float(minfo.get('funding_interval_hours'), default=8.0) or 8.0):g}h"
+                fund_part = f", pred_funding_{f_itv_lbl}={_fmt_plain_float(pfr_v)}"
         elif fr_v is not None:
             pred_sfx = (
                 f" (pred={_fmt_plain_float(pfr_v)})"
@@ -1680,7 +1737,10 @@ def _build_microstructure_symbol_record(
                 else ""
             )
             fund_part = f", funding={_fmt_plain_float(fr_v)}{pred_sfx}"
-        flow_src_sfx = ", perp_flow_src=bn_perp" if has_distinct_l1_oi else ""
+        bn_oi_share_s = ""
+        if has_distinct_l1_oi and oi_v is not None and l1_oi_v is not None and (oi_v + l1_oi_v) > 0.0:
+            bn_oi_share_s = f"({round((oi_v / (oi_v + l1_oi_v)) * 100.0)}%_oi)"
+        flow_src_sfx = f", perp_flow_src=bn_perp{bn_oi_share_s}" if has_distinct_l1_oi else ""
         deriv_oi_sfx = f"{fund_part}, oi_usd={oi_lbl}, oi_1h_chg={oi_1h_lbl}%{oi_15m_sfx}{flow_src_sfx}"
     src_age_sfx = _format_3b_source_ages_suffix(
         minfo,
@@ -1816,6 +1876,7 @@ def _format_unified_markets_and_bellwethers_sections(
                 obs_syms=obs_syms,
                 compact_observe_only=compact_observe_only,
                 active_symbols=active_symbols,
+                microstructure=microstructure,
             )
 
     m_records: Dict[str, Dict[str, Any]] = {}

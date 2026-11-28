@@ -447,6 +447,9 @@ def _evaluate_delta_gate_trade_plans(
         inv_px = safe_pos_float(pl.get("invalidation_px"), default=None)
         tgt_px = safe_pos_float(pl.get("target_px"), default=None)
         pl_is_resting = (str(pl.get("order_state") or "").strip().upper() == "RESTING")
+        if pl_side == "SELL" and not pl_is_resting:
+            # Spot FILLED SELL plans carry zero directional exposure and must not trigger wakeups or xhigh escalation.
+            continue
         stored_status = str(pl.get("status") or "").strip().upper()
         if not pl_is_resting and stored_status in ("INVALIDATED", "TARGET_HIT"):
             pl_status = stored_status

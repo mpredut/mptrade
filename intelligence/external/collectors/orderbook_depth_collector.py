@@ -75,6 +75,8 @@ class OrderbookSnapshot:
     agg_spot_cvd_15m_usd: Optional[float] = None
     agg_spot_vol_15m_usd: Optional[float] = None
     agg_spot_cvd_source: Optional[str] = None
+    bid_wall_bucket_step: float = 0.0
+    ask_wall_bucket_step: float = 0.0
 
     to_dict = asdict
 
@@ -117,6 +119,8 @@ class OrderbookSnapshot:
             agg_spot_cvd_15m_usd=safe_float(data.get("agg_spot_cvd_15m_usd"), default=None),
             agg_spot_vol_15m_usd=safe_nonneg_float(data.get("agg_spot_vol_15m_usd"), default=None),
             agg_spot_cvd_source=str(data["agg_spot_cvd_source"]).strip() if data.get("agg_spot_cvd_source") else None,
+            bid_wall_bucket_step=_clean_dict_float(data, "bid_wall_bucket_step", 0.0, nonneg=True),
+            ask_wall_bucket_step=_clean_dict_float(data, "ask_wall_bucket_step", 0.0, nonneg=True),
         )
 
 
@@ -518,7 +522,10 @@ class OrderbookDepthCollector(_DiskBackedSymbolCollector):
                         pass
 
             # Hyperliquid's default l2Book returns 20 fine tick levels (~0.02% around mid).
-            # Extend deeper levels within the +/-1.5% band via aggregated nSigFigs=4 (and nSigFigs=3 if needed) while preserving top-of-book spread.
+            # Extend deeper levels within the +/-1.5% band via aggregated nSigFigs=4 (and nSigFigs=3 if needed) while preserving top-of-book spread
+            # and tracking each aggregated level's price-bucket width so downstream consumers do not confuse coarse zones with single-tick walls.
+            bid_level_steps: Dict[float, float] = {}
+            ask_level_steps: Dict[float, float] = {}
             if (
                 hl_book_url
                 and cur_pref_url == hl_book_url
@@ -540,12 +547,20 @@ class OrderbookDepthCollector(_DiskBackedSymbolCollector):
                                 min_b_px = bids[-1][0]
                                 b_step = 10.0 ** (math.floor(math.log10(min_b_px)) - sig_figs + 1) if min_b_px > 0 else 0.0
                                 b_cutoff = (math.floor(min_b_px / b_step + 1e-9) * b_step - b_step * 1e-6) if b_step > 0 else min_b_px
-                                bids = list(bids) + [lv for lv in (deep_book.get("bids") or ()) if lv[0] < b_cutoff]
+                                added_bids = [lv for lv in (deep_book.get("bids") or ()) if lv[0] < b_cutoff]
+                                if b_step > 0.0:
+                                    for lv in added_bids:
+                                        bid_level_steps[lv[0]] = round(b_step, 8)
+                                bids = list(bids) + added_bids
                             if asks[-1][0] < mid * 1.01:
                                 max_a_px = asks[-1][0]
                                 a_step = 10.0 ** (math.floor(math.log10(max_a_px)) - sig_figs + 1) if max_a_px > 0 else 0.0
                                 a_cutoff = (math.ceil(max_a_px / a_step - 1e-9) * a_step + a_step * 1e-6) if a_step > 0 else max_a_px
-                                asks = list(asks) + [lv for lv in (deep_book.get("asks") or ()) if lv[0] > a_cutoff]
+                                added_asks = [lv for lv in (deep_book.get("asks") or ()) if lv[0] > a_cutoff]
+                                if a_step > 0.0:
+                                    for lv in added_asks:
+                                        ask_level_steps[lv[0]] = round(a_step, 8)
+                                asks = list(asks) + added_asks
                     except Exception:
                         pass
 
@@ -581,6 +596,8 @@ class OrderbookDepthCollector(_DiskBackedSymbolCollector):
             ask_depth_usd, depth_1pct_ask_usd, max_ask_usd, max_ask_px = _accumulate_side(
                 asks, mid * (1.0 + self.depth_band_pct / 100.0), mid * 1.01, False
             )
+            bid_wall_bucket_step = bid_level_steps.get(max_bid_px, 0.0)
+            ask_wall_bucket_step = ask_level_steps.get(max_ask_px, 0.0)
 
             total_depth = bid_depth_usd + ask_depth_usd
             imbalance = bid_depth_usd / total_depth if total_depth > 0 else 0.5
@@ -655,6 +672,8 @@ class OrderbookDepthCollector(_DiskBackedSymbolCollector):
                 agg_spot_cvd_15m_usd=agg_spot_cvd,
                 agg_spot_vol_15m_usd=agg_spot_vol,
                 agg_spot_cvd_source=agg_spot_src,
+                bid_wall_bucket_step=bid_wall_bucket_step,
+                ask_wall_bucket_step=ask_wall_bucket_step,
             )
             return self._commit_snapshot(symbol, snap_ts, snapshot)
         except Exception as e:

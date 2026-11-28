@@ -24,6 +24,7 @@ from botcore import (
     is_us_rth_open,
     load_key_value_conf,
     normalize_epoch_sec,
+    normalize_timestamp_ms,
     resolve_now_ts,
     resolve_patched_attr,
     resolve_remaining_timeout_sec,
@@ -1821,6 +1822,7 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                     cooldown_hours=cb_cfg["scorecard_cooldown_hours"],
                     scope=scope,
                     fee_resolver=sc_fee_resolver,
+                    tradable_positions=snapshot.portfolio_summary.get("tradable_positions"),
                 )
                 if ai_scorecard.get("count", 0) > 0:
                     snapshot.portfolio_summary["ai_decision_scorecard"] = ai_scorecard
@@ -2156,8 +2158,32 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                 if deriv_ts_vals:
                     domain_ts["derivatives_oldest"] = min(deriv_ts_vals)
                 whale_ts_vals = _collect_deduped_micro_ts(("_whale_ts",), exclude_eq=True, active_only=True)
-                if whale_ts_vals:
-                    domain_ts["whale_oldest"] = min(whale_ts_vals)
+                whale_bar_ts_vals: List[float] = []
+                for mk_w, mv_w in micro_snap.items():
+                    k_uw = str(mk_w or "").strip().upper()
+                    if (
+                        not k_uw
+                        or k_uw in _meta_keys_up
+                        or _is_eq_sym(k_uw)
+                        or not _sym_in_scope(k_uw)
+                        or not _is_active_ob_sym(k_uw)
+                        or not isinstance(mv_w, dict)
+                    ):
+                        continue
+                    w_ts_m = normalize_epoch_sec(mv_w.get("_whale_ts"), default=None)
+                    bar_ms_w = normalize_timestamp_ms(mv_w.get("_taker_bar_ts_ms") or mv_w.get("taker_bar_ts_ms"), default=None)
+                    if bar_ms_w is not None and bar_ms_w > 0:
+                        pfs_w = str(mv_w.get("perp_flow_source") or "").strip().lower()
+                        bar_eff_s = (bar_ms_w / 1000.0) if pfs_w == "ws_kline_5m" else (bar_ms_w / 1000.0 + 300.0)
+                        if w_ts_m is not None and w_ts_m > 0.0:
+                            whale_bar_ts_vals.append(min(w_ts_m, bar_eff_s))
+                        else:
+                            whale_bar_ts_vals.append(bar_eff_s)
+                    elif w_ts_m is not None and w_ts_m > 0.0:
+                        whale_bar_ts_vals.append(w_ts_m)
+                eff_whale_ts = whale_bar_ts_vals or whale_ts_vals
+                if eff_whale_ts:
+                    domain_ts["whale_oldest"] = min(eff_whale_ts)
         st_items_d = trends_data.get("items") if isinstance(trends_data, dict) and isinstance(trends_data.get("items"), dict) else trends_data
         st_ft_map = (
             trends_data.get("fetchtime")

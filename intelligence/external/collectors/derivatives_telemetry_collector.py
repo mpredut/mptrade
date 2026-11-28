@@ -7,9 +7,11 @@ Used to detect extreme crowd positioning, leverage exhaustion, and funding squee
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
 
+from botcore import clean_upper_scalar, safe_pos_float
 from cachepaths import resolve_binance_lookup_symbol
 from instrument_registry import venue_for_symbol
 from providers.base import MarketDataProvider
@@ -39,6 +41,7 @@ class DerivativesTelemetry:
     index_price: float = 0.0
     perp_spot_basis_bps: float = 0.0
     funding_annualized_pct: float = 0.0
+    funding_interval_hours: float = 8.0
 
     to_dict = asdict
 
@@ -54,7 +57,10 @@ class DerivativesTelemetry:
             "perp_spot_basis_bps",
             round(((mark_px - idx_px) / idx_px) * 10000.0, 2) if idx_px > 0.0 and mark_px > 0.0 else 0.0,
         ) + 0.0
-        ann_pct = _clean_dict_float(data, "funding_annualized_pct", round(fr * 3.0 * 365.0 * 100.0, 2)) + 0.0
+        itv_h = safe_pos_float(data.get("funding_interval_hours"), default=8.0) or 8.0
+        ann_pct = _clean_dict_float(
+            data, "funding_annualized_pct", round(fr * (24.0 / itv_h) * 365.0 * 100.0, 2)
+        ) + 0.0
         return cls(
             symbol=_clean_snapshot_symbol(data, symbol),
             funding_rate=fr,
@@ -66,6 +72,7 @@ class DerivativesTelemetry:
             index_price=idx_px,
             perp_spot_basis_bps=basis_bps,
             funding_annualized_pct=ann_pct,
+            funding_interval_hours=itv_h,
         )
 
 
@@ -77,6 +84,41 @@ class DerivativesTelemetryCollector(_DiskBackedSymbolCollector):
     _DISK_FILE_PREFIX = "derivatives_telemetry"
     _SNAPSHOT_CLS = DerivativesTelemetry
     _SKIP_TOKENIZED_XSTOCKS = True
+    _FUNDING_INFO_TTL_SEC = 21600.0
+    _funding_info_lock = threading.Lock()
+    _funding_info_ts: float = 0.0
+    _funding_info_hours: Dict[str, float] = {}
+
+    @classmethod
+    def _resolve_binance_funding_interval_hours(cls, lookup_sym: str, now: float) -> float:
+        """Resolve exact Binance USD-M Futures settlement interval (e.g. 4h for TAOUSDT/HYPEUSDT, default 8h)."""
+        sym_u = clean_upper_scalar(lookup_sym) or ""
+        if not sym_u:
+            return 8.0
+        with cls._funding_info_lock:
+            if cls._funding_info_ts > 0.0 and 0.0 <= (now - cls._funding_info_ts) < cls._FUNDING_INFO_TTL_SEC:
+                return cls._funding_info_hours.get(sym_u, 8.0)
+        parsed_map: Optional[Dict[str, float]] = None
+        try:
+            raw = fetch_public_json("https://fapi.binance.com/fapi/v1/fundingInfo", timeout=3.0)
+            if isinstance(raw, list):
+                parsed_map = {}
+                for row in raw:
+                    if not isinstance(row, dict):
+                        continue
+                    s_k = clean_upper_scalar(row.get("symbol"))
+                    itv_v = safe_pos_float(row.get("fundingIntervalHours"), default=None)
+                    if s_k and itv_v is not None and 0.25 <= itv_v <= 24.0:
+                        parsed_map[s_k] = itv_v
+        except Exception:
+            parsed_map = None
+        if parsed_map is not None:
+            with cls._funding_info_lock:
+                cls._funding_info_hours = parsed_map
+                cls._funding_info_ts = now
+                return cls._funding_info_hours.get(sym_u, 8.0)
+        with cls._funding_info_lock:
+            return cls._funding_info_hours.get(sym_u, 8.0)
 
     def _fetch_hyperliquid_derivatives(self, symbol: str, now: float) -> Optional[DerivativesTelemetry]:
         """Fetch native funding rate and open interest from Hyperliquid L1 WS cache or REST metaAndAssetCtxs."""
@@ -109,6 +151,7 @@ class DerivativesTelemetryCollector(_DiskBackedSymbolCollector):
             index_price=oracle_px,
             perp_spot_basis_bps=basis_bps,
             funding_annualized_pct=round(funding_rate * 24.0 * 365.0 * 100.0, 2),
+            funding_interval_hours=1.0,
         )
         return self._commit_snapshot(symbol, now, telemetry)
 
@@ -192,6 +235,8 @@ class DerivativesTelemetryCollector(_DiskBackedSymbolCollector):
             oi_usd = oi * mark_price
             basis_bps = round(((mark_price - index_price) / index_price) * 10000.0, 2) if index_price > 0.0 and mark_price > 0.0 else 0.0
 
+            funding_interval_h = self._resolve_binance_funding_interval_hours(lookup_sym, now)
+            periods_per_day = 24.0 / funding_interval_h
             telemetry = DerivativesTelemetry(
                 symbol=symbol,
                 funding_rate=funding_rate,
@@ -202,7 +247,8 @@ class DerivativesTelemetryCollector(_DiskBackedSymbolCollector):
                 mark_price=mark_price,
                 index_price=index_price,
                 perp_spot_basis_bps=basis_bps,
-                funding_annualized_pct=round(funding_rate * 3.0 * 365.0 * 100.0, 2),
+                funding_annualized_pct=round(funding_rate * periods_per_day * 365.0 * 100.0, 2),
+                funding_interval_hours=funding_interval_h,
             )
             return self._commit_snapshot(symbol, now, telemetry)
         except Exception as e:

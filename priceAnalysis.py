@@ -256,7 +256,7 @@ def getTrendLongTerm_fixed(symbol: str, window_hours: int = 24, step_hours: int 
                            lookback_days: int = 30,
                            draw: Optional[bool] = None,
                            min_points_per_window: int = MIN_POINTS_PER_WINDOW,
-                           detection_lag_hours: float = 48.0,
+                           detection_lag_hours: float = 0.0,
                            mk_alpha: float = 0.05,
                            draw_on_direction_change_from: Optional[str] = None) -> Optional[dict]:
     # detection_lag_hours models the empirical delay between trend start and

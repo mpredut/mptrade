@@ -33,6 +33,7 @@ logger = logging.getLogger("intelligence.external.telemetry_ws")
 
 _KLINE_5M_STEP_MS: int = 300_000
 _KLINE_5M_MAX_BARS: int = 4
+_FUTURES_KLINE_5M_MAX_BARS: int = 13
 _KLINE_5M_FRESH_LAG_MS: int = 360_000
 
 
@@ -195,10 +196,11 @@ class HyperliquidAssetCtxStream(JsonPublicWsStreamBase):
         }
 
 
-class BinanceSpotKline5mStream(JsonPublicWsStreamBase):
-    """Live Binance Spot ``@kline_5m`` stream maintaining 3 contiguous 5m buckets (15m Spot CVD)."""
+class _BinanceKline5mStreamBase(JsonPublicWsStreamBase):
+    """Level-2 shared Binance ``@kline_5m`` bucket stream (Spot & USD-M Futures share identical kline flow schema)."""
 
-    _default_thread_name = "BinanceSpotKline5mWS"
+    _max_bars: int = _KLINE_5M_MAX_BARS
+    _default_thread_name = "BinanceKline5mWS"
 
     def __init__(self, symbols: Sequence[str], *, stale_reconnect_sec: float = 90.0) -> None:
         super().__init__(stale_reconnect_sec=stale_reconnect_sec)
@@ -213,9 +215,6 @@ class BinanceSpotKline5mStream(JsonPublicWsStreamBase):
         self._bars: Dict[str, Dict[int, Tuple[float, float]]] = {}
         self._sym_ts: Dict[str, float] = {}
 
-    def _resolve_ws_url(self) -> Optional[str]:
-        return BinancePublicWsMixin.build_ws_spot_kline_5m_url(self._symbols)
-
     def _upsert_bar_locked(
         self,
         sym: str,
@@ -228,12 +227,12 @@ class BinanceSpotKline5mStream(JsonPublicWsStreamBase):
         bucket = self._bars.setdefault(sym, {})
         clamped_buy = min(tot_q, buy_q)
         if prefer_higher_vol and open_ms in bucket:
-            prev_tot, prev_buy = bucket[open_ms]
+            prev_tot, _prev_buy = bucket[open_ms]
             if prev_tot >= tot_q:
                 return
         bucket[open_ms] = (tot_q, clamped_buy)
-        if len(bucket) > _KLINE_5M_MAX_BARS:
-            for old_ms in sorted(bucket)[:-_KLINE_5M_MAX_BARS]:
+        if len(bucket) > self._max_bars:
+            for old_ms in sorted(bucket)[: -self._max_bars]:
                 bucket.pop(old_ms, None)
 
     def _handle_payload(self, payload: Any, now_ts: float) -> bool:
@@ -253,14 +252,14 @@ class BinanceSpotKline5mStream(JsonPublicWsStreamBase):
         *,
         now: Optional[float] = None,
     ) -> int:
-        """Seed 5m buckets from a REST ``/api/v3/klines?interval=5m&limit=4`` response without regressing newer WS bars."""
+        """Seed 5m buckets from a REST klines response without regressing newer WS bars."""
         sym = (clean_symbol_key(symbol) or "").upper()
         if not sym or not isinstance(raw_klines, list):
             return 0
         eff_now = resolve_now_ts(now)
         seeded = 0
         with self._state_lock:
-            for row in raw_klines[-_KLINE_5M_MAX_BARS:]:
+            for row in raw_klines[-self._max_bars :]:
                 if not isinstance(row, (list, tuple)) or len(row) < 11:
                     continue
                 open_ms = exact_pos_int(row[0], default=None)
@@ -274,14 +273,15 @@ class BinanceSpotKline5mStream(JsonPublicWsStreamBase):
                 self._sym_ts[sym] = max(self._sym_ts.get(sym, 0.0), eff_now)
         return seeded
 
-    def get_spot_flow_15m(
+    def _snapshot_fresh_bars(
         self,
         symbol: str,
         *,
         now: Optional[float] = None,
         max_age_sec: float = 30.0,
-    ) -> Optional[Tuple[float, float]]:
-        """Return ``(spot_cvd_15m_usd, spot_vol_15m_usd)`` from live 5m bars (prorated 4-bar 15m window when 4 contiguous bars exist, else 3-bar fallback), else ``None``."""
+        min_bars: int = 3,
+        max_take: int = 4,
+    ) -> Optional[Tuple[float, List[Tuple[int, float, float]]]]:
         sym = (clean_symbol_key(symbol) or "").upper()
         if not sym:
             return None
@@ -291,35 +291,49 @@ class BinanceSpotKline5mStream(JsonPublicWsStreamBase):
                 return None
             last_global = self._last_msg_ts
             sym_ts = self._sym_ts.get(sym, 0.0)
-            # Require live WS activity (either global combined stream fresh while connected, or recent WS frame for sym)
             global_fresh = last_global > 0.0 and 0.0 <= (eff_now - last_global) <= max_age_sec
             sym_fresh = sym_ts > 0.0 and 0.0 <= (eff_now - sym_ts) <= max_age_sec
             if not (global_fresh or (not self._connected and last_global > 0.0 and sym_fresh)):
                 return None
             bucket = self._bars.get(sym)
-            if not bucket or len(bucket) < 3:
+            if not bucket or len(bucket) < min_bars:
                 return None
-            latest_keys = sorted(bucket)[-4:]
+            latest_keys = sorted(bucket)[-max_take:]
             bars = [(k, bucket[k][0], bucket[k][1]) for k in latest_keys]
-
-        bars3 = bars[-3:]
-        # Enforce strict 5m contiguity on the latest 3 bars (detects VPN disconnect gaps > 5m and triggers clean REST re-seed)
-        if (bars3[1][0] - bars3[0][0]) != _KLINE_5M_STEP_MS or (bars3[2][0] - bars3[1][0]) != _KLINE_5M_STEP_MS:
+        if len(bars) < min_bars:
             return None
-        now_ms = eff_now * 1000.0
-        newest_lag_ms = now_ms - bars3[2][0]
+        tail = bars[-min_bars:]
+        for i in range(1, len(tail)):
+            if (tail[i][0] - tail[i - 1][0]) != _KLINE_5M_STEP_MS:
+                return None
+        newest_lag_ms = eff_now * 1000.0 - tail[-1][0]
         if newest_lag_ms < -60_000.0 or newest_lag_ms > _KLINE_5M_FRESH_LAG_MS:
             return None
+        return eff_now, bars
 
-        tot_quote = sum(b[1] for b in bars3)
-        buy_quote = sum(min(b[1], b[2]) for b in bars3)
-        if len(bars) == 4 and (bars[1][0] - bars[0][0]) == _KLINE_5M_STEP_MS:
-            # Prorate the oldest 5m bar to match exact 15m rolling overlap (eliminates 10m..15m sawtooth bias).
-            elapsed_ms = max(0.0, min(_KLINE_5M_STEP_MS, newest_lag_ms))
-            w0 = (_KLINE_5M_STEP_MS - elapsed_ms) / _KLINE_5M_STEP_MS
-            tot_quote += w0 * bars[0][1]
-            buy_quote += w0 * min(bars[0][1], bars[0][2])
-        return round(2.0 * buy_quote - tot_quote, 0), round(tot_quote, 0)
+    @staticmethod
+    def _prorated_window_flow(
+        bars: Sequence[Tuple[int, float, float]],
+        n_full_bars: int,
+        newest_lag_ms: float,
+    ) -> Optional[Tuple[float, float]]:
+        """Sum the latest ``n_full_bars`` contiguous 5m bars plus prorated oldest overlap bar when available."""
+        if len(bars) < n_full_bars:
+            return None
+        core = bars[-n_full_bars:]
+        for i in range(1, len(core)):
+            if (core[i][0] - core[i - 1][0]) != _KLINE_5M_STEP_MS:
+                return None
+        tot_quote = sum(b[1] for b in core)
+        buy_quote = sum(min(b[1], b[2]) for b in core)
+        if len(bars) >= n_full_bars + 1:
+            overlap = bars[-(n_full_bars + 1)]
+            if (core[0][0] - overlap[0]) == _KLINE_5M_STEP_MS:
+                elapsed_ms = max(0.0, min(_KLINE_5M_STEP_MS, newest_lag_ms))
+                w0 = (_KLINE_5M_STEP_MS - elapsed_ms) / _KLINE_5M_STEP_MS
+                tot_quote += w0 * overlap[1]
+                buy_quote += w0 * min(overlap[1], overlap[2])
+        return tot_quote, buy_quote
 
     def status(self, *, now: Optional[float] = None) -> Dict[str, Any]:
         eff_now = resolve_now_ts(now)
@@ -336,14 +350,106 @@ class BinanceSpotKline5mStream(JsonPublicWsStreamBase):
         }
 
 
+class BinanceSpotKline5mStream(_BinanceKline5mStreamBase):
+    """Level-3 Binance Spot ``@kline_5m`` stream maintaining 4 contiguous 5m buckets (prorated 15m Spot CVD)."""
+
+    _max_bars: int = _KLINE_5M_MAX_BARS
+    _default_thread_name = "BinanceSpotKline5mWS"
+
+    def _resolve_ws_url(self) -> Optional[str]:
+        return BinancePublicWsMixin.build_ws_spot_kline_5m_url(self._symbols)
+
+    def get_spot_flow_15m(
+        self,
+        symbol: str,
+        *,
+        now: Optional[float] = None,
+        max_age_sec: float = 30.0,
+    ) -> Optional[Tuple[float, float]]:
+        """Return ``(spot_cvd_15m_usd, spot_vol_15m_usd)`` from live 5m bars (prorated 4-bar 15m window when 4 contiguous bars exist, else 3-bar fallback), else ``None``."""
+        snap = self._snapshot_fresh_bars(symbol, now=now, max_age_sec=max_age_sec, min_bars=3, max_take=4)
+        if snap is None:
+            return None
+        eff_now, bars = snap
+        newest_lag_ms = eff_now * 1000.0 - bars[-1][0]
+        res = self._prorated_window_flow(bars, 3, newest_lag_ms)
+        if res is None:
+            return None
+        tot_quote, buy_quote = res
+        return round(2.0 * buy_quote - tot_quote, 0), round(tot_quote, 0)
+
+
+class BinanceFuturesKline5mStream(_BinanceKline5mStreamBase):
+    """Level-3 Binance USD-M Futures ``@kline_5m`` stream providing zero-lag live 5m/15m/1h perp taker flow."""
+
+    _max_bars: int = _FUTURES_KLINE_5M_MAX_BARS
+    _default_thread_name = "BinanceFuturesKline5mWS"
+
+    def _resolve_ws_url(self) -> Optional[str]:
+        return BinancePublicWsMixin.build_ws_futures_kline_5m_url(self._symbols)
+
+    def get_futures_flow(
+        self,
+        symbol: str,
+        *,
+        now: Optional[float] = None,
+        max_age_sec: float = 30.0,
+    ) -> Optional[Dict[str, Any]]:
+        """Return live prorated 5m/15m/1h USD-M Futures taker buy/sell flow or ``None`` when cold/stale."""
+        snap = self._snapshot_fresh_bars(
+            symbol,
+            now=now,
+            max_age_sec=max_age_sec,
+            min_bars=3,
+            max_take=_FUTURES_KLINE_5M_MAX_BARS,
+        )
+        if snap is None:
+            return None
+        eff_now, bars = snap
+        newest_lag_ms = eff_now * 1000.0 - bars[-1][0]
+
+        def _flow_stats(n_bars: int) -> Optional[Tuple[float, float, float, float]]:
+            win = self._prorated_window_flow(bars, n_bars, newest_lag_ms)
+            if win is None:
+                return None
+            tot_q, buy_q = win
+            sell_q = max(0.0, tot_q - buy_q)
+            if tot_q <= 0.0:
+                return None
+            ratio = round(buy_q / sell_q, 4) if (buy_q > 0.0 and sell_q > 0.0) else (2.0 if buy_q > 0.0 else 0.5)
+            return round(buy_q, 2), round(sell_q, 2), ratio, round(buy_q - sell_q, 0)
+
+        f15 = _flow_stats(3)
+        if f15 is None:
+            return None
+        buy_15m, sell_15m, tr_15m, cvd_15m = f15
+        out: Dict[str, Any] = {
+            "taker_buy_vol_usd": buy_15m,
+            "taker_sell_vol_usd": sell_15m,
+            "taker_buy_sell_ratio": tr_15m,
+            "cvd_15m_usd": cvd_15m,
+            "taker_bar_ts_ms": round(eff_now * 1000.0),
+            "perp_flow_source": "ws_kline_5m",
+        }
+        if (f5 := _flow_stats(1)) is not None:
+            out["taker_ratio_5m"] = f5[2]
+            out["cvd_5m_usd"] = f5[3]
+        if (f1h := _flow_stats(12)) is not None:
+            out["taker_ratio_1h"] = f1h[2]
+            out["cvd_1h_usd"] = f1h[3]
+        return out
+
+
 class TelemetryWsHub:
-    """Lifecycle and 0-ms read facade over the 3 lightweight stateless telemetry WebSocket streams."""
+    """Lifecycle and 0-ms read facade over the lightweight stateless telemetry WebSocket streams."""
 
     def __init__(self, symbols: Sequence[str]) -> None:
         fut_syms: List[str] = []
+        fut_kline_syms: List[str] = []
         hl_coins: List[str] = []
         bn_spot_syms: List[str] = []
         seen_fut: set[str] = set()
+        seen_fut_kl: set[str] = set()
         seen_hl: set[str] = set()
         seen_bn: set[str] = set()
 
@@ -356,12 +462,15 @@ class TelemetryWsHub:
             if not base:
                 continue
             if ident.has_crypto_perpetuals:
+                fut_s = resolve_binance_lookup_symbol(raw_s)
+                if fut_s and fut_s not in seen_fut_kl:
+                    seen_fut_kl.add(fut_s)
+                    fut_kline_syms.append(fut_s)
                 if MarketDataProvider.has_native_l1_derivatives(ven):
                     if base not in seen_hl:
                         seen_hl.add(base)
                         hl_coins.append(base)
                 else:
-                    fut_s = resolve_binance_lookup_symbol(raw_s)
                     if fut_s and fut_s not in seen_fut:
                         seen_fut.add(fut_s)
                         fut_syms.append(fut_s)
@@ -386,12 +495,20 @@ class TelemetryWsHub:
         self.binance_spot_kline_stream: Optional[BinanceSpotKline5mStream] = (
             BinanceSpotKline5mStream(bn_spot_syms) if bn_spot_syms else None
         )
+        self.binance_futures_kline_stream: Optional[BinanceFuturesKline5mStream] = (
+            BinanceFuturesKline5mStream(fut_kline_syms) if fut_kline_syms else None
+        )
         self._lock = threading.Lock()
 
     def _all_streams(self) -> List[JsonPublicWsStreamBase]:
         return [
             st
-            for st in (self.mark_price_stream, self.hl_asset_ctx_stream, self.binance_spot_kline_stream)
+            for st in (
+                self.mark_price_stream,
+                self.hl_asset_ctx_stream,
+                self.binance_spot_kline_stream,
+                self.binance_futures_kline_stream,
+            )
             if st is not None
         ]
 
@@ -442,6 +559,18 @@ class TelemetryWsHub:
         st = self.binance_spot_kline_stream
         return st.seed_from_rest_klines(symbol, raw_klines, now=now) if st is not None else 0
 
+    def get_binance_futures_flow(
+        self, symbol: str, *, now: Optional[float] = None, max_age_sec: float = 30.0
+    ) -> Optional[Dict[str, Any]]:
+        st = self.binance_futures_kline_stream
+        return st.get_futures_flow(symbol, now=now, max_age_sec=max_age_sec) if st is not None else None
+
+    def seed_binance_futures_bars(
+        self, symbol: str, raw_klines: Any, *, now: Optional[float] = None
+    ) -> int:
+        st = self.binance_futures_kline_stream
+        return st.seed_from_rest_klines(symbol, raw_klines, now=now) if st is not None else 0
+
     def status(self, *, now: Optional[float] = None) -> Dict[str, Any]:
         eff_now = resolve_now_ts(now)
         out: Dict[str, Any] = {}
@@ -451,4 +580,6 @@ class TelemetryWsHub:
             out["hyperliquid_asset_ctx"] = self.hl_asset_ctx_stream.status(now=eff_now)
         if self.binance_spot_kline_stream is not None:
             out["binance_spot_kline_5m"] = self.binance_spot_kline_stream.status(now=eff_now)
+        if self.binance_futures_kline_stream is not None:
+            out["binance_futures_kline_5m"] = self.binance_futures_kline_stream.status(now=eff_now)
         return out

@@ -708,6 +708,10 @@ def load_symbol_microstructure(
             m_info[k_dst] = round(val, 0) if val is not None else None
         m_info["bid_wall_px"] = round_opt_px(obj_attr(ob, "largest_bid_wall_price", obj_attr(ob, "bid_wall_px")), 8) if ob_same_quote else None
         m_info["ask_wall_px"] = round_opt_px(obj_attr(ob, "largest_ask_wall_price", obj_attr(ob, "ask_wall_px")), 8) if ob_same_quote else None
+        if ob_same_quote:
+            for k_step in ("bid_wall_bucket_step", "ask_wall_bucket_step"):
+                if (st_v := safe_pos_float(obj_attr(ob, k_step), default=None)) is not None:
+                    m_info[k_step] = round(st_v, 8)
         if (b_span := safe_pos_float(obj_attr(ob, "book_span_pct"), default=None)) is not None:
             m_info["book_span_pct"] = round(b_span, 3)
         elif (
@@ -733,12 +737,16 @@ def load_symbol_microstructure(
         m_info["index_price"] = safe_pos_float(obj_attr(deriv, "index_price"), default=None)
         m_info["perp_spot_basis_bps"] = safe_float(obj_attr(deriv, "perp_spot_basis_bps"), default=None)
         m_info["funding_annualized_pct"] = safe_float(obj_attr(deriv, "funding_annualized_pct"), default=None)
+        if (f_itv := safe_pos_float(obj_attr(deriv, "funding_interval_hours"), default=None)) is not None:
+            m_info["funding_interval_hours"] = f_itv
     if whale is not None:
         whale_ts_v = normalize_epoch_sec(obj_attr(whale, "ts", obj_attr(whale, "timestamp", None)), default=0.0) or 0.0
         if whale_ts_v > 0.0:
             m_info["_whale_ts"] = whale_ts_v
         if (w_bar_ts_ms := normalize_timestamp_ms(obj_attr(whale, "taker_bar_ts_ms"), default=None)) is not None:
             m_info["_taker_bar_ts_ms"] = w_bar_ts_ms
+        if (w_pfs := obj_attr(whale, "perp_flow_source")) and isinstance(w_pfs, str) and w_pfs.strip():
+            m_info["perp_flow_source"] = w_pfs.strip()
         for dst_k, src_k, alt_k in (
             ("whale_long_pct", "top_traders_long_pct", "whale_long_pct"),
             ("whale_long_ratio", "top_traders_long_ratio", "whale_long_ratio"),
@@ -854,11 +862,12 @@ def load_symbol_microstructure(
                         elif isinstance(rliq_src_s := rliq_doc.get("source"), str) and rliq_src_s.strip():
                             m_info["realized_liq_sources"] = [rliq_src_s.strip()]
     if m_info.get("funding_annualized_pct") is None and (fr_v := safe_float(m_info.get("funding_rate"), default=None)) is not None:
-        m_info["funding_annualized_pct"] = round(fr_v * 3.0 * 365.0 * 100.0, 2)
+        f_itv_fb = safe_pos_float(m_info.get("funding_interval_hours"), default=8.0) or 8.0
+        m_info["funding_annualized_pct"] = round(fr_v * (24.0 / f_itv_fb) * 365.0 * 100.0, 2)
     for usd_k in ("oi_usd", "taker_buy_vol_usd", "taker_sell_vol_usd", "cvd_5m_usd", "cvd_15m_usd", "spot_cvd_15m_usd", "spot_vol_15m_usd", "agg_spot_cvd_15m_usd", "agg_spot_vol_15m_usd", "cvd_1h_usd", "cvd_4h_usd"):
         if (uv := safe_float(m_info.get(usd_k), default=None)) is not None:
             m_info[usd_k] = round(uv, 2)
-    enrich_microstructure_cvd(m_info)
+    enrich_microstructure_cvd(m_info, now_ts=eff_now)
     return m_info
 
 
@@ -3100,7 +3109,7 @@ class Fleet24hAndMicrostructureEnricher(MicrostructureCacheCollectorBase):
                         pt_map[sym].update(refreshed_kin)
             elif action == "rescaled_fiat_walls" and isinstance(pt_map.get(sym), dict):
                 pt_map[sym]["price"] = new_px
-        enrich_microstructure_cvd(m_info, pt_map.get(sym))
+        enrich_microstructure_cvd(m_info, pt_map.get(sym), now_ts=eff_now)
         m_info.update(compute_liquidation_clusters(pt_map.get(sym), m_info, symbol=sym))
         if m_info.get("spread_bps") is not None and isinstance(pt_map.get(sym), dict):
             pt_map[sym]["spread_bps"] = m_info["spread_bps"]
@@ -3230,7 +3239,7 @@ class Fleet24hAndMicrostructureEnricher(MicrostructureCacheCollectorBase):
                             ref_4h = None
                         if stitched_ref := _stitch_symbol_price_path_bars(ref_4h, None, ser_24h):
                             price_path_bars[msym] = stitched_ref
-            enrich_microstructure_cvd(m_info_ref, p_ref)
+            enrich_microstructure_cvd(m_info_ref, p_ref, now_ts=eff_now)
             m_info_ref.update(compute_liquidation_clusters(p_ref, m_info_ref, symbol=msym))
             m_map[msym] = m_info_ref
 

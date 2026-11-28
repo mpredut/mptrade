@@ -73,6 +73,7 @@ class WhalePositioningSnapshot:
     cvd_4h_usd: Optional[float] = None
     taker_bar_ts_ms: Optional[int] = None
     open_interest_15m_change_pct: Optional[float] = None
+    perp_flow_source: Optional[str] = None
 
     to_dict = asdict
 
@@ -84,6 +85,8 @@ class WhalePositioningSnapshot:
         reg_str = raw_reg.strip() if isinstance(raw_reg, str) and raw_reg.strip() else "neutral"
         raw_long_val = data.get("top_traders_long_pct") if data.get("top_traders_long_pct") is not None else data.get("whale_long_pct")
         long_pct_clean = clean_scale(raw_long_val, default=0.5, allow_percent=True, clamp=True)
+        raw_pfs = data.get("perp_flow_source")
+        pfs_str = raw_pfs.strip() if isinstance(raw_pfs, str) and raw_pfs.strip() else None
         return cls(
             symbol=_clean_snapshot_symbol(data, symbol),
             top_traders_long_ratio=_clean_dict_float(data, "top_traders_long_ratio", 1.0, "whale_long_ratio", nonneg=True),
@@ -109,6 +112,7 @@ class WhalePositioningSnapshot:
                 else data.get("oi_15m_chg_pct"),
                 default=None,
             ),
+            perp_flow_source=pfs_str,
         )
 
 
@@ -148,7 +152,7 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
         return 0.0
 
     def _resolve_cached_funding_rate(self, symbol: str, now: Optional[float] = None) -> Optional[float]:
-        """Lookup cached funding rate from derivatives telemetry if available and fresh."""
+        """Lookup cached 8h-equivalent funding rate from derivatives telemetry if available and fresh."""
         if not self._effective_cache_dir() or not isinstance(symbol, str) or not symbol.strip():
             return None
         try:
@@ -160,8 +164,11 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
                 try:
                     d = self._read_disk_json(p)
                     if isinstance(d, dict) and is_cache_fresh(d.get("ts"), now_ts, max_age):
+                        if (ann_val := safe_float(d.get("funding_annualized_pct"), default=None)) is not None:
+                            return ann_val / 109500.0
                         if (fr_val := safe_float(d.get("funding_rate"), default=None)) is not None:
-                            return fr_val
+                            itv_h = safe_pos_float(d.get("funding_interval_hours"), default=None)
+                            return fr_val * (8.0 / itv_h) if itv_h is not None else fr_val
                 except Exception:
                     continue
         except Exception as e:
@@ -451,6 +458,31 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
             tr_5m, cvd_5m = _horizon_taker_stats(all_taker_rows[-1:], mark_px)
             tr_1h, cvd_1h = _horizon_taker_stats(all_taker_rows[-12:], mark_px) if len(all_taker_rows) >= 4 else (None, None)
             tr_4h, cvd_4h = _horizon_taker_stats(all_taker_rows[-48:], mark_px) if len(all_taker_rows) >= 13 else (None, None)
+            perp_flow_source = "rest_taker_5m"
+            ws_hub = getattr(self, "ws_hub", None)
+            if ws_hub is not None and hasattr(ws_hub, "get_binance_futures_flow"):
+                ws_flow = ws_hub.get_binance_futures_flow(lookup_sym, now=now)
+                if ws_flow is None and getattr(ws_hub, "binance_futures_kline_stream", None) is not None:
+                    try:
+                        seed_url = f"https://fapi.binance.com/fapi/v1/klines?symbol={lookup_sym}&interval=5m&limit=13"
+                        raw_seed = fetch_public_json(seed_url, timeout=3.0)
+                        if isinstance(raw_seed, list) and raw_seed:
+                            ws_hub.seed_binance_futures_bars(lookup_sym, raw_seed, now=now)
+                            ws_flow = ws_hub.get_binance_futures_flow(lookup_sym, now=now)
+                    except Exception:
+                        ws_flow = None
+                if isinstance(ws_flow, dict):
+                    taker_buy = ws_flow["taker_buy_vol_usd"]
+                    taker_sell = ws_flow["taker_sell_vol_usd"]
+                    taker_ratio = ws_flow["taker_buy_sell_ratio"]
+                    taker_bar_ts_ms = normalize_timestamp_ms(ws_flow.get("taker_bar_ts_ms"), default=taker_bar_ts_ms)
+                    perp_flow_source = str(ws_flow.get("perp_flow_source") or "ws_kline_5m")
+                    if ws_flow.get("taker_ratio_5m") is not None and ws_flow.get("cvd_5m_usd") is not None:
+                        tr_5m = ws_flow["taker_ratio_5m"]
+                        cvd_5m = ws_flow["cvd_5m_usd"]
+                    if ws_flow.get("taker_ratio_1h") is not None and ws_flow.get("cvd_1h_usd") is not None:
+                        tr_1h = ws_flow["taker_ratio_1h"]
+                        cvd_1h = ws_flow["cvd_1h_usd"]
             oi_rows = [r for r in (data_oi if isinstance(data_oi, list) else []) if isinstance(r, dict)]
             prev_oi_dict = oi_rows[0] if len(oi_rows) >= 2 else None
             prev_oi_usd = (
@@ -504,6 +536,7 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
                 cvd_4h_usd=cvd_4h,
                 taker_bar_ts_ms=taker_bar_ts_ms,
                 open_interest_15m_change_pct=oi_15m_change_pct,
+                perp_flow_source=perp_flow_source,
             )
             return self._commit_snapshot(symbol, now, snapshot)
         except Exception as e:
@@ -568,7 +601,9 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
                 m_px = max(0.0, _clean_dict_float(ctx, "markPx", 0.0, "oraclePx"))
                 oi_usd = round(oi_c * m_px, 2)
                 if funding_rate is None:
-                    funding_rate = _clean_dict_float(ctx, "funding", 0.0)
+                    raw_hl_fr = _clean_dict_float(ctx, "funding", 0.0)
+                    # Hyperliquid quotes 1h funding; scale to 8h-equivalent for classify_regime thresholds.
+                    funding_rate = raw_hl_fr * 8.0
         except Exception:
             pass
         _, oi_chg_pct, prev_reg = self._resolve_previous_whale_state(
@@ -597,6 +632,7 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
             taker_ratio_5m=taker_ratio if (taker_buy + taker_sell) > 0.0 and taker_ratio > 0.0 else None,
             cvd_5m_usd=round(taker_buy - taker_sell, 0) if (taker_buy + taker_sell) > 0.0 else None,
             taker_bar_ts_ms=hl_last_trade_ts_ms,
+            perp_flow_source="hl_recent_trades",
         )
         return self._commit_snapshot(symbol, now, snapshot)
 

@@ -6,6 +6,7 @@ and order_guard.conf thresholds in 0 ms with zero network calls or extra disk st
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from statistics import median
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -18,6 +19,7 @@ from botcore import (
     extract_order_price,
     first_pos_float,
     fmt_signed,
+    normalize_epoch_sec,
     normalize_side,
     opposite_side,
     resolve_now_ts,
@@ -283,6 +285,7 @@ def match_filled_intent_rows_lifo(
     filled_rows: Sequence[dict[str, Any]],
     *,
     max_sell_reload_hold_sec: Optional[float] = None,
+    allow_sell_reloads: bool = True,
 ) -> tuple[list[tuple[str, dict[str, Any], dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Chronologically match filled rows LIFO per ``inst_key``, consuming executed qty and retaining lot remainders."""
     sorted_rows = sorted(filled_rows, key=lambda r: r["ts"])
@@ -404,7 +407,7 @@ def match_filled_intent_rows_lifo(
         ikey = row["inst_key"]
         row_qty, row_exp = _extract_lifo_row_qty(row)
         if side == "BUY":
-            s_queue = pending_sells.get(ikey)
+            s_queue = pending_sells.get(ikey) if allow_sell_reloads else None
             if s_queue and eff_sell_reload_ttl is not None:
                 buy_ts = safe_float(row.get("ts"), default=0.0) or 0.0
                 if buy_ts > 0.0:
@@ -463,6 +466,7 @@ def match_filled_intent_rows_lifo_in_window(
     cutoff_ts: float = 0.0,
     max_pair_hold_sec: Optional[float] = DEFAULT_LIFO_MAX_PAIR_HOLD_SEC,
     max_sell_reload_hold_sec: Optional[float] = DEFAULT_LIFO_MAX_SELL_RELOAD_HOLD_SEC,
+    allow_sell_reloads: bool = True,
 ) -> tuple[list[tuple[str, dict[str, Any], dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Match a bounded-hydration chronological fill stream LIFO first, then filter outcomes to ``>= cutoff_ts``.
 
@@ -491,7 +495,9 @@ def match_filled_intent_rows_lifo_in_window(
     else:
         lifo_stream = list(filled_rows)
     closed_pairs, open_buys, open_sells = match_filled_intent_rows_lifo(
-        lifo_stream, max_sell_reload_hold_sec=eff_sell_reload
+        lifo_stream,
+        max_sell_reload_hold_sec=eff_sell_reload,
+        allow_sell_reloads=allow_sell_reloads,
     )
     if cutoff_ts <= 0.0:
         return closed_pairs, open_buys, open_sells
@@ -1193,6 +1199,8 @@ def evaluate_ai_decision_scorecard(
     min_mature_minutes: float = 60.0,
     scope: str = "all",
     fee_resolver: Optional[Callable[[str, str, str], Optional[float]]] = None,
+    tradable_positions: Optional[Sequence[Mapping[str, Any]]] = None,
+    allow_sell_reloads: bool = False,
 ) -> dict[str, Any]:
     """Deterministically score recent filled ``by=AI`` decisions and compute BUY shadow cooldown state.
 
@@ -1279,14 +1287,32 @@ def evaluate_ai_decision_scorecard(
         return "SCRATCH"
 
     closed_pairs, open_buys, open_sells = match_filled_intent_rows_lifo_in_window(
-        filled_rows, cutoff_ts=cutoff
+        filled_rows, cutoff_ts=cutoff, allow_sell_reloads=allow_sell_reloads
     )
     unmatched_sells = len(open_sells)
     outcomes: list[dict[str, Any]] = []
 
-    # Aggregate LIFO slices closed by the same exit fill into one notional-weighted trade outcome
-    # so a single order matching multiple stacked lots never amplifies loss_streak or fills window_trades.
-    grouped_closed: dict[tuple[Any, ...], dict[str, Any]] = {}
+    # Consolidate connected LIFO slices sharing EITHER the same entry fill (e.g. 1 BUY exited in 2 partial SELLs)
+    # OR the same exit fill (e.g. 2 BUYs closed by 1 SELL) into one notional-weighted trade outcome.
+    uf_parent: dict[tuple[Any, ...], tuple[Any, ...]] = {}
+
+    def _uf_find(node: tuple[Any, ...]) -> tuple[Any, ...]:
+        root = node
+        while uf_parent.get(root, root) != root:
+            root = uf_parent[root]
+        cur = node
+        while uf_parent.get(cur, cur) != root:
+            nxt = uf_parent[cur]
+            uf_parent[cur] = root
+            cur = nxt
+        return root
+
+    def _uf_union(a: tuple[Any, ...], b: tuple[Any, ...]) -> None:
+        ra, rb = _uf_find(a), _uf_find(b)
+        if ra != rb:
+            uf_parent[rb] = ra
+
+    pair_records: list[tuple[tuple[Any, ...], str, dict[str, Any], dict[str, Any], float, float]] = []
     for kind, entry_row, exit_row in closed_pairs:
         gross_edge_pct = compute_signed_price_edge_pct(entry_row["side"], entry_row["px"], exit_row["px"])
         pair_rt_bps = 0.5 * (
@@ -1297,12 +1323,26 @@ def evaluate_ai_decision_scorecard(
         entry_usd = safe_pos_float(entry_row.get("usd"), default=0.0) or 0.0
         exit_usd = safe_pos_float(exit_row.get("usd"), default=0.0) or 0.0
         matched_usd = entry_usd if entry_usd > 0.0 else resolve_matched_notional_usd(entry_usd, exit_usd)
+        entry_iid = clean_scalar_str(entry_row.get("intent_id")) or ""
         exit_iid = clean_scalar_str(exit_row.get("intent_id")) or ""
-        g_key: tuple[Any, ...] = (
-            (kind, exit_iid)
-            if exit_iid
-            else (kind, exit_row.get("venue"), exit_row.get("symbol"), exit_row["ts"], exit_row.get("px"))
+        e_node: tuple[Any, ...] = (
+            (kind, "E", entry_iid)
+            if entry_iid
+            else (kind, "E", entry_row.get("venue"), entry_row.get("symbol"), entry_row["ts"], entry_row.get("px"))
         )
+        x_node: tuple[Any, ...] = (
+            (kind, "X", exit_iid)
+            if exit_iid
+            else (kind, "X", exit_row.get("venue"), exit_row.get("symbol"), exit_row["ts"], exit_row.get("px"))
+        )
+        uf_parent.setdefault(e_node, e_node)
+        uf_parent.setdefault(x_node, x_node)
+        _uf_union(e_node, x_node)
+        pair_records.append((x_node, kind, entry_row, exit_row, matched_usd, edge_pct))
+
+    grouped_closed: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for x_node, kind, _entry_row, exit_row, matched_usd, edge_pct in pair_records:
+        g_key = _uf_find(x_node)
         agg = grouped_closed.get(g_key)
         if agg is None:
             grouped_closed[g_key] = {
@@ -1315,6 +1355,7 @@ def evaluate_ai_decision_scorecard(
                 "slices": 1,
             }
         else:
+            agg["ts"] = max(agg["ts"], exit_row["ts"])
             agg["matched_usd"] += matched_usd
             agg["usd_impact"] += matched_usd * (edge_pct / 100.0)
             agg["edge_sum"] += edge_pct
@@ -1335,7 +1376,28 @@ def evaluate_ai_decision_scorecard(
             "grade": _classify(eff_edge),
         })
 
+    pos_rows = (
+        [p for p in tradable_positions if isinstance(p, Mapping)]
+        if isinstance(tradable_positions, Sequence) and not isinstance(tradable_positions, (str, bytes))
+        else []
+    )
     for buy_row in open_buys:
+        if pos_rows:
+            pos_hit = next(
+                (
+                    p for p in pos_rows
+                    if symbols_match_intent_scope_and_quote(
+                        p.get("symbol"), buy_row["symbol"], venue_a=p.get("venue"), venue_b=buy_row["venue"]
+                    )
+                ),
+                None,
+            )
+            if pos_hit is not None:
+                held_usd_live = (safe_nonneg_float(pos_hit.get("value_usd"), default=0.0) or 0.0) + (
+                    safe_nonneg_float(pos_hit.get("locked_base_usd"), default=0.0) or 0.0
+                )
+                if held_usd_live < 5.0:
+                    continue
         spot_px = _resolve_live_price_for_symbol(prices_map, buy_row["venue"], buy_row["symbol"])
         if spot_px is None or spot_px <= 0.0:
             continue
@@ -1543,8 +1605,41 @@ def extract_fill_execution_slippage(
     return limit_slip_bps, arrival_sf_bps, market_slip_bps
 
 
+def _lookup_price_at_ts(
+    price_bars: Optional[Sequence[Any]],
+    target_ts: float,
+    *,
+    max_gap_sec: float = 1800.0,
+) -> Optional[float]:
+    """Find the closest bar price near ``target_ts`` (preferring first bar >= target_ts within ``max_gap_sec``)."""
+    if not price_bars or target_ts <= 0.0:
+        return None
+    pts: list[tuple[float, float]] = []
+    for bar in price_bars:
+        if isinstance(bar, (list, tuple)) and len(bar) >= 2:
+            ts_s = normalize_epoch_sec(bar[0], default=None)
+            px_v = safe_pos_float(bar[4] if len(bar) >= 5 else bar[1], default=None)
+        elif isinstance(bar, Mapping):
+            ts_s = normalize_epoch_sec(bar.get("ts") if bar.get("ts") is not None else bar.get("time"), default=None)
+            px_v = first_pos_float(bar.get("close"), bar.get("price"), bar.get("c"))
+        else:
+            continue
+        if ts_s is not None and ts_s > 0.0 and px_v is not None:
+            pts.append((ts_s, px_v))
+    if not pts:
+        return None
+    pts.sort(key=lambda x: x[0])
+    ts_list = [p[0] for p in pts]
+    idx = bisect_left(ts_list, target_ts)
+    if idx < len(pts) and (pts[idx][0] - target_ts) <= max_gap_sec:
+        return pts[idx][1]
+    if idx > 0 and (target_ts - pts[idx - 1][0]) <= max_gap_sec:
+        return pts[idx - 1][1]
+    return None
+
+
 def summarize_execution_quality_bucket(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Aggregate LIMIT/MARKET fill counts and average slippage/arrival shortfall bps for a bucket of fills."""
+    """Aggregate LIMIT/MARKET fill counts, slippage/arrival shortfall, and post-fill markout bps for a bucket."""
     valid_rows = [r for r in rows if isinstance(r, Mapping)]
     lim_slips = [
         v for r in valid_rows
@@ -1558,6 +1653,14 @@ def summarize_execution_quality_bucket(rows: Sequence[Mapping[str, Any]]) -> dic
         v for r in valid_rows
         if (v := safe_float(r.get("market_slip_bps"), default=None)) is not None
     ]
+    mk_15m = [
+        v for r in valid_rows
+        if (v := safe_float(r.get("markout_15m_bps"), default=None)) is not None
+    ]
+    mk_1h = [
+        v for r in valid_rows
+        if (v := safe_float(r.get("markout_1h_bps"), default=None)) is not None
+    ]
     lim_filled = sum(1 for r in valid_rows if (clean_upper_scalar(r.get("order_type")) or "") == "LIMIT")
     return {
         "limit_filled": lim_filled,
@@ -1565,6 +1668,8 @@ def summarize_execution_quality_bucket(rows: Sequence[Mapping[str, Any]]) -> dic
         "avg_limit_slippage_bps": round(sum(lim_slips) / len(lim_slips), 2) if lim_slips else None,
         "avg_arrival_shortfall_bps": round(sum(arr_sfs) / len(arr_sfs), 2) if arr_sfs else None,
         "avg_market_slippage_bps": round(sum(mkt_slips) / len(mkt_slips), 2) if mkt_slips else None,
+        "avg_markout_15m_bps": round(sum(mk_15m) / len(mk_15m), 2) if mk_15m else None,
+        "avg_markout_1h_bps": round(sum(mk_1h) / len(mk_1h), 2) if mk_1h else None,
     }
 
 
@@ -1573,6 +1678,7 @@ def summarize_execution_quality_by_venue_and_order_type(
     *,
     unfilled_counts: Optional[Mapping[tuple[str, str], int]] = None,
     unfilled_limit_offsets_by_venue: Optional[Mapping[str, Sequence[float]]] = None,
+    unfilled_missed_1h_by_venue: Optional[Mapping[str, Sequence[float]]] = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Group filled and unfilled execution TCA metrics by ``venue`` and by ``venue:order_type``."""
     valid_rows = [r for r in filled_rows if isinstance(r, Mapping)]
@@ -1593,6 +1699,14 @@ def summarize_execution_quality_by_venue_and_order_type(
                 vals = [v for x in raw_offs if (v := safe_float(x, default=None)) is not None]
                 if vals:
                     unf_off_map.setdefault(ven_u, []).extend(vals)
+    unf_miss_map: dict[str, list[float]] = {}
+    if isinstance(unfilled_missed_1h_by_venue, Mapping):
+        for raw_ven, raw_ms in unfilled_missed_1h_by_venue.items():
+            ven_u = normalize_venue_name(clean_scalar_str(raw_ven) or "") or "unknown"
+            if isinstance(raw_ms, Sequence) and not isinstance(raw_ms, (str, bytes)):
+                vals = [v for x in raw_ms if (v := safe_float(x, default=None)) is not None]
+                if vals:
+                    unf_miss_map.setdefault(ven_u, []).extend(vals)
 
     by_venue_rows: dict[str, list[Mapping[str, Any]]] = {}
     by_vot_rows: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
@@ -1620,6 +1734,7 @@ def summarize_execution_quality_by_venue_and_order_type(
             and (off_v := safe_float(r.get("limit_passive_offset_bps"), default=None)) is not None
         ]
         u_offs = unf_off_map.get(ven, [])
+        u_miss = unf_miss_map.get(ven, [])
         by_venue[ven] = {
             **bucket,
             "limit_unfilled": lim_unf,
@@ -1628,6 +1743,7 @@ def summarize_execution_quality_by_venue_and_order_type(
             "avg_leg_fee_bps": round(sum(leg_fees) / len(leg_fees), 2) if leg_fees else None,
             "med_filled_offset_bps": round(median(f_offs), 1) if f_offs else None,
             "med_unfilled_offset_bps": round(median(u_offs), 1) if u_offs else None,
+            "avg_unfilled_missed_1h_bps": round(sum(u_miss) / len(u_miss), 2) if u_miss else None,
         }
 
     all_vot = sorted(set(by_vot_rows.keys()) | set(unf_map.keys()))
@@ -1655,6 +1771,9 @@ def summarize_execution_quality_by_venue_and_order_type(
             "notional_usd": round(notional_usd, 2),
             "avg_slippage_bps": avg_slip,
             "avg_arrival_shortfall_bps": avg_arr,
+            "avg_markout_15m_bps": bucket["avg_markout_15m_bps"],
+            "avg_markout_1h_bps": bucket["avg_markout_1h_bps"],
+            "avg_unfilled_missed_1h_bps": ven_bkt.get("avg_unfilled_missed_1h_bps") if ot == "LIMIT" else None,
             "avg_leg_fee_bps": round(sum(leg_fees) / len(leg_fees), 2) if leg_fees else None,
             "med_filled_offset_bps": ven_bkt.get("med_filled_offset_bps") if ot == "LIMIT" else None,
             "med_unfilled_offset_bps": ven_bkt.get("med_unfilled_offset_bps") if ot == "LIMIT" else None,
@@ -1669,14 +1788,10 @@ def _is_actionable_filled_trade_plan(
     inv_px: Optional[float],
     tgt_px: Optional[float],
 ) -> bool:
-    """Return True when a filled intent carries a directional plan on a two-way tradable instrument."""
+    """Return True when a filled intent carries a directional plan (spot-only SELL exits into cash are excluded)."""
     if inv_px is None and tgt_px is None:
         return False
-    if (
-        side == "SELL"
-        and ProviderVenueMetadataMixin.supports_tokenized_assets(venue)
-        and resolve_symbol_identity(symbol).is_tokenized_equity
-    ):
+    if side == "SELL":
         return False
     return True
 
@@ -1851,6 +1966,7 @@ def evaluate_ai_calibration_feedback(
     filled_rows: list[dict[str, Any]] = []
     unfilled_counts: dict[tuple[str, str], int] = {}
     unfilled_limit_offsets_by_venue: dict[str, list[float]] = {}
+    unfilled_missed_1h_by_venue: dict[str, list[float]] = {}
     all_unfilled_lim_offs: list[float] = []
 
     for it in items:
@@ -1881,6 +1997,13 @@ def evaluate_ai_calibration_feedback(
                     if unf_off is not None:
                         unfilled_limit_offsets_by_venue.setdefault(unf_ven, []).append(unf_off)
                         all_unfilled_lim_offs.append(unf_off)
+                    unf_side = extract_intent_side(it)
+                    unf_ref_px = first_pos_float(it.get("reference_price"), it.get("limit_price"))
+                    if unf_side in ("BUY", "SELL") and unf_ref_px is not None and eff_now >= ref_ts + 3600.0:
+                        unf_bars = resolve_symbol_price_bars(price_bars_by_symbol, ven, sym)
+                        if (px_1h_u := _lookup_price_at_ts(unf_bars, ref_ts + 3600.0, max_gap_sec=1800.0)) is not None:
+                            missed_1h_bps = round(compute_signed_price_edge_pct(unf_side, unf_ref_px, px_1h_u) * 100.0, 2)
+                            unfilled_missed_1h_by_venue.setdefault(unf_ven, []).append(missed_1h_bps)
             continue
         side = extract_intent_side(it)
         if side not in ("BUY", "SELL"):
@@ -1888,18 +2011,24 @@ def evaluate_ai_calibration_feedback(
         px = _extract_intent_exec_price(it)
         if px <= 0.0:
             continue
-        filled_rows.append(
-            build_normalized_filled_ai_intent_row(
-                it,
-                venue=ven,
-                symbol=sym,
-                side=side,
-                ts_s=ref_ts,
-                px=px,
-                fee_resolver=fee_resolver,
-                include_slippage=True,
-            )
+        f_row = build_normalized_filled_ai_intent_row(
+            it,
+            venue=ven,
+            symbol=sym,
+            side=side,
+            ts_s=ref_ts,
+            px=px,
+            fee_resolver=fee_resolver,
+            include_slippage=True,
         )
+        if price_bars_by_symbol:
+            f_bars = resolve_symbol_price_bars(price_bars_by_symbol, ven, sym)
+            if f_bars:
+                if eff_now >= ref_ts + 900.0 and (px_15m := _lookup_price_at_ts(f_bars, ref_ts + 900.0, max_gap_sec=600.0)) is not None:
+                    f_row["markout_15m_bps"] = round(compute_signed_price_edge_pct(side, px, px_15m) * 100.0, 2)
+                if eff_now >= ref_ts + 3600.0 and (px_1h := _lookup_price_at_ts(f_bars, ref_ts + 3600.0, max_gap_sec=1800.0)) is not None:
+                    f_row["markout_1h_bps"] = round(compute_signed_price_edge_pct(side, px, px_1h) * 100.0, 2)
+        filled_rows.append(f_row)
 
     status_counts, by_side, planned_filled = evaluate_filled_trade_plans(
         filled_rows,
@@ -1914,6 +2043,7 @@ def evaluate_ai_calibration_feedback(
         filled_rows,
         unfilled_counts=unfilled_counts,
         unfilled_limit_offsets_by_venue=unfilled_limit_offsets_by_venue,
+        unfilled_missed_1h_by_venue=unfilled_missed_1h_by_venue,
     )
     all_filled_lim_offs = [
         off_v for r in filled_rows
@@ -1989,6 +2119,15 @@ def format_ai_calibration_feedback_line(calibration: Any) -> str:
                 lim_hdr += f" slip_bps={fmt_signed(lim_s, 1)}"
             if arr_s is not None:
                 lim_hdr += f" arr_bps={fmt_signed(arr_s, 1)}"
+            mk15 = safe_float(vt.get("avg_markout_15m_bps"), default=None)
+            mk1h = safe_float(vt.get("avg_markout_1h_bps"), default=None)
+            if mk15 is not None:
+                lim_hdr += f" mk15m={fmt_signed(mk15, 1)}bp"
+            if mk1h is not None:
+                lim_hdr += f" mk1h={fmt_signed(mk1h, 1)}bp"
+            unf_miss = safe_float(vt.get("avg_unfilled_missed_1h_bps"), default=None)
+            if lim_u >= 1 and unf_miss is not None:
+                lim_hdr += f" unf_miss1h={fmt_signed(unf_miss, 1)}bp"
             unf_off = safe_float(vt.get("med_unfilled_offset_bps"), default=None)
             if lim_u >= 3 and unf_off is not None:
                 lim_hdr += f" unfilled_off_bps={fmt_signed(unf_off, 0)}"

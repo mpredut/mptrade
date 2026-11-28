@@ -507,10 +507,29 @@ def compute_volume_rvol_metrics(
     out: Dict[str, float] = {
         "spot_vol_24h_avg_15m_usd": round(avg_15m_usd, 0),
     }
+    cut_6h = vol_anchor_ms - 6.0 * 3_600_000.0
+    w6h = [(t, u) for t, u in w24 if t > cut_6h]
+    avg_6h_15m_usd: Optional[float] = None
+    if len(w6h) >= 4:
+        active_6h_ms = (
+            sum(
+                (gap if gap <= 3_600_000.0 else step_ms)
+                for a, b in zip(w6h, w6h[1:])
+                if (gap := b[0] - a[0]) > 0.0
+            )
+            + step_ms
+        )
+        eff_6h_h = min(6.0, active_6h_ms / 3_600_000.0)
+        tot_6h_usd = sum(u for _, u in w6h)
+        if eff_6h_h >= 2.0 and tot_6h_usd > 0.0:
+            avg_6h_15m_usd = (tot_6h_usd / eff_6h_h) * 0.25
+            out["spot_vol_6h_avg_15m_usd"] = round(avg_6h_15m_usd, 0)
     if vol_15m_usd > 0.0:
         out["spot_vol_15m_usd"] = round(vol_15m_usd, 0)
         if avg_15m_usd > 0.0:
             out["rvol_15m"] = round(vol_15m_usd / avg_15m_usd, 2)
+        if avg_6h_15m_usd is not None and avg_6h_15m_usd > 0.0:
+            out["rvol_15m_6h"] = round(vol_15m_usd / avg_6h_15m_usd, 2)
     if vol_1h_usd > 0.0:
         out["spot_vol_1h_usd"] = round(vol_1h_usd, 0)
         if eff_avg_1h_usd > 0.0:
