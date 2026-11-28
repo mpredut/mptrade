@@ -651,21 +651,27 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
                     l_u = round(summ.long_liq_usd, 0)
                     s_u = round(summ.short_liq_usd, 0)
                     ev_n = safe_int(summ.events_count, 0)
-                    long_tot += l_u
-                    short_tot += s_u
+                    long_tot += summ.long_liq_usd
+                    short_tot += summ.short_liq_usd
                     events_tot += ev_n
                     if summ.last_event_ts:
                         last_ts = max(last_ts, summ.last_event_ts)
-                    if len(active_cols) > 1 and (ev_n > 0 or l_u > 0.0 or s_u > 0.0):
+                    if len(active_cols) > 1 and (l_u > 0.0 or s_u > 0.0):
                         by_venue[src_lbl] = {
                             "long_15m_usd": l_u,
                             "short_15m_usd": s_u,
                             "events_15m": ev_n,
                         }
+                long_rd = round(long_tot, 0)
+                short_rd = round(short_tot, 0)
+                if long_rd <= 0.0 and short_rd <= 0.0:
+                    events_tot = 0
+                    last_ts = 0.0
+                    by_venue.clear()
                 entry: Dict[str, Any] = {
-                    "long_15m_usd": round(long_tot, 0),
-                    "short_15m_usd": round(short_tot, 0),
-                    "net_15m_usd": round(short_tot - long_tot, 0),
+                    "long_15m_usd": long_rd,
+                    "short_15m_usd": short_rd,
+                    "net_15m_usd": round(short_rd - long_rd, 0),
                     "events_15m": events_tot,
                     "last_event_ts": round(last_ts, 3) if last_ts else 0.0,
                 }

@@ -649,5 +649,85 @@ def test_pass21_json_ws_stream_recv_error_breaks_and_bapi_watchdog_monotonic(mon
     assert unhealthy_hits == ["unhealthy"]
 
 
+def test_ws_streams_accept_small_caller_skew_after_rest_calls_and_reject_far_future():
+    """WS getters must stay fresh when WS ticks arrive seconds after a caller captured ``now`` before REST calls, while rejecting far-future >60s skew."""
+    from intelligence.external.collectors.telemetry_ws_streams import BinanceFuturesKline5mStream
+
+    t0_ms = 1_760_040_000_000
+    t1_ms = t0_ms + 300_000
+    t2_ms = t1_ms + 300_000
+    caller_now = (t2_ms + 30_000) / 1000.0
+    ws_later_ts = caller_now + 1.5
+    ws_corrupt_ts = caller_now + 120.0
+
+    # 1. BinanceFuturesKline5mStream: live WS tick +1.5s after caller_now still serves ws_kline_5m
+    fut_kl = BinanceFuturesKline5mStream(["BTCUSDT"])
+    fut_kl.seed_from_rest_klines(
+        "BTCUSDT",
+        [
+            [t0_ms, "1", "1", "1", "1", "10", t0_ms + 299_999, "100000.0", 10, "6", "60000.0", "0"],
+            [t1_ms, "1", "1", "1", "1", "10", t1_ms + 299_999, "100000.0", 10, "6", "60000.0", "0"],
+        ],
+        now=caller_now,
+    )
+    fut_kl._connected = True
+    fut_kl.ingest_raw_message(
+        {"stream": "btcusdt@kline_5m", "data": {"e": "kline", "s": "BTCUSDT", "k": {"t": t2_ms, "s": "BTCUSDT", "i": "5m", "q": "100000.0", "Q": "70000.0"}}},
+        now_ts=ws_later_ts,
+    )
+    flow = fut_kl.get_futures_flow("BTCUSDT", now=caller_now)
+    assert flow is not None
+    assert flow["perp_flow_source"] == "ws_kline_5m"
+    assert flow["taker_buy_vol_usd"] > flow["taker_sell_vol_usd"]
+
+    fut_kl._last_msg_ts = ws_corrupt_ts
+    assert fut_kl.get_futures_flow("BTCUSDT", now=caller_now) is None
+
+    # 2. BinanceSpotKline5mStream: live WS tick +1.5s after caller_now still serves 0-REST spot flow
+    spot_kl = BinanceSpotKline5mStream(["BTCUSDC"])
+    spot_kl.seed_from_rest_klines(
+        "BTCUSDC",
+        [
+            [t0_ms, "1", "1", "1", "1", "10", t0_ms + 299_999, "100000.0", 10, "6", "60000.0", "0"],
+            [t1_ms, "1", "1", "1", "1", "10", t1_ms + 299_999, "100000.0", 10, "6", "60000.0", "0"],
+        ],
+        now=caller_now,
+    )
+    spot_kl._connected = True
+    spot_kl.ingest_raw_message(
+        {"stream": "btcusdc@kline_5m", "data": {"e": "kline", "s": "BTCUSDC", "k": {"t": t2_ms, "s": "BTCUSDC", "i": "5m", "q": "100000.0", "Q": "60000.0"}}},
+        now_ts=ws_later_ts,
+    )
+    assert spot_kl.get_spot_flow_15m("BTCUSDC", now=caller_now) == (60000.0, 300000.0)
+    spot_kl._last_msg_ts = ws_corrupt_ts
+    assert spot_kl.get_spot_flow_15m("BTCUSDC", now=caller_now) is None
+
+    # 3. BinanceFuturesMarkPriceStream & HyperliquidAssetCtxStream: accept +1.5s skew, reject +120s corrupt future
+    mp_st = BinanceFuturesMarkPriceStream(["BTCUSDT"])
+    mp_st.ingest_raw_message(
+        {"stream": "btcusdt@markPrice@1s", "data": {"e": "markPriceUpdate", "s": "BTCUSDT", "p": "60000.0", "i": "59990.0", "r": "0.0001"}},
+        now_ts=ws_later_ts,
+    )
+    assert mp_st.get_mark_price("BTCUSDT", now=caller_now) is not None
+    mp_st.ingest_raw_message(
+        {"stream": "btcusdt@markPrice@1s", "data": {"e": "markPriceUpdate", "s": "BTCUSDT", "p": "60000.0", "i": "59990.0", "r": "0.0001"}},
+        now_ts=ws_corrupt_ts,
+    )
+    assert mp_st.get_mark_price("BTCUSDT", now=caller_now) is None
+
+    hl_st = HyperliquidAssetCtxStream(["HYPE"])
+    hl_st.ingest_raw_message(
+        {"channel": "activeAssetCtx", "data": {"coin": "HYPE", "ctx": {"funding": "0.00001", "openInterest": "1000", "markPx": "62.0", "oraclePx": "62.0"}}},
+        now_ts=ws_later_ts,
+    )
+    assert hl_st.get_asset_ctx("HYPEUSDC", now=caller_now) is not None
+    hl_st.ingest_raw_message(
+        {"channel": "activeAssetCtx", "data": {"coin": "HYPE", "ctx": {"funding": "0.00001", "openInterest": "1000", "markPx": "62.0", "oraclePx": "62.0"}}},
+        now_ts=ws_corrupt_ts,
+    )
+    assert hl_st.get_asset_ctx("HYPEUSDC", now=caller_now) is None
+
+
+
 
 

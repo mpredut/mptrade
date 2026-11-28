@@ -852,9 +852,11 @@ def load_symbol_microstructure(
                     rl_l = safe_nonneg_float(rliq_entry.get("long_15m_usd"), default=None)
                     rl_s = safe_nonneg_float(rliq_entry.get("short_15m_usd"), default=None)
                     rl_n = safe_pos_int(rliq_entry.get("events_15m"), default=0) or 0
-                    if rl_l is not None and rl_s is not None and (rl_n > 0 or rl_l > 0.0 or rl_s > 0.0):
-                        m_info["realized_liq_15m_long_usd"] = round(rl_l, 0)
-                        m_info["realized_liq_15m_short_usd"] = round(rl_s, 0)
+                    rl_l_rd = round(rl_l, 0) if rl_l is not None else None
+                    rl_s_rd = round(rl_s, 0) if rl_s is not None else None
+                    if rl_l_rd is not None and rl_s_rd is not None and (rl_l_rd > 0.0 or rl_s_rd > 0.0):
+                        m_info["realized_liq_15m_long_usd"] = rl_l_rd
+                        m_info["realized_liq_15m_short_usd"] = rl_s_rd
                         m_info["realized_liq_15m_events"] = rl_n
                         m_info["_realized_liq_ts"] = rliq_ts
                         if isinstance(rliq_srcs := rliq_doc.get("sources"), list) and rliq_srcs:

@@ -1617,7 +1617,7 @@ def _build_microstructure_symbol_record(
     if caps.has_liquidation_clusters and (
         (rl_l := safe_float(minfo.get("realized_liq_15m_long_usd"), None)) is not None
         and (rl_s := safe_float(minfo.get("realized_liq_15m_short_usd"), None)) is not None
-        and (rl_l > 0.0 or rl_s > 0.0 or (safe_float(minfo.get("realized_liq_15m_events"), 0.0) or 0.0) > 0.0)
+        and (rl_l >= 0.5 or rl_s >= 0.5)
     ):
         rl_n = safe_int(minfo.get("realized_liq_15m_events"), 0) or 0
         rl_n_sfx = f", n={rl_n}" if rl_n > 0 else ""

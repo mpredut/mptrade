@@ -2779,6 +2779,98 @@ def test_equity_whale_excludes_prior_session_moc_bars_and_sets_taker_bar_ts_ms(t
     assert abs(snap_post.taker_buy_vol_usd - snap_post.taker_sell_vol_usd) <= (snap_post.taker_buy_vol_usd + snap_post.taker_sell_vol_usd) + 1.0
 
 
+def test_realized_liq_15m_sub_dollar_dust_coherence_end_to_end(tmp_path):
+    """Sub-$0.50 forced liquidation dust must never emit n>0 with long=$0, short=$0 across cache, microstructure, or prompt."""
+    from cachepaths import CACHE_REALIZED_LIQUIDATIONS_FILENAME, resolve_cachedb_filepath
+    from intelligence.external.collectors.bybit_liquidations_collector import (
+        BinanceFuturesLiquidationCollector,
+        BybitLiquidationCollector,
+    )
+    from intelligence.globaltelemetry_collector import GlobalTelemetryCollector
+    from intelligence.sentiment.collectors.microstructure_collector import load_symbol_microstructure
+    from intelligence.sentiment.evaluators.prompt_invariants_evaluator import (
+        audit_rendered_prompt_text,
+        audit_snapshot_invariants,
+    )
+    from orchestratorOS.supervisor.prompt_sections import _format_microstructure_section
+    from state_io import atomic_write_json, read_json_dict
+
+    now_s = 1_795_893_040.0
+    cdir = tmp_path / "rliq_dust"
+    (cdir / "telemetry").mkdir(parents=True, exist_ok=True)
+    atomic_write_json(
+        str(cdir / "telemetry" / "derivatives_telemetry_ARBUSDC.json"),
+        {"symbol": "ARBUSDC", "ts": now_s - 5.0, "funding_rate": 0.0001, "open_interest_usd": 23_000_000.0},
+    )
+
+    # 1. Single sub-$0.50 dust liquidation (e.g. 3 ARB @ $0.11 = $0.33) -> rounded total is $0, so events_15m must stay 0
+    bn_col = BinanceFuturesLiquidationCollector(symbols=["ARBUSDT"], start_sync=False)
+    bn_col.record_event("ARBUSDT", "LONG", 0.33, ts=now_s - 30.0)
+    bybit_col = BybitLiquidationCollector(symbols=["ARBUSDT"], start_sync=False)
+    gtc = GlobalTelemetryCollector(symbols=["ARBUSDC"], cache_dir=str(cdir), skip_news=True, skip_external=True)
+    gtc.bybit_liq_collector = bybit_col
+    gtc.binance_liq_collector = bn_col
+    assert gtc.update_realized_liquidations(force=True, now=now_s) is True
+
+    rliq_path = str(resolve_cachedb_filepath(str(cdir / CACHE_REALIZED_LIQUIDATIONS_FILENAME)))
+    rliq_doc = read_json_dict(rliq_path, default={})
+    arb_rl = rliq_doc["symbols"]["ARBUSDT"]
+    assert arb_rl["long_15m_usd"] == 0.0
+    assert arb_rl["short_15m_usd"] == 0.0
+    assert arb_rl["events_15m"] == 0
+    assert "by_venue" not in arb_rl
+
+    m_arb = load_symbol_microstructure(str(cdir), "ARBUSDC")
+    assert "realized_liq_15m_events" not in m_arb
+    assert audit_snapshot_invariants({"microstructure": {"ARBUSDC": m_arb}}) == []
+    sec3b = "\n".join(_format_microstructure_section({"ARBUSDC": m_arb}, {"ARBUSDC": {"price": 0.1106}}, now_ts=now_s))
+    assert "realized_liq_15m(" not in sec3b
+
+    # 2. Defensive consumer/renderer guard against legacy incoherent cache payload (n=1, long=$0, short=$0)
+    atomic_write_json(
+        rliq_path,
+        {
+            "ts": now_s,
+            "source": "multi_venue_ws",
+            "sources": ["bybit_ws", "binance_futures_ws"],
+            "symbols": {"ARBUSDT": {"long_15m_usd": 0.0, "short_15m_usd": 0.0, "net_15m_usd": 0.0, "events_15m": 1}},
+        },
+    )
+    m_arb_legacy = load_symbol_microstructure(str(cdir), "ARBUSDC")
+    assert "realized_liq_15m_events" not in m_arb_legacy
+    sec3b_legacy = "\n".join(
+        _format_microstructure_section(
+            {"ARBUSDC": {"realized_liq_15m_long_usd": 0.2, "realized_liq_15m_short_usd": 0.0, "realized_liq_15m_events": 1}},
+            {"ARBUSDC": {"price": 0.1106}},
+            now_ts=now_s,
+        )
+    )
+    assert "realized_liq_15m(" not in sec3b_legacy
+
+    # 3. Cross-venue unrounded sum: $0.40 + $0.40 = $0.80 -> rounds to $1 with n=2, coherent in snapshot & rendered prompt
+    bybit_col.record_event("ARBUSDT", "LONG", 0.40, ts=now_s - 20.0)
+    bn_col.record_event("ARBUSDT", "LONG", 0.07, ts=now_s - 10.0)  # total long = 0.33 + 0.07 + 0.40 = $0.80 -> $1
+    assert gtc.update_realized_liquidations(force=True, now=now_s) is True
+    rliq_doc2 = read_json_dict(rliq_path, default={})
+    arb_rl2 = rliq_doc2["symbols"]["ARBUSDT"]
+    assert arb_rl2["long_15m_usd"] == 1.0
+    assert arb_rl2["events_15m"] == 3
+    m_arb2 = load_symbol_microstructure(str(cdir), "ARBUSDC")
+    assert m_arb2["realized_liq_15m_long_usd"] == 1.0
+    assert m_arb2["realized_liq_15m_events"] == 3
+    assert audit_snapshot_invariants({"microstructure": {"ARBUSDC": m_arb2}}) == []
+    sec3b_ok = "\n".join(_format_microstructure_section({"ARBUSDC": m_arb2}, {"ARBUSDC": {"price": 0.1106}}, now_ts=now_s))
+    assert "realized_liq_15m(long=$1, short=$0, n=3" in sec3b_ok
+    prompt_ok = (
+        "LIVE TELEMETRY SNAPSHOT:\n"
+        "### 3. TRADABLE MARKETS (UNIFIED PRICE, BOOK & FLOW — ALL COINS):\n"
+        "  * ARBUSDC: Price=$0.1106\n"
+        f"    - Book: ob_mid=0.1106, realized_liq_15m(long=$1, short=$0, n=3, src=bybit+binance)\n"
+    )
+    assert audit_rendered_prompt_text(prompt_ok) == []
+
+
+
 
 
 
