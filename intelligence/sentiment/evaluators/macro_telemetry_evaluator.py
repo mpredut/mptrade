@@ -22,6 +22,7 @@ from intelligence.macro.calendar_ssot import (
 )
 from botcore import (
     _parse_bool_flag,
+    clean_scalar_str,
     coerce_dict_maps,
     first_pos_float,
     fmt_signed,
@@ -519,6 +520,8 @@ class DeribitOptionsSurfaceEvaluator(MacroTelemetryEvaluatorBase):
 
     cls_name = "DeribitOptionsSurfaceEvaluator"
     _MIN_SKEW_DTE_SEC: float = 86400.0
+    _PREFERRED_SKEW_MIN_DTE_SEC: float = 7.0 * 86400.0
+    _PREFERRED_SKEW_MAX_DTE_SEC: float = 35.0 * 86400.0
     _DERIBIT_MONTH_MAP: Dict[str, int] = {
         "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
         "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
@@ -574,6 +577,7 @@ class DeribitOptionsSurfaceEvaluator(MacroTelemetryEvaluatorBase):
                         spot = u_px
                         break
             call_oi = put_oi = 0.0
+            pref_put_iv_num = pref_put_iv_den = pref_call_iv_num = pref_call_iv_den = 0.0
             put_iv_num = put_iv_den = call_iv_num = call_iv_den = 0.0
             all_put_iv_num = all_put_iv_den = all_call_iv_num = all_call_iv_den = 0.0
             for b in books:
@@ -590,14 +594,19 @@ class DeribitOptionsSurfaceEvaluator(MacroTelemetryEvaluatorBase):
                     iv *= 100.0
                 if strike is None or oi <= 0.0 or opt_type not in ("C", "P"):
                     continue
-                # Exclude expiring 0-DTE (<24h) options from skew IV averages to prevent
-                # pre-settlement gamma IV spikes and OI imbalance from causing Simpson's paradox,
-                # while keeping full live book OI in PC_OI and falling back if no >=24h quotes exist.
+                # Prefer institutional 7-35 DTE expiries where 2-12% OTM strikes approximate ~25-delta
+                # without mixing 0-DTE gamma spikes or 180-DTE LEAPS (~45-delta) into Simpson's paradox;
+                # fall back cleanly to >=24h expiries, then full book, while keeping full book OI in PC_OI.
                 is_short_expiry = False
+                is_preferred_tenor = False
                 if eff_now is not None:
                     exp_ts = self._parse_expiry_ts(parts[1])
-                    if exp_ts is not None and (exp_ts - eff_now) < self._MIN_SKEW_DTE_SEC:
-                        is_short_expiry = True
+                    if exp_ts is not None:
+                        dte_sec = exp_ts - eff_now
+                        if dte_sec < self._MIN_SKEW_DTE_SEC:
+                            is_short_expiry = True
+                        elif self._PREFERRED_SKEW_MIN_DTE_SEC <= dte_sec <= self._PREFERRED_SKEW_MAX_DTE_SEC:
+                            is_preferred_tenor = True
                 if opt_type == "C":
                     call_oi += oi
                     if spot > 0.0 and 1.02 * spot <= strike <= 1.12 * spot and 5.0 <= iv <= 250.0:
@@ -606,6 +615,9 @@ class DeribitOptionsSurfaceEvaluator(MacroTelemetryEvaluatorBase):
                         if not is_short_expiry:
                             call_iv_num += iv * oi
                             call_iv_den += oi
+                        if is_preferred_tenor:
+                            pref_call_iv_num += iv * oi
+                            pref_call_iv_den += oi
                 else:
                     put_oi += oi
                     if spot > 0.0 and 0.88 * spot <= strike <= 0.98 * spot and 5.0 <= iv <= 250.0:
@@ -614,13 +626,21 @@ class DeribitOptionsSurfaceEvaluator(MacroTelemetryEvaluatorBase):
                         if not is_short_expiry:
                             put_iv_num += iv * oi
                             put_iv_den += oi
+                        if is_preferred_tenor:
+                            pref_put_iv_num += iv * oi
+                            pref_put_iv_den += oi
 
             if call_oi > 0.0 and put_oi > 0.0:
                 out[f"{pfx}_pc_oi_ratio"] = round(put_oi / call_oi, 2)
-            if put_iv_den > 0.0 and call_iv_den > 0.0:
+            if pref_put_iv_den > 0.0 and pref_call_iv_den > 0.0:
+                out[f"{pfx}_skew_25d_pct"] = round((pref_put_iv_num / pref_put_iv_den) - (pref_call_iv_num / pref_call_iv_den), 2) + 0.0
+                out[f"{pfx}_skew_tenor"] = "7-35d"
+            elif put_iv_den > 0.0 and call_iv_den > 0.0:
                 out[f"{pfx}_skew_25d_pct"] = round((put_iv_num / put_iv_den) - (call_iv_num / call_iv_den), 2) + 0.0
+                out[f"{pfx}_skew_tenor"] = "ge1d"
             elif all_put_iv_den > 0.0 and all_call_iv_den > 0.0:
                 out[f"{pfx}_skew_25d_pct"] = round((all_put_iv_num / all_put_iv_den) - (all_call_iv_num / all_call_iv_den), 2) + 0.0
+                out[f"{pfx}_skew_tenor"] = "all"
         return out
 
 
@@ -1294,13 +1314,15 @@ def format_macro_benchmarks_summary_line(data: Any, *, include_crypto: bool = Tr
         pfx = ccy.lower()
         opt_parts: List[str] = []
         if (rv_v := safe_pos_float(data.get(f"{pfx}_rv_pct", items.get(f"{pfx}_rv_pct")), default=None)) is not None:
-            opt_parts.append(f"RV={rv_v:.1f}%")
+            opt_parts.append(f"RV15d={rv_v:.1f}%")
         if (vrp_v := safe_float(data.get(f"{pfx}_vrp_pct", items.get(f"{pfx}_vrp_pct")), default=None)) is not None:
             opt_parts.append(f"VRP={fmt_signed(vrp_v, 1)}%")
         if (pc_v := safe_pos_float(data.get(f"{pfx}_pc_oi_ratio", items.get(f"{pfx}_pc_oi_ratio")), default=None)) is not None:
             opt_parts.append(f"PC_OI={pc_v:.2f}")
         if (sk_v := safe_float(data.get(f"{pfx}_skew_25d_pct", items.get(f"{pfx}_skew_25d_pct")), default=None)) is not None:
-            opt_parts.append(f"Skew_25d={fmt_signed(sk_v)}%")
+            sk_tenor = clean_scalar_str(data.get(f"{pfx}_skew_tenor", items.get(f"{pfx}_skew_tenor")))
+            sk_sfx = f"[{sk_tenor}]" if sk_tenor == "7-35d" else ""
+            opt_parts.append(f"Skew_25d={fmt_signed(sk_v)}%{sk_sfx}")
         if opt_parts:
             lbl = f"{ccy}_Options"
             parts.append(f"{lbl}({', '.join(opt_parts)})")

@@ -10561,6 +10561,156 @@ def test_pass35_macro_analyzer_future_ts_heartbeat_isolation_and_datasets_overfl
     assert format_ohlc_bars_log_span([{"timestamp": 10**18}]) == "1 bars ? -> ?"
 
 
+def test_crypto_prompt_medium_audit_fixes_12_to_15():
+    """Verify MEDIU audit fixes #12-#15:
+    #12: kalman_vel noise gate (|kalman_z| < 1.0 suppressed) and explicit %/m unit when significant.
+    #13: Deribit 7-35 DTE near-month Skew_25d (excluding LEAPS Simpson's paradox) and RV15d horizon clarity.
+    #14: EnterprisePortfolioRiskEvaluator max(vol_1h, atr_4h/2) + xStock span_7d VaR floor, and dust/illiquid corr exclusion.
+    #15: Bar-0 and bar-1 listing-spike clamp, Farside Daily (fetched=...m) label, and perp_bar_lag in live_btc_flow_delta.
+    """
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from intelligence.sentiment.evaluators.long_horizon_evaluator import _normalize_daily_bars
+    from intelligence.sentiment.evaluators.macro_telemetry_evaluator import (
+        compute_deribit_options_surface,
+        format_macro_benchmarks_summary_line,
+    )
+    from intelligence.sentiment.evaluators.prompt_invariants_evaluator import audit_rendered_prompt_text
+    from intelligence.sentiment.evaluators.tca_risk_evaluator import compute_enterprise_portfolio_risk_metrics
+    from orchestratorOS.supervisor.prompt_sections import (
+        _build_market_price_symbol_record,
+        _format_macro_and_news_section,
+    )
+
+    # #12: Sub-1sigma kalman_vel is suppressed; >=1sigma kalman_vel carries explicit %/m unit
+    rec_noise = _build_market_price_symbol_record(
+        "HYPEUSDC",
+        {
+            "price": 63.89,
+            "kalman_vel": -0.01877,
+            "kalman_vel_z": -0.32,
+            "vel_90s_pct_min": 0.0094,
+            "accel_90s_pct_min2": 0.001,
+            "chg_24h_pct": 1.2,
+        },
+        [],
+        btc_entry=None,
+        obs_syms=set(),
+        compact_observe_only=False,
+        active_symbols=None,
+    )
+    assert "kalman_vel=" not in rec_noise["legacy_line"]
+    assert "kalman_z=-0.32" in rec_noise["legacy_line"]
+
+    rec_sig = _build_market_price_symbol_record(
+        "HYPEUSDC",
+        {
+            "price": 63.89,
+            "kalman_vel": 0.052,
+            "kalman_vel_z": 1.45,
+            "vel_90s_pct_min": 0.04,
+            "accel_90s_pct_min2": 0.005,
+            "chg_24h_pct": 1.2,
+        },
+        [],
+        btc_entry=None,
+        obs_syms=set(),
+        compact_observe_only=False,
+        active_symbols=None,
+    )
+    assert "kalman_vel=+0.05200%/m" in rec_sig["legacy_line"]
+
+    # #13: Deribit 7-35 DTE preferred tenor prevents 180-DTE LEAPS dilution; summary renders RV15d & [7-35d]
+    now_ts = datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc).timestamp()
+    books = [
+        # 14-DTE institutional near-month: clean +6.20% skew
+        {"instrument_name": "BTC-12DEC26-66000-P", "estimated_delivery_price": 70000.0, "open_interest": 1000.0, "mark_iv": 58.2},
+        {"instrument_name": "BTC-12DEC26-74000-C", "estimated_delivery_price": 70000.0, "open_interest": 1000.0, "mark_iv": 52.0},
+        # 180-DTE LEAPS with huge OI & muted +2.0% skew (must NOT dilute 7-35d skew)
+        {"instrument_name": "BTC-28MAY27-66000-P", "estimated_delivery_price": 70000.0, "open_interest": 20000.0, "mark_iv": 54.0},
+        {"instrument_name": "BTC-28MAY27-74000-C", "estimated_delivery_price": 70000.0, "open_interest": 20000.0, "mark_iv": 52.0},
+    ]
+    surf = compute_deribit_options_surface(books, currency="BTC", dvol=51.0, rv=68.2, now_ts=now_ts)
+    assert surf["btc_skew_25d_pct"] == pytest.approx(6.2, abs=0.01)
+    assert surf["btc_skew_tenor"] == "7-35d"
+    assert surf["btc_vrp_pct"] == pytest.approx(-17.2, abs=0.01)
+
+    bench_line = format_macro_benchmarks_summary_line({"btc_dvol": 51.0, **surf})
+    assert "BTC_Options(RV15d=68.2%, VRP=-17.2%, PC_OI=1.00, Skew_25d=+6.20%[7-35d])" in bench_line
+    # Prompt invariant auditor validates RV15d & VRP math cleanly
+    sample_p = f"LIVE TELEMETRY SNAPSHOT:\n### 2. MACRO, REGIME & CROSS-MARKET:\n- US Equities: {bench_line}\n"
+    assert audit_rendered_prompt_text(sample_p) == []
+
+    # #14: Weekend SPCXxUSD VaR uses atr_4h/2 & span_7d floor; dust (<$25) & illiquid weekend xStock excluded from avg_corr_24h
+    risk = compute_enterprise_portfolio_risk_metrics(
+        {
+            "tradable_positions": [
+                {"venue": "kraken", "symbol": "SPCXxUSD", "value_usd": 1600.0},
+                {"venue": "binance", "symbol": "TAOUSDC", "value_usd": 1.20},
+                {"venue": "hyperliquid", "symbol": "HYPEUSDC", "value_usd": 600.0},
+            ],
+            "venue_quote_cash": {"binance:USDC": {"venue": "binance", "free": 10000.0}},
+        },
+        {
+            "SPCXxUSD": {"price": 135.0, "vol_1h_pct": 0.34, "atr_4h_pct": 1.74, "span_7d_pct": 22.86, "corr_btc_24h": 0.15},
+            "TAOUSDC": {"price": 180.0, "vol_1h_pct": 1.0, "corr_btc_24h": 0.99},
+            "HYPEUSDC": {"price": 60.0, "vol_1h_pct": 1.1, "corr_btc_24h": 0.72},
+        },
+        {
+            "SPCXxUSD": {"spot_vol_15m_usd": 0.0},
+            "HYPEUSDC": {"spot_vol_15m_usd": 2_500_000.0},
+        },
+    )
+    # Real VaR must reflect ~4.3% daily vol on SPCXxUSD (> $100), not weekend-tick $41
+    assert risk["intraday_var_95_usd"] > 100.0
+    # avg_corr_vs_btc_24h excludes TAO dust ($1.20 < $25) and illiquid weekend SPCXxUSD (spot_vol_15m=0), keeping HYPE (0.72)
+    assert risk["avg_corr_vs_btc_24h"] == pytest.approx(0.72, abs=0.01)
+    assert "HYPE" in risk["corr_vs_btc_24h"]
+    assert "TAO" not in risk["corr_vs_btc_24h"]
+
+    # #15a: Listing spike clamp covers both bar 0 and bar 1 UTC rollover wicks
+    day_ms = 86_400_000.0
+    t0_ms = 1_700_000_000_000.0
+    bars_raw = [
+        [t0_ms + 0 * day_ms, 1.0, 2.90, 0.95, 1.05, 1000.0],  # bar 0 listing wick spike
+        [t0_ms + 1 * day_ms, 1.05, 2.50, 1.00, 1.10, 1000.0], # bar 1 rollover wick spike
+        [t0_ms + 2 * day_ms, 1.10, 1.20, 1.02, 1.15, 1000.0],
+        [t0_ms + 3 * day_ms, 1.15, 1.22, 1.08, 1.18, 1000.0],
+        [t0_ms + 4 * day_ms, 1.18, 1.25, 1.10, 1.20, 1000.0],
+    ]
+    norm_bars = _normalize_daily_bars(bars_raw)
+    assert norm_bars[0][2] == pytest.approx(1.05)
+    assert norm_bars[1][2] == pytest.approx(1.10)
+
+    # #15c & #15d: ETF Flows renders (fetched=...m) and live_btc_flow_delta annotates perp_bar_lag + live spot_cvd_15m
+    ref_now = 1_796_000_900.0
+    sec2_lines = _format_macro_and_news_section(
+        SimpleNamespace(
+            sentiment_advisor={"confidence": 0.7, "ts": ref_now - 600.0, "summary": "Neutral regime."},
+            etf_flows={
+                "ts": ref_now - 900.0,
+                "assets": {"BTC": {"latest_date": "2026-11-27", "latest_net_flow_musd": -120.0}},
+            },
+            microstructure={
+                "BTCUSDC": {
+                    "taker_buy_sell_ratio": 1.15,
+                    "cvd_15m_usd": 40_000_000.0,
+                    "perp_flow_bar_lag_sec": 780.0,
+                    "spot_cvd_15m_usd": -1_200_000.0,
+                }
+            },
+        ),
+        asset_scope="crypto",
+        now_ts=ref_now,
+    )
+    sec2_txt = "\n".join(sec2_lines)
+    assert "(fetched=15.0m)" in sec2_txt
+    assert "perp_bar_lag=13m" in sec2_txt
+    assert "spot_cvd_15m=-$1.20M" in sec2_txt
+
+
+
 
 
 

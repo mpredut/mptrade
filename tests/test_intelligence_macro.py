@@ -1746,7 +1746,7 @@ def test_cross_asset_regime_vix_and_symmetric_ai_telemetry(tmp_path):
     assert "IBIT=$46.80 (+1.85% 24h)" in summary_line
     assert "CB_Premium=+9.4bps" in summary_line
     assert "BTC_DVOL=51.2%" in summary_line
-    assert "BTC_Options(RV=44.0%, VRP=+7.2%, PC_OI=0.48, Skew_25d=-1.25%)" in summary_line
+    assert "BTC_Options(RV15d=44.0%, VRP=+7.2%, PC_OI=0.48, Skew_25d=-1.25%)" in summary_line
 
     eq_macro_line = format_equity_macro_regime_line(decouple_crypto)
     assert "SPY=$576.00 (-0.75% 24h)" in eq_macro_line
@@ -2030,7 +2030,7 @@ def test_cross_asset_regime_vix_and_symmetric_ai_telemetry(tmp_path):
     assert compute_equity_macro_regime(premarket_gap_up_mb) == "RISK_ON"
     summary_with_eth_and_lead = format_macro_benchmarks_summary_line(premarket_gap_up_mb)
     assert "Futures_Lead=" in summary_with_eth_and_lead
-    assert "ETH_Options(RV=52.5%, VRP=+11.5%, PC_OI=1.26, Skew_25d=+6.50%)" in summary_with_eth_and_lead
+    assert "ETH_Options(RV15d=52.5%, VRP=+11.5%, PC_OI=1.26, Skew_25d=+6.50%)" in summary_with_eth_and_lead
 
     cmc_premarket = build_cross_market_context(
         {"NVDA_US_EQ": {"price": 138.5, "chg_24h_pct": -0.80}, "BTCUSDC": {"price": 69500.0, "chg_1h_pct": 0.45, "chg_24h_pct": 1.20}},

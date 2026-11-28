@@ -367,7 +367,7 @@ class MacroBenchmarksSnapshotCollector(MacroTelemetryCollectorBase):
     _POST_YAHOO_RESERVED_SEC = 4.0
     _DERIBIT_CARRYOVER_MAX_AGE_SEC = 3600.0
     _COINBASE_CARRYOVER_MAX_AGE_SEC = 300.0
-    _DERIBIT_METRIC_SUFFIXES = ("dvol", "rv_pct", "vrp_pct", "pc_oi_ratio", "skew_25d_pct")
+    _DERIBIT_METRIC_SUFFIXES = ("dvol", "rv_pct", "vrp_pct", "pc_oi_ratio", "skew_25d_pct", "skew_tenor")
 
     def collect(
         self,

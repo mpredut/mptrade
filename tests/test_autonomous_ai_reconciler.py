@@ -8685,7 +8685,7 @@ def test_institutional_quant_desk_layers_tca_risk_engine_basis_and_kraken_pairs(
     assert "btc_gamma_pin_strike" not in opt_surf
     assert "dealer_gamma_regime" not in opt_surf
     mb_line = format_macro_benchmarks_summary_line({"items": {"SPY": {"price": 754.2, "chg_24h_pct": 0.28}}, "btc_dvol": 39.9, **opt_surf})
-    assert "BTC_Options(RV=32.1%, VRP=+7.8%, PC_OI=0.24, Skew_25d=+3.00%)" in mb_line
+    assert "BTC_Options(RV15d=32.1%, VRP=+7.8%, PC_OI=0.24, Skew_25d=+3.00%)" in mb_line
 
 
 def test_prompt_deanchoring_and_cognitive_noise_optimizations(tmp_path):

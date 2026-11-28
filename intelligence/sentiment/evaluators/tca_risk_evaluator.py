@@ -497,6 +497,7 @@ class EnterprisePortfolioRiskEvaluator(TcaRiskEvaluatorBase):
     """Concrete evaluator (Level 3) computing Unified NAV, BTC-Beta, 24h Correlation, 95% VaR, and subcycle LIFO PnL."""
 
     cls_name = "EnterprisePortfolioRiskEvaluator"
+    _CORR_MIN_POSITION_USD: float = 25.0
 
     def evaluate(
         self,
@@ -530,7 +531,7 @@ class EnterprisePortfolioRiskEvaluator(TcaRiskEvaluatorBase):
         total_quote_reserve_usd = safe_nonneg_float(nav.get("total_quote_reserve_usd"), default=0.0) or 0.0
         unified_nav = safe_nonneg_float(nav.get("portfolio_total_usd"), default=0.0) or 0.0
 
-        pos_exposures: List[Tuple[str, bool, float, float, float, float]] = []
+        pos_exposures: List[Tuple[str, bool, float, float, float, float, bool]] = []
         mb_snap = portfolio_summary.get("macro_benchmarks") if isinstance(portfolio_summary.get("macro_benchmarks"), dict) else {}
         mb_items = mb_snap.get("items") if isinstance(mb_snap.get("items"), dict) else mb_snap
         vix_entry = mb_items.get("VIX") if isinstance(mb_items, dict) and isinstance(mb_items.get("VIX"), dict) else {}
@@ -591,6 +592,18 @@ class EnterprisePortfolioRiskEvaluator(TcaRiskEvaluatorBase):
                     raw_corr_v = raw_corr_v / 100.0
                 corr_v = max(-1.0, min(1.0, raw_corr_v))
                 vol_1h_raw = safe_pos_float(_resolve_p_metric("vol_1h_pct"), default=None)
+                atr_4h_raw = safe_pos_float(_resolve_p_metric("atr_4h_pct"), default=None)
+                eff_vol_1h = (
+                    max(vol_1h_raw, atr_4h_raw / 2.0)
+                    if (vol_1h_raw is not None and atr_4h_raw is not None)
+                    else (vol_1h_raw if vol_1h_raw is not None else (atr_4h_raw / 2.0 if atr_4h_raw is not None else None))
+                )
+                span_7d = safe_pos_float(_resolve_p_metric("span_7d_pct"), default=None)
+                eq_span_daily = (
+                    (span_7d / (2.0 * math.sqrt(5.0 if is_eq else 7.0)))
+                    if (is_eq_like and span_7d is not None)
+                    else None
+                )
                 macro_daily_vol = (
                     vix_daily_floor
                     if is_eq_like
@@ -604,25 +617,43 @@ class EnterprisePortfolioRiskEvaluator(TcaRiskEvaluatorBase):
                         )
                     )
                 )
-                if vol_1h_raw is not None:
-                    raw_daily_v = vol_1h_raw * math.sqrt(6.5 if is_eq else 24.0)
-                    if is_macro_vol_stress and macro_daily_vol is not None:
+                if eff_vol_1h is not None:
+                    raw_daily_v = eff_vol_1h * math.sqrt(6.5 if is_eq else 24.0)
+                    if is_eq_like:
+                        if eq_span_daily is not None:
+                            raw_daily_v = max(raw_daily_v, eq_span_daily)
+                        if macro_daily_vol is not None:
+                            raw_daily_v = max(raw_daily_v, macro_daily_vol)
+                    elif is_macro_vol_stress and macro_daily_vol is not None:
                         raw_daily_v = max(raw_daily_v, macro_daily_vol)
                     daily_vol_pct = min(25.0, max(0.8, raw_daily_v))
                 elif is_eq_like:
-                    span_7d = safe_pos_float(_resolve_p_metric("span_7d_pct"), default=None)
                     daily_vol_pct = min(
                         25.0,
                         max(
                             0.8,
-                            (span_7d / (2.0 * math.sqrt(5.0 if is_eq else 7.0)))
-                            if span_7d is not None
+                            eq_span_daily
+                            if eq_span_daily is not None
                             else (macro_daily_vol if macro_daily_vol is not None else 2.2),
                         ),
                     )
                 else:
                     daily_vol_pct = min(25.0, max(0.8, macro_daily_vol if macro_daily_vol is not None else (1.0 * math.sqrt(24.0))))
-                pos_exposures.append((base, is_eq, val_u, beta_v, corr_v, daily_vol_pct))
+                m_info = casefold_get(microstructure, sym) if isinstance(microstructure, dict) else None
+                spot_vol_15m = (
+                    safe_nonneg_float(m_info.get("spot_vol_15m_usd"), default=None)
+                    if isinstance(m_info, dict)
+                    else None
+                )
+                is_illiquid_tok_eq = bool(
+                    ident.is_tokenized_equity
+                    and (
+                        (spot_vol_15m is not None and spot_vol_15m <= 0.0)
+                        or (vol_1h_raw is not None and vol_1h_raw < 0.05)
+                    )
+                )
+                corr_eligible = (val_u >= self._CORR_MIN_POSITION_USD) and (not is_illiquid_tok_eq)
+                pos_exposures.append((base, is_eq, val_u, beta_v, corr_v, daily_vol_pct, corr_eligible))
 
         if unified_nav <= 0.0:
             return {}
@@ -630,27 +661,28 @@ class EnterprisePortfolioRiskEvaluator(TcaRiskEvaluatorBase):
         free_cash_pct = round((free_cash_usd / unified_nav) * 100.0, 1)
         locked_quote_pct = round((locked_quote_usd / unified_nav) * 100.0, 1)
         total_quote_reserve_pct = round((total_quote_reserve_usd / unified_nav) * 100.0, 1)
-        beta_adj_usd = sum(val_u * beta_v for _, _, val_u, beta_v, _, _ in pos_exposures)
+        beta_adj_usd = sum(val_u * beta_v for _, _, val_u, beta_v, _, _, _ in pos_exposures)
         portfolio_btc_beta = round(beta_adj_usd / unified_nav, 2)
 
-        crypto_bases = {base for base, is_eq, _, _, _, _ in pos_exposures if not is_eq}
+        crypto_bases = {base for base, is_eq, _, _, _, _, _ in pos_exposures if not is_eq}
         corr_map: Dict[str, float] = {
             ensure_equity_suffix(base, is_equity=is_eq and base in crypto_bases): round(corr_v, 2)
-            for base, is_eq, _, _, corr_v, _ in pos_exposures
-            if base != "BTC"
+            for base, is_eq, _, _, corr_v, _, elig in pos_exposures
+            if base != "BTC" and elig
         }
-        non_btc_pairs = [(val_u, c) for b, _, val_u, _, c, _ in pos_exposures if b != "BTC"]
+        non_btc_pairs = [(val_u, c) for b, _, val_u, _, c, _, elig in pos_exposures if b != "BTC" and elig]
         non_btc_val_sum = sum(v for v, _ in non_btc_pairs)
+        has_btc_pos = any(b == "BTC" for b, *_ in pos_exposures)
         avg_corr_24h = (
             round(sum(v * c for v, c in non_btc_pairs) / non_btc_val_sum, 2)
             if non_btc_val_sum > 0.0
-            else (1.0 if pos_exposures else 0.0)
+            else (1.0 if has_btc_pos else 0.0)
         )
 
         var_cov_sum = 0.0
-        for i, (base_i, is_eq_i, val_i, _, corr_i, dvol_i) in enumerate(pos_exposures):
+        for i, (base_i, is_eq_i, val_i, _, corr_i, dvol_i, _) in enumerate(pos_exposures):
             sig_i = val_i * (dvol_i / 100.0)
-            for j, (base_j, is_eq_j, val_j, _, corr_j, dvol_j) in enumerate(pos_exposures):
+            for j, (base_j, is_eq_j, val_j, _, corr_j, dvol_j, _) in enumerate(pos_exposures):
                 sig_j = val_j * (dvol_j / 100.0)
                 rho_ij = 1.0 if (i == j or (base_i and base_i == base_j and is_eq_i == is_eq_j)) else max(-0.5, min(0.98, corr_i * corr_j))
                 var_cov_sum += sig_i * sig_j * rho_ij

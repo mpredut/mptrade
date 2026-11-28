@@ -30,6 +30,7 @@ from botcore import (
     resolve_now_ts,
     safe_float,
     safe_int,
+    safe_nonneg_float,
     safe_pos_float,
 )
 from cachepaths import canonical_base_asset, clean_symbol_key
@@ -39,6 +40,7 @@ from intelligence.macro_sentiment_ssot import (
     format_age_sec_compact,
     format_interval_sec_label,
     resolve_derived_telemetry_intervals,
+    resolve_kalman_vel_z,
 )
 from intelligence.sentiment.evaluators.long_horizon_evaluator import (
     format_long_horizon_section_lines,
@@ -120,12 +122,18 @@ def _resolve_sensor_age_min(d: Any, now_ts: Optional[float] = None) -> Optional[
     return safe_float(d.get("age_min"), default=None)
 
 
-def _age_sfx(d: Dict[str, Any], parens: bool = False, now_ts: Optional[float] = None) -> str:
+def _age_sfx(
+    d: Dict[str, Any],
+    parens: bool = False,
+    now_ts: Optional[float] = None,
+    *,
+    age_label: str = "age",
+) -> str:
     eff_age = _resolve_sensor_age_min(d, now_ts=now_ts)
     if eff_age is None:
         return ""
     pub = str(d.get("published_utc") or "").strip()
-    inner = f"{pub}, age={eff_age}m" if pub else f"age={eff_age}m"
+    inner = f"{pub}, {age_label}={eff_age}m" if pub else f"{age_label}={eff_age}m"
     return f" ({inner})" if parens else f", {inner}"
 
 
@@ -595,6 +603,11 @@ def _format_macro_and_news_section(
                 d_parts.append(f"1h_tr={tr1h_v:.2f}")
             if cvd_v is not None and cvd1h_v is not None:
                 d_parts.append(f"cvd_1h={fmt_signed(cvd1h_v / 1e6)}M")
+            perp_lag_s = safe_nonneg_float(btc_m.get("perp_flow_bar_lag_sec"), default=0.0) or 0.0
+            if perp_lag_s >= 480.0 and any(v is not None for v in (tr_v, cvd_v, tr5_v, cvd5_v)):
+                d_parts.append(f"perp_bar_lag={perp_lag_s / 60.0:.0f}m")
+                if (spot_cvd_v := safe_float(btc_m.get("spot_cvd_15m_usd"), None)) is not None:
+                    d_parts.append(f"spot_cvd_15m={format_compact_usd(spot_cvd_v, signed=True)}")
             if isinstance(mb_bench, dict) and (cb_v := safe_float(mb_bench.get("coinbase_premium_bps"), None)) is not None:
                 d_parts.append(f"CB_Prem={fmt_signed(cb_v, 1)}bps")
             if sa_fut_lead_v is not None:
@@ -805,7 +818,8 @@ def _format_macro_and_news_section(
             if etf_s:
                 etf_tag = delta_plan.tag_for("etf_flows") if delta_plan is not None else ""
                 lines.append(
-                    f"- US Spot Crypto ETF Net Flows (Farside Daily){etf_tag}: {etf_s}{_age_sfx(etf_flows, parens=True, now_ts=ref_now)}"
+                    f"- US Spot Crypto ETF Net Flows (Farside Daily){etf_tag}: {etf_s}"
+                    f"{_age_sfx(etf_flows, parens=True, now_ts=ref_now, age_label='fetched')}"
                 )
     if delta_plan is None or delta_plan.should_show("long_horizon"):
         lh_snap = _resolve_macro_sensor(sensors, macro, "long_horizon")
@@ -1292,9 +1306,14 @@ def _build_market_price_symbol_record(
         extras.append(f"vol_1h={pinfo.get('vol_1h_pct')}%")
     if atr_parts := format_atr_parts(pinfo):
         extras.append(f"atr({', '.join(atr_parts)})")
-    if (kv := safe_float(pinfo.get("kalman_vel"), None)) is not None and abs(kv) >= 1e-9:
+    kz_v = resolve_kalman_vel_z(pinfo)
+    if (
+        (kv := safe_float(pinfo.get("kalman_vel"), None)) is not None
+        and abs(kv) >= 1e-9
+        and (kz_v is None or abs(kz_v) >= 1.0)
+    ):
         kv_s = fmt_signed(kv, 5) if abs(kv) >= 5e-6 else fmt_signed(kv, 8, strip_zeros=True)
-        extras.append(f"kalman_vel={kv_s}")
+        extras.append(f"kalman_vel={kv_s}%/m")
     if kin_parts := format_kinematic_parts(pinfo, compact=True):
         extras.append(f"kinematics({', '.join(kin_parts)})")
     if pinfo.get("long_trend_dir"):

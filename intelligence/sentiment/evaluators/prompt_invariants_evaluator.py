@@ -246,7 +246,7 @@ _DOMAIN_AGE_PAIR_RE = re.compile(
 _AGE_UNIT_SEC: dict[str, float] = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 _DVOL_RE = re.compile(r"\b(BTC|ETH)_DVOL=([0-9.]+)%")
 _OPTIONS_RV_VRP_RE = re.compile(r"\b(BTC|ETH)_Options\(([^)]+)\)")
-_RV_ITEM_RE = re.compile(r"\bRV=([0-9.]+)%")
+_RV_ITEM_RE = re.compile(r"\bRV(?:15d)?=([0-9.]+)%")
 _VRP_ITEM_RE = re.compile(r"\bVRP=([+-]?[0-9.]+)%")
 _BENCH_EQ_PX_RE = re.compile(r"\b(SPY|QQQ)=\$([0-9,]+\.?\d*)")
 _VP_SEC_LVN_RE = re.compile(
