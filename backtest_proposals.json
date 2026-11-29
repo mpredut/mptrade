@@ -1,6 +1,20 @@
 [
   {
-    "ts": "2026-11-29T01:02:59+00:00",
+    "ts": "2026-11-29T01:21:44+00:00",
+    "full_key": "BINANCE_TAO.mt.maxage_days",
+    "section": "BINANCE_TAO",
+    "key": "mt.maxage_days",
+    "symbol": "TAOUSDC",
+    "current_on_dev": 24.375,
+    "winner_value": 28.0,
+    "margin_vs_current": {
+      "half1": 368.93,
+      "half2": 226.8
+    },
+    "dev_commit": "dc2f9561"
+  },
+  {
+    "ts": "2026-11-29T01:21:44+00:00",
     "full_key": "BINANCE_ARB.trailing.pct",
     "section": "BINANCE_ARB",
     "key": "trailing.pct",
@@ -11,6 +25,6 @@
       "half1": 3.25,
       "half2": 5.76
     },
-    "dev_commit": "cd9ae745"
+    "dev_commit": "dc2f9561"
   }
 ]
