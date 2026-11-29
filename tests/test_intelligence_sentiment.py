@@ -20060,6 +20060,49 @@ def test_qwen_cli_runner_and_variant3_fallback(tmp_path, monkeypatch):
     assert len(qwen_calls) == 0
 
 
+def test_low_quota_alert_suppressed_when_qwen_cli_primary_active(tmp_path, monkeypatch):
+    """When Qwen Code CLI is configured and executable for primary topics, zero agy credits must not trigger false low-quota alerts."""
+    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_quota_router import has_active_qwen_cli_primary
+
+    fake_bin = tmp_path / "qwen"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+
+    quota_state_file = tmp_path / "llm_quota_status.json"
+    monkeypatch.setattr(
+        "intelligence.sentiment.gemini_client.cache_path",
+        lambda name: str(quota_state_file) if name == "llm_quota_status.json" else str(tmp_path / name),
+    )
+    alerts = []
+    monkeypatch.setattr(
+        "orchestratorOS.lib.watchdog_common.send_ntfy",
+        lambda title, msg, **kw: alerts.append((title, msg)),
+    )
+    monkeypatch.setenv("NTFY_TOPIC_ERROR", "ntfy-error-1978")
+    monkeypatch.setenv("QWEN_CLI_BIN", str(fake_bin))
+    monkeypatch.setenv("QWEN_CLI_MODELS", "qwen4-max,qwen3.8-max")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "auto_cryptotrade_executor")
+
+    assert has_active_qwen_cli_primary() is True
+
+    snap_zero_agy = {
+        "checked_ts": time.time(),
+        "available_credits": 0.0,
+        "buckets": {
+            "gemini-4-neon-medium": 0.0,
+            "claude-sonnet-5-5-medium": 0.0,
+            "gemini-3.8-flash-medium": 0.0,
+        },
+        "last_alert_ts": 0.0,
+        "last_alert_tier": "all_exhausted",
+    }
+    GeminiClient._maybe_notify_low_quota(snap_zero_agy)
+    assert alerts == []
+    assert snap_zero_agy["last_alert_tier"] == "ok"
+
+
+
 
 
 

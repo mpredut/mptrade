@@ -213,6 +213,26 @@ def resolve_qwen_cli_primary_model(
     )
 
 
+def has_active_qwen_cli_primary(
+    *,
+    bin_path: Optional[str] = None,
+    models: Optional[str | tuple[str, ...] | list[str]] = None,
+    auth_type: Optional[str] = None,
+    primary_topics: Optional[str | tuple[str, ...] | list[str]] = None,
+) -> bool:
+    """Return True when Qwen Code CLI is configured, executable, and owns at least one primary topic."""
+    cfg = resolve_qwen_cli_config(
+        bin_path=bin_path,
+        models=models,
+        auth_type=auth_type,
+        primary_topics=primary_topics,
+        require_executable=True,
+    )
+    if cfg is None or not cfg.models or not cfg.primary_topics:
+        return False
+    return any(not is_degraded_trading_model(format_qwen_cli_model_id(m)) for m in cfg.models)
+
+
 def _expand_family_variants(
     models: Iterable[str],
     suffixes: tuple[str, ...] = _EFFORT_SUFFIXES,
@@ -1364,7 +1384,7 @@ class GeminiQuotaRouterMixin:
         flash_rem = pool_rem["flash_rem"]
 
         alert_updates: Dict[str, Any] = {}
-        if available_credits > 0.0 or primary_rem > warn_threshold:
+        if available_credits > 0.0 or primary_rem > warn_threshold or has_active_qwen_cli_primary():
             if snapshot.get("last_alert_tier") not in (None, "", "ok"):
                 alert_updates = {"last_alert_tier": "ok"}
         else:
