@@ -1460,13 +1460,26 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 ):
                     return openai_direct_out
                 if allow_cli_fallback:
+                    from intelligence.sentiment.llm_quota_router import resolve_crypto_executor_model_override
+
+                    q_snap_fb = self._resolve_quota_snapshot_for_soft_conserve(allow_unmocked=allow_unmocked)
+                    alt_cli_fb, _ = resolve_crypto_executor_model_override(
+                        q_snap_fb,
+                        high_model="",
+                        default_model=base_cli_model,
+                        fallback_models=self.fallback_models,
+                        escalate_high_effort=False,
+                        openai_compat_model="",
+                        now_ts=now,
+                    )
+                    fallback_cli_model = alt_cli_fb or base_cli_model
                     logger.warning(
                         "Soft-conserve OpenAI-compatible route '%s' failed for topic '%s'; falling back to agy CLI model '%s'.",
                         selected_model,
                         topic_key or "detached",
-                        base_cli_model,
+                        fallback_cli_model,
                     )
-                    selected_model = base_cli_model
+                    selected_model = fallback_cli_model
                 else:
                     return None
             else:
@@ -1516,6 +1529,19 @@ class GeminiClient(GeminiQuotaRouterMixin):
                         allow_unmocked=allow_unmocked,
                     ):
                         return openai_soft_out
+                    from intelligence.sentiment.llm_quota_router import resolve_crypto_executor_model_override
+
+                    alt_cli_fb, _ = resolve_crypto_executor_model_override(
+                        q_snap,
+                        high_model="",
+                        default_model=selected_model,
+                        fallback_models=self.fallback_models,
+                        escalate_high_effort=False,
+                        openai_compat_model="",
+                        now_ts=now,
+                    )
+                    if alt_cli_fb:
+                        selected_model = alt_cli_fb
                     logger.warning(
                         "Soft-conserve OpenAI-compatible route '%s' failed for topic '%s'; falling back to agy CLI model '%s'.",
                         oai_override,
