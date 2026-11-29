@@ -11433,6 +11433,118 @@ def test_pass28_delta_gate_wakeup_and_prompt_partial_fill_timestamp_invariants()
     assert "age=2.0h" in line_zero_fb
 
 
+def test_qwen_cli_variant3_primary_crypto_executor_and_disabled_zai_config(tmp_path, monkeypatch):
+    """Verify Variant 3 primary routing for auto_cryptotrade_executor, Z.ai removal from config.env, and catalog audit exemption."""
+    import subprocess
+    from core.config import parse_dotenv
+    from intelligence.sentiment.llm_quota_router import resolve_qwen_cli_primary_model
+    from intelligence.sentiment.openai_compat_rest import resolve_openai_compat_config
+    from orchestratorOS.lib.technical_repair_ssot import audit_llm_model_catalog_and_binaries
+
+    # 1. Versioned config.env disables Z.ai by default while preserving portable OpenAI-compat infrastructure
+    root_cfg = parse_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "config.env"))
+    assert root_cfg.get("OPENAI_COMPAT_FALLBACK_URL", "") == ""
+    assert root_cfg.get("OPENAI_COMPAT_FALLBACK_MODEL", "") == ""
+    assert root_cfg.get("QWEN_CLI_MODELS", "") == "qwen4-max,qwen3.8-max"
+    assert root_cfg.get("QWEN_CLI_PRIMARY_TOPICS", "") == "auto_cryptotrade_executor"
+    assert resolve_openai_compat_config(url=root_cfg.get("OPENAI_COMPAT_FALLBACK_URL"), models=root_cfg.get("OPENAI_COMPAT_FALLBACK_MODEL")) is None
+
+    # 2. AutonomousAIReconciler routes auto_cryptotrade_executor to qwen_cli:qwen4-max with allow_cli_fallback=True
+    fake_qwen = tmp_path / "qwen"
+    fake_qwen.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_qwen.chmod(0o755)
+    monkeypatch.setenv("QWEN_CLI_BIN", str(fake_qwen))
+    monkeypatch.setenv("QWEN_CLI_AUTH_TYPE", "qwen-subscription")
+    monkeypatch.setenv("QWEN_CLI_MODELS", "qwen4-max,qwen3.8-max")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "auto_cryptotrade_executor")
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_SHARETRADE_EXECUTOR", raising=False)
+
+    assert resolve_qwen_cli_primary_model("auto_cryptotrade_executor") == "qwen_cli:qwen4-max"
+    assert resolve_qwen_cli_primary_model("auto_sharetrade_executor") == ""
+
+    captured = []
+
+    class _MockQAuditor:
+        _explicit_model = False
+        model = "gemini-4-neon-medium"
+        fallback_models = ("gemini-4-neon-medium", "claude-sonnet-5-5-medium")
+        last_model_used = "qwen_cli:qwen4-max"
+
+        def query_json(self, prompt, **kwargs):
+            captured.append((kwargs.get("topic_key"), kwargs.get("model"), kwargs.get("allow_cli_fallback")))
+            return {"summary": "HOLD", "market_trading_decisions": [{"decision": "HOLD", "confidence": 0.0, "thesis": "flat"}]}
+
+    rec = AutonomousAIReconciler(
+        workspace_dir=str(tmp_path),
+        cache_dir=str(tmp_path / "cachedb"),
+        mode="shadow",
+        gemini_auditor=_MockQAuditor(),
+        notify_enabled=False,
+    )
+    sensors = SimpleNamespace(
+        prices_and_trends={"BTCUSDC": {"price": 70000.0}},
+        portfolio_summary={"positions": []},
+        microstructure={},
+        geopolitical_threat={},
+        sentiment_advisor={},
+        source_timestamps={},
+    )
+    logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
+    rec.synthesize_and_diagnose(sensors, logs, topic_key="auto_cryptotrade_executor", escalate_high_effort=True)
+    assert captured[-1] == ("auto_cryptotrade_executor", "qwen_cli:qwen4-max", True)
+    assert rec._last_model_used == "qwen_cli:qwen4-max"
+
+    # auto_sharetrade_executor stays on normal agy/Gemini routing
+    sys_dir = tmp_path / "cachedb" / "system"
+    sys_dir.mkdir(parents=True, exist_ok=True)
+    (sys_dir / "llm_quota_status.json").write_text(
+        json.dumps({"available_credits": 0.0, "buckets": {"gemini-4-neon-high": 0.8, "gemini-4-neon-medium": 0.8}}),
+        encoding="utf-8",
+    )
+    rec.synthesize_and_diagnose(sensors, logs, topic_key="auto_sharetrade_executor", escalate_high_effort=False)
+    assert captured[-1][0] == "auto_sharetrade_executor"
+    assert captured[-1][1] is None
+
+    # 3. audit_llm_model_catalog_and_binaries skips external transport prefixes (qwen_cli:, openai_compat:)
+    ws = tmp_path / "ws_cat"
+    ws.mkdir()
+    (ws / "config.env").write_text(
+        "LLM_DEFAULT_MODEL=gemini-4-neon-medium\n"
+        "LLM_HIGH_STAKE_MODEL=gemini-4-neon-high\n"
+        "LLM_LOW_STAKE_MODEL=gemini-4-neon-low\n"
+        "LLM_COMPACT_MODEL=gemini-3.8-flash-low\n"
+        "LLM_FALLBACK_MODELS=gemini-4-neon-medium,claude-sonnet-5-5-medium\n"
+        "LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR=qwen_cli:qwen4-max\n",
+        encoding="utf-8",
+    )
+
+    def _fake_cat_runner(cmd, **_kw):
+        if "models" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    "gemini-4-neon-high Gemini 4 Neon (High)\n"
+                    "gemini-4-neon-medium Gemini 4 Neon (Medium)\n"
+                    "gemini-4-neon-low Gemini 4 Neon (Low)\n"
+                    "gemini-3.8-flash-low Gemini 3.8 Flash (Low)\n"
+                    "claude-sonnet-5-5-medium Claude Sonnet 5.5 (Medium)\n"
+                ),
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="1.0.0\n", stderr="")
+
+    cat_res = audit_llm_model_catalog_and_binaries(
+        str(ws),
+        catalog_path=str(tmp_path / "cat.json"),
+        runner=_fake_cat_runner,
+        force_refresh=True,
+    )
+    assert cat_res["missing_configured_models"] == []
+
+
+
 
 
 

@@ -19875,6 +19875,192 @@ def test_cycle36_pretrade_closed_equity_parity_and_synthetic_whale_suppression(m
     assert "Buyer/Seller ratio: 1.45" in pre_live_oi.get("Whale Taker Flow", "")
 
 
+def test_qwen_cli_runner_and_variant3_fallback(tmp_path, monkeypatch):
+    """Verify headless Qwen Code CLI adapter, JSON/error extraction, and Variant 3 agy fallback."""
+    import subprocess
+    from types import SimpleNamespace
+    import intelligence.sentiment.gemini_client as gc_mod
+    from intelligence.sentiment.llm_quota_router import (
+        is_degraded_trading_model,
+        resolve_configured_qwen_cli_model,
+        resolve_qwen_cli_primary_model,
+    )
+    from intelligence.sentiment.qwen_cli_runner import (
+        QWEN_CLI_EXCLUDED_TOOLS,
+        extract_qwen_cli_text,
+        resolve_qwen_cli_config,
+    )
+    from orchestratorOS.agy.topics import load_topic_registry, record_topic_turn
+
+    reg_path = tmp_path / "topic_registry.json"
+    bot_home = tmp_path / "bot_home"
+    bot_cli_base = bot_home / ".gemini" / "antigravity-cli"
+    bot_cli_base.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("LLM_TOPIC_REGISTRY_PATH", str(reg_path))
+    monkeypatch.setenv("AGY_BOT_HOME", str(bot_home))
+    monkeypatch.setenv("OPENAI_COMPAT_FALLBACK_URL", "")
+    monkeypatch.setenv("OPENAI_COMPAT_FALLBACK_MODEL", "")
+    monkeypatch.delenv("OPENAI_COMPAT_FALLBACK_API_KEY", raising=False)
+
+    # 1. Missing/non-executable binary stays dormant; executable binary + flagship models resolve cleanly
+    fake_bin = tmp_path / "qwen"
+    monkeypatch.setenv("QWEN_CLI_BIN", str(fake_bin))
+    monkeypatch.setenv("QWEN_CLI_AUTH_TYPE", "qwen-subscription")
+    monkeypatch.setenv("QWEN_CLI_MODELS", "qwen3.8-flash,qwen4-max,qwen3.8-max")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "auto_cryptotrade_executor")
+    assert resolve_qwen_cli_config() is None
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+
+    assert is_degraded_trading_model("qwen_cli:qwen3.8-flash") is True
+    assert is_degraded_trading_model("qwen_cli:qwen4-max") is False
+    assert resolve_configured_qwen_cli_model() == "qwen_cli:qwen4-max"
+    assert resolve_qwen_cli_primary_model("auto_cryptotrade_executor") == "qwen_cli:qwen4-max"
+    assert resolve_qwen_cli_primary_model("auto_sharetrade_executor") == ""
+
+    # 2. JSON array output parsing strips <think> blocks and rejects is_error=True
+    sample_stdout = json.dumps([
+        {"type": "system", "subtype": "init", "tools": [], "model": "qwen4-max"},
+        {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "x"}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": "<think>plan</think>{\"summary\":\"HOLD\",\"market_trading_decisions\":[]}"},
+    ])
+    txt_ok, err_ok = extract_qwen_cli_text(sample_stdout)
+    assert err_ok is None and txt_ok == '{"summary":"HOLD","market_trading_decisions":[]}'
+    err_stdout = json.dumps([
+        {"type": "result", "subtype": "error_during_execution", "is_error": True, "error": {"message": "429 limit"}}
+    ])
+    txt_bad, err_bad = extract_qwen_cli_text(err_stdout)
+    assert txt_bad is None and err_bad == "429 limit"
+
+    # Seed prior agy decision to verify [TOPIC MEMORY] injection and rolling_history updates
+    record_topic_turn(
+        "auto_cryptotrade_executor",
+        "cid-existing-crypto",
+        '{"summary": "prior agy hold", "market_trading_decisions": [{"decision": "HOLD", "symbol": "BTCUSDC"}]}',
+        registry_path=str(reg_path),
+    )
+
+    qwen_calls = []
+    agy_calls = []
+    qwen_mode = {"behavior": "ok"}
+
+    def _fake_subproc(cmd, **kwargs):
+        if cmd and cmd[0] == str(fake_bin):
+            m_slug = cmd[cmd.index("-m") + 1]
+            qwen_calls.append((cmd, kwargs.get("input", ""), kwargs.get("cwd", ""), m_slug))
+            if qwen_mode["behavior"] == "fail_all":
+                return subprocess.CompletedProcess(cmd, returncode=1, stdout=err_stdout, stderr="")
+            if qwen_mode["behavior"] == "fail_4_max" and m_slug == "qwen4-max":
+                return subprocess.CompletedProcess(cmd, returncode=1, stdout=err_stdout, stderr="")
+            return subprocess.CompletedProcess(
+                cmd,
+                returncode=0,
+                stdout=json.dumps([
+                    {"type": "result", "is_error": False, "result": f'{{"summary":"via_{m_slug}","market_trading_decisions":[]}}'}
+                ]),
+                stderr="",
+            )
+        raise AssertionError(f"Unexpected subprocess command: {cmd}")
+
+    def _fake_agy_cli(self, resume, text, call_timeout, cli_model, *args, **kwargs):
+        agy_calls.append(cli_model)
+        if cli_model == "fail_agy":
+            return SimpleNamespace(returncode=1, stdout="", stderr="agy error")
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"response": '{"summary":"via_agy_fallback","market_trading_decisions":[]}', "conversation_id": "cid-existing-crypto"}),
+            stderr="",
+        )
+
+    monkeypatch.setattr(gc_mod.subprocess, "run", _fake_subproc)
+    client = gc_mod.GeminiClient(cli_path="/bin/sh", project_id="autonommptrade")
+    monkeypatch.setattr(client, "_execute_cli", _fake_agy_cli.__get__(client, gc_mod.GeminiClient))
+    monkeypatch.setattr(
+        client,
+        "probe_live_model_quota",
+        lambda **_kw: {
+            "available_credits": 0.0,
+            "buckets": {
+                "gemini-4-neon-xhigh": 0.06,
+                "gemini-4-neon-high": 0.06,
+                "gemini-4-neon-medium": 0.06,
+                "claude-sonnet-5-5-medium": 1.0,
+            },
+        },
+    )
+
+    # 3. Primary Qwen CLI call uses isolated flags, stdin prompt, non-repo cwd, and rolling_history
+    res_p = client.query_topic_json(
+        "auto_cryptotrade_executor",
+        "Evaluate crypto market",
+        model="qwen_cli:qwen4-max",
+        allow_cli_fallback=True,
+    )
+    assert res_p == {"summary": "via_qwen4-max", "market_trading_decisions": []}
+    assert client.last_model_used == "qwen_cli:qwen4-max"
+    assert len(agy_calls) == 0
+    cmd0, stdin0, cwd0, slug0 = qwen_calls[-1]
+    assert slug0 == "qwen4-max"
+    assert "--bare" in cmd0 and "--auth-type" in cmd0 and "qwen-subscription" in cmd0
+    assert "--chat-recording" in cmd0 and "false" in cmd0
+    assert "--max-tool-calls" in cmd0 and "0" in cmd0
+    assert f"--exclude-tools={','.join(QWEN_CLI_EXCLUDED_TOOLS)}" in cmd0
+    assert "prior agy hold" in stdin0
+    assert os.path.abspath(cwd0) == os.path.abspath(str(bot_cli_base))
+    reg_after = load_topic_registry(str(reg_path))
+    assert reg_after["auto_cryptotrade_executor"]["needs_full_prompt"] is True
+    assert reg_after["auto_cryptotrade_executor"]["needs_history_sync"] is True
+
+    # 4. Internal fallback from qwen4-max -> qwen3.8-max
+    qwen_calls.clear()
+    qwen_mode["behavior"] = "fail_4_max"
+    res_fb_model = client.query_topic_json(
+        "auto_cryptotrade_executor",
+        "Evaluate crypto market 2",
+        model="qwen_cli:qwen4-max",
+        allow_cli_fallback=True,
+    )
+    assert res_fb_model == {"summary": "via_qwen3.8-max", "market_trading_decisions": []}
+    assert client.last_model_used == "qwen_cli:qwen3.8-max"
+    assert [c[3] for c in qwen_calls] == ["qwen4-max", "qwen3.8-max"]
+    assert len(agy_calls) == 0
+
+    # 5. Variant 3 agy fallback: when all Qwen CLI models fail & allow_cli_fallback=True, falls back cleanly to healthy agy CLI
+    qwen_calls.clear()
+    agy_calls.clear()
+    qwen_mode["behavior"] = "fail_all"
+    res_agy_fb = client.query_topic_json(
+        "auto_cryptotrade_executor",
+        "Evaluate crypto market 3",
+        model="qwen_cli:qwen4-max",
+        allow_cli_fallback=True,
+    )
+    assert res_agy_fb == {"summary": "via_agy_fallback", "market_trading_decisions": []}
+    assert agy_calls == ["claude-sonnet-5-5-medium"]
+    # Must NOT loop back into Qwen CLI step 3b after Qwen already failed in step 1a
+    assert [c[3] for c in qwen_calls] == ["qwen4-max", "qwen3.8-max"]
+
+    # 6. Strict explicit call (allow_cli_fallback=False) must NOT fall back to agy CLI
+    qwen_calls.clear()
+    agy_calls.clear()
+    assert client.query_json("Strict qwen call", model="qwen_cli:qwen4-max") is None
+    assert len(agy_calls) == 0
+
+    # 7. Step 3b last-resort fallback rescues non-self-heal topics if agy fails, while auto_technical_repair never uses tool-less qwen_cli
+    qwen_mode["behavior"] = "ok"
+    qwen_calls.clear()
+    agy_calls.clear()
+    monkeypatch.setattr(client, "_execute_cli", lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr="agy down"))
+    res_macro_fb = client.query_topic_json("macro_sentiment", "Assess macro")
+    assert res_macro_fb == {"summary": "via_qwen4-max", "market_trading_decisions": []}
+    assert client.last_model_used == "qwen_cli:qwen4-max"
+
+    qwen_calls.clear()
+    assert client.query_topic_json("auto_technical_repair", "Audit repo") is None
+    assert len(qwen_calls) == 0
+
+
+
 
 
 

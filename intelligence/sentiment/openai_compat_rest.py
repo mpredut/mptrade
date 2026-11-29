@@ -75,7 +75,11 @@ def format_openai_compat_model_id(model_slug: Any) -> str:
     return f"{OPENAI_COMPAT_MODEL_PREFIX}{slug}" if slug else ""
 
 
-def _normalize_models_tuple(raw_models: Any) -> tuple[str, ...]:
+def normalize_prefixed_model_slugs(
+    raw_models: Any,
+    strip_fn: Callable[[Any], tuple[bool, str]] = strip_openai_compat_prefix,
+) -> tuple[str, ...]:
+    """Normalize CSV or sequence of model names, stripping an optional transport prefix and preserving order."""
     items: Iterable[Any]
     if isinstance(raw_models, str):
         items = split_csv(raw_models)
@@ -86,11 +90,15 @@ def _normalize_models_tuple(raw_models: Any) -> tuple[str, ...]:
     out: list[str] = []
     seen: set[str] = set()
     for item in items:
-        _, slug = strip_openai_compat_prefix(item)
+        _, slug = strip_fn(item)
         if slug and slug not in seen:
             seen.add(slug)
             out.append(slug)
     return tuple(out)
+
+
+def _normalize_models_tuple(raw_models: Any) -> tuple[str, ...]:
+    return normalize_prefixed_model_slugs(raw_models, strip_openai_compat_prefix)
 
 
 def _is_local_openai_compat_url(url: str) -> bool:
@@ -154,6 +162,15 @@ def resolve_openai_compat_config(
     )
 
 
+def strip_think_blocks(raw_text: Any) -> str:
+    """Strip closed ``<think>...</think>`` and unclosed ``<think>...`` reasoning tails."""
+    txt = str(raw_text or "").strip()
+    if not txt:
+        return ""
+    cleaned = _THINK_BLOCK_RE.sub("", txt)
+    return _UNCLOSED_THINK_RE.sub("", cleaned).strip()
+
+
 def extract_openai_compat_text(resp_data: Any, *, require_complete: bool = False) -> str:
     """Extract final assistant response text from an OpenAI Chat Completions JSON payload.
 
@@ -187,11 +204,7 @@ def extract_openai_compat_text(resp_data: Any, *, require_complete: bool = False
                 if isinstance(part_txt, str) and part_txt.strip():
                     parts.append(part_txt.strip())
         text = "\n".join(parts).strip()
-    if not text:
-        return ""
-    stripped_think = _THINK_BLOCK_RE.sub("", text)
-    stripped_think = _UNCLOSED_THINK_RE.sub("", stripped_think).strip()
-    return stripped_think
+    return strip_think_blocks(text) if text else ""
 
 
 def query_openai_compat_chat(
@@ -264,7 +277,9 @@ __all__ = [
     "extract_openai_compat_text",
     "format_openai_compat_model_id",
     "normalize_openai_compat_url",
+    "normalize_prefixed_model_slugs",
     "query_openai_compat_chat",
     "resolve_openai_compat_config",
     "strip_openai_compat_prefix",
+    "strip_think_blocks",
 ]

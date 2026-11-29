@@ -28,11 +28,16 @@ from botcore import (
     safe_pos_float,
 )
 from cachepaths import LLM_QUOTA_STATUS_FILENAME, cache_path
-from core.llm_topics import resolve_configured_llm_models
+from core.llm_topics import canonical_topic_key, resolve_configured_llm_models
 from intelligence.sentiment.openai_compat_rest import (
     format_openai_compat_model_id,
     resolve_openai_compat_config,
     strip_openai_compat_prefix,
+)
+from intelligence.sentiment.qwen_cli_runner import (
+    QWEN_CLI_MODEL_PREFIX,
+    format_qwen_cli_model_id,
+    resolve_qwen_cli_config,
 )
 from state_io import read_json_dict, save_json_state
 from state_stores.llm_quota_status import LlmQuotaStatusStore
@@ -77,8 +82,10 @@ def normalize_model_identity(model_name: Any) -> str:
     if not isinstance(model_name, str) or not model_name.strip():
         return ""
     low = model_name.strip().lower()
-    if low.startswith("openai_compat:"):
-        low = low[len("openai_compat:") :].strip()
+    for pfx in ("openai_compat:", QWEN_CLI_MODEL_PREFIX):
+        if low.startswith(pfx):
+            low = low[len(pfx) :].strip()
+            break
     if "/" in low:
         low = low.rsplit("/", 1)[-1].strip()
     return low
@@ -125,6 +132,19 @@ def is_degraded_trading_model(model_name: Any) -> bool:
     )
 
 
+def _first_eligible_transport_model(
+    models: Iterable[str],
+    format_fn: Any,
+    *,
+    allow_degraded: bool = False,
+) -> str:
+    allow_deg = _parse_bool_flag(allow_degraded, False)
+    for slug in models:
+        if slug and (allow_deg or not is_degraded_trading_model(slug)):
+            return str(format_fn(slug) or "")
+    return ""
+
+
 def resolve_configured_openai_compat_model(
     *,
     url: Optional[str] = None,
@@ -136,11 +156,61 @@ def resolve_configured_openai_compat_model(
     cfg = resolve_openai_compat_config(url=url, api_key=api_key, models=models)
     if cfg is None or not cfg.models:
         return ""
-    allow_deg = _parse_bool_flag(allow_degraded, False)
-    for slug in cfg.models:
-        if slug and (allow_deg or not is_degraded_trading_model(slug)):
-            return format_openai_compat_model_id(slug)
-    return ""
+    return _first_eligible_transport_model(
+        cfg.models, format_openai_compat_model_id, allow_degraded=allow_degraded
+    )
+
+
+def resolve_configured_qwen_cli_model(
+    *,
+    bin_path: Optional[str] = None,
+    models: Optional[str | tuple[str, ...] | list[str]] = None,
+    auth_type: Optional[str] = None,
+    primary_topics: Optional[str | tuple[str, ...] | list[str]] = None,
+    allow_degraded: bool = False,
+    require_executable: bool = True,
+) -> str:
+    """Return canonical ``qwen_cli:<slug>`` for the first eligible configured Qwen CLI model, or ``""``."""
+    cfg = resolve_qwen_cli_config(
+        bin_path=bin_path,
+        models=models,
+        auth_type=auth_type,
+        primary_topics=primary_topics,
+        require_executable=require_executable,
+    )
+    if cfg is None or not cfg.models:
+        return ""
+    return _first_eligible_transport_model(
+        cfg.models, format_qwen_cli_model_id, allow_degraded=allow_degraded
+    )
+
+
+def resolve_qwen_cli_primary_model(
+    topic_key: str,
+    *,
+    bin_path: Optional[str] = None,
+    models: Optional[str | tuple[str, ...] | list[str]] = None,
+    auth_type: Optional[str] = None,
+    primary_topics: Optional[str | tuple[str, ...] | list[str]] = None,
+    allow_degraded: bool = False,
+    require_executable: bool = True,
+) -> str:
+    """Return canonical ``qwen_cli:<slug>`` when ``topic_key`` is configured for primary Qwen CLI routing."""
+    resolved = canonical_topic_key(topic_key)
+    if not resolved:
+        return ""
+    cfg = resolve_qwen_cli_config(
+        bin_path=bin_path,
+        models=models,
+        auth_type=auth_type,
+        primary_topics=primary_topics,
+        require_executable=require_executable,
+    )
+    if cfg is None or not cfg.models or resolved not in cfg.primary_topics:
+        return ""
+    return _first_eligible_transport_model(
+        cfg.models, format_qwen_cli_model_id, allow_degraded=allow_degraded
+    )
 
 
 def _expand_family_variants(

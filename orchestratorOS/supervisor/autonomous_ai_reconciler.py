@@ -63,6 +63,7 @@ from intelligence.sentiment.llm_quota_router import (
     derive_xhigh_model_from_high,
     resolve_configured_openai_compat_model,
     resolve_crypto_executor_model_override,
+    resolve_qwen_cli_primary_model,
 )
 from intelligence.sentiment.openai_compat_rest import strip_openai_compat_prefix
 from intelligence.sentiment.collectors.macro_telemetry_collector import (
@@ -499,63 +500,72 @@ class AutonomousAIReconciler:
             and not (topic_override_key and (optional_env(topic_override_key, "") or "").strip())
             and not getattr(self.gemini_auditor, "_explicit_model", False)
         ):
-            high_model = (optional_env("LLM_HIGH_STAKE_MODEL", "") or "").strip()
-            xhigh_model = derive_xhigh_model_from_high(
-                high_model,
-                optional_env("LLM_XHIGH_STAKE_MODEL", ""),
-            )
-            oai_compat_model = resolve_configured_openai_compat_model()
-            q_snap = self._load_cached_quota_snapshot()
-            model_override, route_reason = resolve_crypto_executor_model_override(
-                q_snap,
-                high_model=high_model,
-                default_model=str(getattr(self.gemini_auditor, "model", "") or ""),
-                fallback_models=getattr(self.gemini_auditor, "fallback_models", ()) or (),
-                escalate_high_effort=effective_escalate or effective_extreme,
-                urgent_escalation=effective_urgent or effective_extreme,
-                xhigh_model=xhigh_model,
-                escalate_xhigh=effective_extreme,
-                openai_compat_model=oai_compat_model,
-            )
-            if (
-                route_reason.startswith("soft_conserve_fallback(")
-                and model_override
-                and strip_openai_compat_prefix(model_override)[0]
-            ):
+            if qwen_primary := resolve_qwen_cli_primary_model(resolved_topic):
+                model_override = qwen_primary
                 allow_cli_fallback = True
-            if route_reason == "escalate_xhigh_effort" and model_override:
                 logger.info(
-                    "[%s] Escalating reasoning effort to %s for extreme-stakes catalyst.",
+                    "[%s] Primary routing cycle to %s (qwen_cli_primary with agy fallback).",
                     resolved_topic,
                     model_override,
                 )
-            elif route_reason == "escalate_high_effort" and model_override:
-                logger.info(
-                    "[%s] Escalating reasoning effort to %s for high-signal cycle.",
-                    resolved_topic,
-                    model_override,
-                )
-            elif route_reason.startswith("suppress_"):
-                logger.info(
-                    "[%s] Suppressing high-effort escalation to %s (%s).",
-                    resolved_topic,
+            else:
+                high_model = (optional_env("LLM_HIGH_STAKE_MODEL", "") or "").strip()
+                xhigh_model = derive_xhigh_model_from_high(
                     high_model,
-                    route_reason,
+                    optional_env("LLM_XHIGH_STAKE_MODEL", ""),
                 )
-            elif route_reason.startswith("soft_conserve_fallback(") and model_override:
-                logger.info(
-                    "[%s] Quota soft-conserve routing routine cycle to %s (%s).",
-                    resolved_topic,
-                    model_override,
-                    route_reason,
+                oai_compat_model = resolve_configured_openai_compat_model()
+                q_snap = self._load_cached_quota_snapshot()
+                model_override, route_reason = resolve_crypto_executor_model_override(
+                    q_snap,
+                    high_model=high_model,
+                    default_model=str(getattr(self.gemini_auditor, "model", "") or ""),
+                    fallback_models=getattr(self.gemini_auditor, "fallback_models", ()) or (),
+                    escalate_high_effort=effective_escalate or effective_extreme,
+                    urgent_escalation=effective_urgent or effective_extreme,
+                    xhigh_model=xhigh_model,
+                    escalate_xhigh=effective_extreme,
+                    openai_compat_model=oai_compat_model,
                 )
-            elif route_reason.startswith("latency_demoted_fallback(") and model_override:
-                logger.info(
-                    "[%s] Latency fallback routing cycle to faster model %s (%s).",
-                    resolved_topic,
-                    model_override,
-                    route_reason,
-                )
+                if (
+                    route_reason.startswith("soft_conserve_fallback(")
+                    and model_override
+                    and strip_openai_compat_prefix(model_override)[0]
+                ):
+                    allow_cli_fallback = True
+                if route_reason == "escalate_xhigh_effort" and model_override:
+                    logger.info(
+                        "[%s] Escalating reasoning effort to %s for extreme-stakes catalyst.",
+                        resolved_topic,
+                        model_override,
+                    )
+                elif route_reason == "escalate_high_effort" and model_override:
+                    logger.info(
+                        "[%s] Escalating reasoning effort to %s for high-signal cycle.",
+                        resolved_topic,
+                        model_override,
+                    )
+                elif route_reason.startswith("suppress_"):
+                    logger.info(
+                        "[%s] Suppressing high-effort escalation to %s (%s).",
+                        resolved_topic,
+                        high_model,
+                        route_reason,
+                    )
+                elif route_reason.startswith("soft_conserve_fallback(") and model_override:
+                    logger.info(
+                        "[%s] Quota soft-conserve routing routine cycle to %s (%s).",
+                        resolved_topic,
+                        model_override,
+                        route_reason,
+                    )
+                elif route_reason.startswith("latency_demoted_fallback(") and model_override:
+                    logger.info(
+                        "[%s] Latency fallback routing cycle to faster model %s (%s).",
+                        resolved_topic,
+                        model_override,
+                        route_reason,
+                    )
 
         call_timeout = safe_pos_float(getattr(spec, "default_timeout_sec", None), default=None) or resolve_llm_timeout_sec()
         now_ts_str = time.strftime("%Y-%m-%d %H:%M:%S %Z").strip()

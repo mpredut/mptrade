@@ -436,6 +436,14 @@ def _probe_binary_version(cmd: List[str], *, runner: Any, timeout_sec: float = 3
         return ""
 
 
+_EXTERNAL_TRANSPORT_MODEL_PREFIXES: Tuple[str, ...] = ("openai_compat:", "qwen_cli:")
+
+
+def _is_agy_catalog_model(model_name: str) -> bool:
+    low = model_name.strip().lower() if isinstance(model_name, str) else ""
+    return bool(low) and not low.startswith(_EXTERNAL_TRANSPORT_MODEL_PREFIXES)
+
+
 def audit_llm_model_catalog_and_binaries(
     workspace_dir: str,
     *,
@@ -460,9 +468,11 @@ def audit_llm_model_catalog_and_binaries(
         return {}
 
     cfg_path = os.path.join(workspace_dir, "config.env")
-    configured_models = list(
-        resolve_configured_llm_models(config_path=cfg_path if os.path.isfile(cfg_path) else None)
-    )
+    configured_models = [
+        m
+        for m in resolve_configured_llm_models(config_path=cfg_path if os.path.isfile(cfg_path) else None)
+        if _is_agy_catalog_model(m)
+    ]
     state_path = catalog_path or cache_path("llm_model_catalog.json")
     now = time.time()
     prev = read_json_dict(state_path, default={}) if state_path else {}
