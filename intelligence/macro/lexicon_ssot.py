@@ -1430,8 +1430,11 @@ def has_financial_or_geopolitical_context(title: Any) -> bool:
     words = _alpha_word_set_3(clean_low)
     matched_fin = words & _FINANCIAL_OR_GEOPOLITICAL_CONTEXT_WORDS
     has_eq_entity = has_tracked_equity_entity(title)
+    _kinetic_conflict_terms = {"aggressive", "alliance", "conflict", "cooperation", "deal",
+                               "defence", "defense", "escalation", "invasion", "pact",
+                               "security", "summit", "tensions", "treaty", "war", "wars"}
     has_multi_theater_geo = len(words & _MAJOR_GEOPOLITICAL_THEATER_WORDS) >= 2 and bool(
-        words & {"aggressive", "alliance", "conflict", "cooperation", "deal", "defence", "defense", "escalation", "pact", "security", "summit", "tensions", "treaty"}
+        words & _kinetic_conflict_terms
     )
     if not matched_fin and not has_multi_theater_geo and not has_eq_entity:
         return False
@@ -1507,7 +1510,14 @@ def has_financial_or_geopolitical_context(title: Any) -> bool:
         if not (words & (_PARTISAN_MARKET_CONTEXT_WHITELIST - {"market", "markets"})):
             return False
     if (words & _PARTISAN_ELECTION_CONTEXT_WORDS) and not (words & _PARTISAN_MARKET_CONTEXT_WHITELIST) and not has_eq_entity:
-        return False
+        # Allow through only when the headline references a live multi-country kinetic conflict theater
+        # (e.g. "Vance on Iran War and Israel" covers >= 2 geo theaters + a kinetic term -> genuine geopolitical).
+        # A single theater country + "war" in a partisan opinion piece is NOT sufficient.
+        _kinetic_conflict_terms = {"war", "wars", "airstrike", "airstrikes", "ceasefire", "conflict",
+                                   "escalation", "invasion", "missile", "missiles", "nuclear",
+                                   "retaliation", "sanction", "sanctions", "strike", "strikes"}
+        if not (len(words & _MAJOR_GEOPOLITICAL_THEATER_WORDS) >= 2 and words & _kinetic_conflict_terms):
+            return False
     if (words & _COMMERCIAL_METAPHOR_WAR_WORDS) and not (words & (_PARTISAN_MARKET_CONTEXT_WHITELIST | {"chip", "chips", "semiconductor", "semiconductors", "trade"})):
         return False
     return True

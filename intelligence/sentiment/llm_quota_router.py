@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import contextlib
+from dataclasses import dataclass
 import hashlib
 import importlib
 import logging
 import os
 import threading
 import time
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional
 
 from botcore import (
     _parse_bool_flag,
@@ -28,8 +29,14 @@ from botcore import (
     safe_pos_float,
 )
 from cachepaths import LLM_QUOTA_STATUS_FILENAME, cache_path
-from core.llm_topics import canonical_topic_key, resolve_configured_llm_models
+from core.llm_topics import (
+    TOPIC_SPECS,
+    canonical_topic_key,
+    resolve_configured_llm_models,
+    topic_spec,
+)
 from intelligence.sentiment.openai_compat_rest import (
+    OPENAI_COMPAT_MODEL_PREFIX,
     format_openai_compat_model_id,
     resolve_openai_compat_config,
     strip_openai_compat_prefix,
@@ -38,6 +45,7 @@ from intelligence.sentiment.qwen_cli_runner import (
     QWEN_CLI_MODEL_PREFIX,
     format_qwen_cli_model_id,
     resolve_qwen_cli_config,
+    strip_qwen_cli_prefix,
 )
 from state_io import read_json_dict, save_json_state
 from state_stores.llm_quota_status import LlmQuotaStatusStore
@@ -75,17 +83,80 @@ def _gc_attr(attr_name: str, current_val: Any) -> Any:
 
 _EFFORT_SUFFIXES: tuple[str, ...] = ("-xhigh", "-high", "-medium", "-low")
 _FLASH_EFFORT_SUFFIXES: tuple[str, ...] = ("-high", "-medium", "-low")
+AGY_TRANSPORT_NAME: str = "agy"
+VALID_QUOTA_ALERT_SCOPES: tuple[str, ...] = (
+    "active_primary",
+    "strict_per_topic",
+    "all_configured",
+    "off",
+)
+
+
+@dataclass(frozen=True)
+class ExternalTransportSpec:
+    """Declarative registry entry for a non-agy LLM transport backend."""
+
+    name: str
+    prefix: str
+    strip_fn: Callable[[Any], tuple[bool, str]]
+    format_fn: Callable[[Any], str]
+    config_resolver: Callable[[], Any]
+
+
+EXTERNAL_TRANSPORT_SPECS: tuple[ExternalTransportSpec, ...] = (
+    ExternalTransportSpec(
+        name="qwen_cli",
+        prefix=QWEN_CLI_MODEL_PREFIX,
+        strip_fn=strip_qwen_cli_prefix,
+        format_fn=format_qwen_cli_model_id,
+        config_resolver=resolve_qwen_cli_config,
+    ),
+    ExternalTransportSpec(
+        name="openai_compat",
+        prefix=OPENAI_COMPAT_MODEL_PREFIX,
+        strip_fn=strip_openai_compat_prefix,
+        format_fn=format_openai_compat_model_id,
+        config_resolver=resolve_openai_compat_config,
+    ),
+)
+EXTERNAL_TRANSPORT_BY_NAME: dict[str, ExternalTransportSpec] = {
+    spec.name: spec for spec in EXTERNAL_TRANSPORT_SPECS
+}
+
+
+@dataclass(frozen=True)
+class TopicPrimaryRoute:
+    """Resolved primary transport and model for a canonical LLM topic."""
+
+    topic_key: str
+    transport: str
+    model: str
+    source: str
+    is_external: bool
+    transport_ready: bool
+
+
+def parse_model_transport(model_name: Any) -> tuple[str, str, bool]:
+    """Return ``(transport_name, stripped_slug, is_external)`` from a configured model identifier."""
+    cleaned = model_name.strip() if isinstance(model_name, str) else ""
+    if not cleaned:
+        return "", "", False
+    for spec in EXTERNAL_TRANSPORT_SPECS:
+        matched, slug = spec.strip_fn(cleaned)
+        if matched:
+            return spec.name, slug, True
+    return AGY_TRANSPORT_NAME, cleaned, False
+
+
+def is_external_transport_model(model_name: Any) -> bool:
+    """Return True when ``model_name`` targets a registered non-agy external transport."""
+    return parse_model_transport(model_name)[2]
 
 
 def normalize_model_identity(model_name: Any) -> str:
     """Return canonical lowercase model leaf slug stripped of transport/vendor prefixes (e.g. ``openai_compat:google/``)."""
-    if not isinstance(model_name, str) or not model_name.strip():
-        return ""
-    low = model_name.strip().lower()
-    for pfx in ("openai_compat:", QWEN_CLI_MODEL_PREFIX):
-        if low.startswith(pfx):
-            low = low[len(pfx) :].strip()
-            break
+    _, slug, _ = parse_model_transport(model_name)
+    low = slug.lower()
     if "/" in low:
         low = low.rsplit("/", 1)[-1].strip()
     return low
@@ -143,6 +214,29 @@ def _first_eligible_transport_model(
         if slug and (allow_deg or not is_degraded_trading_model(slug)):
             return str(format_fn(slug) or "")
     return ""
+
+
+def _resolve_transport_spec(transport_name: str) -> Optional[ExternalTransportSpec]:
+    key = transport_name.strip().lower() if isinstance(transport_name, str) else ""
+    return EXTERNAL_TRANSPORT_BY_NAME.get(key)
+
+
+def _is_external_transport_ready(
+    spec: ExternalTransportSpec,
+    *,
+    explicit_slug: str = "",
+    allow_degraded: bool = False,
+) -> tuple[bool, str]:
+    """Return ``(is_ready, formatted_model_id)`` for an external transport spec."""
+    cfg = spec.config_resolver()
+    if cfg is None:
+        return False, ""
+    if explicit_slug:
+        formatted = str(spec.format_fn(explicit_slug) or "")
+        return bool(formatted), formatted
+    models = getattr(cfg, "models", ()) or ()
+    model_id = _first_eligible_transport_model(models, spec.format_fn, allow_degraded=allow_degraded)
+    return bool(model_id), model_id
 
 
 def resolve_configured_openai_compat_model(
@@ -211,6 +305,145 @@ def resolve_qwen_cli_primary_model(
     return _first_eligible_transport_model(
         cfg.models, format_qwen_cli_model_id, allow_degraded=allow_degraded
     )
+
+
+def resolve_topic_primary_route(
+    topic_key: str,
+    *,
+    allow_degraded: bool = False,
+) -> TopicPrimaryRoute:
+    """Resolve the active primary transport & model for ``topic_key`` from topic overrides, transport primary_topics, and LLM_* defaults."""
+    resolved = canonical_topic_key(topic_key)
+    spec_obj = None
+    if resolved:
+        try:
+            spec_obj = topic_spec(resolved)
+        except KeyError:
+            spec_obj = None
+
+    if spec_obj is not None and spec_obj.override_env_key:
+        ov_val = (optional_env(spec_obj.override_env_key, "") or "").strip()
+        if ov_val:
+            t_name, slug, is_ext = parse_model_transport(ov_val)
+            if is_ext:
+                ext_spec = _resolve_transport_spec(t_name)
+                ready, fmt = (
+                    _is_external_transport_ready(ext_spec, explicit_slug=slug, allow_degraded=allow_degraded)
+                    if ext_spec is not None
+                    else (False, "")
+                )
+                return TopicPrimaryRoute(
+                    topic_key=resolved,
+                    transport=t_name,
+                    model=fmt or ov_val,
+                    source="topic_override",
+                    is_external=True,
+                    transport_ready=ready,
+                )
+            return TopicPrimaryRoute(
+                topic_key=resolved,
+                transport=AGY_TRANSPORT_NAME,
+                model=ov_val,
+                source="topic_override",
+                is_external=False,
+                transport_ready=True,
+            )
+
+    if resolved:
+        for ext_spec in EXTERNAL_TRANSPORT_SPECS:
+            cfg = ext_spec.config_resolver()
+            if cfg is None:
+                continue
+            p_topics = getattr(cfg, "primary_topics", ()) or ()
+            if resolved not in p_topics:
+                continue
+            ready, model_id = _is_external_transport_ready(ext_spec, allow_degraded=allow_degraded)
+            if ready and model_id:
+                return TopicPrimaryRoute(
+                    topic_key=resolved,
+                    transport=ext_spec.name,
+                    model=model_id,
+                    source="transport_primary_topics",
+                    is_external=True,
+                    transport_ready=True,
+                )
+
+    pref_model = ""
+    if spec_obj is not None and spec_obj.model_env_key:
+        pref_model = (optional_env(spec_obj.model_env_key, "") or "").strip()
+    if not pref_model:
+        pref_model = (optional_env("LLM_DEFAULT_MODEL", "") or "").strip()
+
+    t_name, slug, is_ext = parse_model_transport(pref_model)
+    if is_ext:
+        ext_spec = _resolve_transport_spec(t_name)
+        ready, fmt = (
+            _is_external_transport_ready(ext_spec, explicit_slug=slug, allow_degraded=allow_degraded)
+            if ext_spec is not None
+            else (False, "")
+        )
+        return TopicPrimaryRoute(
+            topic_key=resolved,
+            transport=t_name,
+            model=fmt or pref_model,
+            source="model_env",
+            is_external=True,
+            transport_ready=ready,
+        )
+    return TopicPrimaryRoute(
+        topic_key=resolved,
+        transport=AGY_TRANSPORT_NAME,
+        model=pref_model,
+        source="model_env",
+        is_external=False,
+        transport_ready=bool(pref_model),
+    )
+
+
+def resolve_primary_trading_topics() -> tuple[str, ...]:
+    """Return canonical primary trading topics registered in ``TOPIC_SPECS``."""
+    return tuple(k for k, sp in TOPIC_SPECS.items() if getattr(sp, "can_trade", False))
+
+
+def resolve_quota_alert_scope(default: str = "active_primary") -> str:
+    """Resolve and validate ``LLM_QUOTA_ALERT_SCOPE``."""
+    raw = (optional_env("LLM_QUOTA_ALERT_SCOPE", "") or "").strip().lower()
+    if not raw:
+        return default
+    if raw not in VALID_QUOTA_ALERT_SCOPES:
+        raise ValueError(
+            f"Invalid LLM_QUOTA_ALERT_SCOPE={raw!r}; expected one of {VALID_QUOTA_ALERT_SCOPES}"
+        )
+    return raw
+
+
+def should_suppress_agy_low_quota_alert(alert_scope: Optional[str] = None) -> tuple[bool, str]:
+    """Return ``(suppress_alert, reason)`` for agy low-quota notifications under the active routing & alert scope."""
+    eff_scope = alert_scope.strip().lower() if isinstance(alert_scope, str) and alert_scope.strip() else resolve_quota_alert_scope()
+    if eff_scope not in VALID_QUOTA_ALERT_SCOPES:
+        raise ValueError(
+            f"Invalid LLM_QUOTA_ALERT_SCOPE={eff_scope!r}; expected one of {VALID_QUOTA_ALERT_SCOPES}"
+        )
+    if eff_scope == "off":
+        return True, "alert_scope_off"
+    if eff_scope == "all_configured":
+        return False, "alert_scope_all_configured"
+
+    trading_topics = resolve_primary_trading_topics()
+    routes = [resolve_topic_primary_route(tk) for tk in trading_topics]
+    ext_routes = [r for r in routes if r.is_external and r.transport_ready]
+    if eff_scope == "strict_per_topic":
+        if routes and len(ext_routes) == len(routes):
+            transports = ",".join(sorted({r.transport for r in ext_routes}))
+            return True, f"all_trading_topics_external({transports})"
+        return False, "agy_active_on_trading_topic"
+
+    # Default "active_primary": suppress agy-only exhaustion error when any primary trading topic
+    # runs on a ready registered external transport (e.g. qwen_cli / openai_compat).
+    if ext_routes:
+        summary = ",".join(f"{r.topic_key}->{r.transport}" for r in ext_routes)
+        return True, f"external_primary_active({summary})"
+    return False, "agy_primary_active"
 
 
 def has_active_qwen_cli_primary(
@@ -347,29 +580,137 @@ def _is_model_runtime_exhausted(rt_exhausted: Mapping[str, Any], model_name: str
     return exp is not None and exp > now_ts
 
 
+def resolve_primary_agy_models(
+    extra_models: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Derive configured primary agy models dynamically from LLM_DEFAULT_MODEL / LLM_HIGH_STAKE_MODEL / topic overrides."""
+    raw_primary: list[str] = []
+    for key in ("LLM_DEFAULT_MODEL", "LLM_HIGH_STAKE_MODEL"):
+        val = (optional_env(key, "") or "").strip()
+        if val and not is_external_transport_model(val):
+            raw_primary.append(val)
+    for sp in TOPIC_SPECS.values():
+        if sp.override_env_key:
+            ov = (optional_env(sp.override_env_key, "") or "").strip()
+            if ov and not is_external_transport_model(ov):
+                raw_primary.append(ov)
+    for raw in extra_models:
+        if isinstance(raw, str) and raw.strip() and not is_external_transport_model(raw):
+            raw_primary.append(raw.strip())
+    eligible = [m for m in raw_primary if not is_degraded_trading_model(m)]
+    return _expand_family_variants(eligible or raw_primary, _EFFORT_SUFFIXES)
+
+
 def summarize_quota_pool_remaining(
     snapshot: Optional[Mapping[str, Any]],
     *,
     paid_gemini_models: Iterable[str],
     flash_gemini_models: Iterable[str],
     claude_models: Iterable[str],
+    primary_models: Optional[Iterable[str]] = None,
 ) -> Dict[str, float]:
-    """Compute remaining quota fractions for paid Gemini, Claude, and Flash pools plus top-up credits."""
+    """Compute remaining quota fractions for primary, paid Gemini, Claude, and Flash pools plus top-up credits."""
     if not isinstance(snapshot, Mapping):
         return {"available_credits": 0.0, "primary_rem": 0.0, "claude_rem": 0.0, "flash_rem": 0.0}
     buckets = snapshot.get("buckets")
     b_map = buckets if isinstance(buckets, Mapping) else {}
     available_credits = safe_float(snapshot.get("available_credits"), 0.0)
-    primary_rem = max((safe_float(b_map.get(m), 0.0) for m in paid_gemini_models), default=0.0)
+    paid_list = tuple(paid_gemini_models)
+    prim_list = tuple(primary_models) if primary_models is not None else ()
+    eff_primary = prim_list or paid_list
+    primary_rem = max((safe_float(_lookup_bucket_remaining(b_map, m), 0.0) for m in eff_primary), default=0.0)
     claude_keys = set(claude_models) | {k for k in b_map if is_claude_model(k)}
-    claude_rem = max((safe_float(b_map.get(m), 0.0) for m in claude_keys), default=0.0)
+    claude_rem = max((safe_float(_lookup_bucket_remaining(b_map, m), 0.0) for m in claude_keys), default=0.0)
     flash_keys = set(flash_gemini_models) | {k for k in b_map if is_gemini_flash_model(k)}
-    flash_rem = max((safe_float(b_map.get(m), 0.0) for m in flash_keys), default=0.0)
+    flash_rem = max((safe_float(_lookup_bucket_remaining(b_map, m), 0.0) for m in flash_keys), default=0.0)
     return {
         "available_credits": available_credits,
         "primary_rem": primary_rem,
         "claude_rem": claude_rem,
         "flash_rem": flash_rem,
+    }
+
+
+def summarize_llm_providers_status(
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
+    catalog_audit: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build a unified, model-agnostic health & routing summary across agy and all external transports."""
+    warn_thr = resolve_quota_low_warn_fraction(default=0.10)
+    paid_gemini_models, flash_gemini_models, claude_models = GeminiQuotaRouterMixin._resolve_model_pools()
+    primary_agy_models = resolve_primary_agy_models() or paid_gemini_models
+    pool_rem = summarize_quota_pool_remaining(
+        quota_snapshot,
+        paid_gemini_models=paid_gemini_models,
+        flash_gemini_models=flash_gemini_models,
+        claude_models=claude_models,
+        primary_models=primary_agy_models,
+    )
+    agy_quota_ok = isinstance(quota_snapshot, Mapping) and (
+        pool_rem["available_credits"] > 0.0 or pool_rem["primary_rem"] > warn_thr
+    )
+    avail_models = (
+        list(catalog_audit.get("available_models") or [])
+        if isinstance(catalog_audit, Mapping) and catalog_audit.get("agy_models_ok")
+        else []
+    )
+    missing_models = (
+        list(catalog_audit.get("missing_configured_models") or [])
+        if isinstance(catalog_audit, Mapping)
+        else []
+    )
+    transports: Dict[str, Dict[str, Any]] = {
+        AGY_TRANSPORT_NAME: {
+            "configured": bool(primary_agy_models or paid_gemini_models or claude_models),
+            "ready": isinstance(quota_snapshot, Mapping),
+            "quota_ok": agy_quota_ok,
+            "available_credits": pool_rem["available_credits"] if isinstance(quota_snapshot, Mapping) else None,
+            "primary_rem": pool_rem["primary_rem"] if isinstance(quota_snapshot, Mapping) else None,
+            "primary_models": list(primary_agy_models),
+            "available_models_count": len(avail_models),
+            "missing_configured_models": missing_models,
+        }
+    }
+    for ext_spec in EXTERNAL_TRANSPORT_SPECS:
+        cfg = ext_spec.config_resolver()
+        models = list(getattr(cfg, "models", ()) or ()) if cfg is not None else []
+        p_topics = list(getattr(cfg, "primary_topics", ()) or ()) if cfg is not None else []
+        ready, first_model = _is_external_transport_ready(ext_spec)
+        transports[ext_spec.name] = {
+            "configured": cfg is not None,
+            "ready": ready,
+            "primary_model": first_model,
+            "models": models,
+            "primary_topics": p_topics,
+        }
+
+    trading_topics = resolve_primary_trading_topics()
+    topic_routes: Dict[str, Dict[str, Any]] = {}
+    primary_ok = True
+    for tk in trading_topics:
+        route = resolve_topic_primary_route(tk)
+        route_ok = route.transport_ready if route.is_external else agy_quota_ok
+        if not route_ok:
+            primary_ok = False
+        topic_routes[tk] = {
+            "transport": route.transport,
+            "model": route.model,
+            "source": route.source,
+            "is_external": route.is_external,
+            "ready": route_ok,
+        }
+
+    suppressed, sup_reason = should_suppress_agy_low_quota_alert()
+    if suppressed and any(r["is_external"] and r["ready"] for r in topic_routes.values()):
+        primary_ok = True
+
+    return {
+        "primary_ok": primary_ok,
+        "alert_scope": resolve_quota_alert_scope(),
+        "agy_alert_suppressed": suppressed,
+        "agy_alert_suppression_reason": sup_reason,
+        "transports": transports,
+        "topic_routes": topic_routes,
     }
 
 
@@ -621,9 +962,18 @@ class GeminiQuotaRouterMixin:
         extra_models: Iterable[str] = (),
     ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
         """Derive (paid_gemini_pool, flash_gemini_pool, claude_pool) dynamically from config.env."""
-        configured = list(resolve_configured_llm_models())
+        configured = [
+            m
+            for m in resolve_configured_llm_models()
+            if not is_external_transport_model(m)
+        ]
         for raw in extra_models:
-            if isinstance(raw, str) and raw.strip() and raw.strip() not in configured:
+            if (
+                isinstance(raw, str)
+                and raw.strip()
+                and not is_external_transport_model(raw)
+                and raw.strip() not in configured
+            ):
                 configured.append(raw.strip())
         paid_gemini = _expand_family_variants(
             (m for m in configured if is_gemini_paid_model(m)),
@@ -1372,19 +1722,22 @@ class GeminiQuotaRouterMixin:
         )
 
         paid_gemini_models, flash_gemini_models, claude_models = cls._resolve_model_pools()
+        primary_agy_models = resolve_primary_agy_models() or paid_gemini_models
         pool_rem = summarize_quota_pool_remaining(
             snapshot,
             paid_gemini_models=paid_gemini_models,
             flash_gemini_models=flash_gemini_models,
             claude_models=claude_models,
+            primary_models=primary_agy_models,
         )
         available_credits = pool_rem["available_credits"]
         primary_rem = pool_rem["primary_rem"]
         claude_rem = pool_rem["claude_rem"]
         flash_rem = pool_rem["flash_rem"]
 
+        suppress_alert, _ = should_suppress_agy_low_quota_alert()
         alert_updates: Dict[str, Any] = {}
-        if available_credits > 0.0 or primary_rem > warn_threshold or has_active_qwen_cli_primary():
+        if available_credits > 0.0 or primary_rem > warn_threshold or suppress_alert:
             if snapshot.get("last_alert_tier") not in (None, "", "ok"):
                 alert_updates = {"last_alert_tier": "ok"}
         else:
@@ -1425,7 +1778,11 @@ class GeminiQuotaRouterMixin:
             ):
                 return
 
-            primary_family = model_family_base(paid_gemini_models[0]) if paid_gemini_models else "gemini-primary"
+            primary_family = (
+                model_family_base(primary_agy_models[0])
+                if primary_agy_models
+                else (model_family_base(paid_gemini_models[0]) if paid_gemini_models else "primary-llm")
+            )
             claude_family = model_family_base(claude_models[0]) if claude_models else "claude"
             flash_family = model_family_base(flash_gemini_models[0]) if flash_gemini_models else "gemini-flash"
             title = (

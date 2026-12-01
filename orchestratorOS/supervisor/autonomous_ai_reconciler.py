@@ -64,6 +64,7 @@ from intelligence.sentiment.llm_quota_router import (
     resolve_configured_openai_compat_model,
     resolve_crypto_executor_model_override,
     resolve_qwen_cli_primary_model,
+    resolve_topic_primary_route,
 )
 from intelligence.sentiment.openai_compat_rest import strip_openai_compat_prefix
 from intelligence.sentiment.collectors.macro_telemetry_collector import (

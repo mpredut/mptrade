@@ -20102,6 +20102,69 @@ def test_low_quota_alert_suppressed_when_qwen_cli_primary_active(tmp_path, monke
     assert snap_zero_agy["last_alert_tier"] == "ok"
 
 
+def test_generic_transport_routing_and_configurable_alert_scope(tmp_path, monkeypatch):
+    """Verify transport-agnostic topic routing, openai_compat primary_topics, parse_topic_list, and LLM_QUOTA_ALERT_SCOPE."""
+    from core.llm_topics import parse_topic_list
+    from intelligence.sentiment.llm_quota_router import (
+        resolve_quota_alert_scope,
+        resolve_topic_primary_route,
+        should_suppress_agy_low_quota_alert,
+    )
+
+    # 1. parse_topic_list deduplicates & canonicalizes
+    assert parse_topic_list("auto_cryptotrade_executor, auto_cryptotrade_executor , auto_sharetrade_executor") == (
+        "auto_cryptotrade_executor",
+        "auto_sharetrade_executor",
+    )
+    assert parse_topic_list("") == ()
+
+    # 2. openai_compat as primary external transport (no qwen_cli configured)
+    monkeypatch.setenv("QWEN_CLI_BIN", "")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "")
+    monkeypatch.setenv("OPENAI_COMPAT_FALLBACK_URL", "https://api.example.test/v1")
+    monkeypatch.setenv("OPENAI_COMPAT_FALLBACK_API_KEY", "sk-test-key")
+    monkeypatch.setenv("OPENAI_COMPAT_FALLBACK_MODEL", "glm-5.1")
+    monkeypatch.setenv("OPENAI_COMPAT_PRIMARY_TOPICS", "auto_cryptotrade_executor")
+    monkeypatch.setenv("LLM_QUOTA_ALERT_SCOPE", "active_primary")
+
+    route_crypto = resolve_topic_primary_route("auto_cryptotrade_executor")
+    assert route_crypto.transport == "openai_compat"
+    assert route_crypto.is_external is True
+    assert route_crypto.transport_ready is True
+    assert route_crypto.model == "openai_compat:glm-5.1"
+
+    route_share = resolve_topic_primary_route("auto_sharetrade_executor")
+    assert route_share.transport == "agy"
+    assert route_share.is_external is False
+
+    # active_primary suppresses when >= 1 trading topic is external
+    suppressed, reason = should_suppress_agy_low_quota_alert()
+    assert suppressed is True
+    assert "external_primary_active" in reason
+
+    # strict_per_topic does NOT suppress when auto_sharetrade_executor still uses agy
+    monkeypatch.setenv("LLM_QUOTA_ALERT_SCOPE", "strict_per_topic")
+    assert resolve_quota_alert_scope() == "strict_per_topic"
+    suppressed_strict, _ = should_suppress_agy_low_quota_alert()
+    assert suppressed_strict is False
+
+    # all_configured never suppresses
+    monkeypatch.setenv("LLM_QUOTA_ALERT_SCOPE", "all_configured")
+    suppressed_all, _ = should_suppress_agy_low_quota_alert()
+    assert suppressed_all is False
+
+    # off always suppresses
+    monkeypatch.setenv("LLM_QUOTA_ALERT_SCOPE", "off")
+    suppressed_off, _ = should_suppress_agy_low_quota_alert()
+    assert suppressed_off is True
+
+    # invalid scope raises ValueError (fail-fast)
+    monkeypatch.setenv("LLM_QUOTA_ALERT_SCOPE", "bogus_scope")
+    with pytest.raises(ValueError):
+        resolve_quota_alert_scope()
+
+
+
 
 
 

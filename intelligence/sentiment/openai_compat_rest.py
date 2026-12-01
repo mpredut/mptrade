@@ -22,6 +22,7 @@ from botcore import (
     safe_pos_int,
     split_csv,
 )
+from core.llm_topics import parse_topic_list
 from state_io import extract_json_object
 
 logger = logging.getLogger("intelligence.sentiment.openai_compat_rest")
@@ -43,6 +44,7 @@ class OpenAICompatConfig:
     max_tokens: int = DEFAULT_OPENAI_COMPAT_MAX_TOKENS
     temperature: float = DEFAULT_OPENAI_COMPAT_TEMPERATURE
     json_mode: bool = False
+    primary_topics: tuple[str, ...] = ()
 
 
 def normalize_openai_compat_url(raw_url: Any) -> str:
@@ -118,6 +120,7 @@ def resolve_openai_compat_config(
     max_tokens: Optional[int] = None,
     temperature: Optional[float] = None,
     json_mode: Optional[bool] = None,
+    primary_topics: Optional[str | tuple[str, ...] | list[str]] = None,
 ) -> Optional[OpenAICompatConfig]:
     """Resolve OpenAI-compatible REST configuration from explicit args or optional environment variables."""
     eff_url = normalize_openai_compat_url(
@@ -152,6 +155,9 @@ def resolve_openai_compat_config(
         if json_mode is not None
         else _parse_bool_flag(optional_env("OPENAI_COMPAT_FALLBACK_JSON_MODE", ""), False)
     )
+    eff_topics = parse_topic_list(
+        primary_topics if primary_topics is not None else optional_env("OPENAI_COMPAT_PRIMARY_TOPICS", "")
+    )
     return OpenAICompatConfig(
         url=eff_url,
         api_key=eff_key,
@@ -159,6 +165,7 @@ def resolve_openai_compat_config(
         max_tokens=eff_max_tokens,
         temperature=eff_temp,
         json_mode=eff_json_mode,
+        primary_topics=eff_topics,
     )
 
 

@@ -13,7 +13,7 @@ import logging
 import os
 import subprocess
 import tempfile
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Optional
 
 from botcore import (
     _parse_bool_flag,
@@ -21,9 +21,8 @@ from botcore import (
     clone_process_env,
     optional_env,
     safe_pos_float,
-    split_csv,
 )
-from core.llm_topics import canonical_topic_key
+from core.llm_topics import parse_topic_list
 from intelligence.sentiment.openai_compat_rest import (
     normalize_prefixed_model_slugs,
     strip_think_blocks,
@@ -83,24 +82,6 @@ def _normalize_qwen_models_tuple(raw_models: Any) -> tuple[str, ...]:
     return normalize_prefixed_model_slugs(raw_models, strip_qwen_cli_prefix)
 
 
-def _normalize_primary_topics_tuple(raw_topics: Any) -> tuple[str, ...]:
-    items: Iterable[Any]
-    if isinstance(raw_topics, str):
-        items = split_csv(raw_topics)
-    elif isinstance(raw_topics, (list, tuple)):
-        items = raw_topics
-    else:
-        return ()
-    out: list[str] = []
-    seen: set[str] = set()
-    for item in items:
-        tk = canonical_topic_key(item)
-        if tk and tk not in seen:
-            seen.add(tk)
-            out.append(tk)
-    return tuple(out)
-
-
 def _expand_qwen_bin_path(raw_path: Any) -> str:
     txt = clean_scalar_str(raw_path) or ""
     if not txt:
@@ -139,7 +120,7 @@ def resolve_qwen_cli_config(
         )
         or DEFAULT_QWEN_CLI_AUTH_TYPE
     )
-    eff_topics = _normalize_primary_topics_tuple(
+    eff_topics = parse_topic_list(
         primary_topics if primary_topics is not None else optional_env("QWEN_CLI_PRIMARY_TOPICS", "")
     )
     return QwenCliConfig(

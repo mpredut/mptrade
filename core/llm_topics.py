@@ -250,6 +250,24 @@ def canonical_topic_key(topic_key: object) -> str:
     return TOPIC_ALIASES.get(cleaned, cleaned)
 
 
+def parse_topic_list(raw_topics: Any) -> tuple[str, ...]:
+    """Normalize a CSV string or sequence of topic names into deduplicated canonical topic keys."""
+    if isinstance(raw_topics, str):
+        items: Any = (tok.strip() for tok in raw_topics.split(","))
+    elif isinstance(raw_topics, (list, tuple, set)):
+        items = raw_topics
+    else:
+        return ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        tk = canonical_topic_key(item)
+        if tk and tk not in seen:
+            seen.add(tk)
+            out.append(tk)
+    return tuple(out)
+
+
 def topic_spec(topic_key: str) -> TopicSpec:
     """Spec of a registered topic; unknown topics fail fast."""
     resolved = canonical_topic_key(topic_key)
