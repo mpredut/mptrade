@@ -1,6 +1,6 @@
 [
   {
-    "ts": "2026-12-01T01:02:52+00:00",
+    "ts": "2026-12-01T03:42:20+00:00",
     "full_key": "BINANCE_BTC.mt.gain",
     "section": "BINANCE_BTC",
     "key": "mt.gain",
@@ -9,22 +9,8 @@
     "winner_value": 5.25,
     "margin_vs_current": {
       "half1": 95.74,
-      "half2": 89.65
+      "half2": 92.14
     },
-    "dev_commit": "67943c77"
-  },
-  {
-    "ts": "2026-12-01T01:02:52+00:00",
-    "full_key": "BINANCE_ARB.mt.lost",
-    "section": "BINANCE_ARB",
-    "key": "mt.lost",
-    "symbol": "ARBUSDC",
-    "current_on_dev": 3.8399,
-    "winner_value": 3.5,
-    "margin_vs_current": {
-      "half1": 1.08,
-      "half2": 10.18
-    },
-    "dev_commit": "67943c77"
+    "dev_commit": "9d70b36d"
   }
 ]
