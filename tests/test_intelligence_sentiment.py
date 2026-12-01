@@ -20164,6 +20164,71 @@ def test_generic_transport_routing_and_configurable_alert_scope(tmp_path, monkey
         resolve_quota_alert_scope()
 
 
+def test_monitor_llm_models_provider_status_schema_and_explicit_qwen_override(tmp_path, monkeypatch, capsys):
+    """Verify monitor_llm_models derives compat keys, CLI log suffix, catalog_audit, quota_ok, and explicit qwen_cli override readiness."""
+    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_quota_router import resolve_topic_primary_route
+    from orchestratorOS.admin import monitor_llm_models
+
+    fake_bin = tmp_path / "qwen"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+
+    monkeypatch.setattr(monitor_llm_models, "load_dotenv", lambda *_a, **_k: None)
+    monkeypatch.setenv("QWEN_CLI_BIN", str(fake_bin))
+    monkeypatch.setenv("QWEN_CLI_MODELS", "qwen4-max,qwen3.8-max")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "auto_cryptotrade_executor")
+    monkeypatch.setenv("OPENAI_COMPAT_FALLBACK_URL", "")
+    monkeypatch.setenv("OPENAI_COMPAT_PRIMARY_TOPICS", "")
+    monkeypatch.setenv("LLM_QUOTA_ALERT_SCOPE", "active_primary")
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
+
+    monkeypatch.setattr(GeminiClient, "probe_live_model_quota", classmethod(lambda cls, **_kw: None))
+    monkeypatch.setattr(
+        monitor_llm_models,
+        "audit_llm_model_catalog_and_binaries",
+        lambda *_a, **_k: {
+            "agy_models_ok": True,
+            "available_models": ["gemini-4-neon-medium", "gemini-4-neon-high"],
+            "missing_configured_models": ["gemini-3.8-flash-low"],
+        },
+    )
+
+    summary = monitor_llm_models.run_llm_model_monitor(str(tmp_path), force_refresh=True, notify=False)
+    assert summary["quota_ok"] is True
+    assert summary["qwen_cli_primary_active"] is True
+    assert summary["qwen_cli_primary_topics"] == ["auto_cryptotrade_executor"]
+    assert summary["qwen_cli_models"] == ["qwen4-max", "qwen3.8-max"]
+    agy_info = summary["providers_status"]["transports"]["agy"]
+    assert agy_info["available_models_count"] == 2
+    assert agy_info["missing_configured_models"] == ["gemini-3.8-flash-low"]
+
+    rc = monitor_llm_models.main(["--no-notify"])
+    assert rc == 0
+    out_line = capsys.readouterr().out
+    assert "qwen_cli(topics=['auto_cryptotrade_executor'] models=['qwen4-max', 'qwen3.8-max'])" in out_line
+    assert "suppress_agy_alert=True(" in out_line
+
+    # Silent alert_scope=off with failed agy probe and no ready external transport must NOT report quota_ok=True
+    monkeypatch.setenv("QWEN_CLI_BIN", "")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "")
+    monkeypatch.setenv("LLM_QUOTA_ALERT_SCOPE", "off")
+    summary_down = monitor_llm_models.run_llm_model_monitor(str(tmp_path), force_refresh=True, notify=False)
+    assert summary_down["suppress_agy_alert"] is True
+    assert summary_down["quota_ok"] is False
+    assert summary_down["qwen_cli_primary_active"] is False
+
+    # Direct A/B topic override qwen_cli:<slug> stays ready even when QWEN_CLI_MODELS is empty
+    monkeypatch.setenv("QWEN_CLI_BIN", str(fake_bin))
+    monkeypatch.setenv("QWEN_CLI_MODELS", "")
+    monkeypatch.setenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", "qwen_cli:qwen4-max")
+    explicit_route = resolve_topic_primary_route("auto_cryptotrade_executor")
+    assert explicit_route.transport == "qwen_cli"
+    assert explicit_route.model == "qwen_cli:qwen4-max"
+    assert explicit_route.is_external is True
+    assert explicit_route.transport_ready is True
+
+
 
 
 

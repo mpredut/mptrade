@@ -63,7 +63,6 @@ from intelligence.sentiment.llm_quota_router import (
     derive_xhigh_model_from_high,
     resolve_configured_openai_compat_model,
     resolve_crypto_executor_model_override,
-    resolve_qwen_cli_primary_model,
     resolve_topic_primary_route,
 )
 from intelligence.sentiment.openai_compat_rest import strip_openai_compat_prefix
@@ -501,13 +500,15 @@ class AutonomousAIReconciler:
             and not (topic_override_key and (optional_env(topic_override_key, "") or "").strip())
             and not getattr(self.gemini_auditor, "_explicit_model", False)
         ):
-            if qwen_primary := resolve_qwen_cli_primary_model(resolved_topic):
-                model_override = qwen_primary
+            primary_route = resolve_topic_primary_route(resolved_topic)
+            if primary_route.is_external and primary_route.transport_ready and primary_route.model:
+                model_override = primary_route.model
                 allow_cli_fallback = True
                 logger.info(
-                    "[%s] Primary routing cycle to %s (qwen_cli_primary with agy fallback).",
+                    "[%s] Primary routing cycle to %s (%s_primary with agy fallback).",
                     resolved_topic,
                     model_override,
+                    primary_route.transport,
                 )
             else:
                 high_model = (optional_env("LLM_HIGH_STAKE_MODEL", "") or "").strip()

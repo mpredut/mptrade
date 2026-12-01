@@ -11506,6 +11506,16 @@ def test_qwen_cli_variant3_primary_crypto_executor_and_disabled_zai_config(tmp_p
     assert captured[-1][0] == "auto_sharetrade_executor"
     assert captured[-1][1] is None
 
+    # 2b. Generic external transport primary routing also works for openai_compat via OPENAI_COMPAT_PRIMARY_TOPICS
+    monkeypatch.setenv("QWEN_CLI_BIN", "")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "")
+    monkeypatch.setenv("OPENAI_COMPAT_FALLBACK_URL", "https://api.example.test/v1")
+    monkeypatch.setenv("OPENAI_COMPAT_FALLBACK_API_KEY", "sk-test-key")
+    monkeypatch.setenv("OPENAI_COMPAT_FALLBACK_MODEL", "glm-5.1")
+    monkeypatch.setenv("OPENAI_COMPAT_PRIMARY_TOPICS", "auto_cryptotrade_executor")
+    rec.synthesize_and_diagnose(sensors, logs, topic_key="auto_cryptotrade_executor", escalate_high_effort=False)
+    assert captured[-1] == ("auto_cryptotrade_executor", "openai_compat:glm-5.1", True)
+
     # 3. audit_llm_model_catalog_and_binaries skips external transport prefixes (qwen_cli:, openai_compat:)
     ws = tmp_path / "ws_cat"
     ws.mkdir()

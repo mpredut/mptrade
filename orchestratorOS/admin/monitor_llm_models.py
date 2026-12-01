@@ -21,8 +21,8 @@ if _ROOT not in sys.path:
 from botcore import add_store_true_cli_args, load_dotenv
 from intelligence.sentiment.gemini_client import GeminiClient
 from intelligence.sentiment.llm_quota_router import (
+    AGY_TRANSPORT_NAME,
     resolve_latency_demotion_ttl_sec,
-    should_suppress_agy_low_quota_alert,
     summarize_llm_providers_status,
 )
 from orchestratorOS.lib.technical_repair_ssot import audit_llm_model_catalog_and_binaries
@@ -61,11 +61,23 @@ def run_llm_model_monitor(
         )
     else:
         restored = []
-    suppress_alert, suppress_reason = should_suppress_agy_low_quota_alert()
-    providers_status = summarize_llm_providers_status(quota_snap if isinstance(quota_snap, dict) else None)
+    providers_status = summarize_llm_providers_status(
+        quota_snap if isinstance(quota_snap, dict) else None,
+        catalog_audit=catalog_audit if isinstance(catalog_audit, dict) else None,
+    )
+    suppress_alert = bool(providers_status.get("agy_alert_suppressed"))
+    suppress_reason = str(providers_status.get("agy_alert_suppression_reason") or "")
+    topic_routes = providers_status.get("topic_routes") or {}
+    transports = providers_status.get("transports") or {}
+    qwen_topics = [
+        tk
+        for tk, route in topic_routes.items()
+        if isinstance(route, dict) and route.get("transport") == "qwen_cli" and route.get("ready")
+    ]
+    qwen_info = transports.get("qwen_cli") if isinstance(transports, dict) else None
     return {
         "checked_ts": time.time(),
-        "quota_ok": isinstance(quota_snap, dict) or suppress_alert,
+        "quota_ok": isinstance(quota_snap, dict) or bool(providers_status.get("primary_ok")),
         "available_credits": (quota_snap or {}).get("available_credits") if isinstance(quota_snap, dict) else None,
         "available_models_count": len(avail_models) if isinstance(avail_models, list) else 0,
         "missing_configured_models": (
@@ -78,13 +90,9 @@ def run_llm_model_monitor(
         "suppress_agy_alert_reason": suppress_reason,
         "providers_status": providers_status,
         # backward-compat keys (derived from providers_status):
-        "qwen_cli_primary_active": any(
-            t.get("transport") == "qwen_cli" for t in providers_status.get("primary_routes", [])
-        ),
-        "qwen_cli_primary_topics": [
-            t["topic_key"] for t in providers_status.get("primary_routes", [])
-            if t.get("transport") == "qwen_cli"
-        ],
+        "qwen_cli_primary_active": bool(qwen_topics),
+        "qwen_cli_primary_topics": qwen_topics,
+        "qwen_cli_models": list(qwen_info.get("models") or []) if isinstance(qwen_info, dict) else [],
     }
 
 
@@ -97,15 +105,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     summary = run_llm_model_monitor(_ROOT, force_refresh=True, notify=not args.no_notify)
     ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
-    ext_transports = summary.get("providers_status", {}).get("external_transports", [])
-    ext_suffix = (
-        " " + " ".join(
-            f"{t['name']}(topics={t.get('primary_topics', [])} models={t.get('models', [])})"
-            for t in ext_transports if t.get("primary_topics")
-        )
-        if ext_transports
-        else ""
-    )
+    transports = (summary.get("providers_status") or {}).get("transports") or {}
+    ext_parts = [
+        f"{t_name}(topics={info.get('primary_topics', [])} models={info.get('models', [])})"
+        for t_name, info in transports.items()
+        if t_name != AGY_TRANSPORT_NAME
+        and isinstance(info, dict)
+        and info.get("ready")
+        and info.get("primary_topics")
+    ]
+    ext_suffix = (" " + " ".join(ext_parts)) if ext_parts else ""
     suppress = summary.get("suppress_agy_alert")
     suppress_note = f" suppress_agy_alert={suppress}({summary.get('suppress_agy_alert_reason', '')})" if suppress else ""
     print(

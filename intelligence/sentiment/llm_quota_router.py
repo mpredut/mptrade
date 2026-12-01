@@ -101,6 +101,11 @@ class ExternalTransportSpec:
     strip_fn: Callable[[Any], tuple[bool, str]]
     format_fn: Callable[[Any], str]
     config_resolver: Callable[[], Any]
+    explicit_config_resolver: Optional[Callable[[], Any]] = None
+
+
+def _resolve_qwen_cli_explicit_config() -> Any:
+    return resolve_qwen_cli_config(allow_empty_models=True)
 
 
 EXTERNAL_TRANSPORT_SPECS: tuple[ExternalTransportSpec, ...] = (
@@ -110,6 +115,7 @@ EXTERNAL_TRANSPORT_SPECS: tuple[ExternalTransportSpec, ...] = (
         strip_fn=strip_qwen_cli_prefix,
         format_fn=format_qwen_cli_model_id,
         config_resolver=resolve_qwen_cli_config,
+        explicit_config_resolver=_resolve_qwen_cli_explicit_config,
     ),
     ExternalTransportSpec(
         name="openai_compat",
@@ -226,9 +232,16 @@ def _is_external_transport_ready(
     *,
     explicit_slug: str = "",
     allow_degraded: bool = False,
+    cfg: Any = None,
 ) -> tuple[bool, str]:
     """Return ``(is_ready, formatted_model_id)`` for an external transport spec."""
-    cfg = spec.config_resolver()
+    if cfg is None:
+        resolver = (
+            spec.explicit_config_resolver
+            if (explicit_slug and spec.explicit_config_resolver is not None)
+            else spec.config_resolver
+        )
+        cfg = resolver()
     if cfg is None:
         return False, ""
     if explicit_slug:
@@ -357,7 +370,7 @@ def resolve_topic_primary_route(
             p_topics = getattr(cfg, "primary_topics", ()) or ()
             if resolved not in p_topics:
                 continue
-            ready, model_id = _is_external_transport_ready(ext_spec, allow_degraded=allow_degraded)
+            ready, model_id = _is_external_transport_ready(ext_spec, allow_degraded=allow_degraded, cfg=cfg)
             if ready and model_id:
                 return TopicPrimaryRoute(
                     topic_key=resolved,
@@ -675,7 +688,7 @@ def summarize_llm_providers_status(
         cfg = ext_spec.config_resolver()
         models = list(getattr(cfg, "models", ()) or ()) if cfg is not None else []
         p_topics = list(getattr(cfg, "primary_topics", ()) or ()) if cfg is not None else []
-        ready, first_model = _is_external_transport_ready(ext_spec)
+        ready, first_model = _is_external_transport_ready(ext_spec, cfg=cfg) if cfg is not None else (False, "")
         transports[ext_spec.name] = {
             "configured": cfg is not None,
             "ready": ready,
