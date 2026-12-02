@@ -20,7 +20,7 @@ sync_to_dev() {
     source "$RUNNER_DIR/load_dev_backtest_env.sh"
     local dev_lock="${SYNC_CACHE_DEV_LOCK:-/tmp/sync_cache_dev.lock}"
     exec 9>"$dev_lock"
-    flock -w 300 9 || { echo "[sync_cache_to:dev $(date '+%F %T')] another sync is running -- skipping"; exit 0; }
+    flock -w "${SYNC_CACHE_DEV_LOCK_WAIT:-300}" 9 || { echo "[sync_cache_to:dev $(date '+%F %T')] another sync is running -- skipping (rc=75)"; exit 75; }
 
     echo "[sync_cache_to:dev $(date '+%F %T')] code: git pull --ff-only on dev"
     local pull_output

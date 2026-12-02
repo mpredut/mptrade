@@ -40,11 +40,23 @@ do_sync() {
     local_host="$(hostname -s 2>/dev/null || true)"
     echo "[dev_obs $(date '+%F %T')] Mirroring PROD cachedb/ + execution_audit + reconciler logs -> DEV..."
     if [ "$local_host" = "$prod_host" ]; then
-        "$RUNNER_DIR/sync_cache_to.sh" dev
+        rc_sync=0
+        "$RUNNER_DIR/sync_cache_to.sh" dev || rc_sync=$?
+        if [ "$rc_sync" -eq 75 ]; then
+            echo "[dev_obs $(date '+%F %T')] DEV sync already in progress (rc=75) -- continuing with current data."
+        elif [ "$rc_sync" -ne 0 ]; then
+            exit "$rc_sync"
+        fi
     else
         echo "[dev_obs $(date '+%F %T')] Dispatching PROD->DEV sync remotely via SSH ($prod_alias) to avoid overwriting DEV with local '$local_host' cache..."
+        rc_sync=0
         ssh -o BatchMode=yes -o ConnectTimeout=10 "$prod_alias" \
-            "cd \"$prod_path\" && ./offline/runners/sync_cache_to.sh dev" 2>&1 | sed 's/^/  [prod] /'
+            "cd \"$prod_path\" && ./offline/runners/sync_cache_to.sh dev" 2>&1 | sed 's/^/  [prod] /' || rc_sync=$?
+        if [ "$rc_sync" -eq 75 ]; then
+            echo "[dev_obs $(date '+%F %T')] DEV sync already in progress (rc=75) -- continuing with current data."
+        elif [ "$rc_sync" -ne 0 ]; then
+            exit "$rc_sync"
+        fi
     fi
     echo "[dev_obs $(date '+%F %T')] Triggering DEV observability refresh on $DEV_HOST:$DEV_PORT..."
     dev_ssh "cd \"$rpath\" && ./offline/runners/run_dev_observability.sh run" 2>&1 | sed 's/^/  [dev] /'

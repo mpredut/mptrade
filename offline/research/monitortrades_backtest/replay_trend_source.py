@@ -353,7 +353,9 @@ class DynamicReplayTrendSource:
             return False
         prices, _sample_rate = self._prices_and_rate(symbol, timeout_sec)
         if len(prices) < 3:
-            return True   # Not enough data -> the safe behaviour: wait.
+            # Live parity: cachetrend builds no snapshot below 3 samples and
+            # should_wait_short_trend returns False (execute) so missing data never blocks orders.
+            return False
         _final_trend, growth_coefficient, _slope_full, _gradient_recent = (
             pw.instant_trend_from_prices(
                 prices, _sample_rate, window_seconds=timeout_sec, symbol=symbol

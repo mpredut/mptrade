@@ -426,7 +426,7 @@ def test_run_backtest_cycle_remote_skips_apply_when_dev_publishes_nothing(tmp_pa
     runners = stub_repo / "offline" / "runners"
     runners.mkdir(parents=True)
     sync_stub = runners / "sync_cache_to.sh"
-    sync_stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+    sync_stub.write_text("#!/usr/bin/env bash\nexit \"${FAKE_SYNC_RC:-0}\"\n")
     sync_stub.chmod(0o755)
     marker = tmp_path / "apply_marker.txt"
     (runners / "apply_proposals.py").write_text(
@@ -467,6 +467,58 @@ def test_run_backtest_cycle_remote_skips_apply_when_dev_publishes_nothing(tmp_pa
     )
     assert published.returncode == 0, published.stderr
     assert marker.exists(), "apply_proposals must run after a successful DEV cycle"
+
+    marker.unlink()
+    sync_busy = subprocess.run(
+        ["bash", str(script), "remote"],
+        capture_output=True, text=True, check=False,
+        env={**env, "FAKE_SYNC_RC": "75", "FAKE_SSH_RC": "0"},
+    )
+    assert sync_busy.returncode == 0, sync_busy.stderr
+    assert "rc=75" in sync_busy.stdout
+    assert not marker.exists(), "a skipped (in-progress) DEV sync must skip the whole cycle, not backtest stale data"
+
+
+def test_sync_cache_to_dev_lock_skip_signals_rc75(tmp_path: Path) -> None:
+    """A held DEV sync lock exits 75 (explicit no-op) instead of silent success, so consumers can skip stale-data work."""
+    script = ROOT / "offline" / "runners" / "sync_cache_to.sh"
+    lock_file = tmp_path / "held_sync.lock"
+    proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'exec 8>"$1"; flock -x 8; SYNC_CACHE_DEV_LOCK="$1" SYNC_CACHE_DEV_LOCK_WAIT=1 bash "$2" dev',
+            "_",
+            str(lock_file),
+            str(script),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 75
+    assert "skipping" in proc.stdout
+
+
+def test_apply_code_patch_safely_is_idempotent_for_additive_patches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An additive self-heal patch (replace_block contains search_block) must not be inserted twice on re-proposal."""
+    from orchestratorOS.lib import technical_repair_ssot as trs
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    target = ws / "victim.py"
+    target.write_text("def f():\n    return 1\n")
+    monkeypatch.setattr(
+        trs.subprocess, "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+    search = "    return 1\n"
+    replace = "    return 1\n    # guard\n"
+    assert trs.apply_code_patch_safely("victim.py", search, replace, "add guard", str(ws)) is True
+    first = target.read_text()
+    assert first.count("# guard") == 1
+    assert trs.apply_code_patch_safely("victim.py", search, replace, "add guard", str(ws)) is False
+    assert target.read_text() == first
 
 
 def test_monitortrades_npz_validation_worker_cap_and_chop_cli(

@@ -1162,3 +1162,16 @@ class TestRank(unittest.TestCase):
     def test_top_limits_results(self):
         self.assertLessEqual(len(rank(self.uni, self.ctxs, 0, top=1)), 1)
 
+
+def test_hl_adapter_rejects_signal_gate_without_signal_series() -> None:
+    """A signal-gated perp strategy cannot be replayed through the OHLC adapter (no sig series):
+    fail fast instead of silently disabling every entry (0-cycle replay)."""
+    import pytest
+
+    with pytest.raises(ValueError, match="signal_gate"):
+        make_hyperliquid_replay_adapter(hl_replay.StratParams(signal_gate=True), engine="perp")
+    with pytest.raises(ValueError, match="signal_gate"):
+        make_hyperliquid_replay_adapter({"signal_gate": True}, engine="perp")
+    # Gate off (default) still builds an adapter.
+    assert callable(make_hyperliquid_replay_adapter(hl_replay.StratParams(), engine="perp"))
+

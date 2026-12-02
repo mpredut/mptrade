@@ -23,7 +23,14 @@ esac
 
 if [ "$MODE" = "remote" ] || [ "$MODE" = "trigger" ]; then
     echo "[trigger $(date '+%F %T')] 1/3 sync dev (code+data)"
-    "$REPO_ROOT/offline/runners/sync_cache_to.sh" dev
+    rc_sync=0
+    "$REPO_ROOT/offline/runners/sync_cache_to.sh" dev || rc_sync=$?
+    if [ "$rc_sync" -eq 75 ]; then
+        echo "[trigger $(date '+%F %T')] DEV cache sync already in progress (rc=75) -- skipping cycle to avoid backtesting stale/mid-sync data."
+        exit 0
+    elif [ "$rc_sync" -ne 0 ]; then
+        exit "$rc_sync"
+    fi
     echo "[trigger $(date '+%F %T')] 2/3 running the backtest cycle on dev"
     rc_dev=0
     rpath="$(dev_remote_path_expr)"

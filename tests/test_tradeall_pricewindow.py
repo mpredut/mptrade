@@ -1369,15 +1369,54 @@ def test_os_resources_watchdog__parse_proc_stat_raises_valueerror_on_truncated_s
     assert os_resources_watchdog._managed_script({"command": "python tradeall.py", "pid": False}) is None
 
 def test_backtestbroker_normalizes_lowercase_whitespace_order_type_and_sanitizes_nan_iter134_s2(tmp_path):
-    """[ITER134 #2] BacktestBroker normalizes lowercase/whitespace order_type and sanitizes NaN trend_gate_max_wait_sec."""
-    # 2. BacktestBroker normalizes lowercase/whitespace order_type and sanitizes NaN trend_gate_max_wait_sec
-    broker = BacktestBroker(str(tmp_path), clock=lambda: 1000.0, trend_gate_max_wait_sec=float("nan"))
-    assert broker.trend_gate_max_wait_sec == pytest.approx(3600.0)
+    """[ITER134 #2] BacktestBroker normalizes lowercase/whitespace order_type."""
+    broker = BacktestBroker(str(tmp_path), clock=lambda: 1000.0)
     assert broker.place_order_smart("invalid_side", "BTCUSDC", 50000.0, 0.1) is None
     res_buy = broker.place_order_smart(" buy ", "BTCUSDC", 50000.0, 0.1)
     assert res_buy is not None
     assert broker.n_buy == 1
     assert broker.n_sell == 0
+
+
+def test_backtestbroker_trend_deferral_waits_indefinitely_like_live(tmp_path):
+    """Live trend_deferred retry records never TTL-expire (NON_FAILURE_DEFERRAL_REASONS):
+    a pending backtest order must NOT be force-placed while the trend stays adverse, and
+    must execute on the first favourable tick."""
+
+    class _FlipGate:
+        def __init__(self):
+            self.adverse = True
+
+        def should_wait(self, symbol, side, timeout):
+            return self.adverse
+
+    gate = _FlipGate()
+    broker = BacktestBroker(str(tmp_path), clock=lambda: 1000.0, trend_gate=gate)
+    res = broker.place_order_smart("BUY", "BTCUSDC", 50000.0, 0.1)
+    assert res is not None and res.get("pending") is True
+    assert broker.n_buy == 0
+    # Far beyond the old 3600s max_wait: still adverse -> still waiting, never force-placed.
+    broker.process_pending("BTCUSDC", 50000.0)
+    broker.process_pending("BTCUSDC", 51000.0)
+    assert broker.n_buy == 0
+    assert len(broker.pending) == 1
+    gate.adverse = False
+    broker.process_pending("BTCUSDC", 52000.0)
+    assert broker.n_buy == 1
+    assert broker.pending == []
+
+
+def test_replay_trend_source_insufficient_data_executes_like_live():
+    """Live cachetrend builds no snapshot below 3 samples and should_wait_short_trend returns
+    False (execute) so missing data never blocks orders; the replay gate must match."""
+    from offline.research.monitortrades_backtest.replay_trend_source import DynamicReplayTrendSource
+
+    src = DynamicReplayTrendSource(["BTCUSDC"])
+    assert src.should_wait("BTCUSDC", "BUY", 60.0) is False
+    src.advance("BTCUSDC", 1000.0, 100.0)
+    src.advance("BTCUSDC", 1010.0, 101.0)
+    assert src.should_wait("BTCUSDC", "BUY", 60.0) is False
+    assert src.should_wait("BTCUSDC", "SELL", 60.0) is False
 
 def test_tradeall_track_and_place_order_deduplicates_ids_ignores_and_stores_clean_iter158_s4(monkeypatch):
     """[ITER158 #4] tradeall.track_and_place_order deduplicates .0 IDs, ignores '0', and stores clean orderId."""

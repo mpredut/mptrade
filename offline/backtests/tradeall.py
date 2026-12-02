@@ -60,7 +60,7 @@ class BacktestBroker:
     order_outcomes (Step A2) -- so that tradeall_observe.py can render it identically.
     It also keeps P&L ACCOUNTING: position, average cost, realised, fees."""
     def __init__(self, out_dir, clock, trend_gate=None, trend_gate_timeout_sec=None,
-                 trend_gate_max_wait_sec=3600.0, max_quote_budget=None):
+                 max_quote_budget=None):
         self.clock = clock
         self.path = os.path.join(out_dir, "order_outcomes.log")
         self.n_buy = self.n_sell = 0
@@ -72,19 +72,15 @@ class BacktestBroker:
         self.fees = 0.0
         self.last_price = None
         self.current_tick_price = None
-        # 29 Jul (user's idea): a "wait for a better price" gate. FAITHFUL to live
-        # (bapi_placeorder.__place_order -> _maybe_wait_trend -> wait_for_favorable_entry):
-        # the gate does NOT block the order, it only DELAYS it until a favourable tick
-        # (or until max_wait, then places it anyway). The P&L effect is a better
-        # entry/exit, NOT avoided trades. Deferred orders sit in
-        # self.pending and execute on future ticks (process_pending, called
-        # from the main loop). trend_gate=None => OFF (the old behaviour).
+        # A "wait for a better price" gate, FAITHFUL to live: Instrument.place() returns
+        # "trend_deferred" and order_retry treats it as a NON_FAILURE_DEFERRAL_REASON that
+        # never TTL-expires -- the order is DELAYED until a favourable tick, never force-placed
+        # while the trend stays adverse. Deferred orders sit in self.pending and execute on
+        # future ticks (process_pending, called from the main loop). trend_gate=None => OFF.
         self.trend_gate = trend_gate
         self.trend_gate_timeout_sec = trend_gate_timeout_sec
-        _mw = safe_nonneg_float(trend_gate_max_wait_sec, default=None)
-        self.trend_gate_max_wait_sec = _mw if _mw is not None else 3600.0
-        self.pending = []          # [{side, symbol, qty_arg, motivation, deadline}]
-        self.n_waited = 0          # How many orders were delayed (and then executed).
+        self.pending = []          # [{side, symbol, qty_arg, motivation}]
+        self.n_waited = 0          # How many orders were delayed.
         self._next_oid = 0
         self._outcome_buf: list[str] | None = None
 
@@ -154,19 +150,18 @@ class BacktestBroker:
             order_type != "BUY" and self.pos_qty <= 1e-12
         ):
             return None
-        # The gate applies UNCONDITIONALLY (force=True included) -- user (29 Jul, "the
-        # is always welcome"), consistent with live. If the direction is NOT favourable yet,
-        # It DELAYS (it does not block): the order is recorded as pending and executed on the
-        # first favourable tick (or when max_wait expires). As in live, the caller
-        # (tradeall) gets a truthy result immediately -> it marks the fire confirmed,
-        # exactly as after a wait_for_favorable_entry that ends in a placement.
+        # The gate applies UNCONDITIONALLY (force=True included), consistent with live.
+        # If the direction is NOT favourable yet, it DELAYS (it does not block): the order is
+        # recorded as pending and executed on the first favourable tick -- never force-placed
+        # on a timeout, exactly like a live trend_deferred retry record. The caller (tradeall)
+        # gets a truthy result immediately -> it marks the fire confirmed.
         if (self.trend_gate is not None
                 and self.trend_gate.should_wait(symbol, order_type, self.trend_gate_timeout_sec)):
             self._next_oid += 1
             oid = self._next_oid
             self.pending.append({
                 "order_id": oid, "side": order_type, "symbol": symbol, "qty_arg": qty,
-                "motivation": motivation, "deadline": self.clock() + self.trend_gate_max_wait_sec})
+                "motivation": motivation})
             self.n_waited += 1
             return {"orderId": oid, "backtest": True, "pending": True}
         return self._execute(order_type, symbol, price, qty, motivation)
@@ -182,9 +177,9 @@ class BacktestBroker:
             ]
         return True
 
-    def process_pending(self, symbol, ts, price):
-        """Execute the delayed orders that became favourable OR expired
-        (max_wait), at the current tick's price. Called on EVERY tick of the loop."""
+    def process_pending(self, symbol, price):
+        """Execute the delayed orders that became favourable, at the current tick's price.
+        Called on EVERY tick of the loop. Adverse-trend orders keep waiting (live parity)."""
         if not self.pending:
             return
         still = []
@@ -196,8 +191,7 @@ class BacktestBroker:
                 not self.trend_gate.should_wait(symbol, o["side"], self.trend_gate_timeout_sec)
                 if self.trend_gate is not None else True
             )
-            expired = ts >= o["deadline"]
-            if favorable or expired:
+            if favorable:
                 self._execute(o["side"], symbol, price, o["qty_arg"], o["motivation"])
             else:
                 still.append(o)
@@ -366,8 +360,7 @@ def load_ticks_cache24(symbol, start_ts, end_ts, filename=None):
 
 
 def run_backtest(symbol, start_ts, end_ts, speed, run_id, source, cache24_file=None, quiet=False,
-                 kalman_primary=False, trend_gate_timeout_sec=None,
-                 trend_gate_max_wait_sec=3600.0):
+                 kalman_primary=False, trend_gate_timeout_sec=None):
     """Run offline replay backtest for tradeall.py on historical or dense cache24 ticks."""
     safe_run_id = str(run_id or "").strip().replace("/", "_").replace("\\", "_")
     if not safe_run_id or safe_run_id in (".", ".."):
@@ -392,8 +385,7 @@ def run_backtest(symbol, start_ts, end_ts, speed, run_id, source, cache24_file=N
     )
     clock = SimClock()
     broker = BacktestBroker(out_dir, clock, trend_gate=trend_gate,
-                            trend_gate_timeout_sec=timeout_f,
-                            trend_gate_max_wait_sec=trend_gate_max_wait_sec)
+                            trend_gate_timeout_sec=timeout_f)
     _MISSING = object()
     orig_mkt_place = getattr(ta.mkt, "place", _MISSING)
     orig_mkt_cancel = getattr(ta.mkt, "cancel_order", _MISSING)
@@ -532,7 +524,7 @@ def run_backtest(symbol, start_ts, end_ts, speed, run_id, source, cache24_file=N
                     window_big.process_price(price)
                     if trend_gate is not None:
                         trend_gate.advance(symbol, ts, price)
-                        broker.process_pending(symbol, ts, price)
+                        broker.process_pending(symbol, price)
                     price_buf.append(f"{ts}|{symbol}|{price}\n")
                     if speed != "fast" or len(price_buf) >= 2000:
                         _flush_text_buf(price_path, price_buf)
@@ -699,11 +691,8 @@ def main():
                         "journals. For an A/B on P&L against the normal run.")
     p.add_argument("--trend-gate-timeout-sec", type=parse_cli_float, default=None,
                    help="29 Jul: a 'wait for a better price' gate for BUY/SELL (faithful to live: "
-                        "it DELAYS until a favourable tick, it does NOT block). A SHORT dynamic "
-                        "trend window. Default None = OFF (the old behaviour).")
-    p.add_argument("--trend-gate-max-wait-sec", type=parse_cli_float, default=3600.0,
-                   help="how long a delayed order waits at most before being placed anyway "
-                        "(default 3600 = the live value).")
+                        "it DELAYS until a favourable tick, it does NOT block and never force-places "
+                        "on a timeout). A SHORT dynamic trend window. Default None = OFF (the old behaviour).")
     args = p.parse_args()
 
     symbol = args.symbol.strip().upper()
@@ -724,8 +713,6 @@ def main():
         clean_run_id = None
     if args.trend_gate_timeout_sec is not None and safe_nonneg_float(args.trend_gate_timeout_sec, default=None) is None:
         p.error("--trend-gate-timeout-sec must be >= 0")
-    if safe_nonneg_float(args.trend_gate_max_wait_sec, default=None) is None:
-        p.error("--trend-gate-max-wait-sec must be >= 0")
 
     try:
         start_ts = datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
@@ -743,8 +730,7 @@ def main():
 
     run_backtest(symbol, start_ts, end_ts, args.speed, run_id, args.source, args.cache24_file,
                  args.quiet, kalman_primary=args.kalman_primary,
-                 trend_gate_timeout_sec=args.trend_gate_timeout_sec,
-                 trend_gate_max_wait_sec=args.trend_gate_max_wait_sec)
+                 trend_gate_timeout_sec=args.trend_gate_timeout_sec)
 
 
 if __name__ == "__main__":

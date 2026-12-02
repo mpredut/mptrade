@@ -1637,6 +1637,10 @@ def apply_code_patch_safely(
                         match_count, target_file,
                     )
             return False
+        if replace_block in content:
+            if log:
+                log.info("Replace block already present in %s. Skipping already-applied patch.", target_file)
+            return False
 
         atomic_write_text(real_target, content.replace(search_block, replace_block, 1))
         pytest_bin = next((c_abs for c in (".venv/bin/pytest", "myenv/bin/pytest") if os.path.exists(c_abs := os.path.join(workspace_dir, c))), "pytest")

@@ -658,6 +658,15 @@ def make_hyperliquid_replay_adapter(
             execution=execution,
         )
 
+    gate_params = params if isinstance(params, StratParams) else (
+        StratParams.from_dict(params, direction=direction or "long") if isinstance(params, dict) else None
+    )
+    if gate_params is not None and gate_params.signal_gate:
+        raise ValueError(
+            "signal_gate=True is not supported by the OHLC walk-forward adapter (no signal series): "
+            "entries would be silently disabled. Use run_replay with an explicit sig series instead."
+        )
+
     def _adapter(ohlc, _warmup_ohlc=None, context=None):
         ts, _ = extract_adapter_context_timestamps(context, empty=None)
         return run_replay(

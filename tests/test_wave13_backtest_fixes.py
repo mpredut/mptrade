@@ -341,7 +341,6 @@ def test_sweeps_hybrid_reentry_and_cli_backtest_validators(
         ["tradeall.py", "--symbol", "../BTCUSDC", "--start", "2026-06-01"],
         ["tradeall.py", "--symbol", "BTCUSDC", "--start", "2026-06-01", "--run-id", "../escape"],
         ["tradeall.py", "--symbol", "BTCUSDC", "--start", "2026-06-01", "--trend-gate-timeout-sec", "-1"],
-        ["tradeall.py", "--symbol", "BTCUSDC", "--start", "2026-06-01", "--trend-gate-max-wait-sec", "-5"],
     ):
         monkeypatch.setattr("sys.argv", bad_ta_argv)
         with pytest.raises(SystemExit):
