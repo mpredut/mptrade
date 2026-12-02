@@ -2075,7 +2075,7 @@ def test_kraken_tradable_pairs_xstocks_and_hyperliquid_long_state_symmetry(tmp_p
     assert "  * ADAUSD:\n    - Book: ob_imbalance=0.44" in u_prompt
     assert "realized_pnl=+$18.45, tp_sold=[1, 2]" in u_prompt
     assert "API-TRADABLE 24/7 on 'kraken' at 0bps maker/taker fee" in u_prompt
-    assert "Cross-Market US Equities Telemetry (Live/Extended & T212 Quotes, Multi-Horizon Deltas)" in u_prompt
+    assert "Cross-Market US Equities Telemetry" not in u_prompt
     assert "Realized 24h Cross-Asset Correlation" not in u_prompt
     assert "Hyperliquid Bot Signal Telemetry" not in u_prompt
 
@@ -2603,7 +2603,8 @@ def test_swing_wave_metrics_fast_trends_execution_audit_and_unbiased_autonomy(tm
     assert len(captured) == 1
     prompt_out = captured[0]
     assert "swing_wave(low=0.1636, high=0.1778, rally_low=+8.68%, pullback_high=+0.00%)" in prompt_out
-    assert "swings_7d=[-6.5%, +8.7%], avg_amp=7.59%" in prompt_out
+    assert "swings_7d=" not in prompt_out
+    assert "avg_amp=7.59%" in prompt_out
     assert "slopes(" not in prompt_out
     assert "g_coeff(" not in prompt_out
     assert "vol_1h=0.85%" in prompt_out
@@ -3539,7 +3540,8 @@ def test_bot_module_rule_tag_cvd_15m_and_depth_1pct_in_prompt(temp_env):
     assert "by=BOT(module=assetguardian, rule=SL_PANIC)" in prompt
     assert "by=BOT(module=tradeall, rule=kalman_primary_up)" in prompt
     assert "depth_1pct=(bid=$45.0K/ask=$52.0K, slip_2k=3.2bps)" in prompt
-    assert "cvd_15m=+10 BTC (+$680.0K)" in prompt
+    assert "cvd_15m=+$680.0K" in prompt
+    assert "+10 BTC" not in prompt
 
 
 def test_pretrade_telemetry_without_24h_series_and_gateway_max_usd_forwarding(tmp_path):
@@ -6113,7 +6115,8 @@ def test_six_prompt_telemetry_and_news_lexicon_refinements(tmp_path):
     joined_3b = "\n".join(lines_3b)
     assert "spread=0.0013bps (bid=77746.99/ask=77747.0), ob_mid=77746.995" in joined_3b
     assert "bid_wall=77746.99 ($120.0K, dist=+0.00%)" in joined_3b
-    assert "cvd_15m=+9.75 BTC (+$758.0K)" in joined_3b
+    assert "cvd_15m=+$758.0K" in joined_3b
+    assert "+9.75 BTC" not in joined_3b
 
     # 4. Section 3C signed pnl_vs_cost (+6.89% / -17.89%) + dd_from_peak on peak_px
     cyc_hl = parse_venue_cycle_state(

@@ -9,7 +9,11 @@ Intentional prompt compression & cycle-boundary invariants (BY DESIGN -- DO NOT 
 - `bottom_6h(...)` (Section 3): Conditional pattern detector emitted only when an active 6h bottom structure forms (`pos_6h <= 70%` with meaningful drawdown).
 - `open_lifo_lots` (Section 3C): Capped to the latest 4 lots (`<=14d`) for top-of-stack LIFO harvesting and omitted when `len(open_lots) <= 1` (already covered by `avg_cost`/`last_buy_px`).
 - `last_cycle_execution_status` (Section 3C): Emitted when recent (`<=60m`) executions/fills/rejections or newly resting (`<=30m`) orders exist; omitted when idle or when all `OPEN_RESTING`/`PARTIALLY_FILLED` orders are `>30m` old and already displayed in `open_limit_orders`.
-- `equity_bellwethers` on `scope="crypto"` (Section 3C): Micro-cap `RGNT_US_EQ` is omitted when major US tech/AI bellwethers (`NVDA_US_EQ`, `SPCX_US_EQ`) are present, and `t212_cycle` is omitted on `scope="crypto"` because `SPCX_US_EQ`'s cycle is already shown in `kraken_xstocks.t212_sibling_cycle` and `auto_cryptotrade_executor` cannot trade T212 shares (full cycles remain on `scope="equities"` and `scope="all"`).
+- `equity_bellwethers` on `scope="crypto"` (Section 2 & Section 3C): Omitted on `scope="crypto"` (broad US macro risk is already covered by `SPY/QQQ/VIX/DXY/US10Y` in `Macro Benchmarks`, and `SPCX_US_EQ` context is carried in `kraken_xstocks`); full equity bellwethers remain on `scope="equities"` and `scope="all"`.
+- `hyperliquid_readonly` (Section 1): Omitted when the same venue already appears in `tradable_positions` to avoid duplicating equity/cash/qty.
+- `recent_ai_intents` (Section 1): Capped to the latest 4 entries on `scope="crypto"`.
+- `geopolitical_summary` & `breaking_news` (Section 2): Routine geopolitical summaries (`risk_score < 0.6` with no live unassessed high-severity note) are capped to 240 chars, and off-topic personal-finance/lifestyle clickbait headlines are filtered via `is_off_topic_general_news_title`.
+- Section 3 micro-noise diet: Trend cards keep `15m, 1h, 6h, 24h` deltas (omitting 1m/3m/5m/30m/3h/12h micro-ticks, `tape_15m`/`15m_range`, `sessions(...)`, raw `swings_7d=[...]`, and standalone `kalman_vel` when `kinematics(...)` is present); Book/Flow cards omit duplicate `bid_depth/ask_depth` when `depth_1pct` is shown, format `cvd_15m` in USD only, and omit `(buy_v/sell_v)` when `cvd_15m` is present.
 - `last_exit_kind` & `realized_pnl` across cycle boundaries (Section 3C): A prior cycle's exit label (e.g. `SL`) is never reclassified against a newer cycle's re-entry cost (`last_sell_ts < entry_ts`), and multi-cycle cumulative PnL (`cum_cycles`) is preserved alongside active `subcycle` PnL.
 - `above_vah` / `below_val` (Section 3) & `d_tr` (Section 3B): Value-Area breakout hold duration is emitted conditionally only when price is outside `[VAL, VAH]`, and `d_tr` (`taker_ratio_delta`) is emitted only when `|d_tr| >= 0.05` so quiet cycles incur zero prompt token bloat.
 """
@@ -35,6 +39,7 @@ from botcore import (
 )
 from cachepaths import canonical_base_asset, clean_symbol_key
 from intelligence.macro.calendar_ssot import resolve_macro_economic_calendar
+from intelligence.macro.lexicon_ssot import is_off_topic_general_news_title
 from intelligence.macro_sentiment_ssot import (
     TELEMETRY_SOURCE_STALE_INTERVAL_MULT,
     format_age_sec_compact,
@@ -74,11 +79,13 @@ from intelligence.sentiment.evaluators.price_series_evaluator import (
     format_atr_parts,
     format_equity_quote_meta_suffix,
     format_kinematic_parts,
-    format_session_extremes_parts,
     format_session_vwap_summary,
     format_slope_val as _fmt_slope_val,
     format_va_hold_suffix,
     round_opt_px,
+)
+from intelligence.sentiment.evaluators.prompt_delta_evaluator import (
+    is_readonly_venue_in_tradable,
 )
 from intelligence.sentiment.evaluators.prompt_view_evaluator import (
     evaluate_market_prices_prompt_view,
@@ -88,6 +95,7 @@ from intelligence.sentiment.evaluators.prompt_view_evaluator import (
     resolve_scope_presentation,
 )
 from instrument_registry import (
+    disabled_registry_symbols,
     is_equity_or_tokenized_symbol,
     is_equity_symbol,
     observe_only_registry_symbols,
@@ -791,7 +799,16 @@ def _format_macro_and_news_section(
     )
     show_gt_sum = delta_plan is None or delta_plan.should_show("geopolitical_summary")
     gt_tag = delta_plan.tag_for("geopolitical_summary") if (delta_plan is not None and gt) else ""
-    gt_sum_part = f" | summary={gt_summary}" if show_gt_sum else " | summary=[unchanged in thread]"
+    gt_risk_v = safe_float(gt.get("risk_score"), 0.0) if isinstance(gt, dict) else 0.0
+    gt_is_routine = bool(
+        isinstance(gt, dict)
+        and (gt_risk_v is None or gt_risk_v < 0.6)
+        and not gt.get("live_unassessed_high_sev_note")
+    )
+    gt_sum_disp = gt_summary
+    if gt_is_routine and isinstance(gt_sum_disp, str) and len(gt_sum_disp) > 240:
+        gt_sum_disp = gt_sum_disp[:237].rstrip(" ;:,.-") + "..."
+    gt_sum_part = f" | summary={gt_sum_disp}" if show_gt_sum else " | summary=[unchanged in thread]"
     gt_line = (
         f"risk_score={gt.get('risk_score', 'N/A')}{_age_sfx(gt, now_ts=ref_now)}"
         + (f" | live_deescalation={gt.get('live_deescalation_note')}" if gt.get("live_deescalation_note") else "")
@@ -865,7 +882,7 @@ def _format_macro_and_news_section(
         )
         if cm_view["crypto_bellwethers"]:
             lines.extend(_format_cross_market_crypto_table(cm_view["crypto_bellwethers"]))
-        if (delta_plan is None or delta_plan.should_show("equity_bellwethers")) and cm_view["equity_bellwethers"]:
+        if scope_s != "crypto" and (delta_plan is None or delta_plan.should_show("equity_bellwethers")) and cm_view["equity_bellwethers"]:
             eq_tag = delta_plan.tag_for("equity_bellwethers") if delta_plan is not None else ""
             lines.extend(_format_cross_market_equities_table(cm_view["equity_bellwethers"], scope_s=scope_s, tag=eq_tag))
     if not is_equities_scope and (delta_plan is None or delta_plan.should_show("etf_flows")):
@@ -903,11 +920,15 @@ def _format_macro_and_news_section(
                     tag=lh_tag,
                 )
             )
-    if breaking_news and (delta_plan is None or delta_plan.should_show("breaking_news")):
+    clean_breaking_news = [
+        hn for hn in breaking_news
+        if isinstance(hn, dict) and not is_off_topic_general_news_title(hn.get("title"))
+    ] if breaking_news else []
+    if clean_breaking_news and (delta_plan is None or delta_plan.should_show("breaking_news")):
         if delta_plan is not None and delta_plan.new_news_titles is not None:
             shown_news = [
-                hn for hn in breaking_news
-                if isinstance(hn, dict) and str(hn.get("title") or "").strip() in delta_plan.new_news_titles
+                hn for hn in clean_breaking_news
+                if str(hn.get("title") or "").strip() in delta_plan.new_news_titles
             ]
             if shown_news:
                 om_n = safe_int(getattr(delta_plan, "omitted_news_count", 0), 0)
@@ -917,7 +938,7 @@ def _format_macro_and_news_section(
                     lines.append(f"  * {hn.get('title')}{_age_sfx(hn, parens=True, now_ts=ref_now)}")
         else:
             lines.append("- Live Breaking News Feed:")
-            for hn in breaking_news:
+            for hn in clean_breaking_news:
                 lines.append(f"  * {hn.get('title')}{_age_sfx(hn, parens=True, now_ts=ref_now)}")
     return lines
 
@@ -1223,27 +1244,19 @@ def _build_market_price_symbol_record(
         }
 
     extras: List[str] = []
-    _m24_h_keys = (
-        "chg_1m_pct", "chg_3m_pct", "chg_5m_pct", "chg_15m_pct", "chg_30m_pct",
-        "chg_1h_pct", "chg_3h_pct", "chg_6h_pct", "chg_12h_pct", "chg_24h_pct",
-    )
+    _m24_h_keys = ("chg_15m_pct", "chg_1h_pct", "chg_6h_pct", "chg_24h_pct")
     if "chg_15m_pct" in pinfo or any(pinfo.get(k) is not None for k in _m24_h_keys):
         all_horizons = "".join(
             f"{h_lbl}={fmt_signed(pinfo.get(h_k))}% "
             for h_lbl, h_k in (
-                ("1m", "chg_1m_pct"), ("3m", "chg_3m_pct"), ("5m", "chg_5m_pct"),
-                ("15m", "chg_15m_pct"), ("30m", "chg_30m_pct"), ("1h", "chg_1h_pct"),
-                ("3h", "chg_3h_pct"), ("6h", "chg_6h_pct"), ("12h", "chg_12h_pct"), ("24h", "chg_24h_pct"),
+                ("15m", "chg_15m_pct"),
+                ("1h", "chg_1h_pct"),
+                ("6h", "chg_6h_pct"),
+                ("24h", "chg_24h_pct"),
             )
             if h_k in pinfo and pinfo.get(h_k) is not None
         )
         extras.append(f"{all_horizons}{_format_horizon_range(pinfo, px_f, '24h')}")
-        if isinstance(pinfo.get("recent_tape_15m"), list) and pinfo["recent_tape_15m"]:
-            tape_str = f"tape_15m=[{', '.join(str(x) for x in pinfo['recent_tape_15m'])}]"
-            if pinfo.get("low_15m") is not None and pinfo.get("high_15m") is not None:
-                pos15_sfx = f" pos_15m={pinfo['pos_15m_pct']}%" if pinfo.get("pos_15m_pct") is not None else ""
-                tape_str += f" 15m_range=[{pinfo['low_15m']}, {pinfo['high_15m']}]{pos15_sfx}"
-            extras.append(tape_str)
     if all(pinfo.get(k) is not None for k in ("poc_px", "val_px", "vah_px")):
         fb_vp = build_vp_position_dict(
             px_f,
@@ -1270,8 +1283,6 @@ def _build_market_price_symbol_record(
         )
     if sv_summary := format_session_vwap_summary(pinfo, cur_px=px_f, fmt_px_fn=_fmt_px):
         extras.append(f"session_vwap={sv_summary}")
-    if sess_parts := format_session_extremes_parts(pinfo):
-        extras.append(f"sessions({', '.join(sess_parts)})")
 
     span_7d_h = safe_pos_float(pinfo.get("span_7d_hours"), default=None)
     is_partial_7d = bool(pinfo.get("is_partial_7d")) or (span_7d_h is not None and span_7d_h < 120.0)
@@ -1347,31 +1358,30 @@ def _build_market_price_symbol_record(
                 f"(pb={fmt_signed(pinfo.get('pullback_from_major_high_pct'))}%)"
             )
         maj_sfx = f", {', '.join(maj_parts)}" if maj_parts else ""
-        hist_sfx = ""
-        if isinstance(pinfo.get("recent_swings_7d"), list) and pinfo["recent_swings_7d"]:
-            amp_s = (
-                f", avg_amp={pinfo.get('avg_swing_amp_7d_pct')}%"
-                if pinfo.get("avg_swing_amp_7d_pct") is not None
-                else ""
-            )
-            hist_sfx = f" swings_7d=[{', '.join(str(x) for x in pinfo['recent_swings_7d'])}]{amp_s}"
+        amp_sfx = (
+            f" avg_amp={pinfo.get('avg_swing_amp_7d_pct')}%"
+            if pinfo.get("avg_swing_amp_7d_pct") is not None
+            else ""
+        )
         extras.append(
             f"swing_wave(low={pinfo.get('swing_low_px')}, high={pinfo.get('swing_high_px')}, "
-            f"rally_low={fmt_signed(sw_ral)}%, pullback_high={fmt_signed(sw_pb)}%{maj_sfx}){hist_sfx}"
+            f"rally_low={fmt_signed(sw_ral)}%, pullback_high={fmt_signed(sw_pb)}%{maj_sfx}){amp_sfx}"
         )
     if pinfo.get("vol_1h_pct") is not None and safe_pos_float(pinfo.get("atr_1h_pct"), default=None) is None:
         extras.append(f"vol_1h={pinfo.get('vol_1h_pct')}%")
     if atr_parts := format_atr_parts(pinfo):
         extras.append(f"atr({', '.join(atr_parts)})")
+    kin_parts = format_kinematic_parts(pinfo, compact=True)
     kz_v = resolve_kalman_vel_z(pinfo)
     if (
-        (kv := safe_float(pinfo.get("kalman_vel"), None)) is not None
+        not kin_parts
+        and (kv := safe_float(pinfo.get("kalman_vel"), None)) is not None
         and abs(kv) >= 1e-9
         and (kz_v is None or abs(kz_v) >= 1.0)
     ):
         kv_s = fmt_signed(kv, 5) if abs(kv) >= 5e-6 else fmt_signed(kv, 8, strip_zeros=True)
         extras.append(f"kalman_vel={kv_s}%/m")
-    if kin_parts := format_kinematic_parts(pinfo, compact=True):
+    if kin_parts:
         extras.append(f"kinematics({', '.join(kin_parts)})")
     if pinfo.get("long_trend_dir"):
         lt_dir_u = str(pinfo.get("long_trend_dir")).upper()
@@ -1617,14 +1627,7 @@ def _build_microstructure_symbol_record(
     cvd_sfx = ""
     if has_perp_cvd:
         cvd_u = safe_float(minfo.get("cvd_15m_usd"), 0.0)
-        usd_s = _fmt_signed_usd(cvd_u)
-        cvd_b = minfo.get("cvd_15m_base")
-        cvd_b_s = fmt_signed(cvd_b, 3, strip_zeros=True) if cvd_b is not None else ""
-        cvd_sfx = (
-            f", cvd_15m={cvd_b_s} {b_canon_3b} ({usd_s})"
-            if cvd_b is not None
-            else f", cvd_15m={usd_s}"
-        )
+        cvd_sfx = f", cvd_15m={_fmt_signed_usd(cvd_u)}"
         if mh_parts := format_flow_horizon_parts(minfo, _fmt_signed_usd):
             cvd_sfx += f", flow_horizons({', '.join(mh_parts)})"
     if show_spot_cvd:
@@ -1738,12 +1741,17 @@ def _build_microstructure_symbol_record(
     has_distinct_l1_oi = bool(l1_oi_v is not None and oi_v is not None and abs(l1_oi_v - oi_v) > 1.0)
     oi_disp = _fmt_liq_usd(oi_v) if oi_v is not None else str(minfo.get("oi_usd"))
     oi_lbl = f"{oi_disp} (l1_oi={_fmt_liq_usd(l1_oi_v)})" if has_distinct_l1_oi else oi_disp
+    ob_depth_sfx = (
+        ""
+        if "depth_1pct=" in depth_1pct_sfx
+        else f" (bid_depth={_fmt_liq_usd(b_dep_v)}, ask_depth={_fmt_liq_usd(a_dep_v)})"
+    )
     book_core = (
         f"orderbook=STALE_FROZEN({ob_age_3b:.0f}s; walls/imbalance/spot_cvd_15m suppressed)"
         if ob_is_frozen
         else (
-            f"{caps.book_source_prefix}ob_imbalance={minfo.get('ob_imbalance')} "
-            f"(bid_depth={_fmt_liq_usd(b_dep_v)}, ask_depth={_fmt_liq_usd(a_dep_v)}){depth_1pct_sfx}, "
+            f"{caps.book_source_prefix}ob_imbalance={minfo.get('ob_imbalance')}"
+            f"{ob_depth_sfx}{depth_1pct_sfx}, "
             f"{caps.bid_zone_label}={bw_px} ({_fmt_liq_usd(minfo.get('bid_wall_usd'))}{bw_agg_tag}{bw_dist}), "
             f"{caps.ask_zone_label}={aw_px} ({_fmt_liq_usd(minfo.get('ask_wall_usd'))}{aw_agg_tag}{aw_dist})"
         )
@@ -1844,13 +1852,16 @@ def _build_microstructure_symbol_record(
     elif no_flow:
         flow_3b_core = f"{wl_prefix}intraday_rth_flow=N/A[no_fresh_vol_bars]{cvd_sfx}"
     else:
-        bv_s = _fmt_liq_usd(minfo.get("taker_buy_vol_usd"))
-        sv_s = _fmt_liq_usd(minfo.get("taker_sell_vol_usd"))
-        flow_3b_core = (
-            f"{wl_prefix}"
-            f"taker_ratio={minfo.get('taker_buy_sell_ratio')} "
-            f"(buy_v={bv_s}/sell_v={sv_s}){cvd_sfx}"
-        )
+        if has_perp_cvd:
+            flow_3b_core = f"{wl_prefix}taker_ratio={minfo.get('taker_buy_sell_ratio')}{cvd_sfx}"
+        else:
+            bv_s = _fmt_liq_usd(minfo.get("taker_buy_vol_usd"))
+            sv_s = _fmt_liq_usd(minfo.get("taker_sell_vol_usd"))
+            flow_3b_core = (
+                f"{wl_prefix}"
+                f"taker_ratio={minfo.get('taker_buy_sell_ratio')} "
+                f"(buy_v={bv_s}/sell_v={sv_s}){cvd_sfx}"
+            )
     book_str = (
         f"{book_core}{liq_sfx}"
         if ob_is_frozen
@@ -2885,7 +2896,7 @@ def _format_portfolio_section(
         lines.append(_format_kraken_xstocks_line(xs_view, scope_s=scope_s, tag=xs_tag))
     if include_cross_market and view["crypto_bellwethers"]:
         lines.extend(_format_cross_market_crypto_table(view["crypto_bellwethers"]))
-    if include_cross_market and (delta_plan is None or delta_plan.should_show("equity_bellwethers")) and view["equity_bellwethers"]:
+    if include_cross_market and scope_s != "crypto" and (delta_plan is None or delta_plan.should_show("equity_bellwethers")) and view["equity_bellwethers"]:
         eq_tag = delta_plan.tag_for("equity_bellwethers") if delta_plan is not None else ""
         lines.extend(_format_cross_market_equities_table(view["equity_bellwethers"], scope_s=scope_s, tag=eq_tag))
     mb_bench_3c = (
@@ -2904,11 +2915,16 @@ def _format_portfolio_section(
         lines.append(
             f"  * Macro & US Equities Live Correlation Index (SPY / QQQ / ES=F / NQ=F / DXY / US10Y 24h Delta): {mb_bench_3c}"
         )
-    if (delta_plan is None or delta_plan.should_show("hyperliquid_readonly")) and ps.get("hyperliquid_readonly"):
+    has_hl_tradable = is_readonly_venue_in_tradable("hyperliquid_readonly", view.get("tradable_positions"))
+    if (
+        not has_hl_tradable
+        and (delta_plan is None or delta_plan.should_show("hyperliquid_readonly"))
+        and ps.get("hyperliquid_readonly")
+    ):
         hl_tag = delta_plan.tag_for("hyperliquid_readonly") if delta_plan is not None else ""
         lines.append(_format_hyperliquid_summary_line(ps["hyperliquid_readonly"], tag=hl_tag))
     now_ms = math.trunc(resolve_now_ts(now_ts) * 1000)
-    obs_only_syms = observe_only_registry_symbols()
+    obs_only_syms = observe_only_registry_symbols() | disabled_registry_symbols()
     active_pos_syms = {
         k
         for p in (view.get("tradable_positions") or ())
@@ -2956,8 +2972,9 @@ def _format_portfolio_section(
         )
     for st_key, st_label, st_val in view["runtime_states"]:
         if st_key == "recent_ai_intents" and isinstance(st_val, list):
+            shown_intents = st_val[-4:] if scope_s == "crypto" else st_val
             lines.append(f"  * {st_label}:")
-            for it in st_val:
+            for it in shown_intents:
                 lines.append(f"    - {_format_exec_intent_item(it)}")
         elif st_key == "active_retry_queue" and isinstance(st_val, list):
             lines.append(f"  * {st_label}:")

@@ -326,6 +326,31 @@ def _short_utc_stamp(utc: str) -> str:
     return m.group(1) if m else s
 
 
+def _compact_history_entry_summary(summary: str, *, max_summary_len: int = 180) -> str:
+    """Strip redundant ``HOLD:*`` tokens from actionable trade history entries and bound verbose summaries."""
+    text = str(summary or "").strip()
+    if not text:
+        return text
+    m_trade = _HISTORY_TRADE_FIELD_RE.search(text)
+    if m_trade is None:
+        return text
+    raw_items = [tok.strip() for tok in m_trade.group(1).split(",") if tok.strip()]
+    if raw_items:
+        non_hold = [
+            tok
+            for tok in raw_items
+            if (m_it := _HISTORY_TRADE_ITEM_RE.match(tok)) is None or m_it.group(1).upper() != "HOLD"
+        ]
+        compact_trade = ",".join(non_hold) if non_hold else "HOLD"
+        text = text[: m_trade.start(1)] + compact_trade + text[m_trade.end(1) :]
+    m_sum = _HISTORY_SUMMARY_FIELD_RE.search(text)
+    if m_sum is not None:
+        body = m_sum.group(1).strip()
+        if len(body) > max_summary_len:
+            text = text[: m_sum.start(1)] + _truncate_rationale(body, max_summary_len)
+    return text
+
+
 def _compress_hold_streak(
     streak: list[tuple[Dict[str, Any], list[str]]],
     *,
@@ -333,7 +358,7 @@ def _compress_hold_streak(
 ) -> list[str]:
     """Collapse >=2 consecutive pure-HOLD decisions into one compact block preserving distinct rationales."""
     if len(streak) < 2:
-        return [f"- [{h.get('utc', '')}] {h.get('summary', '')}" for h, _ in streak]
+        return [f"- [{h.get('utc', '')}] {_compact_history_entry_summary(str(h.get('summary') or ''))}" for h, _ in streak]
     span = _format_utc_span(str(streak[0][0].get("utc") or ""), str(streak[-1][0].get("utc") or ""))
     all_syms: list[str] = []
     for _, syms in streak:
@@ -408,7 +433,7 @@ def format_topic_history_prefix(
             if hold_streak:
                 lines.extend(_compress_hold_streak(hold_streak))
                 hold_streak.clear()
-            lines.append(f"- [{h.get('utc', '')}] {h.get('summary', '')}")
+            lines.append(f"- [{h.get('utc', '')}] {_compact_history_entry_summary(str(h.get('summary') or ''))}")
     if hold_streak:
         lines.extend(_compress_hold_streak(hold_streak))
     return "\n".join(lines) + "\n\n"

@@ -138,7 +138,6 @@ class TestCurrentRegistry(unittest.TestCase):
         cases = {
             "BINANCE_BTC": (250.0, 3500.0),
             "BINANCE_TAO": (250.0, 3500.0),
-            "KRAKEN_HYPE": (200.0, 5000.0),
         }
         for name, (buy_budget, max_budget) in cases.items():
             with self.subTest(instrument=name):
@@ -151,7 +150,7 @@ class TestInstrumentsSingleSource(unittest.TestCase):
     def test_binance_symbols_match_pre_refactor(self):
         self.assertEqual(
             registry.binance_symbols(),
-            ["BTCUSDC", "TAOUSDC", "ARBUSDC", "ADAUSDC", "ETHUSDC", "SOLUSDC"],
+            ["BTCUSDC", "TAOUSDC", "ARBUSDC", "ETHUSDC", "SOLUSDC"],
         )
 
     def test_trail_pct_map_matches_pre_refactor(self):
@@ -159,7 +158,7 @@ class TestInstrumentsSingleSource(unittest.TestCase):
             item.symbol: float(item.number("trailing.pct"))
             for item in registry.select_instruments("binance", "trailing").values()
         }
-        self.assertEqual(set(expected), {"BTCUSDC", "TAOUSDC", "ARBUSDC", "ADAUSDC"})
+        self.assertEqual(set(expected), {"BTCUSDC", "TAOUSDC", "ARBUSDC"})
 
     def test_tradeall_allowlist_matches_pre_refactor(self):
         self.assertEqual(set(registry.symbols_for("binance", "tradeall_fire")), {"BTCUSDC", "TAOUSDC", "ARBUSDC"})
@@ -194,7 +193,7 @@ class TestInstrumentsSingleSource(unittest.TestCase):
     def test_symbols_facade_constants_and_dynamic_lookup(self):
         self.assertEqual(
             registry.symbols,
-            ["BTCUSDC", "TAOUSDC", "ARBUSDC", "ADAUSDC", "ETHUSDC", "SOLUSDC"],
+            ["BTCUSDC", "TAOUSDC", "ARBUSDC", "ETHUSDC", "SOLUSDC"],
         )
         with self.assertRaises(AttributeError):
             getattr(registry, "nonexistentsymbol")
@@ -215,19 +214,19 @@ class TestInstrumentsSingleSource(unittest.TestCase):
         )
         self.assertEqual(
             [sym for _v, sym, _b, _q in role_map["binance-trailing"]],
-            ["BTCUSDC", "TAOUSDC", "ARBUSDC", "ADAUSDC"],
+            ["BTCUSDC", "TAOUSDC", "ARBUSDC"],
         )
 
 
 def test_current_execution_policy_is_preserved(tmp_path):
     assert registry.symbols_for("binance") == [
-        "BTCUSDC", "TAOUSDC", "ARBUSDC", "ADAUSDC", "ETHUSDC", "SOLUSDC",
+        "BTCUSDC", "TAOUSDC", "ARBUSDC", "ETHUSDC", "SOLUSDC",
     ]
     expected = {
         "tradeall_fire": {"BTCUSDC", "TAOUSDC", "ARBUSDC"}, "kalman_primary": {"BTCUSDC"},
         "mt": {"BTCUSDC", "TAOUSDC", "ARBUSDC"}, "assetguardian": {"BTCUSDC", "TAOUSDC", "ARBUSDC"},
-        "archive": {"BTCUSDC", "TAOUSDC", "ARBUSDC", "ADAUSDC", "ETHUSDC", "SOLUSDC"}, "rtrade": {"TAOUSDC"},
-        "trailing": {"BTCUSDC", "TAOUSDC", "ARBUSDC", "ADAUSDC"},
+        "archive": {"BTCUSDC", "TAOUSDC", "ARBUSDC", "ETHUSDC", "SOLUSDC"}, "rtrade": {"TAOUSDC"},
+        "trailing": {"BTCUSDC", "TAOUSDC", "ARBUSDC"},
     }
     for role, symbols in expected.items():
         assert set(registry.symbols_for("binance", role)) == symbols
@@ -240,20 +239,20 @@ def test_current_execution_policy_is_preserved(tmp_path):
     assert hl_modes == {"HYPEUSDC": "strict"}
     trails = {item.symbol: item.number("trailing.pct") for item in
               registry.select_instruments("binance", "trailing").values()}
-    assert set(trails) == {"BTCUSDC", "TAOUSDC", "ARBUSDC", "ADAUSDC"}
+    assert set(trails) == {"BTCUSDC", "TAOUSDC", "ARBUSDC"}
     assert all(5.0 <= pct <= 50.0 for pct in trails.values())
     rebuys = {item.symbol: item.rebuy_mode() for item in
               registry.select_instruments("binance", "trailing").values()}
-    assert rebuys == {"BTCUSDC": "on", "TAOUSDC": "on", "ARBUSDC": "auto", "ADAUSDC": "auto"}
+    assert rebuys == {"BTCUSDC": "on", "TAOUSDC": "on", "ARBUSDC": "auto"}
     assert set(registry.select_instruments(role="mt")) == {
-        "BINANCE_BTC", "BINANCE_TAO", "BINANCE_ARB", "KRAKEN_HYPE"}
+        "BINANCE_BTC", "BINANCE_TAO", "BINANCE_ARB"}
     all_syms, all_providers = registry.tracked_price_instruments()
     assert all_syms == [
         "BTCUSDC", "TAOUSDC",
-        "HYPEUSDC", "HYPEUSD",
+        "HYPEUSDC",
         "SPCX_US_EQ", "NVDA_US_EQ", "RGNT_US_EQ", "ANT_US_EQ", "AMD_US_EQ",
-        "ARBUSDC", "ADAUSDC", "ETHUSDC", "SOLUSDC",
-        "SPCXxUSD", "ANTxUSD",
+        "ARBUSDC", "ETHUSDC", "SOLUSDC",
+        "SPCXxUSD",
     ]
     assert set(all_providers) == set(all_syms)
     # Pure invariant: symmetric conflict detection rejects conflicting venues regardless of whether Binance is involved
@@ -277,18 +276,15 @@ def test_current_execution_policy_is_preserved(tmp_path):
         "BTCUSDC": "binance",
         "TAOUSDC": "binance",
         "ARBUSDC": "binance",
-        "ADAUSDC": "binance",
         "ETHUSDC": "binance",
         "SOLUSDC": "binance",
         "HYPEUSDC": "hyperliquid",
-        "HYPEUSD": "kraken",
         "SPCX_US_EQ": "t212",
         "NVDA_US_EQ": "t212",
         "RGNT_US_EQ": "t212",
         "ANT_US_EQ": "t212",
         "AMD_US_EQ": "t212",
         "SPCXxUSD": "kraken",
-        "ANTxUSD": "kraken",
     }
     arch_syms, arch_prov = registry.tracked_price_instruments(role="archive")
     assert arch_syms == all_syms
@@ -297,15 +293,14 @@ def test_current_execution_policy_is_preserved(tmp_path):
         item.base: (item.symbol, item.number("trailing.pct"), item.rebuy_mode())
         for item in registry.select_instruments("kraken", "trailing").values()
     }
-    assert krk_trails == {
-        "HYPE": ("HYPEUSD", 24.0, "on"),
-    }
-    assert registry.symbols_for("kraken") == ["HYPEUSD", "SPCXxUSD", "ANTxUSD"]
-    # Verify Kraken crypto exclusions (TAOUSD/ADAUSD) and observe-only leaders (ETHUSDC/SOLUSDC/AMD_US_EQ) cannot leak into AI tradables.
+    assert krk_trails == {}
+    assert registry.symbols_for("kraken") == ["SPCXxUSD"]
+    # Verify disabled pairs (BINANCE_ADA/KRAKEN_HYPE/KRAKEN_TAO/KRAKEN_ADA/KRAKEN_ANT) and observe-only leaders (ETHUSDC/SOLUSDC/AMD_US_EQ) cannot leak into AI tradables.
     tradable_crypto = registry.discover_tradable_specs(str(ROOT), asset_scope="crypto")
-    assert "BINANCE_ADA" in tradable_crypto and tradable_crypto["BINANCE_ADA"].symbol == "ADAUSDC"
-    assert "KRAKEN_HYPE" in tradable_crypto and tradable_crypto["KRAKEN_HYPE"].symbol == "HYPEUSD"
+    assert "HYPERLIQUID_HYPE" in tradable_crypto and tradable_crypto["HYPERLIQUID_HYPE"].symbol == "HYPEUSDC"
     assert "KRAKEN_SPCX" in tradable_crypto and tradable_crypto["KRAKEN_SPCX"].symbol == "SPCXxUSD"
+    assert "BINANCE_ADA" not in tradable_crypto
+    assert "KRAKEN_HYPE" not in tradable_crypto
     assert "KRAKEN_TAO" not in tradable_crypto
     assert "KRAKEN_ADA" not in tradable_crypto
     assert "KRAKEN_ANT" not in tradable_crypto
@@ -330,10 +325,13 @@ def test_current_execution_policy_is_preserved(tmp_path):
     raw_inst_txt = (ROOT / "instruments.conf").read_text(encoding="utf-8")
     (tmp_path / "instruments.conf").write_text(raw_inst_txt, encoding="utf-8")
     ws_tradable = registry.discover_tradable_specs(str(tmp_path), asset_scope="crypto")
-    assert "KRAKEN_HYPE" in ws_tradable
-    assert "BINANCE_ADA" in ws_tradable
+    assert "HYPERLIQUID_HYPE" in ws_tradable
+    assert "KRAKEN_SPCX" in ws_tradable
+    assert "KRAKEN_HYPE" not in ws_tradable
+    assert "BINANCE_ADA" not in ws_tradable
     assert "KRAKEN_TAO" not in ws_tradable
     assert "KRAKEN_ADA" not in ws_tradable
+    assert "KRAKEN_ANT" not in ws_tradable
 
     # Disabling HYPERLIQUID_HYPE and T212_NVDA in instruments.conf blocks discovery across crypto, equities, and t212_bot.
     import re
@@ -373,7 +371,10 @@ def test_current_execution_policy_is_preserved(tmp_path):
 
     # Observe-only mode (enabled = yes + ai.tradable = no): collected by telemetry and tagged [OBSERVE-ONLY] in Section 3A
     obs_syms = registry.observe_only_registry_symbols(str(ROOT))
-    assert "ANTXUSD" in obs_syms
+    dis_syms = registry.disabled_registry_symbols(str(ROOT))
+    assert "ANTXUSD" not in obs_syms and "ANTXUSD" in dis_syms
+    assert "ADAUSDC" in dis_syms
+    assert "HYPEUSD" in dis_syms
     assert "ANT_US_EQ" in obs_syms
     assert "AMD_US_EQ" in obs_syms
     assert "ETHUSDC" in obs_syms
@@ -388,11 +389,9 @@ def test_current_execution_policy_is_preserved(tmp_path):
                 "ETHUSDC": {"price": 2300.0},
                 "SOLUSDC": {"price": 120.0},
                 "AMD_US_EQ": {"price": 165.0},
-                "ANTxUSD": {"price": 82.0},
             }
         )
     )
-    assert "  * ANTxUSD: Price=$82.00 [OBSERVE-ONLY]" in sec3a_lines
     assert "  * ETHUSDC: Price=$2,300.00 [OBSERVE-ONLY]" in sec3a_lines
     assert "  * SOLUSDC: Price=$120.00 [OBSERVE-ONLY]" in sec3a_lines
     assert "  * AMD_US_EQ: Price=$165.00 [OBSERVE-ONLY]" in sec3a_lines
@@ -533,7 +532,8 @@ def test_registry_refactor_preserves_existing_mt_values():
     cp.read(ROOT / "instruments.conf")
     assert cp["BINANCE_BTC"]["mt.buy_budget"] == "250"
     assert cp["BINANCE_TAO"]["mt.max_budget"] == "3500"
-    assert cp["KRAKEN_HYPE"]["mt.max_budget"] == "5000"
+    assert cp["BINANCE_ARB"]["mt.max_budget"] == "3500"
+    assert cp["KRAKEN_HYPE"]["enabled"] == "no"
 
 
 

@@ -257,8 +257,8 @@ def test_multigroup_cadence_and_transparent_rendering() -> None:
     s2_i = full_prompt.index("### 2. MACRO, REGIME & CROSS-MARKET:")
     s3_i = full_prompt.index("### 3. TRADABLE MARKETS (UNIFIED PRICE, BOOK & FLOW \u2014 ALL COINS):")
     assert s0_i < s1_i < s2_i < s3_i
-    # Cross-market US equities table lives in Section 2 (Macro & Cross-Market), not Section 1 (Portfolio)
-    assert s2_i < full_prompt.index("Cross-Market US Equities Telemetry") < s3_i
+    # Cross-market US equities table is omitted on crypto scope (broad SPY/QQQ/VIX/DXY already in Macro Benchmarks)
+    assert "Cross-Market US Equities Telemetry" not in full_prompt
     assert "PILLAR 2" not in full_prompt
     # Unified 3-line card under BTCUSDC with Trend / Book / Flow
     assert "    - Trend: " in full_prompt and "    - Book: " in full_prompt and "    - Flow: " in full_prompt
@@ -413,12 +413,29 @@ def test_local_changes_and_category_coupling() -> None:
     assert p_fill.recent_order_actions["HYPEUSDC"] == "OMIT"
     assert p_fill.action_for("scorecard") == "SHOW_NEW"
     assert p_fill.action_for("calibration") == "SHOW_NEW"
-    assert p_fill.action_for("hyperliquid_readonly") == "SHOW_NEW"
+    # Hyperliquid is already in tradable_positions -> duplicate hyperliquid_readonly is omitted
+    assert "hyperliquid_readonly" not in p_fill.block_actions
     assert p_fill.action_for("fear_greed") == "OMIT"
     txt_fill = build_supervisor_prompt(s_fill, logs, compact_rules=True, delta_plan=p_fill)
+    assert "Hyperliquid Spot/Perp Equity Summary" not in txt_fill
     assert "BTCUSDC Last Action=BUY (by=AI) [NEW]:" in txt_fill
     assert "HYPEUSDC Last Action=" not in txt_fill
     assert "Recent_Fills[1](1/3)" in txt_fill
+
+    # When Hyperliquid is NOT in tradable_positions, hyperliquid_readonly still couples on execution fill changes
+    base_no_hl = copy.deepcopy(base)
+    base_no_hl.portfolio_summary["tradable_positions"] = [
+        p for p in base_no_hl.portfolio_summary["tradable_positions"] if p.get("venue") != "hyperliquid"
+    ]
+    p1_no_hl = evaluate_prompt_delta_plan(base_no_hl, asset_scope="crypto", now_ts=t0, is_warm_resume=False, conversation_id="cid-nohl")
+    s_fill_no_hl = copy.deepcopy(base_no_hl)
+    s_fill_no_hl.evaluated_at_ts = t2
+    s_fill_no_hl.portfolio_summary["recent_orders"]["BTCUSDC"]["last_buy"]["price"] = 60120.0
+    s_fill_no_hl.portfolio_summary["recent_orders"]["BTCUSDC"]["last_buy"]["ts_ms"] = round((t2 - 60.0) * 1000.0)
+    p_fill_no_hl = evaluate_prompt_delta_plan(
+        s_fill_no_hl, asset_scope="crypto", now_ts=t2, is_warm_resume=True, prev_state=p1_no_hl.next_state, conversation_id="cid-nohl"
+    )
+    assert p_fill_no_hl.action_for("hyperliquid_readonly") == "SHOW_NEW"
 
     # 2. Breaking news delta -> emits ONLY new headlines; SpaceX headline couples kraken_xstocks; high geo risk couples geo summary
     s_news = copy.deepcopy(base)
@@ -656,19 +673,24 @@ def test_wave1_tables_units_and_venue_specs_g2_elision() -> None:
     assert "sentiment_advisor=9.0m" in full_txt
     assert "geopolitical_threat=70.0m" in full_txt
     assert "whale_long_pct=65.5%" in full_txt
-    assert "bid_depth=$450.0K, ask_depth=$380.0K" in full_txt
+    assert "depth_1pct=(bid=$300.0K/ask=$253.3K, slip_2k=0.6bps)" in full_txt
+    assert "bid_depth=$450.0K, ask_depth=$380.0K" not in full_txt
     assert "oi_usd=$1.50B" in full_txt
     assert "2W/0BE/1L" in full_txt
     assert "| Venue | Symbol | Tier | Fee/Leg (M/T bps) | MinNotional | MinQty | Step | Tick |" in full_txt
     assert "| binance | BTCUSDC | VIP0 |" in full_txt
     assert "| Venue | Symbol | Side | Price | Qty | Filled | ID | Actor | Age | Dist | Fill1h | Note |" in full_txt
     assert "| binance | BTCUSDC | BUY | 59680.0 | 0.015 | 0 | 990011 | AI | 2.5h | -1.35% | 25% | front_run=60200.0 |" in full_txt
-    assert "| Symbol | Px | 24h | 7d | Pos24h | ExtVsRTH | Close | Source (Age) |" in full_txt
+    # Cross-market US equities table is omitted on crypto scope (still shown on scope="equities"/"all")
+    assert "| Symbol | Px | 24h | 7d | Pos24h | ExtVsRTH | Close | Source (Age) |" not in full_txt
+    from orchestratorOS.supervisor.prompt_sections import _format_macro_and_news_section
+    all_sec2 = "\n".join(_format_macro_and_news_section(sensors, asset_scope="all", include_cross_market=True))
+    assert "| Symbol | Px | 24h | 7d | Pos24h | ExtVsRTH | Close | Source (Age) |" in all_sec2
     assert "slopes(" not in full_txt
     assert "g_coeff(" not in full_txt
     assert "`slopes`" not in full_txt
     assert "kinematics(vel_90s=-0.0378%/m, acc_90s=-0.0516%/m^2, kalman_z=-0.03)" in full_txt
-    assert "kalman_vel=-0.00094" in full_txt
+    assert "kalman_vel=-0.00094" not in full_txt
     assert audit_rendered_prompt_text(full_txt) == []
 
     # Warm Turn 2: Venue_Specs omitted (1/5), while open_limit_orders table (G0) stays visible
@@ -700,8 +722,8 @@ def test_wave1_tables_units_and_venue_specs_g2_elision() -> None:
 
     # Invariant verifier catches OB imbalance math corruption inside a unified multi-line symbol card
     bad_ob = full_txt.replace(
-        "ob_imbalance=0.542 (bid_depth=$450.0K, ask_depth=$380.0K)",
-        "ob_imbalance=0.95 (bid_depth=$450.0K, ask_depth=$380.0K)",
+        "ob_imbalance=0.542,",
+        "ob_imbalance=0.95 (bid_depth=$450.0K, ask_depth=$380.0K),",
     )
     assert bad_ob != full_txt
     assert any(v.code == "PROMPT_OB_IMBALANCE_MATH" for v in audit_rendered_prompt_text(bad_ob))
@@ -802,9 +824,19 @@ def test_trigger_promotion_inline_rr_partial_fill_and_warm_source_age() -> None:
     )
     warm_txt = build_supervisor_prompt(sensors_t2, logs, compact_rules=True, delta_plan=p2)
     assert "Fear&Greed(1/5)[src_age=34.0m]" in warm_txt
-    assert "US_Equities(1/3)[src_age=712.0m]" in warm_txt
+    assert "US_Equities(" not in warm_txt
     assert "Scorecard(1/3)" in warm_txt and "Scorecard(1/3)[src_age=" not in warm_txt
     assert audit_rendered_prompt_text(warm_txt) == []
+
+    # On asset_scope="all", US_Equities warm elision still tracks src_age=712.0m
+    p1_all = evaluate_prompt_delta_plan(
+        sensors, asset_scope="all", now_ts=t0, is_warm_resume=False, conversation_id="trig-cid-all"
+    )
+    p2_all = evaluate_prompt_delta_plan(
+        sensors_t2, asset_scope="all", now_ts=t2, is_warm_resume=True, prev_state=p1_all.next_state, conversation_id="trig-cid-all"
+    )
+    warm_txt_all = build_supervisor_prompt(sensors_t2, logs, compact_rules=True, delta_plan=p2_all, asset_scope="all")
+    assert "US_Equities(1/3)[src_age=712.0m]" in warm_txt_all
 
     # Invariant verifier catches corrupted R:R and corrupted rem= math inside open_limit_orders table
     bad_rr = txt.replace("RR@limit=1.46x [ACTIVE]", "RR@limit=2.99x [ACTIVE]")
@@ -1257,8 +1289,161 @@ def test_pass29_delta_open_lots_entry_px_tca_future_ob_and_rth_bar_invariants() 
     assert entry_fresh.get("slope_3_7m") == pytest.approx(0.15)
 
 
+def test_phase2_topic_memory_noise_diet_and_crypto_prompt_deduplication(tmp_path) -> None:
+    """Verify Phase 2 prompt optimization: compact topic memory, clickbait news filter, Section 1/2/3 noise diet, and zero invariant violations."""
+    import json
+    from intelligence.macro.lexicon_ssot import is_off_topic_general_news_title
+    from intelligence.sentiment.evaluators.long_horizon_evaluator import format_long_horizon_section_lines
+    from orchestratorOS.agy.topics import _compact_history_entry_summary, format_topic_history_prefix
 
+    # 1. Topic memory compaction strips redundant HOLD:* tokens on actionable turns and single-HOLD turns
+    act_raw = (
+        "trade=BUY:BTCUSDC, HOLD:TAOUSDC, HOLD:ARBUSDC, HOLD:HYPEUSDC, HOLD:SPCXxUSD; "
+        + "summary=" + ("A" * 240)
+    )
+    act_cmp = _compact_history_entry_summary(act_raw)
+    assert "trade=BUY:BTCUSDC;" in act_cmp
+    assert "HOLD:" not in act_cmp
+    assert len(act_cmp.split("summary=", 1)[1]) <= 180
 
+    hold_raw = "trade=HOLD:BTCUSDC, HOLD:TAOUSDC, HOLD:ARBUSDC; summary=Quiet range, waiting for VAL pullback."
+    hold_cmp = _compact_history_entry_summary(hold_raw)
+    assert hold_cmp.startswith("trade=HOLD; summary=")
+    assert "HOLD:BTCUSDC" not in hold_cmp
 
+    # Non-trading entries pass through intact (with bounded summary)
+    assert _compact_history_entry_summary("SRE check: all services healthy") == "SRE check: all services healthy"
 
+    reg_path = tmp_path / "topic_reg.json"
+    reg_path.write_text(
+        json.dumps({
+            "auto_cryptotrade_executor": {
+                "rolling_history": [
+                    {"utc": "2026-12-02 10:00 UTC", "summary": act_raw},
+                    {"utc": "2026-12-02 10:06 UTC", "summary": hold_raw},
+                ]
+            }
+        }),
+        encoding="utf-8",
+    )
+    hist_prefix = format_topic_history_prefix("auto_cryptotrade_executor", registry_path=str(reg_path))
+    assert "trade=BUY:BTCUSDC;" in hist_prefix
+    assert "HOLD:TAOUSDC" not in hist_prefix
+    assert "trade=HOLD;" in hist_prefix
 
+    # 2. First-person financial advice clickbait filter fires before generic finance keywords
+    assert is_off_topic_general_news_title(
+        "I have a $700,000 investment account. My adviser wants me to sell my mutual funds and start tax-loss harvesting. Is that wise?"
+    ) is True
+    assert is_off_topic_general_news_title("Fed cuts interest rates by 25 bps amid cooling inflation") is False
+    assert is_off_topic_general_news_title("Bitcoin ETF inflows top $400M as BTC holds support") is False
+
+    # 3. Long-Horizon table omits 3y Range and Swings columns on crypto scope, retains full columns on equities scope
+    lh_snap = {
+        "months": 36,
+        "items": {
+            "BTCUSDC": {
+                "price": 60500.0,
+                "ytd_pct": 12.5,
+                "chg_30d_pct": 4.2,
+                "chg_90d_pct": -3.1,
+                "low_52w": 45000.0,
+                "high_52w": 74000.0,
+                "pos_52w_pct": 53.4,
+                "low_3y": 25000.0,
+                "high_3y": 74000.0,
+                "pos_3y_pct": 72.4,
+                "dist_ma50_pct": 1.8,
+                "dist_ma200_pct": 8.4,
+                "major_swings": [{"type": "high", "date": "2026-03-14", "price": 74000.0}],
+            }
+        },
+    }
+    lh_crypto = "\n".join(format_long_horizon_section_lines(lh_snap, asset_scope="crypto"))
+    lh_eq = "\n".join(format_long_horizon_section_lines(lh_snap, asset_scope="equities"))
+    assert "52w Range (Pos52w)" in lh_crypto and "vs MA200" in lh_crypto
+    assert "3y Range (Pos)" not in lh_crypto and "Swings (3y" not in lh_crypto
+    assert "3y Range (Pos)" in lh_eq and "Swings (3y" in lh_eq
+
+    # 4. Full crypto prompt Section 1/2/3 deduplication, noise diet, and invariant cleanliness
+    t0 = datetime(2026, 12, 2, 14, 0, 0, tzinfo=ZoneInfo("Europe/Bucharest")).timestamp()
+    sensors = _make_rich_sensors(t0)
+    sensors.geopolitical_threat["risk_score"] = 0.25
+    sensors.geopolitical_threat["summary"] = "Routine diplomatic note " + ("x" * 340)
+    sensors.breaking_news.append({
+        "title": "I have a $700,000 investment account. My adviser wants me to sell my mutual funds and start tax-loss harvesting. Is that wise?",
+        "ts": t0 - 120.0,
+    })
+    sensors.long_horizon = lh_snap
+    sensors.portfolio_summary["recent_ai_intents"] = [
+        {"intent_id": f"i{k}", "symbol": "BTCUSDC", "side": "BUY", "status": "SKIPPED", "reason": f"r{k}"}
+        for k in range(8)
+    ]
+    sensors.portfolio_summary["recent_orders"]["ADAUSDC"] = {
+        "last_action_side": "SELL",
+        "last_action_actor": "ai",
+        "last_sell": {"price": 0.41, "qty": 100.0, "ts_ms": round((t0 - 3600.0) * 1000.0)},
+    }
+    sensors.prices_and_trends["BTCUSDC"].update({
+        "chg_1m_pct": 0.05,
+        "chg_3m_pct": 0.11,
+        "chg_5m_pct": 0.18,
+        "chg_15m_pct": 0.32,
+        "chg_30m_pct": 0.44,
+        "chg_1h_pct": 0.85,
+        "chg_3h_pct": 1.02,
+        "chg_6h_pct": 1.25,
+        "chg_12h_pct": -0.20,
+        "recent_tape_15m": ["-15m:60300", "-5m:60400", "now:60500"],
+        "low_15m": 60300.0,
+        "high_15m": 60550.0,
+        "pos_15m_pct": 80.0,
+        "session_extremes": {"asia": [59800.0, 60800.0], "ldn": [60000.0, 60700.0]},
+        "swing_low_px": 58000.0,
+        "swing_high_px": 62000.0,
+        "rally_from_swing_low_pct": 4.31,
+        "pullback_from_swing_high_pct": -2.42,
+        "recent_swings_7d": [-3.1, 4.3],
+        "avg_swing_amp_7d_pct": 3.7,
+        "vel_90s_pct_min": 0.015,
+        "accel_90s_pct_min2": 0.004,
+        "kalman_vel": 0.008,
+        "kalman_vel_std": 0.02,
+    })
+    sensors.microstructure["BTCUSDC"]["cvd_15m_base"] = 0.82
+
+    logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
+    p1 = evaluate_prompt_delta_plan(sensors, asset_scope="crypto", now_ts=t0, is_warm_resume=False, conversation_id="p2-cid")
+    cold_txt = build_supervisor_prompt(sensors, logs, compact_rules=False, delta_plan=p1)
+
+    # Section 1 deduplication & caps
+    assert "Hyperliquid Spot/Perp Equity Summary" not in cold_txt
+    assert "ADAUSDC Last Action=" not in cold_txt
+    assert "reason=r7" in cold_txt and "reason=r4" in cold_txt and "reason=r0" not in cold_txt and "reason=r3" not in cold_txt
+
+    # Section 2 noise diet
+    assert "Cross-Market US Equities Telemetry" not in cold_txt
+    assert "tax-loss harvesting" not in cold_txt
+    assert "Routine diplomatic note " in cold_txt and ("x" * 260) not in cold_txt
+    assert "3y Range (Pos)" not in cold_txt
+
+    # Section 3 micro-noise diet
+    assert "15m=+0.32% 1h=+0.85% 6h=+1.25% 24h=-0.50%" in cold_txt
+    for omitted_tok in (
+        "1m=+0.05%", "3m=+0.11%", "5m=+0.18%", "30m=+0.44%", "3h=+1.02%", "12h=-0.20%",
+        "tape_15m=", "15m_range=", "pos_15m=", "sessions(", "swings_7d=", "kalman_vel=",
+        "bid_depth=", "ask_depth=", "buy_v=", "sell_v=", "+0.82 BTC",
+    ):
+        assert omitted_tok not in cold_txt, f"Unexpected noisy token kept in prompt: {omitted_tok}"
+    assert "avg_amp=3.7%" in cold_txt
+    assert "kinematics(" in cold_txt
+    assert "depth_1pct=" in cold_txt
+    assert "cvd_15m=+$50.0K" in cold_txt
+    assert audit_rendered_prompt_text(cold_txt) == []
+
+    # Elevated geopolitical risk (>= 0.6) preserves full summary without 240-char truncation
+    sensors_hi_geo = copy.deepcopy(sensors)
+    sensors_hi_geo.geopolitical_threat["risk_score"] = 0.75
+    sensors_hi_geo.geopolitical_threat["summary"] = "Major escalation alert " + ("Z" * 300)
+    hi_txt = build_supervisor_prompt(sensors_hi_geo, logs, compact_rules=False)
+    assert ("Z" * 300) in hi_txt

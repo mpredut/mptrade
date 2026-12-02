@@ -540,14 +540,18 @@ def format_long_horizon_section_lines(
         return (2, s)
 
     selected.sort(key=_sort_key)
-    show_hor_col = eff_months != 12
+    is_compact_crypto = scope_s == "crypto"
+    show_hor_col = (eff_months != 12) and not is_compact_crypto
+    show_swings_col = not is_compact_crypto
     hor_hdr = f" {hor_lbl} Range (Pos) |" if show_hor_col else ""
     hor_sep = "---|" if show_hor_col else ""
+    sw_hdr = f" Swings ({hor_lbl}, YY-MM:px) |" if show_swings_col else ""
+    sw_sep = "---|" if show_swings_col else ""
     hor_desc = f"{hor_lbl} / {eff_months}m" if hor_lbl != f"{eff_months}m" else f"{eff_months}m"
     out: List[str] = [
-        f"  * Multi-Month & Annual Structure ({hor_desc} lookback; YTD, 52w, MA50/MA200 & Major Swings; zoom via verify_tools/chart_view.py){tag}:",
-        f"    | Symbol | YTD | 30d | 90d | 52w Range (Pos52w) |{hor_hdr} vs MA50 | vs MA200 | Swings ({hor_lbl}, YY-MM:px) |",
-        f"    |---|---|---|---|---|{hor_sep}---|---|---|",
+        f"  * Multi-Month & Annual Structure ({hor_desc} lookback; YTD, 52w, MA50/MA200; zoom via verify_tools/chart_view.py){tag}:",
+        f"    | Symbol | YTD | 30d | 90d | 52w Range (Pos52w) |{hor_hdr} vs MA50 | vs MA200 |{sw_hdr}",
+        f"    |---|---|---|---|---|{hor_sep}---|---|{sw_sep}",
     ]
     for sym_s, rec in selected:
         ytd_s = f"{fmt_signed(rec.get('ytd_pct'), 1)}%" if rec.get("ytd_pct") is not None else "-"
@@ -567,14 +571,17 @@ def format_long_horizon_section_lines(
                 hor_cell = " - |"
         m50_s = f"{fmt_signed(rec.get('vs_ma50_pct'), 1)}%" if rec.get("vs_ma50_pct") is not None else "-"
         m200_s = f"{fmt_signed(rec.get('vs_ma200_pct'), 1)}%" if rec.get("vs_ma200_pct") is not None else "-"
-        swings_raw = rec.get("swings") if isinstance(rec.get("swings"), list) else []
-        sw_parts = [f"{sw['ym']}:{_fmt_compact_px(sw.get('px'))}" for sw in swings_raw if isinstance(sw, Mapping) and sw.get("ym")]
-        cur_p = rec.get("live_price") or rec.get("last_close")
-        if cur_p is not None and sw_parts:
-            sw_parts.append(f"now:{_fmt_compact_px(cur_p)}")
-        sw_s = "->".join(sw_parts) if sw_parts else "-"
+        sw_cell = ""
+        if show_swings_col:
+            swings_raw = rec.get("swings") if isinstance(rec.get("swings"), list) else []
+            sw_parts = [f"{sw['ym']}:{_fmt_compact_px(sw.get('px'))}" for sw in swings_raw if isinstance(sw, Mapping) and sw.get("ym")]
+            cur_p = rec.get("live_price") or rec.get("last_close")
+            if cur_p is not None and sw_parts:
+                sw_parts.append(f"now:{_fmt_compact_px(cur_p)}")
+            sw_s = "->".join(sw_parts) if sw_parts else "-"
+            sw_cell = f" {sw_s} |"
         out.append(
-            f"    | {sym_s} | {ytd_s} | {c30_s} | {c90_s} | {r52_s} |{hor_cell} {m50_s} | {m200_s} | {sw_s} |"
+            f"    | {sym_s} | {ytd_s} | {c30_s} | {c90_s} | {r52_s} |{hor_cell} {m50_s} | {m200_s} |{sw_cell}"
         )
     return out
 

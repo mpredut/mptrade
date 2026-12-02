@@ -654,6 +654,10 @@ _EDITORIAL_CLICKBAIT_SUBSTRINGS: Tuple[str, ...] = (
     "better buy",
     "just delivered fantastic news for",
     "investment could be worth",
+    "tax-loss harvesting",
+    "my adviser wants",
+    "my advisor wants",
+    "i have a $",
     "are part of zacks",
     "zacks analyst blog",
     "wants to be the nvidia of",
@@ -1524,13 +1528,17 @@ def has_financial_or_geopolitical_context(title: Any) -> bool:
 
 
 def is_off_topic_general_news_title(title: Any) -> bool:
-    """Return True if a headline is sports/wildlife/entertainment/weather filler without macro or market relevance."""
-    if not isinstance(title, str) or not title.strip() or has_financial_or_geopolitical_context(title):
+    """Return True if a headline is personal-finance advice clickbait or sports/wildlife/entertainment/weather filler."""
+    if not isinstance(title, str) or not title.strip():
         return False
     clean_low = _strip_headline_publisher_suffix(title).lower()
+    if _is_editorial_clickbait_or_advice_title(clean_low):
+        return True
+    if has_financial_or_geopolitical_context(title):
+        return False
     if not (words := _alpha_word_set_3(clean_low)):
         return False
-    return _is_editorial_clickbait_or_advice_title(clean_low) or bool(
+    return bool(
         words
         & (
             _SPORTS_CONTEXT_WORDS

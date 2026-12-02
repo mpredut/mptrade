@@ -28,9 +28,10 @@ from botcore import (
     safe_nonneg_int,
     safe_pos_float,
 )
-from cachepaths import clean_symbol_key
-from instrument_registry import observe_only_registry_symbols
+from cachepaths import clean_symbol_key, normalize_venue_name
+from instrument_registry import disabled_registry_symbols, observe_only_registry_symbols
 from intelligence.macro.calendar_ssot import resolve_macro_economic_calendar
+from intelligence.macro.lexicon_ssot import is_off_topic_general_news_title
 from intelligence.macro_sentiment_ssot import format_age_sec_compact
 from intelligence.sentiment.evaluators.macro_telemetry_evaluator import (
     format_etf_flows_summary_line,
@@ -176,6 +177,17 @@ def _canonical_fingerprint_str(obj: Any) -> str:
     if isinstance(obj, (set, frozenset)):
         return "{" + ",".join(sorted(_canonical_fingerprint_str(v) for v in obj)) + "}"
     return repr(str(obj))
+
+
+def is_readonly_venue_in_tradable(readonly_key: str, tradable_positions: Any) -> bool:
+    """Return True when the venue represented by ``<venue>_readonly`` is already listed in ``tradable_positions``."""
+    target_venue = normalize_venue_name(str(readonly_key or "").removesuffix("_readonly"))
+    if not target_venue or not isinstance(tradable_positions, (list, tuple)):
+        return False
+    return any(
+        isinstance(pv, Mapping) and normalize_venue_name(pv.get("venue")) == target_venue
+        for pv in tradable_positions
+    )
 
 
 def _hash_payload(payload: Any) -> str:
@@ -338,7 +350,11 @@ def _extract_block_fingerprints(
     news_titles: List[str] = []
     if isinstance(breaking_news, Sequence) and not isinstance(breaking_news, (str, bytes)):
         for hn in breaking_news:
-            if isinstance(hn, Mapping) and (t_s := clean_scalar_str(hn.get("title"))):
+            if (
+                isinstance(hn, Mapping)
+                and (t_s := clean_scalar_str(hn.get("title")))
+                and not is_off_topic_general_news_title(t_s)
+            ):
                 news_titles.append(t_s)
     if news_titles:
         block_hashes["breaking_news"] = _hash_payload(sorted(set(news_titles)))
@@ -388,7 +404,8 @@ def _extract_block_fingerprints(
                 block_hashes["venue_cycles"] = _hash_payload(vc_fp)
         if xs_view := pview.get("kraken_xstocks"):
             block_hashes["kraken_xstocks"] = _hash_payload(_strip_volatile_keys(xs_view))
-        if eq_bw := pview.get("equity_bellwethers"):
+        scope_norm = str(asset_scope or "all").strip().lower()
+        if scope_norm != "crypto" and (eq_bw := pview.get("equity_bellwethers")):
             if isinstance(eq_bw, Mapping):
                 quant_eq: Dict[str, Any] = {}
                 max_eq_age_m: Optional[float] = None
@@ -411,7 +428,8 @@ def _extract_block_fingerprints(
                     block_src_ages["equity_bellwethers"] = max_eq_age_m * 60.0
             else:
                 block_hashes["equity_bellwethers"] = _hash_payload(eq_bw)
-        if isinstance(hl_ro := ps.get("hyperliquid_readonly"), Mapping) and hl_ro:
+        has_hl_tradable = is_readonly_venue_in_tradable("hyperliquid_readonly", pview.get("tradable_positions"))
+        if not has_hl_tradable and isinstance(hl_ro := ps.get("hyperliquid_readonly"), Mapping) and hl_ro:
             hl_cash_raw = (
                 hl_ro.get("free_cash_usd")
                 if hl_ro.get("free_cash_usd") is not None
@@ -426,7 +444,7 @@ def _extract_block_fingerprints(
             })
         raw_ro = ps.get("recent_orders")
         if isinstance(raw_ro, Mapping):
-            obs_only_syms = observe_only_registry_symbols()
+            obs_only_syms = observe_only_registry_symbols() | disabled_registry_symbols()
             active_pos_syms = {
                 k
                 for p in (pview.get("tradable_positions") or ())

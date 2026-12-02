@@ -93,7 +93,7 @@ _CRYPTO_DIP_ACCUM_CONDITIONS: str = (
     "decel+absorb (`acc_90s`/`5m>=0` or flat `vel_5m`, bid/`spot_cvd` support near `VAL`/`POC` or 24h `pricewatcher` `DROP`; no falling knives)"
 )
 _CRYPTO_NO_CHASE_POLICY: str = (
-    "no 90s/15m breakout chasing (`pos_15m` 80-100%) or chasing BUY limits higher to front-run walls; enter support pullbacks (`BTC` 24h `RISE` confirms trend)"
+    "no 90s/15m breakout chasing (top of 15m/1h impulse) or chasing BUY limits higher to front-run walls; enter support pullbacks (`BTC` 24h `RISE` confirms trend)"
 )
 _CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE: str = (
     "`invalidation_px` on 4h/1d structure (>=2.5-4% crypto, no tight -0.8%..-1.2% noise stops)"
@@ -906,7 +906,7 @@ def build_supervisor_prompt(
         )
         compact_prefix = (
             "CONTINUATION TURN (ACTIVE THREAD POLICY APPLIES):\n"
-            f"- Apply thread rules ({compact_exec_desc}, `by=BOT`/`by=AI` supervision, read access to `cachedb/`, `statedb/`, `logs/` & `verify_tools/chart_view.py`; "
+            f"- Apply thread rules ({compact_exec_desc}, `by=BOT`/`by=AI` supervision, `mptrade` read access to `cachedb/`, `statedb/`, `logs/` & `verify_tools/chart_view.py`; "
             f"zero deterministic order_guard gates; AI survival breakers active: {compact_surv}; `conf>={min_conf:g}`, {min_usd:g}-{max_usd:g} USD{compact_xs_sfx}). "
             f"{compact_order_rule} re-evaluate R:R from new `limit_price` on replace (use `CANCEL`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R).\n"
             + compact_entry_bullet

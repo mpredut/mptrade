@@ -1987,13 +1987,13 @@ def test_patch_uniqueness_and_news_semantic_cleanup_and_position_pct_fallback(tm
 def test_telemetry_deep_bug_hunt_fixes_a_through_g():
     """Verify fixes for Bugs A-G discovered in live supervisor prompt telemetry audit."""
 
-    # Bug A: detect_active_binance_symbols keeps enabled cross-venue same-base pairs (HYPEUSD alongside HYPEUSDC)
-    # and Binance ADAUSDC/TAOUSDC, while excluding disabled Kraken pairs (TAOUSD)
+    # Bug A: detect_active_binance_symbols keeps enabled Binance/HL pairs (TAOUSDC/HYPEUSDC)
+    # while excluding disabled Binance/Kraken pairs (ADAUSDC/HYPEUSD/TAOUSD)
     active_syms = detect_active_binance_symbols(include_kraken_cache=True)
     assert "TAOUSDC" in active_syms
-    assert "ADAUSDC" in active_syms
     assert "HYPEUSDC" in active_syms
-    assert "HYPEUSD" in active_syms
+    assert "ADAUSDC" not in active_syms
+    assert "HYPEUSD" not in active_syms
     assert "TAOUSD" not in active_syms
 
     # Bug B: Midterm election 'inflation' liveblog does not trigger tomorrow's CPI/NFP release confirmation
@@ -4759,7 +4759,10 @@ def test_sentiment_advisor_subdomain_cache_dir_pretrade_walls_fills_and_tracebac
         },
     }
     tt_b12 = {"HYPEUSD": {"median_d": 3.6, "p90_d": 6.8, "p_cont": {"10": 0.25}}}
-    enrich_cross_venue_trends(pt_b12, {}, {}, lt_b12, pa_b12, tt_b12, {})
+    import intelligence.sentiment.evaluators.microstructure_evaluator as _me_b12
+    from unittest.mock import patch as _patch_b12
+    with _patch_b12.object(_me_b12, "disabled_registry_symbols", return_value=frozenset()):
+        enrich_cross_venue_trends(pt_b12, {}, {}, lt_b12, pa_b12, tt_b12, {})
     assert pt_b12["HYPEUSDC"]["long_trend_hours"] == 240.0
     assert pt_b12["HYPEUSD"]["long_trend_hours"] == 240.0
     assert pt_b12["HYPEUSDC"]["long_trend_est_rem_hours"] == pt_b12["HYPEUSD"]["long_trend_est_rem_hours"]
@@ -10966,14 +10969,15 @@ def test_prompt_audit_15_full_telemetry_and_clarity_fixes(tmp_path, monkeypatch)
     assert "realized_pnl=-$189.93 (subcycle=$0.00)" in sec3c_out
     assert "realized_pnl=+$5.31 (cum_cycles=+$179.25)" in sec3c_out
     assert "last_sell=68.900061 (SL)" in sec3c_out
-    assert "yahoo_ext (2m)" in sec3c_out
-    assert "$155.15" in sec3c_out
+    assert "Cross-Market US Equities Telemetry" not in sec3c_out
     assert "RGNT_US_EQ" not in sec3c_out
     assert "| Cycle |" not in sec3c_out
 
     sec3c_all = "\n".join(
         _format_portfolio_section({"cross_market_context": cmc_payload}, asset_scope="all", include_macro_benchmarks=False)
     )
+    assert "yahoo_ext (2m)" in sec3c_all
+    assert "$155.15" in sec3c_all
     assert "| RGNT_US_EQ |" in sec3c_all
     assert "| Cycle |" in sec3c_all
 
@@ -11403,7 +11407,7 @@ def test_item_2_4_us_equities_rth_no_fake_close_px_and_sec3a_quote_meta(tmp_path
     assert "Price=$158.56 [src=yahoo_ext, age=1.2m, t212_close=$155.15] | 24h=+2.20%" in sec3a_eq
 
     cmc = {"equity_bellwethers": {"NVDA_US_EQ": {"price": 158.56, "quote_source": "yahoo_ext", "t212_cycle": {"qty": 3.0}}}}
-    assert "Multi-Horizon Deltas):" in "\n".join(_format_portfolio_section({"cross_market_context": cmc}, asset_scope="crypto", include_macro_benchmarks=False))
+    assert "Cross-Market US Equities Telemetry" not in "\n".join(_format_portfolio_section({"cross_market_context": cmc}, asset_scope="crypto", include_macro_benchmarks=False))
     assert "Multi-Horizon Deltas & Active Cycles):" in "\n".join(_format_portfolio_section({"cross_market_context": cmc}, asset_scope="all", include_macro_benchmarks=False))
 
 
@@ -12669,7 +12673,8 @@ def test_telemetry_audit_7_fixes_stale_ob_kinematics_rvol_us_open_ant_realized_l
     all_syms, all_prov = tracked_price_instruments()
     assert "BTCUSDC" in all_syms and all_prov["BTCUSDC"] == "binance"
     assert "ANT_US_EQ" in all_syms and all_prov["ANT_US_EQ"] == "t212"
-    assert "ANTxUSD" in all_syms and all_prov["ANTxUSD"] == "kraken"
+    assert "SPCXxUSD" in all_syms and all_prov["SPCXxUSD"] == "kraken"
+    assert "ANTxUSD" not in all_syms
     assert is_equity_symbol("ANT_US_EQ") is True
     eq_tradable = discover_tradable_specs(asset_scope="equities", include_closed_rth=True)
     assert "T212_ANT" not in eq_tradable  # Non-tradable (config.ant.env.off + ai.tradable=no): price/bellwether telemetry only
@@ -13573,7 +13578,7 @@ def test_faza1_multi_horizon_atr_session_vwap_and_intraday_extremes(tmp_path):
     sec_3a = "\n".join(_format_market_prices_section({"BTCUSDC": {"price": 62500.0, "vol_1h_pct": 0.91, **m24_btc}}))
     assert "session_vwap=$62,250.00 (+0.40%, z=" in sec_3a
     assert "utc_00)" in sec_3a
-    assert "sessions(asia=[61100.0, 62900.0], ldn=" in sec_3a
+    assert "sessions(" not in sec_3a
     assert f"atr(15m={m24_btc['atr_15m_pct']:.2f}%, 1h={m24_btc['atr_1h_pct']:.2f}%, 4h={m24_btc['atr_4h_pct']:.2f}%)" in sec_3a
     assert "vol_1h=" not in sec_3a
     sec_3a_no_atr1h = "\n".join(_format_market_prices_section({"BTCUSDC": {"price": 62500.0, "vol_1h_pct": 0.91}}))
