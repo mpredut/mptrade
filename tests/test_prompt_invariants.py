@@ -3904,6 +3904,8 @@ def test_dynamic_swing_runner_playbook_and_tightened_xstock_thresholds() -> None
     from intelligence.sentiment.collectors.macro_telemetry_collector import TelemetrySensorSnapshot
     from orchestratorOS.lib.technical_repair_ssot import LogEventSummary
     from orchestratorOS.supervisor.prompt_formatters import (
+        _EQUITY_SWING_RUNNER_COMPACT_CLAUSE,
+        _EQUITY_SWING_RUNNER_EXIT_CLAUSE,
         _SWING_RUNNER_COMPACT_CLAUSE,
         _SWING_RUNNER_EXIT_CLAUSE,
         build_supervisor_prompt,
@@ -3930,8 +3932,10 @@ def test_dynamic_swing_runner_playbook_and_tightened_xstock_thresholds() -> None
                 assert ">+12% profit `conf>=0.92` + `target_px` >=6% lower" in prompt_txt
                 assert "48h cooldown" in prompt_txt
             elif compact:
-                assert _SWING_RUNNER_COMPACT_CLAUSE in prompt_txt
+                assert _EQUITY_SWING_RUNNER_COMPACT_CLAUSE in prompt_txt
+                assert "alt RISE" not in prompt_txt
             else:
+                assert _EQUITY_SWING_RUNNER_EXIT_CLAUSE in prompt_txt
                 assert "avoid +2-3% micro-scalps in intact trends" in prompt_txt
 
     note = load_active_operator_regime_note(root_dir)

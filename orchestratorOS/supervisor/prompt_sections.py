@@ -11,8 +11,9 @@ Intentional prompt compression & cycle-boundary invariants (BY DESIGN -- DO NOT 
 - `last_cycle_execution_status` (Section 3C): Emitted when recent (`<=60m`) executions/fills/rejections or newly resting (`<=30m`) orders exist; omitted when idle or when all `OPEN_RESTING`/`PARTIALLY_FILLED` orders are `>30m` old and already displayed in `open_limit_orders`.
 - `equity_bellwethers` on `scope="crypto"` (Section 2 & Section 3C): Omitted on `scope="crypto"` (broad US macro risk is already covered by `SPY/QQQ/VIX/DXY/US10Y` in `Macro Benchmarks`, and `SPCX_US_EQ` context is carried in `kraken_xstocks`); full equity bellwethers remain on `scope="equities"` and `scope="all"`.
 - `hyperliquid_readonly` (Section 1): Omitted when the same venue already appears in `tradable_positions` to avoid duplicating equity/cash/qty.
-- `recent_ai_intents` (Section 1): Capped to the latest 4 entries on `scope="crypto"`.
-- `geopolitical_summary` & `breaking_news` (Section 2): Routine geopolitical summaries (`risk_score < 0.6` with no live unassessed high-severity note) are capped to 240 chars, and off-topic personal-finance/lifestyle clickbait headlines are filtered via `is_off_topic_general_news_title`.
+- `recent_ai_intents` (Section 1): Capped to the latest 4 entries on `scope="crypto"`; warm-turn delta-managed (G1 `Recent_Intents`) so unchanged intents are omitted with a Section 0 transparency tag instead of re-rendered every turn.
+- Equity quote provenance (Sections 3/4): `age=...m` carries the SSOT `[stale]`/`[market_closed]` tag (equities `prices_newest` threshold) so multi-day-old bellwether quotes are never presented as live context.
+- `geopolitical_summary` & `breaking_news` (Section 2): Routine geopolitical summaries (`risk_score < 0.6` with no live unassessed high-severity note) are capped to 240 chars at sentence/word boundaries (never mid-word), and off-topic personal-finance/lifestyle clickbait headlines are filtered via `is_off_topic_general_news_title`.
 - Section 3 micro-noise diet: Trend cards keep `15m, 1h, 6h, 24h` deltas (omitting 1m/3m/5m/30m/3h/12h micro-ticks, `tape_15m`/`15m_range`, `sessions(...)`, raw `swings_7d=[...]`, and standalone `kalman_vel` when `kinematics(...)` is present); Book/Flow cards omit duplicate `bid_depth/ask_depth` when `depth_1pct` is shown, format `cvd_15m` in USD only, and omit `(buy_v/sell_v)` when `cvd_15m` is present.
 - `last_exit_kind` & `realized_pnl` across cycle boundaries (Section 3C): A prior cycle's exit label (e.g. `SL`) is never reclassified against a newer cycle's re-entry cost (`last_sell_ts < entry_ts`), and multi-cycle cumulative PnL (`cum_cycles`) is preserved alongside active `subcycle` PnL.
 - `above_vah` / `below_val` (Section 3) & `d_tr` (Section 3B): Value-Area breakout hold duration is emitted conditionally only when price is outside `[VAL, VAH]`, and `d_tr` (`taker_ratio_delta`) is emitted only when `|d_tr| >= 0.05` so quiet cycles incur zero prompt token bloat.
@@ -44,6 +45,7 @@ from intelligence.macro_sentiment_ssot import (
     TELEMETRY_SOURCE_STALE_INTERVAL_MULT,
     format_age_sec_compact,
     format_interval_sec_label,
+    format_telemetry_domain_age_tag,
     resolve_derived_telemetry_intervals,
     resolve_kalman_vel_z,
 )
@@ -808,7 +810,12 @@ def _format_macro_and_news_section(
     )
     gt_sum_disp = gt_summary
     if gt_is_routine and isinstance(gt_sum_disp, str) and len(gt_sum_disp) > 240:
-        gt_sum_disp = gt_sum_disp[:237].rstrip(" ;:,.-") + "..."
+        cut_gt = gt_sum_disp[:237]
+        if (dot_i := cut_gt.rfind(". ")) >= 120:
+            gt_sum_disp = cut_gt[: dot_i + 1].strip()
+        else:
+            sp_i = cut_gt.rfind(" ")
+            gt_sum_disp = (cut_gt[:sp_i] if sp_i >= 120 else cut_gt).rstrip(" ;:,.-") + "..."
     gt_sum_part = f" | summary={gt_sum_disp}" if show_gt_sum else " | summary=[unchanged in thread]"
     gt_line = (
         f"risk_score={gt.get('risk_score', 'N/A')}{_age_sfx(gt, now_ts=ref_now)}"
@@ -1191,7 +1198,20 @@ def _build_market_price_symbol_record(
         if sib_parts:
             sib_lbl = f" (sibling venue: {', '.join(sib_parts)})"
 
-    eq_qmeta_sfx = format_equity_quote_meta_suffix(pinfo) if is_equity_symbol(sym) else ""
+    eq_qmeta_sfx = ""
+    if is_equity_symbol(sym):
+        q_age_m = safe_float(pinfo.get("quote_age_min"), None)
+        q_stale_tag = (
+            format_telemetry_domain_age_tag(
+                "prices_newest",
+                q_age_m * 60.0,
+                asset_scope="equities",
+                us_rth_open=is_us_rth_open(resolve_now_ts(None)),
+            )
+            if q_age_m is not None and q_age_m > 0.0
+            else ""
+        )
+        eq_qmeta_sfx = format_equity_quote_meta_suffix(pinfo, stale_tag=q_stale_tag)
     if is_compact_obs:
         c_extras: List[str] = []
         c_hmap: Dict[str, str] = {}
@@ -2163,7 +2183,10 @@ def _format_tradable_position_line(
         if not include_static_specs and lim_pfx in ("min_qty=", "step=", "tick="):
             continue
         disp_lim = _fmt_plain_float(lim_val) if lim_pfx in ("min_qty=", "step=", "tick=") else lim_val
-        lim_parts.append(f"{lim_pfx}{disp_lim}")
+        lim_s = f"{lim_pfx}{disp_lim}"
+        if lim_pfx == "max_sell=$" and pv.get("max_sell_below_min"):
+            lim_s += "(below gateway min; dust not AI-exitable)"
+        lim_parts.append(lim_s)
     if lim_parts:
         t_extra += f", limits({', '.join(lim_parts)})"
     fb_val, val_usd = pv["free_base"], pv["value_usd"]
@@ -2982,6 +3005,8 @@ def _format_portfolio_section(
         )
     for st_key, st_label, st_val in view["runtime_states"]:
         if st_key == "recent_ai_intents" and isinstance(st_val, list):
+            if delta_plan is not None and not delta_plan.should_show("recent_ai_intents"):
+                continue
             shown_intents = st_val[-4:] if scope_s == "crypto" else st_val
             lines.append(f"  * {st_label}:")
             for it in shown_intents:

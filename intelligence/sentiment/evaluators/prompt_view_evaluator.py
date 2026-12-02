@@ -973,6 +973,12 @@ class PortfolioPromptViewEvaluator(PromptViewEvaluatorBase):
             )
             if keep_it and eff_pos.get(lim_k) is not None
         ]
+        max_sell_below_min = bool(
+            max_sell_v is not None
+            and max_sell_v <= 0.0
+            and min_usd > 0.0
+            and 0.0 < (safe_float(eff_pos.get("value_usd"), 0.0) or 0.0) < min_usd
+        )
 
         lb_q = safe_float(eff_pos.get("locked_base_qty"), None)
         locked_base_qty = lb_q if lb_q is not None and lb_q > 0.0 else None
@@ -1003,6 +1009,7 @@ class PortfolioPromptViewEvaluator(PromptViewEvaluatorBase):
         )
         return {
             "_is_tradable_pos_view": True,
+            "max_sell_below_min": max_sell_below_min,
             "venue": venue,
             "disp_symbol": disp_pos_sym,
             "lot_base_lbl": lot_base_lbl,

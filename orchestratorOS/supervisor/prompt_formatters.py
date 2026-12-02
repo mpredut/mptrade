@@ -151,6 +151,57 @@ _SWING_RUNNER_EXIT_CLAUSE: str = (
 _SWING_RUNNER_COMPACT_CLAUSE: str = (
     "dynamic `7d`/`swing_wave` targets (no +2-3% micro-scalps; trim 30-50% on fade/alt RISE, hold runner)"
 )
+_EQUITY_SWING_RUNNER_EXIT_CLAUSE: str = (
+    "scale `target_px`/`horizon_h` to `7d`/`swing_wave`/`major_high` volatility (avoid +2-3% micro-scalps); "
+    "trim 30-50% on 15m/1h fade and hold a 50-70% runner while HTF structure holds"
+)
+_EQUITY_SWING_RUNNER_COMPACT_CLAUSE: str = (
+    "dynamic `7d`/`swing_wave` targets (no +2-3% micro-scalps; trim 30-50% on 15m/1h fade, hold runner)"
+)
+
+# Shared anti-panic defensive-exit clauses (crypto & equities): never panic-sell near 1y lows without HTF break.
+_ANTI_PANIC_POS52W_FULL_CLAUSE: str = (
+    "before any loss/stop-loss SELL, check `Pos52w` & the 12m chart -- when `Pos52w<=25%` (near 1y low), "
+    "do NOT panic-sell normal dips/annual-support retests; exit only on confirmed annual/HTF support break + unabsorbed selling (else HOLD/trim)"
+)
+_ANTI_PANIC_POS52W_COMPACT_CLAUSE: str = (
+    "check `Pos52w`/12m chart (no panic <=25% without HTF break)"
+)
+
+_EQUITY_DIP_ACCUM_CONDITIONS: str = (
+    "decel+absorb (`acc_15m>=0` or flat `vel_15m`, `cvd_15m`/`taker_ratio` absorption near `VAL`/`POC`/`session_vwap`; no falling knives)"
+)
+_EQUITY_NO_CHASE_POLICY: str = (
+    "no chasing 15m/1h impulse highs or BUY limits higher; enter support pullbacks; "
+    "avoid new passive entries near the RTH close (DAY limits expire unfilled)"
+)
+_EQUITY_STRUCTURAL_INVALIDATION_CLAUSE: str = (
+    "`invalidation_px` on 4h/1d structure (~1x `atr(4h)` or wider, no tight -0.5%..-1% noise stops)"
+)
+
+
+def _format_equity_entry_playbook_clauses(
+    half_max_usd: float,
+    full_max_usd: float,
+    *,
+    compact: bool,
+) -> str:
+    """Render equities deep-dip, anti-chase, structural-invalidation, swing/runner and anti-panic rules (RTH/DAY scoped)."""
+    if compact:
+        return (
+            f"- Playbook: (1) Dips ({_EQUITY_DIP_ACCUM_CONDITIONS}): ${half_max_usd:g}-${full_max_usd:g} (`urgency:\"NORMAL\"`) when cash ample; "
+            f"(2) No-chase: {_EQUITY_NO_CHASE_POLICY}; "
+            f"(3) Stops: {_EQUITY_STRUCTURAL_INVALIDATION_CLAUSE}; "
+            f"(4) Swings: {_EQUITY_SWING_RUNNER_COMPACT_CLAUSE}; "
+            f"(5) Loss SELL: {_ANTI_PANIC_POS52W_COMPACT_CLAUSE}.\n"
+        )
+    return (
+        f"1) Deep dips ({_EQUITY_DIP_ACCUM_CONDITIONS}): size ${half_max_usd:g}-${full_max_usd:g} (`urgency:\"NORMAL\"`) when cash ample. "
+        f"2) No-chase: {_EQUITY_NO_CHASE_POLICY}. "
+        f"3) Structural stops: {_EQUITY_STRUCTURAL_INVALIDATION_CLAUSE}. "
+        f"4) Swings: {_EQUITY_SWING_RUNNER_EXIT_CLAUSE}. "
+        f"5) Defensive exits: {_ANTI_PANIC_POS52W_FULL_CLAUSE}.\n"
+    )
 
 
 def _format_crypto_entry_playbook_clauses(
@@ -162,18 +213,18 @@ def _format_crypto_entry_playbook_clauses(
     """Render crypto deep-dip, anti-chase, structural-invalidation, and swing/runner rules from one SSOT definition."""
     if compact:
         return (
-            f"- Playbook: (1) Dips ({_CRYPTO_DIP_ACCUM_CONDITIONS}): ${half_max_usd:g}-${full_max_usd:g} (`urgency:\"NORMAL\"`); "
+            f"- Playbook: (1) Dips ({_CRYPTO_DIP_ACCUM_CONDITIONS}): ${half_max_usd:g}-${full_max_usd:g} (`urgency:\"NORMAL\"`) when cash ample; "
             f"(2) No-chase: {_CRYPTO_NO_CHASE_POLICY}; "
             f"(3) Stops: {_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE}; "
             f"(4) Swings: {_SWING_RUNNER_COMPACT_CLAUSE}; "
-            "(5) Loss SELL: check `Pos52w`/12m chart (no panic <=25% without HTF break).\n"
+            f"(5) Loss SELL: {_ANTI_PANIC_POS52W_COMPACT_CLAUSE}.\n"
         )
     return (
         f"1) Deep dips ({_CRYPTO_DIP_ACCUM_CONDITIONS}): size ${half_max_usd:g}-${full_max_usd:g} (`urgency:\"NORMAL\"`) when cash ample. "
         f"2) No-chase: {_CRYPTO_NO_CHASE_POLICY}. "
         f"3) Structural stops: {_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE}. "
         f"4) Swings: {_SWING_RUNNER_EXIT_CLAUSE}. "
-        "5) Defensive exits: before any loss/stop-loss SELL, check `Pos52w` & the 12m chart -- when `Pos52w<=25%` (near 1y low), do NOT panic-sell normal dips/annual-support retests; exit only on confirmed annual/HTF support break + unabsorbed selling (else HOLD/trim).\n"
+        f"5) Defensive exits: {_ANTI_PANIC_POS52W_FULL_CLAUSE}.\n"
     )
 
 
@@ -752,10 +803,10 @@ def build_supervisor_prompt(
         half_max_usd = round(max_usd * 0.5)
         full_max_usd = round(max_usd)
         dip_flow_rule = (
-            "   - CONTRARIAN DIP ACCUMULATION (SCALE-IN) & KINEMATICS: Weigh `kinematics(vel_90s, acc_90s, vel_5m, acc_5m, kalman_z)`, `kalman_vel`, "
-            "`bottom_6h`, RTH CLV flow (`cvd_5m`/`cvd_15m`, `taker_ratio`), `spot_vol_15m`/`1h` & `rvol_15m`/`1h`, "
+            "   - CONTRARIAN DIP ACCUMULATION (SCALE-IN) & KINEMATICS: Weigh `kinematics(vel_15m, acc_15m)`, `bottom_6h` (when present), "
+            "RTH CLV flow (`cvd_5m`/`cvd_15m`, `taker_ratio`), `spot_vol_1h` & `rvol_1h`, "
             "and `ob_proxy[yahoo_5m_vol_profile]` (`est_bid_zone`/`est_ask_zone` are synthetic 5m OHLCV proxies, NOT real L2 walls). "
-            "Scale in on downside deceleration + absorption; de-risk when negative velocity/acceleration aligns with unabsorbed selling.\n"
+            + _format_equity_entry_playbook_clauses(half_max_usd, full_max_usd, compact=False)
             if is_equities
             else (
                 "   - CONTRARIAN DIP ACCUMULATION (SCALE-IN), KINEMATICS & ANTI-CHASE: Weigh `kinematics(vel_90s/5m, acc_90s/5m, kalman_z)`, `kalman_vel`, "
@@ -770,7 +821,8 @@ def build_supervisor_prompt(
             "passive `limit_price` near `vol_profile`/`session_vwap` for swings; explicit near-spot `limit_price` (`urgency:\"NORMAL\"`) for momentum; `limit_price: null` (`urgency:\"HIGH\"`) only for urgent defensive exits/reversals. "
             "Audit `open_limit_orders` (`Dist`, `Fill1h`), "
             "`last_cycle_execution_status` (`<=60m` fill/reject or `<=30m` resting), and calibration `mk15m`/`mk1h` (post-fill edge; <0 = adverse selection), `unf_miss1h` (1h missed move on unfilled limits; >0 = too passive), `arr_bps` (passive fill selection bias, NOT true alpha), `slip_bps`, `unfilled_off_bps`, & `fill_by_offset`: "
-            "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
+            "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders. "
+            "T212 limits are DAY-validity: unfilled orders expire at the RTH close (no overnight resting); near the close prefer crossing fills or re-plan for the next session.\n"
             if is_equities
             else (
                 f"   - SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL): Submit {crypto_exec_spec}: "
@@ -790,6 +842,10 @@ def build_supervisor_prompt(
                 "`realized_liq_15m` (live exchange forced liquidations), `book_window` cap tags, venue fees/spread/`limits`, and Section 2 cross-asset telemetry "
                 "(`SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y`, `Futures_Lead`, `IBIT`, `CB_Premium`, `BTC_DVOL/ETH_DVOL`, `BTC_Options` & `ETH_Options`; judge risk-on/off vs decoupling from the data; `Skew_25d`=Put_IV-Call_IV, >0 fear, <0 call demand).\n"
             )
+        )
+        stale_data_rule = (
+            "   - STALE TELEMETRY POLICY: when Section 0 live domains are tagged `[stale]` or a book shows `STALE_FROZEN`, treat its price/book/flow signals as unreliable: "
+            "no new BUY entries or BUY-limit re-anchors on stale signals; prefer HOLD, or risk-reducing SELL/CANCEL only.\n"
         )
         ev_rr_parts: List[str] = []
         if ev_fee_mult > 0:
@@ -839,6 +895,7 @@ def build_supervisor_prompt(
             + dip_flow_rule
             + limit_exec_rule
             + structure_macro_rule
+            + stale_data_rule
             + f"   - Emit one entry per actionable instrument in `market_trading_decisions` (`confidence >= {min_conf:g}`, `suggested_notional_usd` between {min_usd:g} and {max_usd:g} USD; "
             "gateway clamps to free balance, zero artificial cooldowns or dedup locks beyond AI breakers), or a single `'HOLD'` entry. "
             "Set numeric `invalidation_px`, `target_px`, and optional `horizon_h` on BUY/SELL; active plans persist in Section 1."
@@ -873,7 +930,7 @@ def build_supervisor_prompt(
             )
         )
         compact_exec_desc = (
-            "spot LIMIT execution, active open-order management"
+            "spot DAY-validity LIMIT execution (unfilled expire at RTH close), active open-order management"
             if is_equities
             else f"{crypto_compact_spec}, active orderbook management"
         )
@@ -890,7 +947,7 @@ def build_supervisor_prompt(
         compact_half_usd = round(max_usd * 0.5)
         compact_full_usd = round(max_usd)
         compact_entry_bullet = (
-            f"- Swings: {_SWING_RUNNER_COMPACT_CLAUSE}.\n"
+            _format_equity_entry_playbook_clauses(compact_half_usd, compact_full_usd, compact=True)
             if is_equities
             else _format_crypto_entry_playbook_clauses(
                 compact_half_usd, compact_full_usd, compact=True
@@ -911,6 +968,7 @@ def build_supervisor_prompt(
             f"zero deterministic order_guard gates; AI survival breakers active: {compact_surv}; `conf>={min_conf:g}`, {min_usd:g}-{max_usd:g} USD{compact_xs_sfx}). "
             f"{compact_order_rule} re-evaluate R:R from new `limit_price` on replace (use `CANCEL`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R).\n"
             + compact_entry_bullet
+            + "- Stale feeds (`[stale]`/`STALE_FROZEN`): no new BUY; HOLD or risk-reducing SELL/CANCEL only.\n"
             + "- Honor user chat instructions/overrides strictly for their stated instrument, action, and timeframe.\n"
             "- Format your response in TWO parts:\n"
             "  1) Concise Markdown in **Romanian** (`### \u23f1\ufe0f Raport Execu\u021bie [YYYY-MM-DD HH:MM:SS EET]`): "

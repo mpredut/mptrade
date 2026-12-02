@@ -87,6 +87,7 @@ PROMPT_DELTA_BLOCK_SPECS: Tuple[PromptDeltaBlockSpec, ...] = (
     PromptDeltaBlockSpec("calibration", "Calibration", "G1", PROMPT_DELTA_GROUP_CADENCES["G1"], "execution"),
     PromptDeltaBlockSpec("venue_cycles", "Cycle_Anchors", "G1", PROMPT_DELTA_GROUP_CADENCES["G1"], "execution"),
     PromptDeltaBlockSpec("recent_orders", "Recent_Fills", "G1", PROMPT_DELTA_GROUP_CADENCES["G1"], "execution"),
+    PromptDeltaBlockSpec("recent_ai_intents", "Recent_Intents", "G1", PROMPT_DELTA_GROUP_CADENCES["G1"], "execution"),
     # G2: Slow / near-static context (refresh every 5 unchanged warm turns, or immediately on change)
     PromptDeltaBlockSpec("venue_specs", "Venue_Specs", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "execution"),
     PromptDeltaBlockSpec("fear_greed", "Fear&Greed", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "macro"),
@@ -388,6 +389,13 @@ def _extract_block_fingerprints(
             block_hashes["scorecard"] = _hash_payload(sc_line)
         if cal_line := format_ai_calibration_feedback_line(pview.get("ai_calibration_feedback")):
             block_hashes["calibration"] = _hash_payload(cal_line)
+        for st_key, _st_lbl, st_val in (pview.get("runtime_states") or ()):
+            if st_key == "recent_ai_intents" and isinstance(st_val, list) and st_val:
+                block_hashes["recent_ai_intents"] = _hash_payload([
+                    {k: v for k, v in it.items() if k not in ("age_h", "age_min", "ts", "ts_ms")}
+                    if isinstance(it, Mapping) else it
+                    for it in st_val
+                ])
         if vc_rows := pview.get("venue_cycles"):
             vc_fp = [
                 (

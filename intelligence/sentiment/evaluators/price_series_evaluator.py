@@ -1057,8 +1057,12 @@ EQUITY_QUOTE_META_KEYS: Tuple[str, ...] = (
 )
 
 
-def format_equity_quote_meta_suffix(entry: Any) -> str:
-    """Format compact equity quote provenance & extended-hours suffix ``' [src=..., age=...m, ...]'``."""
+def format_equity_quote_meta_suffix(entry: Any, *, stale_tag: str = "") -> str:
+    """Format compact equity quote provenance & extended-hours suffix ``' [src=..., age=...m, ...]'``.
+
+    ``stale_tag`` (e.g. ``[stale]``/``[market_closed]``) is resolved by the caller via the telemetry
+    staleness SSOT so this module stays strictly zero-I/O; it is appended directly after the age.
+    """
     if not isinstance(entry, dict) or not entry.get("quote_source"):
         return ""
     qm_parts: List[str] = []
@@ -1067,7 +1071,7 @@ def format_equity_quote_meta_suffix(entry: Any) -> str:
         qm_parts.append(m_state)
     qm_parts.append(f"src={entry['quote_source']}")
     if entry.get("quote_age_min") is not None:
-        qm_parts.append(f"age={entry['quote_age_min']}m")
+        qm_parts.append(f"age={entry['quote_age_min']}m{stale_tag}")
     if (ext_chg := safe_float(entry.get("ext_vs_rth_pct"), default=None)) is not None:
         qm_parts.append(f"ext_vs_rth={fmt_signed(ext_chg)}%")
     if entry.get("t212_close_px") is not None:

@@ -12714,14 +12714,16 @@ def test_telemetry_audit_7_fixes_stale_ob_kinematics_rvol_us_open_ant_realized_l
     assert "liq_clusters(" not in sec3b_liq
     assert "realized_liq_15m(long=$150.0K, short=$40.0K, n=2)" in sec3b_liq
 
-    # 7. Compressed static prompt rules (>50% reduction vs 17.2KB/2300w baseline) & bounded sentiment_advisor summary
+    # 7. Compressed static prompt rules (>45% reduction vs 17.2KB/2300w baseline) & bounded sentiment_advisor summary.
+    # Budgets recalibrated: word count already drifted past 1150 on main (1161w); the stale-telemetry policy
+    # bullet and equities playbook parity add ~230 chars / ~39 words of intentional safety policy.
     compact_prompt = build_supervisor_prompt(
         SimpleNamespace(),
         SimpleNamespace(total_scanned_files=0, error_count=0, warning_count=0, critical_events=[], guard_interventions=[]),
         topic_spec("auto_cryptotrade_executor"),
     )
-    assert len(compact_prompt) < 9000
-    assert len(compact_prompt.split()) < 1150
+    assert len(compact_prompt) < 9300
+    assert len(compact_prompt.split()) < 1220
     long_sa = "First factual macro sentence with BTC metrics and CB premium +4bps. " * 10
     sec1_lines = "\n".join(
         _format_macro_and_news_section(
@@ -18454,7 +18456,7 @@ def test_cycle3_globex_regular_market_time_t212_ob_stale_and_share_prompt_rules(
     assert "(maker fee)" not in share_full
     assert "watch `[ob_stale]` when `ob_age > 30s`" not in share_full
     assert "spot maker-LIMIT execution" not in share_compact
-    assert "spot LIMIT execution, active open-order management" in share_compact
+    assert "spot DAY-validity LIMIT execution (unfilled expire at RTH close), active open-order management" in share_compact
     assert "(maker fee)" in crypto_full
     assert "watch `[ob_stale]` when `ob_age > 30s`" in crypto_full
 

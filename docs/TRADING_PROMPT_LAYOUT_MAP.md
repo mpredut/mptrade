@@ -10,18 +10,23 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 
 | Scope | COLD (Full Keyframe) | WARM (Delta Turn) | Raw Python Dicts | Live Invariants |
 |---|---|---|---|---|
-| `crypto` | ~33.6K chars (~8.4K tok) | ~22.6K chars (~5.6K tok) | 0 | 0 violations |
-| `equities` | ~18.9K chars (~4.7K tok) | ~10.7K chars (~2.7K tok) | 0 | 0 violations |
+| `crypto` | ~29.8K chars (~7.4K tok) | ~17.7K chars (~4.4K tok) | 0 | 0 violations |
+| `equities` | ~22.2K chars (~5.5K tok) | ~11.2K chars (~2.8K tok) | 0 | 0 violations |
+
+*(WARM sizes vary with delta-elision state; figures from a steady-state warm turn.)*
 
 ## 2. Prompt Layout Diagram (TXT)
 
 ```text
 +======================================================================================+
 | HEADER: ROLE + EXECUTION POLICY + JSON SCHEMA                                        |
-|  - COLD: full rules (~1,024w): mptrade read access (cachedb/, statedb/, logs/,       |
+|  - COLD: full rules: mptrade read access (cachedb/, statedb/, logs/,                 |
 |    verify_tools/chart_view.py), AI survival breakers (EV>=2xRT, RR>=0.5x, 6/h        |
 |    replace cap, daily BUY cap, scorecard), bot repair, sizing, maker LIMIT,          |
-|    breakout/dip playbook, cross-asset guidance, Romanian report + JSON schema.       |
+|    dip playbook (crypto & equities parity: structural stops, no-chase, Pos52w        |
+|    anti-panic), T212 DAY-validity + RTH-close guidance (equities), stale-telemetry   |
+|    policy (no new BUY on [stale]/STALE_FROZEN), cross-asset guidance, Romanian       |
+|    report + JSON schema.                                                             |
 |  - WARM: compact reminder (~305w, incl. mptrade cachedb/statedb/logs & chart_view.py) |
 |    + JSON schema (Turn 1 full rules remain pinned in the thread prefix).             |
 +======================================================================================+
@@ -51,7 +56,8 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |                 Note (front_run=...(RR=...x), [ob_stale])                            |
 |      - Unlinked Active AI Trade Plans below (`RR@spot=...x` FILLED / `RR@limit=...x` RESTING). |
 |  1D. Execution Feedback, Scorecard, Calibration & Fills                              |
-|      - Last Cycle Execution Status & Recent Autonomous Intents (clean key=val; [G0]) |
+|      - Last Cycle Execution Status [G0]; Recent Autonomous Intents (clean key=val)   |
+|        [G1: omitted unchanged on warm turns, age-only drift never wakes the block]   |
 |      - AI Decision Scorecard (48h: W/BE/L, avg, net)                           [G1]  |
 |      - AI Execution & Plan Calibration (7d: hit/inv/early/open, slip_bps,      [G1]  |
 |        arr_bps, unfilled_off_bps, fill_by_offset bands)                              |
@@ -59,7 +65,8 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |      - Recent Fills per symbol (by=AI/BOT/MANUAL + tranches)                   [G1]  |
 +======================================================================================+
 | ### 2. MACRO, REGIME & CROSS-MARKET:                                 [G0 + G1/G2/G3] |
-|  - Operator Strategic Note (optional statedb/operator_regime_note.txt, 5d TTL) [G3]  |
+|  - Operator Strategic Note (optional statedb/operator_regime_note.txt, TTL via [G3]  |
+|    AI_OPERATOR_NOTE_TTL_DAYS or per-note "TTL: Nd" line)                             |
 |    (0 tokens when empty/commented/expired; wakes Delta-Gate immediately on edit)     |
 |  - Fear & Greed (value, 7d hist)                                               [G2]  |
 |  - Market Breadth (advance_ratio, median/mean, disp_std, ETH/BTC, vol shares)  [G0]  |
@@ -68,7 +75,9 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |  - Macro Economic Calendar & Session Window (holiday/FOMC/next transitions)    [G1]  |
 |  - Macro Benchmarks (SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y/IBIT, CB_Premium, DVOL,   [G0]  |
 |    BTC_Options & ETH_Options RV/VRP/PC_OI/Skew_25d)                                  |
-|  - Cross-Market Table (US Equities in crypto [G1]; Live Crypto in equities [G0])     |
+|  - Cross-Market Table (Live Crypto in equities [G0]; US Equities table omitted on    |
+|    crypto scope BY DESIGN -- SPY/QQQ/VIX/DXY/US10Y benchmarks + kraken_xstocks cover |
+|    US macro risk; full equity bellwethers render on equities/all scopes [G1])        |
 |  - US Spot Crypto ETF Net Flows (daily + 5d + streak)                          [G2]  |
 |  - Multi-Month & Annual Structure (configurable AI_LONG_HORIZON_MONTHS=36):    [G2]  |
 |    | Symbol | YTD | 30d | 90d | 52w Range | 3y Range | vs MA50 | vs MA200 | Swings | |
@@ -102,6 +111,8 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 | ### 4. MARKET BELLWETHERS (OBSERVE-ONLY):                                      [G0]  |
 |  Compact Markdown table (ETH -> SOL -> alphabetical; AMD/ANT on equities):           |
 |    | Symbol | Price | 15m | 1h | 6h | 24h | Pos24h | Context | Flow & Deriv |        |
+|  Equity quote provenance in Context carries SSOT staleness tags:                   |
+|    [src=..., age=Xm[stale]] during RTH / [market_closed] outside RTH.                |
 +======================================================================================+
 | ### 5. TACTICAL PRIORITY SYMBOLS (conditional, only when focus_symbols set):   [G0]  |
 |  Summary reminder of priority symbols (already promoted to top of Section 3).        |
@@ -113,7 +124,7 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 | Group | Refresh Cadence | Blocks | Transparency Marker |
 |---|---|---|---|
 | **G0** | Every turn | Clock/Trigger/Ages, Risk Engine, Free Cash, Positions, Open Orders + Linked Plans + R:R, Breadth, Benchmarks, Section 3 Unified Cards, Section 4 Bellwether Table | Always rendered live |
-| **G1** | Every 3 unchanged warm turns (or immediate on change) | Calendar, Cross-Market US Equities, Scorecard, Calibration, Recent Fills | `Label(k/3)` + `[src_age=...]` if upstream feed age >= 2m |
+| **G1** | Every 3 unchanged warm turns (or immediate on change) | Calendar, Cross-Market US Equities (equities/all scopes), Scorecard, Calibration, Recent Fills, Recent Intents | `Label(k/3)` + `[src_age=...]` if upstream feed age >= 2m |
 | **G2** | Every 5 unchanged warm turns (or immediate on change) | Venue Specs & Fees, Fear & Greed, ETF Flows, Multi-Month & Annual Structure (`Long_Horizon`), xStocks summary, HL summary | `Label(k/5)` + `[src_age=...]` if upstream feed age >= 2m |
 | **G3** | Event-only (shown on COLD / change / forced category) | Operator Strategic Note (`Operator_Note`), Macro Sentiment Advisor narrative, Geopolitical Shield narrative, Breaking News | `Label(unchanged)[src_age=...]` or `News(N prior)` |
 
