@@ -20304,6 +20304,64 @@ def test_qwen_cli_all_topics_wildcard_and_agy_fallback_across_services(tmp_path,
     assert not agy_attempts[0].startswith(("qwen_cli:", "openai_compat:"))
 
 
+def test_qwen_cli_system_prompt_and_hallucinated_tool_call_rejection(tmp_path):
+    """Verify Qwen CLI overrides coding system prompt and rejects hallucinated tool-call JSON payloads."""
+    import subprocess
+    from intelligence.sentiment.qwen_cli_runner import (
+        QWEN_CLI_HEADLESS_SYSTEM_PROMPT,
+        QwenCliConfig,
+        build_qwen_cli_command,
+        is_hallucinated_tool_call_payload,
+        query_qwen_cli_chat,
+    )
+
+    cfg = QwenCliConfig(bin_path="/usr/local/bin/qwen", models=("qwen4-max", "qwen3.8-max"))
+    cmd = build_qwen_cli_command(cfg, "qwen4-max")
+    assert "--system-prompt" in cmd
+    assert cmd[cmd.index("--system-prompt") + 1] == QWEN_CLI_HEADLESS_SYSTEM_PROMPT
+
+    assert is_hallucinated_tool_call_payload({"command": "cd /home/predut/mptrade && ls"}) is True
+    assert is_hallucinated_tool_call_payload({"file_path": "config.env", "limit": 50}) is True
+    assert is_hallucinated_tool_call_payload({"tool": "run_shell_command", "arguments": {"command": "ls"}}) is True
+    assert is_hallucinated_tool_call_payload({"summary": "HOLD", "market_trading_decisions": []}) is False
+    assert is_hallucinated_tool_call_payload({"ok": True}) is False
+
+    seen_models = []
+    hallucinated_result = (
+        "I'll audit the workspace state first.\n`run_shell_command`\n"
+        '```json\n{"command": "cd /home/predut/mptrade && ls -la statedb/"}\n```'
+    )
+
+    def _fake_run(argv, **kwargs):
+        m_slug = argv[argv.index("-m") + 1]
+        seen_models.append(m_slug)
+        if m_slug == "qwen4-max":
+            return subprocess.CompletedProcess(
+                argv,
+                returncode=0,
+                stdout=json.dumps([{"type": "result", "is_error": False, "result": hallucinated_result}]),
+                stderr="",
+            )
+        return subprocess.CompletedProcess(
+            argv,
+            returncode=0,
+            stdout=json.dumps([{"type": "result", "is_error": False, "result": '{"summary":"HOLD valid","market_trading_decisions":[]}'}]),
+            stderr="",
+        )
+
+    out_txt, model_id = query_qwen_cli_chat(
+        "Evaluate market",
+        cfg,
+        require_json=True,
+        exec_cwd=str(tmp_path),
+        run_fn=_fake_run,
+    )
+    assert seen_models == ["qwen4-max", "qwen3.8-max"]
+    assert model_id == "qwen_cli:qwen3.8-max"
+    assert out_txt == '{"summary":"HOLD valid","market_trading_decisions":[]}'
+
+
+
 
 
 
