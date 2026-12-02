@@ -42,6 +42,22 @@ QWEN_CLI_HEADLESS_SYSTEM_PROMPT: str = (
     "or JSON blocks containing shell commands. "
     "Always finish with the exact single JSON object schema requested by the user prompt."
 )
+QWEN_CLI_READONLY_TOOLS: tuple[str, ...] = (
+    "read_file",
+    "grep_search",
+    "glob",
+    "list_directory",
+)
+QWEN_CLI_READONLY_MAX_TOOL_CALLS: int = 8
+QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT: str = (
+    "You are the Lead SRE and Autonomous Technical Repair Supervisor for MPTrade. "
+    "You have read-only workspace inspection tools (read_file, grep_search, glob, list_directory) "
+    "to inspect source files, configs, cachedb/, statedb/, and logs/ so you can verify exact context "
+    "before crafting any code_remediation search_block/replace_block patch. "
+    "You MUST NOT edit files directly or invoke shell commands -- all patches and restarts are applied "
+    "atomically with pytest verification and automatic rollback by the MPTrade reconciler. "
+    "Always finish with the exact single JSON object schema requested by the user prompt."
+)
 _HALLUCINATED_TOOL_CALL_KEYS: frozenset[str] = frozenset({
     "command",
     "description",
@@ -76,6 +92,9 @@ QWEN_CLI_EXCLUDED_TOOLS: tuple[str, ...] = (
     "task",
     "skill",
     "todo_write",
+)
+QWEN_CLI_READONLY_EXCLUDED_TOOLS: tuple[str, ...] = tuple(
+    t for t in QWEN_CLI_EXCLUDED_TOOLS if t not in QWEN_CLI_READONLY_TOOLS
 )
 
 
@@ -234,8 +253,31 @@ def is_hallucinated_tool_call_payload(parsed: Any) -> bool:
 def build_qwen_cli_command(
     config: QwenCliConfig,
     model_slug: str,
+    *,
+    allow_readonly_tools: bool = False,
 ) -> list[str]:
-    """Build deterministic isolated headless ``qwen`` CLI invocation flags."""
+    """Build deterministic ``qwen`` CLI invocation flags (strictly headless by default, or read-only SRE mode)."""
+    if allow_readonly_tools:
+        return [
+            config.bin_path,
+            "--bare",
+            "--auth-type",
+            config.auth_type,
+            "--chat-recording",
+            "false",
+            "--output-format",
+            "json",
+            "--approval-mode",
+            "plan",
+            "--max-tool-calls",
+            str(QWEN_CLI_READONLY_MAX_TOOL_CALLS),
+            f"--allowed-tools={','.join(QWEN_CLI_READONLY_TOOLS)}",
+            f"--exclude-tools={','.join(QWEN_CLI_READONLY_EXCLUDED_TOOLS)}",
+            "--system-prompt",
+            QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT,
+            "-m",
+            model_slug,
+        ]
     return [
         config.bin_path,
         "--bare",
@@ -263,9 +305,10 @@ def query_qwen_cli_chat(
     timeout_sec: float = 240.0,
     require_json: bool = False,
     exec_cwd: Optional[str] = None,
+    allow_readonly_tools: bool = False,
     run_fn: Optional[Callable[..., Any]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
-    """Query headless Qwen Code CLI across candidate models via stdin.
+    """Query Qwen Code CLI across candidate models via stdin (headless by default, or read-only SRE mode).
 
     Returns ``(response_text, canonical_model_used)`` on success or ``(None, None)`` on failure.
     """
@@ -296,7 +339,7 @@ def query_qwen_cli_chat(
         run_env["PATH"] = f"{bin_dir}{os.pathsep}{cur_path}" if cur_path else bin_dir
 
     for model_slug in candidates:
-        cmd = build_qwen_cli_command(config, model_slug)
+        cmd = build_qwen_cli_command(config, model_slug, allow_readonly_tools=allow_readonly_tools)
         try:
             proc = eff_run(
                 cmd,
@@ -338,6 +381,10 @@ __all__ = [
     "QWEN_CLI_EXCLUDED_TOOLS",
     "QWEN_CLI_HEADLESS_SYSTEM_PROMPT",
     "QWEN_CLI_MODEL_PREFIX",
+    "QWEN_CLI_READONLY_EXCLUDED_TOOLS",
+    "QWEN_CLI_READONLY_MAX_TOOL_CALLS",
+    "QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT",
+    "QWEN_CLI_READONLY_TOOLS",
     "QwenCliConfig",
     "build_qwen_cli_command",
     "extract_qwen_cli_text",

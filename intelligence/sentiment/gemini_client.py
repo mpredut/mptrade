@@ -1226,8 +1226,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
         cache_ttl_sec: float,
         now: float,
         require_json: bool,
+        allow_readonly_tools: bool = False,
     ) -> Optional[str]:
-        """Query isolated headless Qwen Code CLI across configured subscription models."""
+        """Query Qwen Code CLI across configured subscription models (headless by default, or read-only workspace mode for SRE)."""
         _, exp_slug = strip_qwen_cli_prefix(explicit_model)
         cfg = resolve_qwen_cli_config(
             bin_path=self._qwen_cli_bin,
@@ -1248,12 +1249,15 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 primary_topics=cfg.primary_topics,
             )
         exec_cwd: Optional[str] = None
-        try:
-            cand_cwd = resolve_bot_cli_base()
-            if cand_cwd and os.path.isdir(cand_cwd):
-                exec_cwd = cand_cwd
-        except Exception:
-            exec_cwd = None
+        if allow_readonly_tools and os.path.isdir(_ROOT_DIR):
+            exec_cwd = _ROOT_DIR
+        else:
+            try:
+                cand_cwd = resolve_bot_cli_base()
+                if cand_cwd and os.path.isdir(cand_cwd):
+                    exec_cwd = cand_cwd
+            except Exception:
+                exec_cwd = None
         text, model_id = query_qwen_cli_chat(
             prompt,
             cfg,
@@ -1261,6 +1265,7 @@ class GeminiClient(GeminiQuotaRouterMixin):
             timeout_sec=timeout_sec,
             require_json=require_json,
             exec_cwd=exec_cwd,
+            allow_readonly_tools=allow_readonly_tools,
             run_fn=subprocess.run,
         )
         if not text:
@@ -1447,11 +1452,17 @@ class GeminiClient(GeminiQuotaRouterMixin):
         require_json: bool,
         topic_key: Optional[str] = None,
         allow_unmocked: bool = False,
+        allow_readonly_tools: bool = False,
     ) -> Optional[str]:
-        """Run a headless Qwen CLI turn with topic rolling_history prefix and memory continuity."""
+        """Run a Qwen CLI turn with topic rolling_history prefix and memory continuity."""
+        query_fn = (
+            (lambda p, **kw: self._query_qwen_cli_fallback(p, allow_readonly_tools=True, **kw))
+            if allow_readonly_tools
+            else self._query_qwen_cli_fallback
+        )
         return self._query_stateless_topic_adapter(
             prompt,
-            self._query_qwen_cli_fallback,
+            query_fn,
             selected_model=selected_model,
             explicit_model=explicit_model,
             timeout_sec=timeout_sec,
@@ -1683,6 +1694,7 @@ class GeminiClient(GeminiQuotaRouterMixin):
                     require_json=require_json,
                     topic_key=topic_key,
                     allow_unmocked=allow_unmocked,
+                    allow_readonly_tools=include_repo_rules,
                 ):
                     return _finalize(qwen_direct_out)
                 if allow_cli_fallback:
@@ -1838,8 +1850,8 @@ class GeminiClient(GeminiQuotaRouterMixin):
             ):
                 return _finalize(openai_out)
 
-        # 3b. Optional headless Qwen Code CLI resilience fallback for non-self-heal topics
-        if not tried_qwen_cli and not include_repo_rules and (allow_unmocked or qwen_mocked):
+        # 3b. Optional Qwen Code CLI resilience fallback (headless for trading/macro; read-only workspace tools for SRE)
+        if not tried_qwen_cli and (allow_unmocked or qwen_mocked):
             fallback_state["used"] = True
             if qwen_out := self._query_qwen_cli_topic(
                 prompt,
@@ -1850,6 +1862,7 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 require_json=require_json,
                 topic_key=topic_key,
                 allow_unmocked=allow_unmocked,
+                allow_readonly_tools=include_repo_rules,
             ):
                 return _finalize(qwen_out)
 

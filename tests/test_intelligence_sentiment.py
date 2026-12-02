@@ -20051,7 +20051,13 @@ def test_qwen_cli_runner_and_variant3_fallback(tmp_path, monkeypatch):
     assert client.query_json("Strict qwen call", model="qwen_cli:qwen4-max") is None
     assert len(agy_calls) == 0
 
-    # 7. Step 3b last-resort fallback rescues non-self-heal topics if agy fails, while auto_technical_repair never uses tool-less qwen_cli
+    # 7. Step 3b last-resort fallback rescues non-self-heal topics headless, and rescues auto_technical_repair in strict read-only workspace tool mode
+    from intelligence.sentiment.qwen_cli_runner import (
+        QWEN_CLI_READONLY_EXCLUDED_TOOLS,
+        QWEN_CLI_READONLY_MAX_TOOL_CALLS,
+        QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT,
+        QWEN_CLI_READONLY_TOOLS,
+    )
     qwen_mode["behavior"] = "ok"
     qwen_calls.clear()
     agy_calls.clear()
@@ -20059,10 +20065,21 @@ def test_qwen_cli_runner_and_variant3_fallback(tmp_path, monkeypatch):
     res_macro_fb = client.query_topic_json("macro_sentiment", "Assess macro")
     assert res_macro_fb == {"summary": "via_qwen4-max", "market_trading_decisions": []}
     assert client.last_model_used == "qwen_cli:qwen4-max"
+    macro_cmd, _, macro_cwd, _ = qwen_calls[-1]
+    assert macro_cmd[macro_cmd.index("--max-tool-calls") + 1] == "0"
+    assert os.path.abspath(macro_cwd) == os.path.abspath(str(bot_cli_base))
 
     qwen_calls.clear()
-    assert client.query_topic_json("auto_technical_repair", "Audit repo") is None
-    assert len(qwen_calls) == 0
+    res_rep_fb = client.query_topic_json("auto_technical_repair", "Audit repo")
+    assert res_rep_fb == {"summary": "via_qwen4-max", "market_trading_decisions": []}
+    assert len(qwen_calls) == 1
+    rep_cmd, _, rep_cwd, _ = qwen_calls[-1]
+    assert rep_cmd[rep_cmd.index("--approval-mode") + 1] == "plan"
+    assert rep_cmd[rep_cmd.index("--max-tool-calls") + 1] == str(QWEN_CLI_READONLY_MAX_TOOL_CALLS)
+    assert f"--allowed-tools={','.join(QWEN_CLI_READONLY_TOOLS)}" in rep_cmd
+    assert f"--exclude-tools={','.join(QWEN_CLI_READONLY_EXCLUDED_TOOLS)}" in rep_cmd
+    assert rep_cmd[rep_cmd.index("--system-prompt") + 1] == QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT
+    assert os.path.abspath(rep_cwd) == os.path.abspath(gc_mod._ROOT_DIR)
 
 
 def test_low_quota_alert_suppressed_when_qwen_cli_primary_active(tmp_path, monkeypatch):
@@ -20314,6 +20331,10 @@ def test_qwen_cli_system_prompt_and_hallucinated_tool_call_rejection(tmp_path):
     import subprocess
     from intelligence.sentiment.qwen_cli_runner import (
         QWEN_CLI_HEADLESS_SYSTEM_PROMPT,
+        QWEN_CLI_READONLY_EXCLUDED_TOOLS,
+        QWEN_CLI_READONLY_MAX_TOOL_CALLS,
+        QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT,
+        QWEN_CLI_READONLY_TOOLS,
         QwenCliConfig,
         build_qwen_cli_command,
         is_hallucinated_tool_call_payload,
@@ -20324,6 +20345,22 @@ def test_qwen_cli_system_prompt_and_hallucinated_tool_call_rejection(tmp_path):
     cmd = build_qwen_cli_command(cfg, "qwen4-max")
     assert "--system-prompt" in cmd
     assert cmd[cmd.index("--system-prompt") + 1] == QWEN_CLI_HEADLESS_SYSTEM_PROMPT
+    assert cmd[cmd.index("--max-tool-calls") + 1] == "0"
+
+    ro_cmd = build_qwen_cli_command(cfg, "qwen4-max", allow_readonly_tools=True)
+    assert ro_cmd[ro_cmd.index("--approval-mode") + 1] == "plan"
+    assert ro_cmd[ro_cmd.index("--max-tool-calls") + 1] == str(QWEN_CLI_READONLY_MAX_TOOL_CALLS)
+    assert f"--allowed-tools={','.join(QWEN_CLI_READONLY_TOOLS)}" in ro_cmd
+    assert f"--exclude-tools={','.join(QWEN_CLI_READONLY_EXCLUDED_TOOLS)}" in ro_cmd
+    assert "edit" in QWEN_CLI_READONLY_EXCLUDED_TOOLS and "write_file" in QWEN_CLI_READONLY_EXCLUDED_TOOLS
+    assert "run_shell_command" in QWEN_CLI_READONLY_EXCLUDED_TOOLS
+    assert ro_cmd[ro_cmd.index("--system-prompt") + 1] == QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT
+
+    # Verify default config.env routes auto_technical_repair primary to agy gemini-4-neon-xhigh
+    from botcore import load_key_value_conf
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cfg_live = load_key_value_conf(repo_root, root_dir=repo_root)
+    assert cfg_live.get("llm_topic_model_auto_technical_repair") == "gemini-4-neon-xhigh"
 
     assert is_hallucinated_tool_call_payload({"command": "cd /home/predut/mptrade && ls"}) is True
     assert is_hallucinated_tool_call_payload({"file_path": "config.env", "limit": 50}) is True
