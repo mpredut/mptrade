@@ -2,7 +2,7 @@
 
 Covers:
 - #1 T212 DAY-validity clause (equities only, cold + warm).
-- #2 Equities dip rule references only real 5m-bar kinematics fields (no crypto phantom fields).
+- #2 Equities dip rule references real live T212/RTH kinematics fields (vel_90s/5m, acc_90s/5m, kalman_z, kalman_vel + sparse 15m fallback).
 - #3 Equity quote provenance carries SSOT [stale]/[market_closed] tags.
 - #4 No crypto "alt RISE" terminology in the equities compact playbook.
 - #5 Equities playbook parity: structural stops, anti-chase, Pos52w anti-panic exits.
@@ -54,9 +54,10 @@ def test_equities_cold_header_day_validity_and_real_kinematics_fields():
     eq = _render("equities", compact=False)
     assert "T212 limits are DAY-validity" in eq
     assert "expire at the RTH close" in eq
-    assert "kinematics(vel_15m, acc_15m)" in eq
-    for phantom in ("vel_90s", "acc_90s", "vel_5m", "acc_5m", "kalman_z", "kalman_vel"):
-        assert phantom not in eq, f"equities header references unavailable field: {phantom}"
+    assert "kinematics(vel_90s/5m, acc_90s/5m, kalman_z)" in eq
+    assert "vel_15m" in eq and "acc_15m" in eq
+    assert "kalman_vel" in eq
+    assert "spot_cvd_15m" not in eq
     crypto = _render("crypto", compact=False)
     assert "DAY-validity" not in crypto
     assert "vel_90s" in crypto

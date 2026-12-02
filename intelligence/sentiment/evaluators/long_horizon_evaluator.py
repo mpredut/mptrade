@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import calendar
 from datetime import datetime, timezone
+import math
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -29,6 +30,13 @@ _MS_PER_DAY = 86_400_000.0
 _MAX_VALID_TS_MS = 32_503_680_000_000.0  # year 3000 UTC in ms
 _NOTE_TTL_RE = re.compile(r"^\s*TTL\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*([dhDH])?\s*$")
 _NOTE_EXPIRES_RE = re.compile(r"^\s*EXPIRES\s*:\s*(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2}))?\s*$", re.IGNORECASE)
+_NOTE_SCOPE_HEADER_RE = re.compile(r"^\s*\[\s*(ALL|GLOBAL|CRYPTO|EQUITIES|EQUITY)\s*\]\s*$", re.IGNORECASE)
+_NOTE_LINE_PREFIX_RE = re.compile(r"^\s*([A-Za-z0-9_/-]{2,32})\s*:")
+_KNOWN_CRYPTO_NOTE_BASES: frozenset[str] = frozenset({
+    "BTC", "ETH", "SOL", "BNB", "XRP", "ADA", "DOGE", "AVAX", "LINK", "DOT",
+    "ARB", "OP", "TAO", "HYPE", "SUI", "SEI", "APT", "NEAR", "UNI", "AAVE",
+    "LTC", "BCH", "ATOM", "MATIC", "POL", "PEPE", "WIF", "TON", "TRX",
+})
 _YM_RE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?$")
 _PRICE_WATCHER_KEY_RE = re.compile(r"^(.+)_(up|down)$", re.IGNORECASE)
 _DEFAULT_PRICE_WATCHER_WINDOW_H = 24.0
@@ -476,6 +484,7 @@ def format_long_horizon_section_lines(
     extra_live_prices: Optional[Mapping[str, Any]] = None,
     asset_scope: str = "all",
     tag: str = "",
+    include_chart_view_hint: bool = True,
 ) -> List[str]:
     """Render compact Multi-Month / Annual structure table and ZigZag swings for Section 2."""
     if not isinstance(snapshot, Mapping):
@@ -553,8 +562,9 @@ def format_long_horizon_section_lines(
     sw_hdr = f" Swings ({hor_lbl}, YY-MM:px) |" if show_swings_col else ""
     sw_sep = "---|" if show_swings_col else ""
     hor_desc = f"{hor_lbl} / {eff_months}m" if hor_lbl != f"{eff_months}m" else f"{eff_months}m"
+    zoom_sfx = "; zoom via verify_tools/chart_view.py" if include_chart_view_hint else ""
     out: List[str] = [
-        f"  * Multi-Month & Annual Structure ({hor_desc} lookback; YTD, 52w, MA50/MA200; zoom via verify_tools/chart_view.py){tag}:",
+        f"  * Multi-Month & Annual Structure ({hor_desc} lookback; YTD, 52w, MA50/MA200{zoom_sfx}){tag}:",
         f"    | Symbol | YTD | 30d | 90d | 52w Range (Pos52w) |{hor_hdr} vs MA50 | vs MA200 |{sw_hdr}",
         f"    |---|---|---|---|---|{hor_sep}---|---|{sw_sep}",
     ]
@@ -591,6 +601,72 @@ def format_long_horizon_section_lines(
     return out
 
 
+def _normalize_operator_note_scope(asset_scope: Any) -> str:
+    raw = str(asset_scope or "all").strip().lower()
+    if raw in ("equities", "equity"):
+        return "equities"
+    if raw == "crypto":
+        return "crypto"
+    return "all"
+
+
+def _infer_operator_note_line_scope(line: str) -> str:
+    """Infer scope ('crypto', 'equities', or 'all') for an unsectioned symbol-prefixed note line."""
+    m = _NOTE_LINE_PREFIX_RE.match(line)
+    if m is None:
+        return "all"
+    tokens = [tok.strip() for tok in m.group(1).split("/") if tok.strip()]
+    if not tokens:
+        return "all"
+    inferred: set[str] = set()
+    for tok in tokens:
+        tok_u = tok.upper()
+        if is_equity_symbol(tok):
+            inferred.add("equities")
+        elif is_kraken_tokenized_asset(tok) or tok_u in _KNOWN_CRYPTO_NOTE_BASES:
+            inferred.add("crypto")
+        else:
+            base = canonical_base_asset(tok)
+            if base and base in _KNOWN_CRYPTO_NOTE_BASES and tok_u != base:
+                inferred.add("crypto")
+            else:
+                return "all"
+    if len(inferred) == 1:
+        return next(iter(inferred))
+    return "all"
+
+
+def _join_and_cap_note_lines(lines: Sequence[str], max_chars: int) -> str:
+    clean = " ".join(ln for ln in lines if ln).strip()
+    if not clean:
+        return ""
+    if len(clean) > max_chars:
+        clean = clean[: max(32, max_chars - 3)].rstrip() + "..."
+    return clean
+
+
+def resolve_operator_regime_note_for_scope(
+    note: Optional[Mapping[str, Any]],
+    asset_scope: Any = "all",
+) -> Optional[Dict[str, Any]]:
+    """Return a scope-filtered copy of an active operator note (or ``None`` if empty for that scope)."""
+    if not isinstance(note, Mapping):
+        return None
+    scope_s = _normalize_operator_note_scope(asset_scope)
+    scoped_texts = note.get("scoped_texts")
+    if isinstance(scoped_texts, Mapping):
+        text_s = str(scoped_texts.get(scope_s) or "").strip()
+        if not text_s:
+            return None
+        out = dict(note)
+        out["text"] = text_s
+        return out
+    raw_txt = str(note.get("text") or "").strip()
+    if not raw_txt:
+        return None
+    return dict(note)
+
+
 def parse_operator_regime_note_text(
     raw_text: str,
     *,
@@ -598,8 +674,9 @@ def parse_operator_regime_note_text(
     now_ts: Optional[float] = None,
     default_ttl_days: Optional[float] = None,
     max_chars: int = 480,
+    asset_scope: str = "all",
 ) -> Optional[Dict[str, Any]]:
-    """Parse optional statedb/operator_regime_note.txt with auto-expiry from mtime (or TTL:/EXPIRES: directive)."""
+    """Parse optional statedb/operator_regime_note.txt with auto-expiry and optional [GLOBAL]/[CRYPTO]/[EQUITIES] sections."""
     if not raw_text or not str(raw_text).strip():
         return None
     eff_now = resolve_now_ts(now_ts)
@@ -609,12 +686,13 @@ def parse_operator_regime_note_text(
     ttl_days = resolve_operator_note_ttl_days(default_ttl_days)
     expires_ts = eff_mtime + ttl_days * 86400.0
 
-    body_lines: List[str] = []
+    current_section: Optional[str] = None
+    tagged_lines: List[Tuple[str, str]] = []
     for raw_ln in str(raw_text).splitlines():
         ln = raw_ln.strip()
         if not ln or ln.startswith("#"):
             continue
-        if not body_lines:
+        if not tagged_lines and current_section is None:
             if (m_ttl := _NOTE_TTL_RE.match(ln)) is not None:
                 val = safe_pos_float(m_ttl.group(1), default=None)
                 unit = (m_ttl.group(2) or "d").lower()
@@ -631,21 +709,37 @@ def parse_operator_regime_note_text(
                     continue
                 except ValueError:
                     pass
-        body_lines.append(ln)
+        if (m_sec := _NOTE_SCOPE_HEADER_RE.match(ln)) is not None:
+            hdr = m_sec.group(1).strip().lower()
+            current_section = "all" if hdr in ("all", "global") else ("equities" if hdr in ("equities", "equity") else "crypto")
+            continue
+        line_scope = current_section if current_section is not None else _infer_operator_note_line_scope(ln)
+        tagged_lines.append((line_scope, ln))
 
-    if not body_lines:
+    if not tagged_lines:
         return None
     if eff_now > expires_ts:
         return None
 
-    clean_text = " ".join(body_lines)
-    if len(clean_text) > max_chars:
-        clean_text = clean_text[: max(32, max_chars - 3)].rstrip() + "..."
+    all_lines = [ln for _, ln in tagged_lines]
+    crypto_lines = [ln for sc, ln in tagged_lines if sc in ("all", "crypto")]
+    equities_lines = [ln for sc, ln in tagged_lines if sc in ("all", "equities")]
+    scoped_texts = {
+        "all": _join_and_cap_note_lines(all_lines, max_chars),
+        "crypto": _join_and_cap_note_lines(crypto_lines, max_chars),
+        "equities": _join_and_cap_note_lines(equities_lines, max_chars),
+    }
+    scope_s = _normalize_operator_note_scope(asset_scope)
+    clean_text = scoped_texts.get(scope_s, "")
+    if not clean_text:
+        return None
+
     age_days = max(0.0, (eff_now - eff_mtime) / 86400.0)
     rem_days = max(0.0, (expires_ts - eff_now) / 86400.0)
     upd_iso = datetime.fromtimestamp(eff_mtime, tz=timezone.utc).strftime("%Y-%m-%d")
     return {
         "text": clean_text,
+        "scoped_texts": scoped_texts,
         "updated_date": upd_iso,
         "mtime_ts": round(eff_mtime, 3),
         "expires_ts": round(expires_ts, 3),
@@ -908,7 +1002,7 @@ def render_ascii_chart_view(
     return "\n".join(lines)
 
 
-def format_conditional_12m_ascii_charts(
+def _collect_conditional_12m_chart_candidates(
     snapshot: Any,
     *,
     portfolio_summary: Optional[Mapping[str, Any]] = None,
@@ -919,16 +1013,8 @@ def format_conditional_12m_ascii_charts(
     min_position_usd: float = ANNUAL_CHART_MIN_POSITION_USD,
     near_invalidation_pct: float = ANNUAL_CHART_NEAR_INVALIDATION_PCT,
     max_symbols: int = ANNUAL_CHART_MAX_SYMBOLS,
-    width: int = 48,
-    height: int = 7,
-) -> List[str]:
-    """Auto-attach compact 12-month ASCII charts for held positions at stop-loss / annual-low risk.
-
-    Zero disk/network I/O: renders directly from in-memory ``weekly_bars`` (or ``recent_daily_bars``)
-    in ``long_horizon`` ONLY for held tradable positions (``value_usd >= min_position_usd``) that are
-    underwater (``pnl_vs_cost < 0%``), near the 52-week low (``Pos52w <= pos52w_threshold``), or
-    within ``near_invalidation_pct`` of an active BUY plan's ``invalidation_px``.
-    """
+) -> List[Dict[str, Any]]:
+    """Evaluate eligible held positions at stop-loss / annual-low risk for conditional 12m charts (zero I/O)."""
     if not isinstance(snapshot, Mapping) or not isinstance(portfolio_summary, Mapping):
         return []
     raw_items = snapshot.get("items")
@@ -943,7 +1029,6 @@ def format_conditional_12m_ascii_charts(
     pt_map = prices_and_trends if isinstance(prices_and_trends, Mapping) else {}
     ex_map = extra_live_prices if isinstance(extra_live_prices, Mapping) else {}
 
-    # Index long_horizon items by uppercase key and normalized symbol key for fast lookup
     lh_by_key: Dict[str, Tuple[str, Mapping[str, Any]]] = {}
     for k_raw, v_raw in raw_items.items():
         if not isinstance(v_raw, Mapping):
@@ -956,10 +1041,9 @@ def format_conditional_12m_ascii_charts(
         if ck and ck not in lh_by_key:
             lh_by_key[ck] = (ks, v_raw)
 
-    # Index cycle PnL / avg cost across venues
     cycle_pnl_by_sym: Dict[str, float] = {}
     cycle_cost_by_sym: Dict[str, float] = {}
-    for cyc_map_key in ("kraken_cycles", "hyperliquid_cycles", "t212_cycles"):
+    for cyc_map_key in ("binance_cycles", "kraken_cycles", "hyperliquid_cycles", "t212_cycles"):
         cmap = portfolio_summary.get(cyc_map_key)
         if not isinstance(cmap, Mapping):
             continue
@@ -979,9 +1063,10 @@ def format_conditional_12m_ascii_charts(
                     if cost_v is not None:
                         cycle_cost_by_sym[key_s] = cost_v
 
-    # Index active BUY plan invalidation_px by symbol
     buy_inv_by_sym: Dict[str, float] = {}
-    raw_plans = portfolio_summary.get("active_trade_plans")
+    raw_plans = portfolio_summary.get("active_ai_trade_plans")
+    if not raw_plans:
+        raw_plans = portfolio_summary.get("active_trade_plans")
     plan_items: Sequence[Any] = (
         raw_plans.values() if isinstance(raw_plans, Mapping) else (raw_plans if isinstance(raw_plans, (list, tuple)) else ())
     )
@@ -999,7 +1084,7 @@ def format_conditional_12m_ascii_charts(
                 if prev_inv is None or inv_v > prev_inv:
                     buy_inv_by_sym[key_s] = inv_v
 
-    candidates: List[Tuple[float, float, str, str, str]] = []
+    candidates: List[Dict[str, Any]] = []
     seen_syms: set[str] = set()
     for pos in tradable:
         if not isinstance(pos, Mapping):
@@ -1026,7 +1111,6 @@ def format_conditional_12m_ascii_charts(
         ):
             continue
 
-        # Live price & value check (skip flat/dust holdings)
         pt_entry = pt_map.get(lh_sym) or pt_map.get(raw_sym) or pt_map.get(sym_u)
         live_px = safe_pos_float(pt_entry.get("price"), default=None) if isinstance(pt_entry, Mapping) else None
         if live_px is None:
@@ -1073,10 +1157,13 @@ def format_conditional_12m_ascii_charts(
         inv_px = buy_inv_by_sym.get(sym_u) or buy_inv_by_sym.get(sym_ck)
 
         reasons: List[str] = []
+        reason_kinds: List[str] = []
         if pos52_v is not None and pos52_v <= pos52w_threshold:
             reasons.append(f"Pos52w={pos52_v:.1f}%")
+            reason_kinds.append("pos52w")
         if pnl_v is not None and pnl_v < 0.0:
             reasons.append(f"pnl={fmt_signed(pnl_v, 1)}%")
+            reason_kinds.append("underwater")
         if (
             inv_px is not None
             and live_px is not None
@@ -1084,35 +1171,114 @@ def format_conditional_12m_ascii_charts(
             and ((live_px - inv_px) / live_px) * 100.0 <= near_invalidation_pct
         ):
             reasons.append(f"near_inv={_fmt_range_px(inv_px)}")
+            reason_kinds.append("near_inv")
         if not reasons:
             continue
 
+        seen_syms.add(sym_u)
+        candidates.append({
+            "sort_key": (
+                pos52_v if pos52_v is not None else 999.0,
+                pnl_v if pnl_v is not None else 999.0,
+                lh_sym,
+            ),
+            "lh_sym": lh_sym,
+            "rec": rec,
+            "live_px": live_px,
+            "reason_s": ", ".join(reasons),
+            "reason_kinds": tuple(reason_kinds),
+        })
+
+    if not candidates:
+        return []
+    candidates.sort(key=lambda item: item["sort_key"])
+    return candidates[: max(1, safe_int(max_symbols, default=ANNUAL_CHART_MAX_SYMBOLS))]
+
+
+def extract_conditional_12m_chart_fingerprint(
+    snapshot: Any,
+    *,
+    portfolio_summary: Optional[Mapping[str, Any]] = None,
+    prices_and_trends: Optional[Mapping[str, Any]] = None,
+    extra_live_prices: Optional[Mapping[str, Any]] = None,
+    asset_scope: str = "all",
+    pos52w_threshold: float = ANNUAL_CHART_POS52W_THRESHOLD,
+    min_position_usd: float = ANNUAL_CHART_MIN_POSITION_USD,
+    near_invalidation_pct: float = ANNUAL_CHART_NEAR_INVALIDATION_PCT,
+    max_symbols: int = ANNUAL_CHART_MAX_SYMBOLS,
+) -> List[Tuple[str, Tuple[str, ...], Optional[int]]]:
+    """Return a deterministic fingerprint for active conditional 12m support charts (2% log-price bucketed)."""
+    cands = _collect_conditional_12m_chart_candidates(
+        snapshot,
+        portfolio_summary=portfolio_summary,
+        prices_and_trends=prices_and_trends,
+        extra_live_prices=extra_live_prices,
+        asset_scope=asset_scope,
+        pos52w_threshold=pos52w_threshold,
+        min_position_usd=min_position_usd,
+        near_invalidation_pct=near_invalidation_pct,
+        max_symbols=max_symbols,
+    )
+    out: List[Tuple[str, Tuple[str, ...], Optional[int]]] = []
+    for c in cands:
+        px = safe_pos_float(c.get("live_px"), default=None)
+        px_bucket = math.floor(math.log(px) / math.log(1.02)) if px is not None and px > 0.0 else None
+        out.append((str(c["lh_sym"]), tuple(c["reason_kinds"]), px_bucket))
+    return out
+
+
+def format_conditional_12m_ascii_charts(
+    snapshot: Any,
+    *,
+    portfolio_summary: Optional[Mapping[str, Any]] = None,
+    prices_and_trends: Optional[Mapping[str, Any]] = None,
+    extra_live_prices: Optional[Mapping[str, Any]] = None,
+    asset_scope: str = "all",
+    pos52w_threshold: float = ANNUAL_CHART_POS52W_THRESHOLD,
+    min_position_usd: float = ANNUAL_CHART_MIN_POSITION_USD,
+    near_invalidation_pct: float = ANNUAL_CHART_NEAR_INVALIDATION_PCT,
+    max_symbols: int = ANNUAL_CHART_MAX_SYMBOLS,
+    width: int = 48,
+    height: int = 7,
+    tag: str = "",
+) -> List[str]:
+    """Auto-attach compact 12-month ASCII charts for held positions at stop-loss / annual-low risk.
+
+    Zero disk/network I/O: renders directly from in-memory ``weekly_bars`` (or ``recent_daily_bars``)
+    in ``long_horizon`` ONLY for held tradable positions (``value_usd >= min_position_usd``) that are
+    underwater (``pnl_vs_cost < 0%``), near the 52-week low (``Pos52w <= pos52w_threshold``), or
+    within ``near_invalidation_pct`` of an active BUY plan's ``invalidation_px``.
+    """
+    cands = _collect_conditional_12m_chart_candidates(
+        snapshot,
+        portfolio_summary=portfolio_summary,
+        prices_and_trends=prices_and_trends,
+        extra_live_prices=extra_live_prices,
+        asset_scope=asset_scope,
+        pos52w_threshold=pos52w_threshold,
+        min_position_usd=min_position_usd,
+        near_invalidation_pct=near_invalidation_pct,
+        max_symbols=max_symbols,
+    )
+    rendered: List[Tuple[str, str, str]] = []
+    for c in cands:
         chart_txt = render_ascii_chart_view(
-            rec,
+            c["rec"],
             months=12,
             timeframe="1w",
             width=width,
             height=height,
-            live_price=live_px,
+            live_price=c["live_px"],
         )
         if not chart_txt or chart_txt.startswith("No "):
             continue
-        seen_syms.add(sym_u)
-        candidates.append((
-            pos52_v if pos52_v is not None else 999.0,
-            pnl_v if pnl_v is not None else 999.0,
-            lh_sym,
-            ", ".join(reasons),
-            chart_txt,
-        ))
-
-    if not candidates:
+        rendered.append((str(c["lh_sym"]), str(c["reason_s"]), chart_txt))
+    if not rendered:
         return []
-    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
     out: List[str] = [
-        f"  * 12-Month Annual Support Charts (auto-attached for held positions underwater, near invalidation, or Pos52w<={pos52w_threshold:g}% -- inspect annual support before any defensive SELL):"
+        f"  * 12-Month Annual Support Charts{tag} (auto-attached for held positions underwater, near invalidation, or Pos52w<={pos52w_threshold:g}% -- inspect annual support before any defensive SELL):"
     ]
-    for _, _, sym_lbl, reason_s, chart_txt in candidates[: max(1, safe_int(max_symbols, default=ANNUAL_CHART_MAX_SYMBOLS))]:
+    for sym_lbl, reason_s, chart_txt in rendered:
         out.append(f"    [{sym_lbl} | {reason_s}]")
         for cln in chart_txt.splitlines():
             if cln.strip():

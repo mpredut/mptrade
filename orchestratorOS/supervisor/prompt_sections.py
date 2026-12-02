@@ -52,6 +52,7 @@ from intelligence.macro_sentiment_ssot import (
 from intelligence.sentiment.evaluators.long_horizon_evaluator import (
     format_conditional_12m_ascii_charts,
     format_long_horizon_section_lines,
+    resolve_operator_regime_note_for_scope,
 )
 from intelligence.sentiment.evaluators.macro_telemetry_evaluator import (
     compute_futures_premarket_lead,
@@ -463,12 +464,16 @@ def _resolve_macro_sensor(
 def _format_operator_regime_note_line(
     sensors: Any,
     *,
+    asset_scope: Any = "all",
     delta_plan: Optional[Any] = None,
     force_show: bool = False,
 ) -> Optional[str]:
     """Format the active Operator Strategic Note line once (shared between Section 0 trigger promotion and Section 2)."""
     macro = getattr(sensors, "macro_and_sentiment", None) or {}
-    op_note = _resolve_macro_sensor(sensors, macro, "operator_regime_note")
+    op_note = resolve_operator_regime_note_for_scope(
+        _resolve_macro_sensor(sensors, macro, "operator_regime_note"),
+        asset_scope,
+    )
     if not (isinstance(op_note, dict) and str(op_note.get("text") or "").strip()):
         return None
     if not force_show and delta_plan is not None and not delta_plan.should_show("operator_regime_note"):
@@ -537,6 +542,7 @@ def _format_macro_and_news_section(
     delta_plan: Optional[Any] = None,
     include_cross_market: bool = False,
     suppress_operator_note: bool = False,
+    include_chart_view_hint: bool = True,
 ) -> List[str]:
     """Format Section 2 (Macro, Regime, Cross-Market & Live Breaking News) for the AI prompt."""
     scope_spec = resolve_scope_presentation(asset_scope)
@@ -836,7 +842,7 @@ def _format_macro_and_news_section(
             "\n### 2. MACRO, REGIME & CROSS-MARKET:",
         ]
     if not suppress_operator_note and (
-        op_note_line := _format_operator_regime_note_line(sensors, delta_plan=delta_plan)
+        op_note_line := _format_operator_regime_note_line(sensors, asset_scope=scope_s, delta_plan=delta_plan)
     ):
         lines.append(op_note_line)
     if pw_alerts_line := _format_price_watcher_alerts_line(
@@ -892,7 +898,7 @@ def _format_macro_and_news_section(
             lines.extend(_format_cross_market_crypto_table(cm_view["crypto_bellwethers"]))
         if scope_s != "crypto" and (delta_plan is None or delta_plan.should_show("equity_bellwethers")) and cm_view["equity_bellwethers"]:
             eq_tag = delta_plan.tag_for("equity_bellwethers") if delta_plan is not None else ""
-            lines.extend(_format_cross_market_equities_table(cm_view["equity_bellwethers"], scope_s=scope_s, tag=eq_tag))
+            lines.extend(_format_cross_market_equities_table(cm_view["equity_bellwethers"], scope_s=scope_s, tag=eq_tag, now_ts=ref_now))
     if not is_equities_scope and (delta_plan is None or delta_plan.should_show("etf_flows")):
         etf_flows = _resolve_macro_sensor(sensors, macro, "etf_flows", ps=ps)
         if etf_flows:
@@ -903,10 +909,11 @@ def _format_macro_and_news_section(
                     f"- US Spot Crypto ETF Net Flows (Farside Daily){etf_tag}: {etf_s}"
                     f"{_age_sfx(etf_flows, parens=True, now_ts=ref_now, age_label='fetched')}"
                 )
-    if delta_plan is None or delta_plan.should_show("long_horizon"):
+    show_lh_table = delta_plan is None or delta_plan.should_show("long_horizon")
+    show_lh_charts = delta_plan is None or delta_plan.should_show("annual_support_charts")
+    if show_lh_table or show_lh_charts:
         lh_snap = _resolve_macro_sensor(sensors, macro, "long_horizon")
         if lh_snap:
-            lh_tag = delta_plan.tag_for("long_horizon") if delta_plan is not None else ""
             lh_extra_px: Dict[str, float] = {}
             if isinstance(mb_bench, dict):
                 bench_items = mb_bench.get("items") if isinstance(mb_bench.get("items"), dict) else {}
@@ -919,24 +926,30 @@ def _format_macro_and_news_section(
                     for ck, cv in cb_map.items():
                         if isinstance(cv, dict) and (cp := safe_pos_float(cv.get("price"), default=None)) is not None:
                             lh_extra_px[str(ck).strip().upper()] = cp
-            lines.extend(
-                format_long_horizon_section_lines(
-                    lh_snap,
-                    prices_and_trends=getattr(sensors, "prices_and_trends", None),
-                    extra_live_prices=lh_extra_px or None,
-                    asset_scope=scope_s,
-                    tag=lh_tag,
+            if show_lh_table:
+                lh_tag = delta_plan.tag_for("long_horizon") if delta_plan is not None else ""
+                lines.extend(
+                    format_long_horizon_section_lines(
+                        lh_snap,
+                        prices_and_trends=getattr(sensors, "prices_and_trends", None),
+                        extra_live_prices=lh_extra_px or None,
+                        asset_scope=scope_s,
+                        tag=lh_tag,
+                        include_chart_view_hint=include_chart_view_hint,
+                    )
                 )
-            )
-            lines.extend(
-                format_conditional_12m_ascii_charts(
-                    lh_snap,
-                    portfolio_summary=ps,
-                    prices_and_trends=getattr(sensors, "prices_and_trends", None),
-                    extra_live_prices=lh_extra_px or None,
-                    asset_scope=scope_s,
+            if show_lh_charts:
+                charts_tag = delta_plan.tag_for("annual_support_charts") if delta_plan is not None else ""
+                lines.extend(
+                    format_conditional_12m_ascii_charts(
+                        lh_snap,
+                        portfolio_summary=ps,
+                        prices_and_trends=getattr(sensors, "prices_and_trends", None),
+                        extra_live_prices=lh_extra_px or None,
+                        asset_scope=scope_s,
+                        tag=charts_tag,
+                    )
                 )
-            )
     clean_breaking_news = [
         hn for hn in breaking_news
         if isinstance(hn, dict) and not is_off_topic_general_news_title(hn.get("title"))
@@ -1152,6 +1165,7 @@ def _build_market_price_symbol_record(
     compact_observe_only: bool,
     active_symbols: Optional[set[str]],
     microstructure: Optional[Dict[str, Any]] = None,
+    now_ts: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Build reusable price/trend prompt parts for both single-line and unified-card market sections."""
     px = pinfo.get("price")
@@ -1206,7 +1220,7 @@ def _build_market_price_symbol_record(
                 "prices_newest",
                 q_age_m * 60.0,
                 asset_scope="equities",
-                us_rth_open=is_us_rth_open(resolve_now_ts(None)),
+                us_rth_open=is_us_rth_open(resolve_now_ts(now_ts)),
             )
             if q_age_m is not None and q_age_m > 0.0
             else ""
@@ -1462,6 +1476,7 @@ def _format_market_prices_section(
     *,
     compact_observe_only: bool = False,
     active_symbols: Optional[set[str]] = None,
+    now_ts: Optional[float] = None,
 ) -> List[str]:
     """Format standalone Section 3 (Live Market Prices, Multi-Horizon Trends & 24h/7d Evolution)."""
     view = evaluate_market_prices_prompt_view(prices_and_trends)
@@ -1478,6 +1493,7 @@ def _format_market_prices_section(
             obs_syms=obs_syms,
             compact_observe_only=compact_observe_only,
             active_symbols=active_symbols,
+            now_ts=now_ts,
         )
         lines.append(rec["legacy_line"])
     return lines
@@ -1994,6 +2010,7 @@ def _format_unified_markets_and_bellwethers_sections(
                 compact_observe_only=compact_observe_only,
                 active_symbols=active_symbols,
                 microstructure=microstructure,
+                now_ts=now_ts,
             )
 
     m_records: Dict[str, Dict[str, Any]] = {}
@@ -2553,13 +2570,14 @@ def _format_kraken_xstocks_line(xs_view: Dict[str, Any], *, scope_s: str, tag: s
 
 
 def _format_cross_market_equities_table(
-    eq_bw: Any, *, scope_s: str, tag: str = ""
+    eq_bw: Any, *, scope_s: str, tag: str = "", now_ts: Optional[float] = None
 ) -> List[str]:
     """Format Cross-Market US Equities Telemetry as a compact Markdown table."""
     eq_hdr_cyc_sfx = "" if scope_s == "crypto" else " & Active Cycles"
     hdr = f"  * Cross-Market US Equities Telemetry (Live/Extended & T212 Quotes, Multi-Horizon Deltas{eq_hdr_cyc_sfx}){tag}:"
     if not isinstance(eq_bw, dict) or not eq_bw:
         return [f"{hdr} {eq_bw}"]
+    rth_open = is_us_rth_open(resolve_now_ts(now_ts))
     has_cycle = any(isinstance(v, dict) and v.get("t212_cycle") for v in eq_bw.values())
     cols = "    | Symbol | Px | 24h | 7d | Pos24h | ExtVsRTH | Close | Source (Age) |" + (" Cycle |" if has_cycle else "")
     sep = "    |---|---|---|---|---|---|---|---|" + ("---|" if has_cycle else "")
@@ -2578,7 +2596,17 @@ def _format_cross_market_equities_table(
         cl_s = _fmt_px(cl_v, ev.get("t212_close_px")) if cl_v is not None else "-"
         src = str(ev.get("quote_source") or "-")
         age_m = safe_float(ev.get("quote_age_min"), None)
-        src_s = f"{src} ({age_m:.0f}m)" if age_m is not None else src
+        age_stale_tag = (
+            format_telemetry_domain_age_tag(
+                "prices_newest",
+                age_m * 60.0,
+                asset_scope="equities",
+                us_rth_open=rth_open,
+            )
+            if age_m is not None and age_m > 0.0
+            else ""
+        )
+        src_s = f"{src} ({age_m:.0f}m{age_stale_tag})" if age_m is not None else src
         cyc_raw = ev.get("t212_cycle")
         cyc_val = _format_compact_kv_value(cyc_raw) if isinstance(cyc_raw, (dict, list)) else (cyc_raw if cyc_raw is not None else "-")
         cyc_s = f" {cyc_val} |" if has_cycle else ""
@@ -2931,7 +2959,7 @@ def _format_portfolio_section(
         lines.extend(_format_cross_market_crypto_table(view["crypto_bellwethers"]))
     if include_cross_market and scope_s != "crypto" and (delta_plan is None or delta_plan.should_show("equity_bellwethers")) and view["equity_bellwethers"]:
         eq_tag = delta_plan.tag_for("equity_bellwethers") if delta_plan is not None else ""
-        lines.extend(_format_cross_market_equities_table(view["equity_bellwethers"], scope_s=scope_s, tag=eq_tag))
+        lines.extend(_format_cross_market_equities_table(view["equity_bellwethers"], scope_s=scope_s, tag=eq_tag, now_ts=now_ts))
     mb_bench_3c = (
         _extract_macro_benchmarks_line(
             ps.get("macro_benchmarks")

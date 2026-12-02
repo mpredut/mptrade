@@ -1312,6 +1312,8 @@ class GeminiClient(GeminiQuotaRouterMixin):
         base_cli_model: str,
         quota_snapshot: Optional[Dict[str, Any]] = None,
         allow_unmocked: bool = False,
+        escalate_high_effort: bool = False,
+        urgent_escalation: bool = False,
         escalate_xhigh: bool = False,
         now: float,
     ) -> str:
@@ -1322,9 +1324,14 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 (m for m in self.fallback_models if m and not is_external_transport_model(m)),
                 "" if is_external_transport_model(self.model) else self.model,
             )
+        want_high = bool(escalate_high_effort or escalate_xhigh)
+        high_model = (optional_env("LLM_HIGH_STAKE_MODEL", "") or "").strip() if want_high else ""
+        if not high_model and escalate_xhigh:
+            high_model = eff_base
+        xhigh_base = high_model or eff_base
         xhigh_model = (
-            derive_xhigh_model_from_high(eff_base, optional_env("LLM_XHIGH_STAKE_MODEL", ""))
-            if escalate_xhigh and eff_base
+            derive_xhigh_model_from_high(xhigh_base, optional_env("LLM_XHIGH_STAKE_MODEL", ""))
+            if escalate_xhigh and xhigh_base
             else ""
         )
         q_snap = (
@@ -1334,10 +1341,11 @@ class GeminiClient(GeminiQuotaRouterMixin):
         )
         alt_cli_fb, _ = resolve_crypto_executor_model_override(
             q_snap,
-            high_model=eff_base if escalate_xhigh else "",
+            high_model=high_model if want_high else "",
             default_model=eff_base,
             fallback_models=self.fallback_models,
-            escalate_high_effort=False,
+            escalate_high_effort=want_high,
+            urgent_escalation=bool(urgent_escalation or escalate_xhigh),
             xhigh_model=xhigh_model,
             escalate_xhigh=bool(escalate_xhigh and xhigh_model),
             openai_compat_model="",
@@ -1545,6 +1553,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
         conversation_id: Optional[str] = None,
         resume_prompt: Optional[str] = None,
         allow_cli_fallback: bool = False,
+        escalate_high_effort: bool = False,
+        urgent_escalation: bool = False,
+        escalate_xhigh: bool = False,
     ) -> Optional[str]:
         """Query Gemini with a prompt and return the text response."""
         self.last_model_used = None
@@ -1702,7 +1713,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
                     fallback_cli_model = self._resolve_agy_cli_fallback_model(
                         base_cli_model=base_cli_model,
                         allow_unmocked=allow_unmocked,
-                        escalate_xhigh=include_repo_rules,
+                        escalate_high_effort=escalate_high_effort,
+                        urgent_escalation=urgent_escalation,
+                        escalate_xhigh=bool(include_repo_rules or escalate_xhigh),
                         now=now,
                     )
                     logger.warning(
@@ -1741,7 +1754,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
                     fallback_cli_model = self._resolve_agy_cli_fallback_model(
                         base_cli_model=base_cli_model,
                         allow_unmocked=allow_unmocked,
-                        escalate_xhigh=include_repo_rules,
+                        escalate_high_effort=escalate_high_effort,
+                        urgent_escalation=urgent_escalation,
+                        escalate_xhigh=bool(include_repo_rules or escalate_xhigh),
                         now=now,
                     )
                     logger.warning(
@@ -1947,6 +1962,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
         conversation_id: Optional[str] = None,
         resume_prompt: Optional[str] = None,
         allow_cli_fallback: bool = False,
+        escalate_high_effort: bool = False,
+        urgent_escalation: bool = False,
+        escalate_xhigh: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Query Gemini and parse the response strictly as a JSON object."""
         self._JSON_MODE_LOCAL.require_json = True
@@ -1961,6 +1979,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 conversation_id=conversation_id,
                 resume_prompt=resume_prompt,
                 allow_cli_fallback=allow_cli_fallback,
+                escalate_high_effort=escalate_high_effort,
+                urgent_escalation=urgent_escalation,
+                escalate_xhigh=escalate_xhigh,
             )
         finally:
             self._JSON_MODE_LOCAL.require_json = False
@@ -1986,6 +2007,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
         model: Optional[str] = None,
         resume_prompt: Optional[str] = None,
         allow_cli_fallback: bool = False,
+        escalate_high_effort: bool = False,
+        urgent_escalation: bool = False,
+        escalate_xhigh: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Query a registered topic (`TOPICS[topic_key]`) and return a validated JSON dictionary."""
         return query_topic_json(
@@ -1999,6 +2023,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
             model=model,
             resume_prompt=resume_prompt,
             allow_cli_fallback=allow_cli_fallback,
+            escalate_high_effort=escalate_high_effort,
+            urgent_escalation=urgent_escalation,
+            escalate_xhigh=escalate_xhigh,
         )
 
 
@@ -2014,6 +2041,9 @@ def query_topic_json(
     model: Optional[str] = None,
     resume_prompt: Optional[str] = None,
     allow_cli_fallback: bool = False,
+    escalate_high_effort: bool = False,
+    urgent_escalation: bool = False,
+    escalate_xhigh: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Shared topic-aware JSON query dispatcher resolving title and timeout from ``topic_spec(topic_key)``."""
     if client is None:
@@ -2042,5 +2072,11 @@ def query_topic_json(
         call_kwargs["resume_prompt"] = resume_prompt
     if allow_cli_fallback:
         call_kwargs["allow_cli_fallback"] = True
+    if escalate_high_effort:
+        call_kwargs["escalate_high_effort"] = True
+    if urgent_escalation:
+        call_kwargs["urgent_escalation"] = True
+    if escalate_xhigh:
+        call_kwargs["escalate_xhigh"] = True
     resp = client.query_json(prompt, **call_kwargs)
     return resp if isinstance(resp, dict) and resp else None

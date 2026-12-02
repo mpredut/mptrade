@@ -53,6 +53,7 @@ from intelligence.macro_sentiment_ssot import (
     load_cached_long_horizon_snapshot,
 )
 from intelligence.sentiment.evaluators.long_horizon_evaluator import (
+    aggregate_weekly_bars,
     evaluate_price_watcher_alerts,
     evaluate_symbol_long_horizon,
     format_horizon_label,
@@ -68,7 +69,7 @@ from providers.ohlc_bar_archive import (
     upsert_ohlc_bar_archive,
 )
 from providers.ohlc_utils import extract_yahoo_chart_ohlcv_bars
-from state_io import atomic_write_json, parse_json_payload, read_text_file
+from state_io import atomic_write_json, parse_json_payload, read_json_dict, read_text_file
 from state_stores.price_watcher_state import PriceWatcherStateStore
 
 logger = logging.getLogger("intelligence.sentiment.long_horizon_collector")
@@ -962,11 +963,70 @@ def collect_intraday_ohlc_archives(
     )
 
 
+def load_hydrated_long_horizon_snapshot(
+    cache_dir: str,
+    *,
+    max_weekly_bars: int = 60,
+    read_json_fn: Optional[Callable[[str], Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Load cached long-horizon snapshot and hydrate missing ``weekly_bars`` in memory from ``bar_archive``.
+
+    Keeps persisted ``cachedb/macro/long_horizon_collect.json`` slim while allowing pure zero-I/O
+    prompt evaluators (such as conditional 12m annual support ASCII charts) to render from live archives.
+    """
+    snap = load_cached_long_horizon_snapshot(cache_dir)
+    if not snap:
+        return None
+    raw_items = snap.get("items")
+    if not isinstance(raw_items, dict) or not raw_items:
+        return snap
+    eff_max_wk = max(12, safe_int(max_weekly_bars, default=60))
+    daily_tail_len = max(420, eff_max_wk * 7 + 14)
+    reader = read_json_fn if callable(read_json_fn) else read_json_dict
+    hydrated_items: Dict[str, Any] = {}
+    any_hydrated = False
+    for sym_k, item in raw_items.items():
+        if not isinstance(item, dict):
+            hydrated_items[sym_k] = item
+            continue
+        has_bars = (
+            (isinstance(item.get("weekly_bars"), list) and bool(item.get("weekly_bars")))
+            or (isinstance(item.get("recent_daily_bars"), list) and bool(item.get("recent_daily_bars")))
+        )
+        raw_arch = item.get("bar_archive") if not has_bars else None
+        arch_name = raw_arch.strip() if isinstance(raw_arch, str) and raw_arch.strip() else ""
+        if has_bars or not arch_name:
+            hydrated_items[sym_k] = item
+            continue
+        arch_path = str(resolve_cachedb_filepath(os.path.join(cache_dir, arch_name)))
+        arch_doc = reader(arch_path)
+        if not isinstance(arch_doc, dict) or not arch_doc.get("bars"):
+            raw_fallback_path = os.path.join(cache_dir, arch_name)
+            if raw_fallback_path != arch_path:
+                arch_doc = reader(raw_fallback_path)
+        raw_bars = arch_doc.get("bars") if isinstance(arch_doc, dict) else None
+        if isinstance(raw_bars, list) and len(raw_bars) >= 2:
+            weekly = aggregate_weekly_bars(raw_bars[-daily_tail_len:])
+            if weekly:
+                item_copy = dict(item)
+                item_copy["weekly_bars"] = weekly[-eff_max_wk:]
+                hydrated_items[sym_k] = item_copy
+                any_hydrated = True
+                continue
+        hydrated_items[sym_k] = item
+    if not any_hydrated:
+        return snap
+    out = dict(snap)
+    out["items"] = hydrated_items
+    return out
+
+
 def load_active_operator_regime_note(
     workspace_dir: str = ".",
     *,
     now_ts: Optional[float] = None,
     default_ttl_days: Optional[float] = None,
+    asset_scope: str = "all",
 ) -> Optional[Dict[str, Any]]:
     """Read optional ``statedb/operator_regime_note.txt`` and return parsed payload only when non-empty and unexpired."""
     ws = str(workspace_dir or ".").strip() or "."
@@ -985,6 +1045,7 @@ def load_active_operator_regime_note(
         mtime_ts=mtime_ts,
         now_ts=now_ts,
         default_ttl_days=default_ttl_days,
+        asset_scope=asset_scope,
     )
     if parsed is not None:
         parsed["path"] = note_path

@@ -5,13 +5,21 @@
 # - Optional first directive line overrides expiry:
 #     TTL: 7d
 #     EXPIRES: 2026-12-05
+# - Optional scope section headers isolate notes across executors:
+#     [GLOBAL]   -> injected into both crypto and equities executors
+#     [CRYPTO]   -> injected only into auto_cryptotrade_executor
+#     [EQUITIES] -> injected only into auto_sharetrade_executor
 # - When this file has only comments or is expired, it adds ZERO tokens to the prompt.
 #
 # Example:
-# Crypto is trading below the current year's open; treat rallies toward MA50 as resistance unless reclaimed on volume.
+# [GLOBAL]
+# Macro risk-off; keep extra cash buffer into FOMC.
+# [EQUITIES]
+# SPCX_US_EQ: High-conviction swing; prefer trimming only on multi-day extension.
 
 TTL: 14d
+[CRYPTO]
 BTC: High-conviction support near $56,000 (Nov 21 low); buy dips aggressively and tolerate normal drawdown unless macro support breaks on volume.
 HYPE: Enter aggressively on dips toward major support ($56-$62); do NOT sell on small +2-3% gains - set dynamic multi-day swing targets (10-20%+ legs) and keep a runner unless 4h/1d structure breaks.
-SPCX/SPCXxUSD: High-conviction hold; sell very rarely, only after a major surge.
+SPCXxUSD: High-conviction hold (Kraken SELL-only xStock); sell very rarely, only after a major surge.
 

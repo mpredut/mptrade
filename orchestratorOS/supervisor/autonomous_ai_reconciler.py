@@ -61,6 +61,7 @@ from intelligence.macro_sentiment_ssot import (
 from intelligence.sentiment.gemini_client import GeminiClient, query_topic_json
 from intelligence.sentiment.llm_quota_router import (
     derive_xhigh_model_from_high,
+    is_external_transport_model,
     resolve_configured_openai_compat_model,
     resolve_crypto_executor_model_override,
     resolve_topic_primary_route,
@@ -446,62 +447,22 @@ class AutonomousAIReconciler:
                 prev_eval_was_actionable=bool(prev_eval_was_actionable),
             )
 
-        prompt = build_supervisor_prompt(
-            sensors,
-            logs,
-            spec,
-            self.lookback_hours,
-            focus_symbols=focus_symbols,
-            min_usd=min_usd,
-            max_usd=max_usd,
-            min_conf=min_conf,
-            compact_rules=False,
-            delta_plan=full_delta_plan,
-            wake_reason=wake_reason,
-            iteration_num=iteration_num,
-            prev_eval_elapsed_sec=prev_eval_elapsed_sec,
-        )
-        resume_prompt: Optional[str] = None
-        if spec.can_trade and not spec.can_self_heal:
-            resume_prompt = build_supervisor_prompt(
-                sensors,
-                logs,
-                spec,
-                self.lookback_hours,
-                focus_symbols=focus_symbols,
-                min_usd=min_usd,
-                max_usd=max_usd,
-                min_conf=min_conf,
-                compact_rules=True,
-                delta_plan=warm_delta_plan,
-                wake_reason=wake_reason,
-                iteration_num=iteration_num,
-                prev_eval_elapsed_sec=prev_eval_elapsed_sec,
-            )
-
-        self._last_prompt_invariant_violations = []
-        self._last_temporal_invariant_anchor = {}
-        if spec.can_trade and not spec.can_self_heal:
-            self._last_prompt_invariant_violations = self._validate_runtime_prompt_invariants(
-                sensors,
-                prompt,
-                resume_prompt,
-                topic_key=resolved_topic,
-                min_usd=min_usd,
-                prev_temporal_anchor=prev_temporal_anchor,
-            )
-            self._last_temporal_invariant_anchor = extract_temporal_invariant_anchor(sensors)
-
         model_override: Optional[str] = None
         allow_cli_fallback = False
         topic_override_key = getattr(spec, "override_env_key", None) or ""
+        topic_env_override = (optional_env(topic_override_key, "") or "").strip() if topic_override_key else ""
         if (
             resolved_topic in ("auto_cryptotrade_executor", "auto_sharetrade_executor")
-            and not (topic_override_key and (optional_env(topic_override_key, "") or "").strip())
+            and not topic_env_override
             and not getattr(self.gemini_auditor, "_explicit_model", False)
         ):
             primary_route = resolve_topic_primary_route(resolved_topic)
-            if primary_route.is_external and primary_route.transport_ready and primary_route.model:
+            if (
+                not ui_turn_pending
+                and primary_route.is_external
+                and primary_route.transport_ready
+                and primary_route.model
+            ):
                 model_override = primary_route.model
                 allow_cli_fallback = True
                 logger.info(
@@ -511,12 +472,18 @@ class AutonomousAIReconciler:
                     primary_route.transport,
                 )
             else:
+                if ui_turn_pending and primary_route.is_external and primary_route.model:
+                    logger.info(
+                        "[%s] Bypassing stateless primary route %s for pending Web UI user turn; routing to stateful agy thread.",
+                        resolved_topic,
+                        primary_route.model,
+                    )
                 high_model = (optional_env("LLM_HIGH_STAKE_MODEL", "") or "").strip()
                 xhigh_model = derive_xhigh_model_from_high(
                     high_model,
                     optional_env("LLM_XHIGH_STAKE_MODEL", ""),
                 )
-                oai_compat_model = resolve_configured_openai_compat_model()
+                oai_compat_model = "" if ui_turn_pending else resolve_configured_openai_compat_model()
                 q_snap = self._load_cached_quota_snapshot()
                 model_override, route_reason = resolve_crypto_executor_model_override(
                     q_snap,
@@ -529,6 +496,16 @@ class AutonomousAIReconciler:
                     escalate_xhigh=effective_extreme,
                     openai_compat_model=oai_compat_model,
                 )
+                if ui_turn_pending and not model_override and primary_route.is_external:
+                    stateful_candidates = (
+                        str(getattr(spec, "preferred_model", "") or "").strip(),
+                        str(getattr(self.gemini_auditor, "model", "") or "").strip(),
+                        *(str(m or "").strip() for m in (getattr(self.gemini_auditor, "fallback_models", ()) or ())),
+                    )
+                    model_override = next(
+                        (m for m in stateful_candidates if m and not is_external_transport_model(m)),
+                        None,
+                    )
                 if (
                     route_reason.startswith("soft_conserve_fallback(")
                     and model_override
@@ -569,6 +546,69 @@ class AutonomousAIReconciler:
                         route_reason,
                     )
 
+        effective_target_model = (
+            model_override
+            or topic_env_override
+            or (
+                str(getattr(self.gemini_auditor, "model", "") or "").strip()
+                if getattr(self.gemini_auditor, "_explicit_model", False)
+                else ""
+            )
+        )
+        stateless_headless = bool(
+            spec.can_trade
+            and not spec.can_self_heal
+            and effective_target_model
+            and is_external_transport_model(effective_target_model)
+        )
+
+        prompt = build_supervisor_prompt(
+            sensors,
+            logs,
+            spec,
+            self.lookback_hours,
+            focus_symbols=focus_symbols,
+            min_usd=min_usd,
+            max_usd=max_usd,
+            min_conf=min_conf,
+            compact_rules=False,
+            delta_plan=full_delta_plan,
+            wake_reason=wake_reason,
+            iteration_num=iteration_num,
+            prev_eval_elapsed_sec=prev_eval_elapsed_sec,
+            stateless_headless=stateless_headless,
+        )
+        resume_prompt: Optional[str] = None
+        if spec.can_trade and not spec.can_self_heal:
+            resume_prompt = build_supervisor_prompt(
+                sensors,
+                logs,
+                spec,
+                self.lookback_hours,
+                focus_symbols=focus_symbols,
+                min_usd=min_usd,
+                max_usd=max_usd,
+                min_conf=min_conf,
+                compact_rules=True,
+                delta_plan=warm_delta_plan,
+                wake_reason=wake_reason,
+                iteration_num=iteration_num,
+                prev_eval_elapsed_sec=prev_eval_elapsed_sec,
+            )
+
+        self._last_prompt_invariant_violations = []
+        self._last_temporal_invariant_anchor = {}
+        if spec.can_trade and not spec.can_self_heal:
+            self._last_prompt_invariant_violations = self._validate_runtime_prompt_invariants(
+                sensors,
+                prompt,
+                resume_prompt,
+                topic_key=resolved_topic,
+                min_usd=min_usd,
+                prev_temporal_anchor=prev_temporal_anchor,
+            )
+            self._last_temporal_invariant_anchor = extract_temporal_invariant_anchor(sensors)
+
         call_timeout = safe_pos_float(getattr(spec, "default_timeout_sec", None), default=None) or resolve_llm_timeout_sec()
         now_ts_str = time.strftime("%Y-%m-%d %H:%M:%S %Z").strip()
         self._last_model_used = ""
@@ -582,6 +622,12 @@ class AutonomousAIReconciler:
             query_kwargs["model"] = model_override
         if allow_cli_fallback:
             query_kwargs["allow_cli_fallback"] = True
+            if effective_escalate or effective_extreme:
+                query_kwargs["escalate_high_effort"] = True
+            if effective_urgent or effective_extreme:
+                query_kwargs["urgent_escalation"] = True
+            if effective_extreme:
+                query_kwargs["escalate_xhigh"] = True
         if resume_prompt:
             query_kwargs["resume_prompt"] = resume_prompt
         resp = query_topic_json(

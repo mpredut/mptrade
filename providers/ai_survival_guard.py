@@ -1289,8 +1289,10 @@ def evaluate_ai_ping_pong_guard(
     # 2. Opposite-side flip cooldown check
     if ref_opp_ts > 0.0:
         elapsed_min = max(0.0, (eff_now - ref_opp_ts) / 60.0)
+        eff_cd_min = (bot_cd_sec / 60.0) if ref_opp_actor == "BOT" else cd_min
         metrics["flip_elapsed_min"] = round(elapsed_min, 1)
         metrics["flip_ref_actor"] = ref_opp_actor
+        metrics["flip_cooldown_min"] = round(eff_cd_min, 1)
         has_valid_edge = fav_pct is not None and fav_pct >= min_edge
         if not has_valid_edge and not is_emergency_sell:
             fav_lbl = f"{fmt_signed(fav_pct, 2)}%" if fav_pct is not None else "n/a"
@@ -1298,7 +1300,7 @@ def evaluate_ai_ping_pong_guard(
                 False,
                 (
                     f"ai_ping_pong_flip_cooldown({symbol}@{venue}:{opp_side}->{side} "
-                    f"by={ref_opp_actor}, dt={elapsed_min:.1f}m<{cd_min:g}m, "
+                    f"by={ref_opp_actor}, dt={elapsed_min:.1f}m<{eff_cd_min:g}m, "
                     f"fav={fav_lbl}<+{min_edge:.2f}%)"
                 ),
                 metrics,

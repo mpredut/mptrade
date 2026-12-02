@@ -860,9 +860,9 @@ def resolve_intent_execution_price(
     dec_norm = normalize_side(decision)
     if not isinstance(intent, dict) or live_px is None or dec_norm not in ("BUY", "SELL"):
         return False, 0.0, False
+    eff_venue = clean_scalar_str(venue) or clean_scalar_str(intent.get("venue")) or ""
     explicit_market = has_explicit_market_order_type(intent)
     if explicit_market:
-        eff_venue = clean_scalar_str(venue) or clean_scalar_str(intent.get("venue")) or ""
         eff_conf = clean_scale(
             confidence if confidence is not None else intent.get("confidence"),
             default=0.0,
@@ -902,6 +902,13 @@ def resolve_intent_execution_price(
     )
     maker_bps = safe_nonneg_float(fee_spec.get("maker_fee_bps"), default=None) if isinstance(fee_spec, Mapping) else None
     taker_bps = safe_nonneg_float(fee_spec.get("taker_fee_bps"), default=None) if isinstance(fee_spec, Mapping) else None
+    if (maker_bps is None or taker_bps is None) and eff_venue and MarketDataProvider.uses_day_order_validity(eff_venue):
+        # Flat-fee DAY-validity venues (e.g. T212 15/15bps FX) do not depend on tiered maker/taker schedules.
+        _, def_maker_bps, def_taker_bps, _ = MarketDataProvider.resolve_venue_default_fee_spec(eff_venue)
+        if maker_bps is None:
+            maker_bps = safe_nonneg_float(def_maker_bps, default=None)
+        if taker_bps is None:
+            taker_bps = safe_nonneg_float(def_taker_bps, default=None)
     taker_not_costlier = bool(
         maker_bps is not None and taker_bps is not None and taker_bps <= maker_bps + 1e-9
     )
@@ -945,12 +952,15 @@ def resolve_intent_execution_price(
         allow_crossing = True
     intent["order_type"] = "LIMIT"
     intent["limit_price"] = price
-    intent["order_ttl_sec"] = resolve_ai_limit_order_ttl_sec(
-        intent,
-        limit_price=price,
-        live_price=live_px,
-        base_ttl_sec=base_limit_ttl_sec,
-    )
+    if eff_venue and MarketDataProvider.uses_day_order_validity(eff_venue):
+        intent.pop("order_ttl_sec", None)
+    else:
+        intent["order_ttl_sec"] = resolve_ai_limit_order_ttl_sec(
+            intent,
+            limit_price=price,
+            live_price=live_px,
+            base_ttl_sec=base_limit_ttl_sec,
+        )
     if allow_crossing:
         intent["post_only"] = False
     else:

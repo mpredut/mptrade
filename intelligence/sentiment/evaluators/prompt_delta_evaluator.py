@@ -28,11 +28,15 @@ from botcore import (
     safe_nonneg_int,
     safe_pos_float,
 )
-from cachepaths import clean_symbol_key, normalize_venue_name
-from instrument_registry import disabled_registry_symbols, observe_only_registry_symbols
+from cachepaths import canonical_base_asset, clean_symbol_key, normalize_venue_name
+from instrument_registry import disabled_registry_symbols, observe_only_registry_symbols, symbols_for
 from intelligence.macro.calendar_ssot import resolve_macro_economic_calendar
 from intelligence.macro.lexicon_ssot import is_off_topic_general_news_title
 from intelligence.macro_sentiment_ssot import format_age_sec_compact
+from intelligence.sentiment.evaluators.long_horizon_evaluator import (
+    extract_conditional_12m_chart_fingerprint,
+    resolve_operator_regime_note_for_scope,
+)
 from intelligence.sentiment.evaluators.macro_telemetry_evaluator import (
     format_etf_flows_summary_line,
 )
@@ -93,6 +97,7 @@ PROMPT_DELTA_BLOCK_SPECS: Tuple[PromptDeltaBlockSpec, ...] = (
     PromptDeltaBlockSpec("fear_greed", "Fear&Greed", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "macro"),
     PromptDeltaBlockSpec("etf_flows", "ETF_Flows", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "macro"),
     PromptDeltaBlockSpec("long_horizon", "Long_Horizon", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "macro"),
+    PromptDeltaBlockSpec("annual_support_charts", "Charts_12m", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "macro"),
     PromptDeltaBlockSpec("kraken_xstocks", "xStocks", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "xstocks"),
     PromptDeltaBlockSpec("hyperliquid_readonly", "HL_Summary", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "execution"),
     # G3: Event-only anti-bias blocks (never repeated unchanged on warm turns; refreshed on FULL_KEYFRAME)
@@ -310,10 +315,38 @@ def _extract_block_fingerprints(
             "months": lh.get("months"),
             "syms": sorted(str(k) for k in lh["items"].keys()),
         })
-        if (age_v := _resolve_block_age_sec(dom_ages, "long_horizon", lh, now_ts)) is not None:
-            block_src_ages["long_horizon"] = age_v
+        lh_age_v = _resolve_block_age_sec(dom_ages, "long_horizon", lh, now_ts)
+        if lh_age_v is not None:
+            block_src_ages["long_horizon"] = lh_age_v
+        if isinstance(ps, Mapping) and ps:
+            lh_extra_px: Dict[str, float] = {}
+            mb_bench_lh = _resolve_macro_map(sensors, "macro_benchmarks")
+            if isinstance(mb_bench_lh, Mapping):
+                b_items = mb_bench_lh.get("items") if isinstance(mb_bench_lh.get("items"), Mapping) else {}
+                for bk, bv in b_items.items():
+                    if isinstance(bv, Mapping) and (bp := safe_pos_float(bv.get("price"), default=None)) is not None:
+                        lh_extra_px[str(bk).strip().upper()] = bp
+            if isinstance(ps.get("cross_market_context"), Mapping):
+                cb_map = ps["cross_market_context"].get("crypto_bellwethers")
+                if isinstance(cb_map, Mapping):
+                    for ck, cv in cb_map.items():
+                        if isinstance(cv, Mapping) and (cp := safe_pos_float(cv.get("price"), default=None)) is not None:
+                            lh_extra_px[str(ck).strip().upper()] = cp
+            chart_fp = extract_conditional_12m_chart_fingerprint(
+                lh,
+                portfolio_summary=ps,
+                prices_and_trends=getattr(sensors, "prices_and_trends", None),
+                extra_live_prices=lh_extra_px or None,
+                asset_scope=asset_scope,
+            )
+            if chart_fp:
+                block_hashes["annual_support_charts"] = _hash_payload(chart_fp)
+                if lh_age_v is not None:
+                    block_src_ages["annual_support_charts"] = lh_age_v
 
-    op_note = _resolve_macro_map(sensors, "operator_regime_note")
+    op_note = resolve_operator_regime_note_for_scope(
+        _resolve_macro_map(sensors, "operator_regime_note"), asset_scope
+    )
     if op_note and str(op_note.get("text") or "").strip():
         block_hashes["operator_regime_note"] = _hash_payload({
             "text": str(op_note.get("text") or "").strip(),
@@ -323,11 +356,24 @@ def _extract_block_fingerprints(
     pw_alerts = _resolve_macro_map(sensors, "price_watcher_alerts")
     pw_items = pw_alerts.get("alerts") if isinstance(pw_alerts.get("alerts"), list) else []
     if pw_items:
-        block_hashes["price_watcher_alerts"] = _hash_payload([
+        eq_pw_bases = (
+            {canonical_base_asset(s) for s in symbols_for("t212") if canonical_base_asset(s)}
+            if is_equities
+            else None
+        )
+        filtered_pw = [
             (a.get("symbol"), a.get("direction"), a.get("tier"), a.get("ts"), a.get("pct"))
             for a in pw_items
             if isinstance(a, Mapping)
-        ])
+            and str(a.get("symbol") or "").strip()
+            and str(a.get("direction") or "").strip().upper() in ("RISE", "DROP")
+            and (
+                eq_pw_bases is None
+                or str(a.get("symbol") or "").strip().upper() in eq_pw_bases
+            )
+        ]
+        if filtered_pw:
+            block_hashes["price_watcher_alerts"] = _hash_payload(filtered_pw)
 
     mc = _resolve_macro_map(sensors, "macro_calendar") or resolve_macro_economic_calendar(
         now_ts=now_ts,

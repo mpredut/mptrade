@@ -101,6 +101,7 @@ from intelligence.sentiment.collectors.market_breadth_collector import MarketBre
 import intelligence.sentiment.collectors.microstructure_collector as _mc
 from intelligence.sentiment.collectors.long_horizon_collector import (
     load_active_operator_regime_note,
+    load_hydrated_long_horizon_snapshot,
     load_recent_price_watcher_alerts,
 )
 from intelligence.sentiment.collectors.microstructure_collector import (
@@ -2316,9 +2317,9 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
         )
         for attr, val in macro_sensors.items():
             setattr(snapshot, attr, val)
-        if lh_snap := _mss.load_cached_long_horizon_snapshot(cache_dir):
+        if lh_snap := load_hydrated_long_horizon_snapshot(cache_dir, read_json_fn=_rj):
             snapshot.long_horizon = lh_snap
-        if op_note := load_active_operator_regime_note(workspace_dir, now_ts=now_ts):
+        if op_note := load_active_operator_regime_note(workspace_dir, now_ts=now_ts, asset_scope=scope):
             snapshot.operator_regime_note = op_note
         if pw_alerts := load_recent_price_watcher_alerts(workspace_dir, now_ts=now_ts, read_json_fn=_rj):
             snapshot.price_watcher_alerts = pw_alerts

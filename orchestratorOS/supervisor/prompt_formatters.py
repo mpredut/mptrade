@@ -53,6 +53,7 @@ from orchestratorOS.supervisor.prompt_sections import (
     _format_unified_markets_and_bellwethers_sections,
 )
 from providers.ai_circuit_breaker import (
+    DEFAULT_FLIP_COOLDOWN_MIN,
     DEFAULT_MARKET_MIN_CONFIDENCE,
     DEFAULT_MAX_HOURLY_REPLACES_PER_SYMBOL,
     DEFAULT_MIN_TARGET_RR,
@@ -65,6 +66,11 @@ from providers.ai_circuit_breaker import (
     DEFAULT_XSTOCK_SELL_MIN_PROFIT_PCT,
     DEFAULT_XSTOCK_SELL_MIN_TARGET_DROP_PCT,
     parse_intent_circuit_breaker_config,
+)
+from providers.ai_survival_guard import (
+    DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE,
+    DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT,
+    _MAX_BOT_FLIP_COOLDOWN_SEC,
 )
 from providers.intent_execution import (
     resolve_ai_default_order_ttl_sec,
@@ -110,11 +116,11 @@ def _format_crypto_exec_clauses(
     mkt_enabled = market_min_conf > 0.0
     full_spec = (
         f'adaptive `"order_type": "MARKET"` (`conf>={market_min_conf:g}` on HL/Binance; HL IOC 50bp cap) or fee-aware `"LIMIT"` '
-        f"(crossing <=+/-0.25% on Binance USDC `taker<=maker`; post-only maker on HL/Kraken; "
+        f"(crossing <=+/-0.25% on Binance USDC `taker <= maker`; post-only maker on HL/Kraken; "
         f"auto-TTL in `monitororder`: {near_ttl_min:g}m near-spot <=0.5%, {deep_ttl_min:g}m deep >0.5%, or `ttl_min`)"
         if mkt_enabled
         else (
-            'fee-aware `"order_type": "LIMIT"` (crossing on Binance USDC `taker<=maker`; post-only maker on HL/Kraken; '
+            'fee-aware `"order_type": "LIMIT"` (crossing on Binance USDC `taker <= maker`; post-only maker on HL/Kraken; '
             f"auto-TTL {near_ttl_min:g}m near-spot / {deep_ttl_min:g}m deep or `ttl_min`)"
         )
     )
@@ -161,15 +167,16 @@ _EQUITY_SWING_RUNNER_COMPACT_CLAUSE: str = (
 
 # Shared anti-panic defensive-exit clauses (crypto & equities): never panic-sell near 1y lows without HTF break.
 _ANTI_PANIC_POS52W_FULL_CLAUSE: str = (
-    "before any loss/stop-loss SELL, check `Pos52w` & the 12m chart -- when `Pos52w<=25%` (near 1y low), "
-    "do NOT panic-sell normal dips/annual-support retests; exit only on confirmed annual/HTF support break + unabsorbed selling (else HOLD/trim)"
+    "before any loss SELL, check `Pos52w`/12m chart -- when `Pos52w<=25%` (near 1y low), "
+    "do NOT panic-sell normal dips/annual-support retests; exit only on confirmed HTF support break + unabsorbed selling; "
+    f"hard breaker: loss SELL @ `Pos52w<={DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT:g}%` (`spot>=low_52w`) requires `conf>={DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE:g}` & `urgency:\"HIGH\"`"
 )
 _ANTI_PANIC_POS52W_COMPACT_CLAUSE: str = (
-    "check `Pos52w`/12m chart (no panic <=25% without HTF break)"
+    f"check `Pos52w`/12m chart (no panic <=25%; <=20% loss SELL needs `conf>={DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE:g}`+HIGH)"
 )
 
 _EQUITY_DIP_ACCUM_CONDITIONS: str = (
-    "decel+absorb (`acc_15m>=0` or flat `vel_15m`, `cvd_15m`/`taker_ratio` absorption near `VAL`/`POC`/`session_vwap`; no falling knives)"
+    "decel+absorb (`acc_90s`/`acc_5m>=0` or flat `vel_90s`/`vel_5m` [or fallback `vel_15m`/`acc_15m`], `cvd_15m`/`taker_ratio` absorption near `VAL`/`POC`/`session_vwap`; no falling knives)"
 )
 _EQUITY_NO_CHASE_POLICY: str = (
     "no chasing 15m/1h impulse highs or BUY limits higher; enter support pullbacks; "
@@ -473,6 +480,15 @@ def _resolve_gateway_survival_prompt_thresholds(
         "market_min_confidence": safe_nonneg_float(
             cb_cfg.get("market_min_confidence"), default=DEFAULT_MARKET_MIN_CONFIDENCE
         ),
+        "flip_cooldown_min": safe_nonneg_float(
+            cb_cfg.get("flip_cooldown_min"), default=DEFAULT_FLIP_COOLDOWN_MIN
+        ),
+        "bot_flip_cooldown_min": min(
+            safe_nonneg_float(cb_cfg.get("flip_cooldown_min"), default=DEFAULT_FLIP_COOLDOWN_MIN),
+            _MAX_BOT_FLIP_COOLDOWN_SEC / 60.0,
+        ),
+        "annual_low_sell_pos52w_pct": DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT,
+        "annual_low_sell_min_confidence": DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE,
     }
 
 
@@ -556,6 +572,7 @@ def build_supervisor_prompt(
     wake_reason: Optional[str] = None,
     iteration_num: Optional[int] = None,
     prev_eval_elapsed_sec: Optional[float] = None,
+    stateless_headless: bool = False,
     **_extra: Any,
 ) -> str:
     """Build the topic-specific prompt for Gemini (auto_technical_repair or auto_*trade_executor)."""
@@ -619,6 +636,7 @@ def build_supervisor_prompt(
         if wake_is_op_note_upd or delta_op_note_new:
             op_note_s0_line = _format_operator_regime_note_line(
                 sensors,
+                asset_scope=str(getattr(spec, "asset_scope", "all") or "all").strip().lower(),
                 delta_plan=delta_plan,
                 force_show=wake_is_op_note_upd,
             )
@@ -695,6 +713,7 @@ def build_supervisor_prompt(
                 delta_plan=delta_plan,
                 include_cross_market=True,
                 suppress_operator_note=op_note_rendered_in_s0,
+                include_chart_view_hint=not stateless_headless,
             )
         )
     if not is_pure_sre and (prices_and_trends or microstructure):
@@ -760,7 +779,7 @@ def build_supervisor_prompt(
         ])
     else:
         schema.append(
-            f'  "summary": "1-2 sentence executive assessment of {scope_spec.summary_scope_lbl} market posture and trading decisions"'
+            f'  "summary": "1-2 sentence concise English assessment of {scope_spec.summary_scope_lbl} posture and decisions"'
         )
     xs_min_profit_pct = gw_th["xstock_sell_min_profit_pct"]
     xs_min_drop_pct = gw_th["xstock_sell_min_target_drop_pct"]
@@ -773,6 +792,10 @@ def build_supervisor_prompt(
     max_hr_rep = gw_th["max_hourly_replaces_per_symbol"]
     rep_min_delta_pct = gw_th["replace_min_price_delta_pct"]
     mkt_min_conf = gw_th["market_min_confidence"]
+    flip_cd_min = gw_th["flip_cooldown_min"]
+    bot_flip_cd_min = gw_th["bot_flip_cooldown_min"]
+    ann_pos52w = gw_th["annual_low_sell_pos52w_pct"]
+    ann_min_conf = gw_th["annual_low_sell_min_confidence"]
     near_ttl_m, deep_ttl_m = _default_crypto_ttl_mins()
     crypto_exec_spec, crypto_compact_spec = _format_crypto_exec_clauses(
         market_min_conf=mkt_min_conf,
@@ -803,7 +826,7 @@ def build_supervisor_prompt(
         half_max_usd = round(max_usd * 0.5)
         full_max_usd = round(max_usd)
         dip_flow_rule = (
-            "   - CONTRARIAN DIP ACCUMULATION (SCALE-IN) & KINEMATICS: Weigh `kinematics(vel_15m, acc_15m)`, `bottom_6h` (when present), "
+            "   - CONTRARIAN DIP ACCUMULATION (SCALE-IN) & KINEMATICS: Weigh `kinematics(vel_90s/5m, acc_90s/5m, kalman_z)` (or fallback `vel_15m`/`acc_15m` on sparse feeds), `kalman_vel`, `bottom_6h` (when present), "
             "RTH CLV flow (`cvd_5m`/`cvd_15m`, `taker_ratio`), `spot_vol_1h` & `rvol_1h`, "
             "and `ob_proxy[yahoo_5m_vol_profile]` (`est_bid_zone`/`est_ask_zone` are synthetic 5m OHLCV proxies, NOT real L2 walls). "
             + _format_equity_entry_playbook_clauses(half_max_usd, full_max_usd, compact=False)
@@ -819,95 +842,99 @@ def build_supervisor_prompt(
         limit_exec_rule = (
             "   - SPOT 'LIMIT' EXECUTION (PASSIVE OR NEAR-SPOT): Submit `\"order_type\": \"LIMIT\"` (never MARKET) to control fill price and spread: "
             "passive `limit_price` near `vol_profile`/`session_vwap` for swings; explicit near-spot `limit_price` (`urgency:\"NORMAL\"`) for momentum; `limit_price: null` (`urgency:\"HIGH\"`) only for urgent defensive exits/reversals. "
-            "Audit `open_limit_orders` (`Dist`, `Fill1h`), "
-            "`last_cycle_execution_status` (`<=60m` fill/reject or `<=30m` resting), and calibration `mk15m`/`mk1h` (post-fill edge; <0 = adverse selection), `unf_miss1h` (1h missed move on unfilled limits; >0 = too passive), `arr_bps` (passive fill selection bias, NOT true alpha), `slip_bps`, `unfilled_off_bps`, & `fill_by_offset`: "
+            "Audit `open_limit_orders` (`Dist`, `Fill1h`), `last_cycle_execution_status`, and calibration `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`slip_bps`/`unfilled_off_bps`: "
             "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders. "
             "T212 limits are DAY-validity: unfilled orders expire at the RTH close (no overnight resting); near the close prefer crossing fills or re-plan for the next session.\n"
             if is_equities
             else (
-                f"   - SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL): Submit {crypto_exec_spec}: "
-                "(a) Urgent exits or confirmed dip fills on HL/Binance may use `MARKET`; Binance USDC `taker <= maker` favors crossing `LIMIT`; Kraken stays post-only `LIMIT`. "
-                "(b) Passive `LIMIT` rests at walls/BBO (`[agg_X]`); auto-TTL cancels unfilled orders. "
+                f"   - SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL): Submit {crypto_exec_spec}; "
+                "passive `LIMIT` rests at walls/BBO (`[agg_X]`). "
                 "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`unfilled_off_bps`: "
                 "re-anchor stale/far (`|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` and do NOT chase BUY limits higher to front-run walls (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             )
         )
         structure_macro_rule = (
             "   - STRUCTURE & CROSS-ASSET MACRO: Combine `vol_profile` (`POC`/`VAL`/`VAH`/`LVN`, `REAL_VOL` vs `TPO`), "
-            "`session_vwap`, venue fees/spread/`limits`, and Section 2 cross-asset telemetry "
-            "(`SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y`, `Futures_Lead`, `IBIT`, `CB_Premium`, `BTC_DVOL/ETH_DVOL`, `BTC_Options` & `ETH_Options`; note `delayed=` on Yahoo futures/VIX; judge risk-on/off vs decoupling from the data; `Skew_25d`=Put_IV-Call_IV, >0 fear, <0 call demand).\n"
+            "`session_vwap`, venue fees/spread/`limits`, and Section 2 macro "
+            "(`SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y`, `Futures_Lead`, `IBIT`, `CB_Premium`, `BTC_DVOL/ETH_DVOL`, `BTC_Options`/`ETH_Options`; note `delayed=`; `Skew_25d`=Put-Call IV, >0 fear).\n"
             if is_equities
             else (
-                "   - STRUCTURE, LIQUIDATIONS & CROSS-ASSET MACRO: Combine `vol_profile` (`POC`/`VAL`/`VAH`/`LVN`, `REAL_VOL` vs `TPO`; all distances `(level - spot)/spot`, `-` below / `+` above spot), "
-                "`realized_liq_15m` (live exchange forced liquidations), `book_window` cap tags, venue fees/spread/`limits`, and Section 2 cross-asset telemetry "
-                "(`SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y`, `Futures_Lead`, `IBIT`, `CB_Premium`, `BTC_DVOL/ETH_DVOL`, `BTC_Options` & `ETH_Options`; judge risk-on/off vs decoupling from the data; `Skew_25d`=Put_IV-Call_IV, >0 fear, <0 call demand).\n"
+                "   - STRUCTURE, LIQUIDATIONS & CROSS-ASSET MACRO: Combine `vol_profile` (`POC`/`VAL`/`VAH`/`LVN`, `REAL_VOL` vs `TPO`; dist `(level-spot)/spot`), "
+                "`realized_liq_15m`, `book_window` caps, venue fees/spread/`limits`, and Section 2 macro "
+                "(`SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y`, `Futures_Lead`, `IBIT`, `CB_Premium`, `BTC_DVOL/ETH_DVOL`, `BTC_Options`/`ETH_Options`; `Skew_25d`=Put-Call IV, >0 fear).\n"
             )
         )
         stale_data_rule = (
-            "   - STALE TELEMETRY POLICY: when Section 0 live domains are tagged `[stale]` or a book shows `STALE_FROZEN`, treat its price/book/flow signals as unreliable: "
-            "no new BUY entries or BUY-limit re-anchors on stale signals; prefer HOLD, or risk-reducing SELL/CANCEL only.\n"
+            "   - STALE TELEMETRY POLICY: on Section 0 `[stale]` live domains or `STALE_FROZEN` books, no new BUY entries or BUY-limit re-anchors on stale signals; HOLD or risk-reducing SELL/CANCEL only.\n"
         )
         ev_rr_parts: List[str] = []
         if ev_fee_mult > 0:
-            ev_rr_parts.append(f"positive-EV `target_px` >= max(0.10%, {ev_fee_mult:g}x venue RT fee)")
+            ev_rr_parts.append(f"EV `target_px`>=max(0.10%, {ev_fee_mult:g}x RT fee)")
         if min_tgt_rr > 0:
-            ev_rr_parts.append(f"min R:R >= {min_tgt_rr:g}x when both `target_px` & `invalidation_px` set")
+            ev_rr_parts.append(f"min R:R >= {min_tgt_rr:g}x when `target_px` & `invalidation_px` set")
         ev_rr_clause = (
-            f"{' and '.join(ev_rr_parts)} on all `BUY` & `urgency=NORMAL` `SELL`, "
+            f"{' and '.join(ev_rr_parts)} on `BUY` & `urgency=NORMAL` `SELL`, "
             if ev_rr_parts
             else ""
         )
+        read_access_clause = (
+            ""
+            if stateless_headless
+            else (
+                "   - FULL READ ACCESS TO `cachedb/` & `statedb/` (`mptrade` workspace): Read `cachedb/`, "
+                "`statedb/orders/`, `logs/`, `providers.market_api`, and multi-year zoom via `verify_tools/chart_view.py`.\n"
+            )
+        )
         tasks.append(
             f"{len(tasks) + 1}. Formulate symmetric autonomous trading decisions across {target_desc}:\n"
-            "   - FULL READ ACCESS TO `cachedb/` & `statedb/` (`mptrade` workspace): Unrestricted read access to `cachedb/` (`cachedb/account/`), "
-            "`statedb/orders/` (Order Ledger SSoT), `logs/`, `providers.market_api`, and on-demand multi-year chart zoom via `verify_tools/chart_view.py` beyond this dashboard.\n"
-            "   - ZERO PROFIT OR STRATEGY GUARDS (AI SURVIVAL BREAKERS ONLY): Maximize risk-adjusted net NAV (after fees). Deterministic order_guard gates "
-            "(G_PROF, GO1, GT_*, G_QLIMIT*, GI_*, GLLM*) are BYPASSED on BUY & SELL. Deterministic bots/configs run in parallel as optional advisory references only--ZERO obligation to follow them. "
-            "Only AI survival breakers "
-            "(flip cooldown unless `target_px`, net edge, or structural `invalidation_px` >= emergency drop triggers, 6h whipsaw cap, "
+            + read_access_clause
+            + "   - ZERO PROFIT OR STRATEGY GUARDS (AI SURVIVAL BREAKERS ONLY): Maximize risk-adjusted net NAV (after fees). Deterministic order_guard gates "
+            "(G_PROF, GO1, GT_*, G_QLIMIT*, GI_*, GLLM*) are BYPASSED on BUY & SELL; parallel bots are advisory only. "
+            "Active AI breakers: "
+            f"flip cooldown ({flip_cd_min:g}m `by=AI` / {bot_flip_cd_min:g}m `by=BOT`, unless `target_px`, net edge>=`flip_min_edge`, or emergency `invalidation_px` drop), 6h whipsaw cap, "
             + ev_rr_clause
             + (
-                f"hourly replace churn cap ({max_hr_rep}/h if move < {rep_min_delta_pct:g}%), "
+                f"{max_hr_rep}/h replace cap (<{rep_min_delta_pct:g}% move), "
                 if max_hr_rep > 0
                 else ""
             )
-            + "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY shadow cooldown) apply.\n"
+            + f"loss SELL @ `Pos52w<={ann_pos52w:g}%` (`spot>=low_52w`) -> `conf>={ann_min_conf:g}` & `urgency:\"HIGH\"`, "
+            + "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY shadow cooldown.\n"
             "   - SUPERVISORY AUTHORITY TO AUDIT & REPAIR / REVERSE UNWANTED BOT OR FLEET TRADES (`by=BOT`/`by=MANUAL` vs `by=AI`): "
-            "Audit interim `by=BOT`/`by=MANUAL` fills/orders independently. Cancel unwanted AI/bot orders pre-fill via `\"decision\":\"CANCEL\"` + `cancel_order_ids:[...]` "
-            "(or with `BUY`/`SELL` via `cancel_bot_open_orders:true` / `cancel_order_ids`); do NOT sell minutes after a bot fill unless structure genuinely breaks down "
-            "(avoid burning round-trip fees on noise). When repair is warranted, submit "
+            "Audit interim bot/manual fills/orders independently. Pre-fill `CANCEL` is immediate via `\"decision\":\"CANCEL\"`+`cancel_order_ids:[...]` "
+            f"(or `cancel_bot_open_orders:true`); do NOT sell minutes after a bot fill unless structure genuinely breaks down "
+            f"(post-fill reversal `<{bot_flip_cd_min:g}m` after `by=BOT` requires net edge>=`flip_min_edge` or emergency SELL drop). When repair is warranted, submit "
             + (
-                "a `LIMIT` (`\"order_type\": \"LIMIT\"`) at live spot:\n"
+                "`LIMIT` at live spot:\n"
                 "     1) If a bot SOLD prematurely or when it should NOT have, submit corrective `BUY` `LIMIT` at live spot.\n"
-                "     2) If a bot BOUGHT prematurely or when it should NOT have (breakdown), submit corrective `SELL` `LIMIT` at live spot.\n"
+                "     2) If a bot BOUGHT prematurely (breakdown), submit corrective `SELL` `LIMIT` at live spot.\n"
                 if is_equities
                 else (
-                    "spot `LIMIT` (`\"order_type\": \"LIMIT\"`) "
-                    "right at live BBO (`best_bid` for BUY / `best_ask` for SELL):\n"
-                    "     1) If a bot SOLD prematurely or when it should NOT have, submit corrective `BUY` `LIMIT` at `best_bid` (maker fee).\n"
-                    "     2) If a bot BOUGHT prematurely or when it should NOT have (breakdown), submit corrective `SELL` `LIMIT` at `best_ask`.\n"
+                    "spot `LIMIT` right at live BBO (`best_bid` for BUY / `best_ask` for SELL):\n"
+                    "     1) If a bot SOLD prematurely or when it should NOT have, submit corrective `BUY` `LIMIT` at `best_bid`.\n"
+                    "     2) If a bot BOUGHT prematurely (breakdown), submit corrective `SELL` `LIMIT` at `best_ask`.\n"
                 )
             )
-            + "     3) `cancel_order_ids:[...]` cancels only listed IDs "
-            "(standalone `CANCEL` targets AI/bot orders; `BUY`/`SELL` without it cancels same-side only; failed cancel aborts replace).\n"
+            + "     3) `cancel_order_ids:[...]` cancels only listed IDs (standalone `CANCEL` targets AI/bot; `BUY`/`SELL` without it cancels same-side only; failed cancel aborts replace).\n"
             f"   - UNBIASED QUANTITATIVE FREEDOM & DYNAMIC POSITION SIZING: Decide freely WHEN/WHAT/HOW MUCH/WHICH venue ({venue_list_desc}). "
             f"Cost basis (`avg_cost`, `lifo_avg`, `open_lifo_lots`) is informational, NEVER a constraint on 2-way {'equities' if is_equities else 'pairs'}: avoid +2-3% micro-scalps in intact trends (trim 30-50% + hold runner; up to 100%/{max_usd:g} USD on swing extension or breakdown, even at/below cost){xs_exception_sfx}.\n"
             + dip_flow_rule
             + limit_exec_rule
             + structure_macro_rule
             + stale_data_rule
-            + f"   - Emit one entry per actionable instrument in `market_trading_decisions` (`confidence >= {min_conf:g}`, `suggested_notional_usd` between {min_usd:g} and {max_usd:g} USD; "
-            "gateway clamps to free balance, zero artificial cooldowns or dedup locks beyond AI breakers), or a single `'HOLD'` entry. "
-            "Set numeric `invalidation_px`, `target_px`, and optional `horizon_h` on BUY/SELL; active plans persist in Section 1."
+            + f"   - Emit one entry per actionable instrument in `market_trading_decisions` (`confidence >= {min_conf:g}`, `suggested_notional_usd` {min_usd:g}-{max_usd:g} USD; "
+            "gateway clamps to free balance), or a single `'HOLD'` entry. "
+            "Set numeric `limit_price` for `LIMIT` (`null` only for `MARKET` or equities `urgency:\"HIGH\"` exits), plus numeric `invalidation_px`, `target_px`, optional `horizon_h` on BUY/SELL."
         )
         order_type_schema = '"LIMIT"' if is_equities else ('"LIMIT" | "MARKET"' if mkt_min_conf > 0.0 else '"LIMIT"')
         ttl_schema_field = "" if is_equities else '"ttl_min": null, '
+        ex_limit_px = "150.5" if is_equities else "59200.0"
         schema.append(
             f'  "market_trading_decisions": [{{"decision": "BUY" | "SELL" | "CANCEL" | "HOLD", "symbol": {ex_sym}, '
-            f'"venue": {venue_schema}, "order_type": {order_type_schema}, "limit_price": null, {ttl_schema_field}'
+            f'"venue": {venue_schema}, "order_type": {order_type_schema}, "limit_price": {ex_limit_px}, {ttl_schema_field}'
             f'"invalidation_px": null, "target_px": null, "horizon_h": null, '
             f'"replace_open_orders": false, "cancel_bot_open_orders": false, "cancel_order_ids": [], '
-            f'"confidence": 0.90, "suggested_notional_usd": 1000.0, "urgency": "NORMAL" | "HIGH", "thesis": "..."}}]'
+            f'"confidence": 0.90, "suggested_notional_usd": 1000.0, "urgency": "NORMAL" | "HIGH", "thesis": "concise English rationale"}}]'
         )
 
     unit_by_unit = scope_spec.unit_by_unit
@@ -925,24 +952,28 @@ def build_supervisor_prompt(
             ""
             if is_equities
             else (
-                f"; remember SELL-only Kraken {xs_target_lbl} = long-term HOLD with heavy manual rebuy fee: "
-                f"sell rarely on >+{xs_min_profit_pct:g}% profit{compact_conf_sfx} + `target_px` >={xs_min_drop_pct:g}% lower (1-2d+ drop){compact_crash_sfx}{compact_cd_sfx}"
+                f"; SELL-only Kraken {xs_target_lbl}=HOLD: "
+                f"sell rarely on >+{xs_min_profit_pct:g}% profit{compact_conf_sfx} + `target_px` >={xs_min_drop_pct:g}% lower{compact_crash_sfx}{compact_cd_sfx}"
             )
         )
         compact_exec_desc = (
-            "spot DAY-validity LIMIT execution (unfilled expire at RTH close), active open-order management"
+            "spot DAY-validity LIMIT (expires at RTH close)"
             if is_equities
-            else f"{crypto_compact_spec}, active orderbook management"
+            else crypto_compact_spec
         )
         surv_bits: List[str] = []
         if ev_fee_mult > 0:
             surv_bits.append(f"EV>={ev_fee_mult:g}xRT")
         if min_tgt_rr > 0:
             surv_bits.append(f"RR>={min_tgt_rr:g}x")
-        surv_bits.append("flip-cd")
+        surv_bits.append(f"flip-cd({flip_cd_min:g}m/{bot_flip_cd_min:g}m-BOT)")
         if max_hr_rep > 0:
             surv_bits.append(f"{max_hr_rep}/h-replace")
-        surv_bits.extend(("daily-buy-cap", "scorecard"))
+        surv_bits.extend((
+            f"Pos52w<={ann_pos52w:g}%-loss-SELL(conf>={ann_min_conf:g}+HIGH)",
+            "daily-buy-cap",
+            "scorecard",
+        ))
         compact_surv = ", ".join(surv_bits)
         compact_half_usd = round(max_usd * 0.5)
         compact_full_usd = round(max_usd)
@@ -953,36 +984,36 @@ def build_supervisor_prompt(
                 compact_half_usd, compact_full_usd, compact=True
             )
         )
-        compact_order_rule = (
-            "All AI orders submit as `LIMIT`;"
-            if is_equities
-            else (
-                f"`MARKET` only if `conf>={mkt_min_conf:g}` on HL/Binance (else `LIMIT`);"
-                if mkt_min_conf > 0.0
-                else "All AI orders submit as `LIMIT`;"
-            )
+        compact_read_access_sfx = (
+            ""
+            if stateless_headless
+            else ", `mptrade` read access to `cachedb/`, `statedb/`, `logs/` & `verify_tools/chart_view.py`"
         )
+        compact_chat_line = (
+            ""
+            if stateless_headless
+            else "- Honor user chat overrides for their stated scope.\n"
+        )
+        compact_hold_chat_sfx = "" if stateless_headless else "/chat"
         compact_prefix = (
-            "CONTINUATION TURN (ACTIVE THREAD POLICY APPLIES):\n"
-            f"- Apply thread rules ({compact_exec_desc}, `by=BOT`/`by=AI` supervision, `mptrade` read access to `cachedb/`, `statedb/`, `logs/` & `verify_tools/chart_view.py`; "
-            f"zero deterministic order_guard gates; AI survival breakers active: {compact_surv}; `conf>={min_conf:g}`, {min_usd:g}-{max_usd:g} USD{compact_xs_sfx}). "
-            f"{compact_order_rule} re-evaluate R:R from new `limit_price` on replace (use `CANCEL`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R).\n"
+            ("STATELESS CONTINUATION TURN:\n" if stateless_headless else "CONTINUATION TURN (THREAD POLICY):\n")
+            + f"- Thread: {compact_exec_desc}, `by=BOT`/`by=AI`{compact_read_access_sfx}; "
+            f"no order_guard gates; AI survival breakers active: {compact_surv}; `conf>={min_conf:g}`, {min_usd:g}-{max_usd:g} USD{compact_xs_sfx}; "
+            "re-evaluate R:R from new `limit_price` on replace (`CANCEL`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R).\n"
             + compact_entry_bullet
             + "- Stale feeds (`[stale]`/`STALE_FROZEN`): no new BUY; HOLD or risk-reducing SELL/CANCEL only.\n"
-            + "- Honor user chat instructions/overrides strictly for their stated instrument, action, and timeframe.\n"
-            "- Format your response in TWO parts:\n"
-            "  1) Concise Markdown in **Romanian** (`### \u23f1\ufe0f Raport Execu\u021bie [YYYY-MM-DD HH:MM:SS EET]`): "
-            f"on routine pure `HOLD` cycles (no BUY/SELL/cancel, no Section 5 priority symbols, no user chat), output ONLY "
-            f"2-3 ultra-compact bullets (NAV + free cash, 1-line market pulse, HOLD rationale; omit {unit_by_unit} tables); "
-            f"otherwise provide the concise {unit_by_unit} Romanian breakdown.\n"
-            "  2) At the very end, a single fenced ```json ... ``` block matching this exact schema:\n"
+            + compact_chat_line
+            + "- TWO parts: "
+            f"1) Concise Markdown in **Romanian** (`### \u23f1\ufe0f Raport Execu\u021bie [YYYY-MM-DD HH:MM:SS EET]`): "
+            f"routine `HOLD` (no action/Sec 5{compact_hold_chat_sfx}): 2-3 bullets (NAV+cash, pulse, HOLD); else concise {unit_by_unit} breakdown. "
+            "2) Fenced ```json``` (concise English in `summary`/`thesis`):\n"
             "```json\n{\n" + ",\n".join(schema) + "\n}\n```\n\n"
             "LIVE TELEMETRY SNAPSHOT:\n"
         )
         return compact_prefix + context_str
 
-    role_intro, tool_rule, report_format_rule = (
-        (
+    if spec.can_self_heal:
+        role_intro = (
             "You are the Lead SRE and Autonomous Technical Repair Supervisor for MPTrade.\n"
             "Your STRICT mandate is solely to detect functional system anomalies (bots, fleet modules, heartbeats), "
             "Linux OS resource issues, internet & VPN (wgpia0) connectivity failures, configuration errors, and "
@@ -991,41 +1022,70 @@ def build_supervisor_prompt(
             "Do NOT analyze or report on market prices, trends/slopes, macro sentiment, portfolio balances, or active trading positions.\n\n"
             "Perform an executive technical diagnostic and self-healing audit based on the live telemetry snapshot below:\n"
             + "\n".join(tasks)
-            + "\n\n",
+            + "\n\n"
+        )
+        tool_rule = (
             "- If you diagnose a reproducible code bug or configuration error and need to verify exact lines before proposing `code_remediation`, "
             "you MAY read the target file in the workspace so `search_block` matches verbatim. "
-            "Do NOT edit or modify workspace files directly with tools; propose all fixes exclusively in `code_remediation`.\n",
+            "Do NOT edit or modify workspace files directly with tools; propose all fixes exclusively in `code_remediation`.\n"
+        )
+        report_format_rule = (
             "- Format your response in TWO parts so this thread stays cleanly readable in the Web UI:\n"
             "  1) A concise, well-structured Markdown report in **Romanian** strictly covering technical & SRE health "
             "with the cycle timestamp in the main header (e.g. `### \U0001f6e0\ufe0f Raport Audit Sistem [YYYY-MM-DD HH:MM:SS EET]`) "
             "(bullet points for: Starea Flotei, Bo\u021bilor, Sistemului Linux & VPN (wgpia0) & Loguri, "
             "Conectivitate Internet & Audit Configura\u021bii, Erori Persistente Nerezolvate, \u0219i "
             "Ac\u021biuni de Remediere Cod/Config & Reboot Bo\u021bi/Module/Flot\u0103/Sistem). "
-            "NU analiza \u0219i NU men\u021biona pre\u021buri de pia\u021b\u0103, pante, portofoliu, solduri sau pozi\u021bii active!\n",
+            "NU analiza \u0219i NU men\u021biona pre\u021buri de pia\u021b\u0103, pante, portofoliu, solduri sau pozi\u021bii active!\n"
         )
-        if spec.can_self_heal
-        else (
+        rules_header = (
+            "INTERACTIVE THREAD RULES:\n"
+            "- Honor any earlier user instructions, targets, overrides, or questions in this thread with top priority.\n"
+        )
+    else:
+        role_intro = (
             "You are the Quantitative Autonomous Portfolio Manager and Trade Executor for MPTrade.\n"
             "Evaluate the telemetry snapshot below and formulate autonomous BUY/SELL trading decisions:\n"
             + "\n".join(tasks)
-            + "\n\n",
-            "- Keep this thread focused on market analysis, portfolio management, and autonomous BUY/SELL execution across venues.\n",
-            "- Format your response in TWO parts:\n"
-            "  1) A concise Markdown report in **Romanian** with cycle timestamp header (`### \u23f1\ufe0f Raport Execu\u021bie [YYYY-MM-DD HH:MM:SS EET]`):\n"
-            "     - On routine pure `HOLD` cycles (no BUY/SELL/cancel action, no Section 5 priority symbols, no user chat message), "
-            f"keep the report ULTRA-COMPACT (2-3 short bullet lines max: NAV + free cash, 1-line market pulse, HOLD rationale; omit {unit_tables}).\n"
-            "     - On BUY/SELL/cancel, Section 5 priority symbols, or user chat replies, include concise bullet points for: "
-            f"Pia\u021ba Live & Pante ({ro_all_assets}), Portofoliu, Solduri & Pozi\u021bii Active, \u0219i Decizia AI de Tranzac\u021bionare / R\u0103spuns la interven\u021biile din chat.\n",
+            + "\n\n"
         )
-    )
+        if stateless_headless:
+            rules_header = (
+                "STATELESS DECISION RULES:\n"
+                "- Base decisions strictly on the live telemetry snapshot and `[TOPIC MEMORY]`; "
+                "you have NO shell, filesystem, or workspace tools.\n"
+            )
+            tool_rule = "- Focus strictly on market telemetry, portfolio management, and BUY/SELL execution.\n"
+            report_format_rule = (
+                "- Format your response in TWO parts:\n"
+                "  1) Concise Markdown in **Romanian** (`### \u23f1\ufe0f Raport Execu\u021bie [YYYY-MM-DD HH:MM:SS EET]`):\n"
+                "     - Routine pure `HOLD` (no action, no Section 5 priority): 2-3 short bullets max "
+                f"(NAV + free cash, market pulse, HOLD rationale; omit {unit_tables}).\n"
+                "     - Otherwise: concise bullets for "
+                f"Pia\u021ba Live & Pante ({ro_all_assets}), Portofoliu/Pozi\u021bii Active, Decizia AI.\n"
+            )
+        else:
+            rules_header = (
+                "INTERACTIVE THREAD RULES:\n"
+                "- Honor any earlier user instructions, targets, overrides, or questions in this thread with top priority.\n"
+            )
+            tool_rule = "- Keep this thread focused on market analysis, portfolio management, and BUY/SELL execution.\n"
+            report_format_rule = (
+                "- Format your response in TWO parts:\n"
+                "  1) Concise Markdown in **Romanian** (`### \u23f1\ufe0f Raport Execu\u021bie [YYYY-MM-DD HH:MM:SS EET]`):\n"
+                "     - Routine pure `HOLD` (no action, no Section 5 priority, no user chat): 2-3 short bullets max "
+                f"(NAV + free cash, market pulse, HOLD rationale; omit {unit_tables}).\n"
+                "     - Otherwise: concise bullets for "
+                f"Pia\u021ba Live & Pante ({ro_all_assets}), Portofoliu/Pozi\u021bii Active, Decizia AI / R\u0103spuns chat.\n"
+            )
 
+    json_lang_note = "" if spec.can_self_heal else " (concise English in `summary`/`thesis`)"
     static_prefix = (
         role_intro
-        + "INTERACTIVE THREAD RULES:\n"
-        "- Honor any earlier user instructions, targets, overrides, or questions in this thread with top priority.\n"
+        + rules_header
         + tool_rule
         + report_format_rule
-        + "  2) At the very end, a single fenced ```json ... ``` block matching this exact schema:\n"
+        + f"  2) At the very end, a single fenced ```json ... ``` block matching this exact schema{json_lang_note}:\n"
         "```json\n{\n" + ",\n".join(schema) + "\n}\n```\n\n"
         "LIVE TELEMETRY SNAPSHOT:\n"
     )

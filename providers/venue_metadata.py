@@ -244,6 +244,7 @@ class ProviderVenueMetadataMixin:
     uses_bare_base_order_symbols = _bind_venue_bool_capability("_USES_BARE_BASE_ORDER_SYMBOLS")
     uses_shared_trailing_map = _bind_venue_bool_capability("_USES_SHARED_TRAILING_MAP")
     allows_ai_market_execution = _bind_venue_bool_capability("_ALLOWS_AI_MARKET_EXECUTION")
+    uses_day_order_validity = _bind_venue_bool_capability("_SUPPORTS_ORDER_VALIDITY")
 
     @classmethod
     def resolve_venue_default_quote(cls, venue: Any, fallback: str = "USD") -> str:
