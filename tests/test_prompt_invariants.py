@@ -3892,6 +3892,51 @@ def test_p0_breakout_rules_cold_warm_ssot_and_vp_distance_sign_convention() -> N
     assert any(v.subject == "SPCXxUSD:VAL" for v in viols)
 
 
+def test_dynamic_swing_runner_playbook_and_tightened_xstock_thresholds() -> None:
+    """Verify SSOT swing/runner clause across crypto & equities cold/warm prompts, tightened xStock guard, and clean operator note."""
+    from pathlib import Path
+    from botcore import load_key_value_conf, topic_spec
+    from intelligence.sentiment.collectors.long_horizon_collector import load_active_operator_regime_note
+    from intelligence.sentiment.collectors.macro_telemetry_collector import TelemetrySensorSnapshot
+    from orchestratorOS.lib.technical_repair_ssot import LogEventSummary
+    from orchestratorOS.supervisor.prompt_formatters import (
+        _SWING_RUNNER_COMPACT_CLAUSE,
+        _SWING_RUNNER_EXIT_CLAUSE,
+        build_supervisor_prompt,
+    )
+    from providers.ai_circuit_breaker import parse_intent_circuit_breaker_config
+
+    root_dir = str(Path(__file__).resolve().parent.parent)
+    cb_cfg = parse_intent_circuit_breaker_config(load_key_value_conf(root_dir, root_dir))
+    assert cb_cfg["xstock_sell_min_profit_pct"] == pytest.approx(12.0)
+    assert cb_cfg["xstock_sell_min_target_drop_pct"] == pytest.approx(6.0)
+    assert cb_cfg["xstock_sell_min_confidence"] == pytest.approx(0.92)
+    assert cb_cfg["xstock_sell_cooldown_hours"] == pytest.approx(48.0)
+    assert cb_cfg["xstock_sell_crash_min_target_drop_pct"] == pytest.approx(10.0)
+    assert cb_cfg["xstock_sell_crash_min_confidence"] == pytest.approx(0.94)
+
+    logs = LogEventSummary(0, 0, 0)
+    snap = TelemetrySensorSnapshot()
+    for topic in ("auto_cryptotrade_executor", "auto_sharetrade_executor"):
+        spec = topic_spec(topic)
+        for compact in (False, True):
+            prompt_txt = build_supervisor_prompt(snap, logs, spec=spec, compact_rules=compact)
+            if topic == "auto_cryptotrade_executor":
+                assert (_SWING_RUNNER_COMPACT_CLAUSE if compact else _SWING_RUNNER_EXIT_CLAUSE) in prompt_txt
+                assert ">+12% profit `conf>=0.92` + `target_px` >=6% lower" in prompt_txt
+                assert "48h cooldown" in prompt_txt
+            elif compact:
+                assert _SWING_RUNNER_COMPACT_CLAUSE in prompt_txt
+            else:
+                assert "avoid +2-3% micro-scalps in intact trends" in prompt_txt
+
+    note = load_active_operator_regime_note(root_dir)
+    assert note is not None
+    assert not note["text"].endswith("...")
+    assert "HYPE:" in note["text"] and "SPCX" in note["text"] and "$56,000" in note["text"]
+
+
+
 
 
 

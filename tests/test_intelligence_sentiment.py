@@ -18460,7 +18460,7 @@ def test_cycle5_equity_ob_proxy_symmetry_xstock_prompt_parity_and_invariant_rege
        hardcoded $0.01 spread on $0.90 RGNT), applies session_scale to 5m RTH bars during POST/PRE,
        and anchors uncharted breakout-side depth continuously without fabricating 0.92 fake walls.
     2. Crypto executor full/compact prompts and Kraken xStock active_swing_directive mirror
-       order_guard.conf Path (A) min confidence (>=0.90) and 24h cooldown 1:1 with the gateway.
+       order_guard.conf Path (A) min profit (+12%), confidence (>=0.92), and 48h cooldown 1:1 with the gateway.
     3. audit_rendered_prompt_text matches real production crypto & equities prompt formatting.
     """
     from botcore import topic_spec
@@ -18497,12 +18497,12 @@ def test_cycle5_equity_ob_proxy_symmetry_xstock_prompt_parity_and_invariant_rege
     assert snap_nvda.ask_depth_usd > 62_500.0
     assert 0.50 <= snap_nvda.imbalance_ratio <= 0.72
 
-    # 2. Kraken xStock Path (A) min confidence (0.90) & 24h cooldown surfaced in full/compact prompts and directive
+    # 2. Kraken xStock Path (A) min profit (+12%), drop (>=6%), confidence (0.92) & 48h cooldown surfaced in full/compact prompts and directive
     empty_logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
     crypto_full = build_supervisor_prompt(TelemetrySensorSnapshot(), empty_logs, topic_spec("auto_cryptotrade_executor"), compact_rules=False)
     crypto_comp = build_supervisor_prompt(TelemetrySensorSnapshot(), empty_logs, topic_spec("auto_cryptotrade_executor"), compact_rules=True)
-    assert "profit `conf>=0.9`" in crypto_full
-    assert "profit `conf>=0.9`" in crypto_comp
+    assert ">+12% profit `conf>=0.92`" in crypto_full
+    assert ">+12% profit `conf>=0.92`" in crypto_comp
 
     ws_xs = tmp_path / "ws_xs"
     k_dir = ws_xs / "kraken"
@@ -18843,8 +18843,8 @@ def test_cycle9_10_static_precision_hl_buy_buf_gw_min_survival_rules_and_gold_mi
     share_full = build_supervisor_prompt(snap, logs=None, spec=topic_spec("auto_sharetrade_executor"), compact_rules=False)
     assert "positive-EV `target_px` >= max(0.10%, 2x venue RT fee)" in crypto_full
     assert "hourly replace churn cap (6/h if move < 0.25%)" in crypto_full
-    assert "24h cooldown" in crypto_full
-    assert "24h cooldown" in crypto_comp
+    assert "48h cooldown" in crypto_full
+    assert "48h cooldown" in crypto_comp
     assert "| 0.01 | 0.01 | 0.01 |" in share_full
     assert "max_sell=$0.0" in share_full
 

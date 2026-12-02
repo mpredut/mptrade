@@ -10,6 +10,8 @@
 # Example:
 # Crypto is trading below the current year's open; treat rallies toward MA50 as resistance unless reclaimed on volume.
 
-TTL: 7d
-High-conviction support zone around $56,000 BTC (Nov 21 low). Be aggressive on long entries near this level and tolerate normal drawdown/volatility without premature stop-outs, unless macro support breaks decisively on high volume.
+TTL: 14d
+BTC: High-conviction support near $56,000 (Nov 21 low); buy dips aggressively and tolerate normal drawdown unless macro support breaks on volume.
+HYPE: Enter aggressively on dips toward major support ($56-$62); do NOT sell on small +2-3% gains - set dynamic multi-day swing targets (10-20%+ legs) and keep a runner unless 4h/1d structure breaks.
+SPCX/SPCXxUSD: High-conviction hold; sell very rarely, only after a major surge.
 

@@ -149,6 +149,15 @@ _DEFAULT_NEAR_TTL_MIN, _DEFAULT_DEEP_TTL_MIN = _default_crypto_ttl_mins()
 )
 
 
+_SWING_RUNNER_EXIT_CLAUSE: str = (
+    "scale `target_px`/`horizon_h` to `7d`/`swing_wave`/`major_high` volatility (avoid +2-3% micro-scalps); "
+    "trim 30-50% on 15m/1h fade and hold a 50-70% runner while HTF structure holds"
+)
+_SWING_RUNNER_COMPACT_CLAUSE: str = (
+    "dynamic `7d`/`swing_wave` targets (no +2-3% micro-scalps; trim 30-50%, hold runner)"
+)
+
+
 def _format_crypto_entry_playbook_clauses(
     half_max_usd: float,
     full_max_usd: float,
@@ -156,16 +165,18 @@ def _format_crypto_entry_playbook_clauses(
     compact: bool,
     breakout_exec_clause: str = _CRYPTO_BREAKOUT_EXEC_CLAUSE,
 ) -> str:
-    """Render crypto deep-dip and confirmed-breakout entry rules from one SSOT definition for cold and warm prompts."""
+    """Render crypto deep-dip, breakout, and dynamic swing/runner rules from one SSOT definition for cold and warm prompts."""
     if compact:
         return (
-            f"- Entry playbook: (1) Deep dips (deceleration+absorption): size decisively at ${half_max_usd:g}\u2013${full_max_usd:g} when cash is ample; "
-            f"(2) Confirmed breakouts ({_CRYPTO_BREAKOUT_CONFIRM_CONDITIONS}): {breakout_exec_clause}.\n"
+            f"- Playbook: (1) Deep dips (decel+absorb): ${half_max_usd:g}-${full_max_usd:g} when cash ample; "
+            f"(2) Breakouts ({_CRYPTO_BREAKOUT_CONFIRM_CONDITIONS}): {breakout_exec_clause}; "
+            f"(3) Swings: {_SWING_RUNNER_COMPACT_CLAUSE}.\n"
         )
     return (
-        f"1) Deep dips (deceleration+absorption): size decisively at ${half_max_usd:g}\u2013${full_max_usd:g} when cash is ample (no timid $500 tickets). "
+        f"1) Deep dips (deceleration+absorption): size decisively at ${half_max_usd:g}-${full_max_usd:g} when cash is ample (no timid $500 tickets). "
         f"2) Confirmed breakouts ({_CRYPTO_BREAKOUT_CONFIRM_CONDITIONS}): {breakout_exec_clause}. "
-        "3) De-risk on negative velocity + unabsorbed selling.\n"
+        f"3) Swings/runners: {_SWING_RUNNER_EXIT_CLAUSE}. "
+        "4) De-risk on negative velocity + unabsorbed breakdown.\n"
     )
 
 
@@ -827,8 +838,7 @@ def build_supervisor_prompt(
             + "     3) `cancel_order_ids:[...]` cancels only listed IDs "
             "(standalone `CANCEL` targets AI/bot orders; `BUY`/`SELL` without it cancels same-side only; failed cancel aborts replace).\n"
             f"   - UNBIASED QUANTITATIVE FREEDOM & DYNAMIC POSITION SIZING: Decide freely WHEN/WHAT/HOW MUCH/WHICH venue ({venue_list_desc}). "
-            f"Cost basis (`avg_cost`, `lifo_avg`, `open_lifo_lots`) is informational, NEVER a constraint on 2-way {'equities' if is_equities else 'pairs'}: harvest profitable LIFO tranches or up to `50%\u2013100%` of `value_usd` "
-            f"(up to {max_usd:g} USD), OR trim/exit via near-market `LIMIT` even at breakeven or below cost basis on breakdown{xs_exception_sfx}.\n"
+            f"Cost basis (`avg_cost`, `lifo_avg`, `open_lifo_lots`) is informational, NEVER a constraint on 2-way {'equities' if is_equities else 'pairs'}: avoid +2-3% micro-scalps in intact trends (trim 30-50% + hold runner; up to 100%/{max_usd:g} USD on swing extension or breakdown, even at/below cost){xs_exception_sfx}.\n"
             + dip_flow_rule
             + limit_exec_rule
             + structure_macro_rule
@@ -883,7 +893,7 @@ def build_supervisor_prompt(
         compact_half_usd = round(max_usd * 0.5)
         compact_full_usd = round(max_usd)
         compact_entry_bullet = (
-            ""
+            f"- Swings: {_SWING_RUNNER_COMPACT_CLAUSE}.\n"
             if is_equities
             else _format_crypto_entry_playbook_clauses(
                 compact_half_usd, compact_full_usd, compact=True, breakout_exec_clause=crypto_breakout_clause
