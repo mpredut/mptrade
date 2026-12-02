@@ -42,8 +42,10 @@ from intelligence.sentiment.llm_quota_router import (
     canonical_rest_model,
     is_degraded_trading_model,
     resolve_configured_openai_compat_model,
+    is_external_transport_model,
     resolve_crypto_executor_model_override,
     resolve_stateless_topic_soft_conserve_model,
+    resolve_topic_primary_route,
 )
 from intelligence.sentiment.openai_compat_rest import (
     query_openai_compat_chat,
@@ -1306,6 +1308,12 @@ class GeminiClient(GeminiQuotaRouterMixin):
         now: float,
     ) -> str:
         """Select the healthiest paid ``agy`` CLI model when an external primary/soft route fails."""
+        eff_base = base_cli_model
+        if is_external_transport_model(eff_base):
+            eff_base = next(
+                (m for m in self.fallback_models if m and not is_external_transport_model(m)),
+                "" if is_external_transport_model(self.model) else self.model,
+            )
         q_snap = (
             quota_snapshot
             if isinstance(quota_snapshot, dict)
@@ -1314,13 +1322,13 @@ class GeminiClient(GeminiQuotaRouterMixin):
         alt_cli_fb, _ = resolve_crypto_executor_model_override(
             q_snap,
             high_model="",
-            default_model=base_cli_model,
+            default_model=eff_base,
             fallback_models=self.fallback_models,
             escalate_high_effort=False,
             openai_compat_model="",
             now_ts=now,
         )
-        return alt_cli_fb or base_cli_model
+        return alt_cli_fb or eff_base
 
     def _query_stateless_topic_adapter(
         self,
@@ -1539,6 +1547,16 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 topic_preferred_model = None
         base_cli_model = topic_preferred_model or self.model
         selected_model = explicit_call_model or base_cli_model
+        if (
+            topic_key
+            and not explicit_call_model
+            and not getattr(self, "_explicit_model", False)
+            and not topic_explicit_override
+        ):
+            primary_route = resolve_topic_primary_route(topic_key)
+            if primary_route.is_external and primary_route.transport_ready and primary_route.model:
+                selected_model = primary_route.model
+                allow_cli_fallback = True
         timeout_sec = safe_pos_float(timeout_sec, 15.0)
         cache_ttl_sec = safe_pos_float(cache_ttl_sec, 0.0)
         require_json = bool(getattr(self._JSON_MODE_LOCAL, "require_json", False))

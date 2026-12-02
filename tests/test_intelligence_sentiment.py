@@ -20229,6 +20229,81 @@ def test_monitor_llm_models_provider_status_schema_and_explicit_qwen_override(tm
     assert explicit_route.transport_ready is True
 
 
+def test_qwen_cli_all_topics_wildcard_and_agy_fallback_across_services(tmp_path, monkeypatch):
+    """Verify QWEN_CLI_PRIMARY_TOPICS=all routes every TOPIC_SPECS service to Qwen CLI first with agy CLI fallback."""
+    from core.llm_topics import TOPIC_SPECS, parse_topic_list
+    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_quota_router import resolve_topic_primary_route
+    from intelligence.sentiment.qwen_cli_runner import extract_qwen_cli_text
+
+    # 1. Wildcard expansion covers every registered AI topic
+    assert parse_topic_list("all") == tuple(TOPIC_SPECS.keys())
+    assert parse_topic_list("*") == tuple(TOPIC_SPECS.keys())
+
+    # 2. Clean error extraction for bare {"error": {...}} payloads from qwen CLI
+    txt, err = extract_qwen_cli_text(
+        json.dumps({"error": {"type": "FatalBudgetExceededError", "message": "tool-call budget of 0 exceeded", "code": 55}})
+    )
+    assert txt is None
+    assert err == "tool-call budget of 0 exceeded"
+
+    # 3. Every registered topic routes to qwen_cli:qwen4-max when QWEN_CLI_PRIMARY_TOPICS=all
+    fake_bin = tmp_path / "qwen"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+    monkeypatch.setenv("QWEN_CLI_BIN", str(fake_bin))
+    monkeypatch.setenv("QWEN_CLI_MODELS", "qwen4-max,qwen3.8-max")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "all")
+    for sp in TOPIC_SPECS.values():
+        if sp.override_env_key:
+            monkeypatch.delenv(sp.override_env_key, raising=False)
+
+    for tk in TOPIC_SPECS:
+        route = resolve_topic_primary_route(tk)
+        assert route.transport == "qwen_cli"
+        assert route.model == "qwen_cli:qwen4-max"
+        assert route.is_external is True
+        assert route.transport_ready is True
+
+    # 4. Non-executor service (macro_sentiment) uses Qwen CLI first and falls back to agy CLI on failure
+    client = GeminiClient(
+        cli_path="/bin/sh",
+        model="gemini-4-neon-medium",
+        fallback_models=("gemini-4-neon-medium", "claude-sonnet-5-5-medium"),
+    )
+    client._explicit_model = False
+
+    qwen_attempts = []
+    agy_attempts = []
+
+    monkeypatch.setattr(
+        "intelligence.sentiment.gemini_client.query_qwen_cli_chat",
+        lambda prompt, cfg, **kw: (qwen_attempts.append(kw.get("explicit_model")), ("{\"ok\": true}", "qwen_cli:qwen4-max"))[1],
+    )
+    monkeypatch.setattr(
+        client,
+        "_execute_cli",
+        lambda resume, text, call_timeout, cli_model, *a, **kw: (
+            agy_attempts.append(str(cli_model)),
+            SimpleNamespace(returncode=0, stdout=json.dumps({"response": '{"ok": "agy"}'}), stderr=""),
+        )[1],
+    )
+    res_qwen = client.query_text("macro check", topic_key="macro_sentiment")
+    assert res_qwen == "{\"ok\": true}"
+    assert qwen_attempts == ["qwen4-max"]
+    assert agy_attempts == []
+
+    # Now simulate Qwen CLI failure -> automatic fallback to Antigravity (agy) CLI
+    monkeypatch.setattr(
+        "intelligence.sentiment.gemini_client.query_qwen_cli_chat",
+        lambda prompt, cfg, **kw: (qwen_attempts.append(kw.get("explicit_model")), (None, None))[1],
+    )
+    res_fb = client.query_text("macro check 2", topic_key="macro_sentiment")
+    assert res_fb == "{\"ok\": \"agy\"}"
+    assert len(agy_attempts) == 1
+    assert not agy_attempts[0].startswith(("qwen_cli:", "openai_compat:"))
+
+
 
 
 

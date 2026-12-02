@@ -251,7 +251,10 @@ def canonical_topic_key(topic_key: object) -> str:
 
 
 def parse_topic_list(raw_topics: Any) -> tuple[str, ...]:
-    """Normalize a CSV string or sequence of topic names into deduplicated canonical topic keys."""
+    """Normalize a CSV string or sequence of topic names into deduplicated canonical topic keys.
+
+    Supports ``"all"`` or ``"*"`` wildcards to target every topic registered in ``TOPIC_SPECS``.
+    """
     if isinstance(raw_topics, str):
         items: Any = (tok.strip() for tok in raw_topics.split(","))
     elif isinstance(raw_topics, (list, tuple, set)):
@@ -261,6 +264,12 @@ def parse_topic_list(raw_topics: Any) -> tuple[str, ...]:
     out: list[str] = []
     seen: set[str] = set()
     for item in items:
+        if isinstance(item, str) and item.strip().lower() in ("*", "all"):
+            for spec_key in TOPIC_SPECS:
+                if spec_key not in seen:
+                    seen.add(spec_key)
+                    out.append(spec_key)
+            continue
         tk = canonical_topic_key(item)
         if tk and tk not in seen:
             seen.add(tk)

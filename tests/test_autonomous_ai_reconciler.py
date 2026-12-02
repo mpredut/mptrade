@@ -5635,13 +5635,12 @@ def test_per_topic_neon_high_vs_medium_vs_low_routing_and_120s_timeouts():
     cfg_med = os.environ["LLM_DEFAULT_MODEL"].strip()
     cfg_low = os.environ["LLM_LOW_STAKE_MODEL"].strip()
     cfg_compact = os.environ["LLM_COMPACT_MODEL"].strip()
-    cfg_repair = os.environ["LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR"].strip()
+    cfg_repair = os.environ.get("LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR", "").strip()
     cfg_fbs = [m.strip() for m in os.environ["LLM_FALLBACK_MODELS"].split(",") if m.strip()]
 
-    # 1. Nightly auto_technical_repair uses xhigh override and 240s timeout; high-stake/share/macro use LLM_HIGH_STAKE_MODEL
+    # 1. Nightly auto_technical_repair uses explicit override when set, otherwise LLM_HIGH_STAKE_MODEL (agy fallback)
     repair_spec = topic_spec("auto_technical_repair")
-    assert repair_spec.preferred_model == cfg_repair
-    assert repair_spec.preferred_model.endswith("-xhigh")
+    assert repair_spec.preferred_model == (cfg_repair or cfg_high)
     assert repair_spec.default_timeout_sec == 240.0
 
     for high_topic in ("guard_high_stake", "macro_sentiment"):
@@ -5698,9 +5697,9 @@ def test_per_topic_neon_high_vs_medium_vs_low_routing_and_120s_timeouts():
     assert client.last_model_used == cfg_high
 
     client.query_json("test repair", topic_key="auto_technical_repair", timeout_sec=240.0)
-    assert observed["model"] == cfg_repair
+    assert observed["model"] == (cfg_repair or cfg_high)
     assert observed["timeout"] == 240.0
-    assert client.last_model_used == cfg_repair
+    assert client.last_model_used == (cfg_repair or cfg_high)
 
     client.query_json("test geo", topic_key="macro_geopolitical", timeout_sec=120.0)
     assert observed["model"] == cfg_low
@@ -11446,7 +11445,7 @@ def test_qwen_cli_variant3_primary_crypto_executor_and_disabled_zai_config(tmp_p
     assert root_cfg.get("OPENAI_COMPAT_FALLBACK_URL", "") == ""
     assert root_cfg.get("OPENAI_COMPAT_FALLBACK_MODEL", "") == ""
     assert root_cfg.get("QWEN_CLI_MODELS", "") == "qwen4-max,qwen3.8-max"
-    assert root_cfg.get("QWEN_CLI_PRIMARY_TOPICS", "") == "auto_cryptotrade_executor"
+    assert root_cfg.get("QWEN_CLI_PRIMARY_TOPICS", "") == "all"
     assert resolve_openai_compat_config(url=root_cfg.get("OPENAI_COMPAT_FALLBACK_URL"), models=root_cfg.get("OPENAI_COMPAT_FALLBACK_MODEL")) is None
 
     # 2. AutonomousAIReconciler routes auto_cryptotrade_executor to qwen_cli:qwen4-max with allow_cli_fallback=True

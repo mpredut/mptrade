@@ -184,6 +184,14 @@ def extract_qwen_cli_text(raw_stdout: Any) -> tuple[Optional[str], Optional[str]
     if isinstance(payload, dict):
         if payload.get("type") == "result" or "is_error" in payload or "result" in payload:
             return _extract_result_event(payload)
+        if "error" in payload:
+            err_obj = payload.get("error")
+            err_msg = (
+                clean_scalar_str(err_obj.get("message"))
+                if isinstance(err_obj, dict)
+                else clean_scalar_str(err_obj)
+            )
+            return None, (err_msg or "qwen_cli_error")
         return None, None
     return strip_think_blocks(raw) or None, None
 
