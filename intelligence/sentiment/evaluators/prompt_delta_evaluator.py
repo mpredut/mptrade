@@ -95,6 +95,7 @@ PROMPT_DELTA_BLOCK_SPECS: Tuple[PromptDeltaBlockSpec, ...] = (
     PromptDeltaBlockSpec("hyperliquid_readonly", "HL_Summary", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "execution"),
     # G3: Event-only anti-bias blocks (never repeated unchanged on warm turns; refreshed on FULL_KEYFRAME)
     PromptDeltaBlockSpec("operator_regime_note", "Operator_Note", "G3", PROMPT_DELTA_GROUP_CADENCES["G3"], "macro"),
+    PromptDeltaBlockSpec("price_watcher_alerts", "Price_Alerts", "G3", PROMPT_DELTA_GROUP_CADENCES["G3"], "macro"),
     PromptDeltaBlockSpec("sentiment_advisor_summary", "Advisor_Summary", "G3", PROMPT_DELTA_GROUP_CADENCES["G3"], "macro"),
     PromptDeltaBlockSpec("geopolitical_summary", "Geo_Summary", "G3", PROMPT_DELTA_GROUP_CADENCES["G3"], "macro"),
     PromptDeltaBlockSpec("breaking_news", "News", "G3", PROMPT_DELTA_GROUP_CADENCES["G3"], "news"),
@@ -305,6 +306,15 @@ def _extract_block_fingerprints(
             "text": str(op_note.get("text") or "").strip(),
             "exp": op_note.get("expires_ts"),
         })
+
+    pw_alerts = _resolve_macro_map(sensors, "price_watcher_alerts")
+    pw_items = pw_alerts.get("alerts") if isinstance(pw_alerts.get("alerts"), list) else []
+    if pw_items:
+        block_hashes["price_watcher_alerts"] = _hash_payload([
+            (a.get("symbol"), a.get("direction"), a.get("tier"), a.get("ts"), a.get("pct"))
+            for a in pw_items
+            if isinstance(a, Mapping)
+        ])
 
     mc = _resolve_macro_map(sensors, "macro_calendar") or resolve_macro_economic_calendar(
         now_ts=now_ts,

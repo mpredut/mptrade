@@ -1020,7 +1020,8 @@ def test_cycle14_section0_recent_order_new_fill_rules_parity_and_active_plan_rr_
     for stale_tok in ("dist_from_spot_pct", "fill_prob_1h_pct", "recommended_front_run_px"):
         assert stale_tok not in rules_cr
     assert "(`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`)" in rules_cr
-    assert "(`Fill1h<=5%` or `|Dist|>4%`) or wall-trapped (`front_run=` / `Note` wall flags)" in rules_cr
+    assert "re-anchor stale/far (`|Dist|>4%`) orders via `replace_open_orders: true`" in rules_cr
+    assert "do NOT chase BUY limits higher to front-run walls" in rules_cr
 
     txt_eq = build_supervisor_prompt(
         SimpleNamespace(evaluated_at_ts=t0), None, spec=topic_spec("auto_sharetrade_executor"), compact_rules=False
@@ -3822,10 +3823,11 @@ def test_p0_breakout_rules_cold_warm_ssot_and_vp_distance_sign_convention() -> N
     from intelligence.sentiment.evaluators.price_series_evaluator import build_vp_position_dict
     from orchestratorOS.lib.technical_repair_ssot import LogEventSummary
     from orchestratorOS.supervisor.prompt_formatters import (
-        _CRYPTO_BREAKOUT_CONFIRM_CONDITIONS,
-        _CRYPTO_BREAKOUT_EXEC_CLAUSE,
+        _CRYPTO_DIP_ACCUM_CONDITIONS,
+        _CRYPTO_NO_CHASE_POLICY,
         _CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC,
         _CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC,
+        _CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE,
         build_supervisor_prompt,
     )
 
@@ -3873,8 +3875,10 @@ def test_p0_breakout_rules_cold_warm_ssot_and_vp_distance_sign_convention() -> N
     warm = build_supervisor_prompt(sensors, logs, spec=spec, compact_rules=True)
 
     for label, prompt_txt in (("cold", cold), ("warm", warm)):
-        assert _CRYPTO_BREAKOUT_CONFIRM_CONDITIONS in prompt_txt, f"Missing SSOT breakout conditions in {label}"
-        assert _CRYPTO_BREAKOUT_EXEC_CLAUSE in prompt_txt, f"Missing SSOT breakout execution clause in {label}"
+        assert _CRYPTO_DIP_ACCUM_CONDITIONS in prompt_txt, f"Missing SSOT dip accumulation conditions in {label}"
+        assert _CRYPTO_NO_CHASE_POLICY in prompt_txt, f"Missing SSOT no-chase policy in {label}"
+        assert _CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE in prompt_txt, f"Missing SSOT structural invalidation clause in {label}"
+        assert "tight `invalidation_px`" not in prompt_txt, f"Legacy tight invalidation_px must be absent in {label}"
         exp_exec = _CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC if label == "cold" else _CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC
         assert exp_exec in prompt_txt, f"Missing SSOT adaptive execution spec in {label}"
         assert "MARKET" in prompt_txt and "post-only" in prompt_txt and "auto-TTL" in prompt_txt
@@ -3934,6 +3938,105 @@ def test_dynamic_swing_runner_playbook_and_tightened_xstock_thresholds() -> None
     assert note is not None
     assert not note["text"].endswith("...")
     assert "HYPE:" in note["text"] and "SPCX" in note["text"] and "$56,000" in note["text"]
+
+
+def test_price_watcher_alerts_prompt_integration_delta_and_gate(tmp_path) -> None:
+    """Verify read-only pricewatcher state loading, Section 2 rendering, G3 delta elision, and fresh-alert delta-gate wake."""
+    from botcore import topic_spec
+    from intelligence.macro_sentiment_ssot import TelemetrySensorSnapshot
+    from intelligence.sentiment.collectors.long_horizon_collector import load_recent_price_watcher_alerts
+    from intelligence.sentiment.evaluators.long_horizon_evaluator import evaluate_price_watcher_alerts
+    from intelligence.sentiment.evaluators.prompt_delta_evaluator import evaluate_prompt_delta_plan
+    from orchestratorOS.lib.technical_repair_ssot import LogEventSummary
+    from orchestratorOS.supervisor.crypto_executor_delta_gate import evaluate_crypto_executor_delta_gate
+    from orchestratorOS.supervisor.prompt_formatters import build_supervisor_prompt
+    from state_stores.price_watcher_state import PriceWatcherStateStore
+
+    now_s = 1_796_220_000.0
+    state_path = PriceWatcherStateStore.default_state_path(str(tmp_path))
+    raw_state = {
+        "BTC_up": {"ts": now_s - 7200.0, "tier": 1, "last_pct": 6.12},
+        "BTCUSDC_up": {"ts": now_s - 14400.0, "tier": 1, "last_pct": 6.01},  # older duplicate of BTC RISE
+        "HYPE_down": {"ts": now_s - 1800.0, "tier": 2, "last_pct": 9.85},
+        "SPCX_up": {"ts": now_s - 3600.0, "tier": 1, "last_pct": 5.10},
+        "ARBUSDC_up": {"ts": now_s - 100000.0, "tier": 1, "last_pct": 4.20},  # >24h stale -> filtered
+        "TAO_down": {"ts": now_s + 500.0, "tier": 1, "last_pct": 7.0},  # future-skewed -> filtered
+    }
+    assert PriceWatcherStateStore.save_state(state_path, raw_state) is True
+
+    # 1. Pure evaluator deduplicates BTC/BTCUSDC, filters >24h & future ts, signs DROP negative, sorts newest-first
+    loaded = load_recent_price_watcher_alerts(str(tmp_path), now_ts=now_s)
+    assert loaded is not None
+    alerts = loaded["alerts"]
+    assert [a["symbol"] for a in alerts] == ["HYPE", "SPCX", "BTC"]
+    assert alerts[0]["direction"] == "DROP" and alerts[0]["pct"] == pytest.approx(-9.85) and alerts[0]["tier"] == 2
+    assert alerts[2]["direction"] == "RISE" and alerts[2]["pct"] == pytest.approx(6.12)
+    assert evaluate_price_watcher_alerts({}, now_ts=now_s) is None
+
+    # 2. Section 2 renders all fresh alerts on crypto scope and only equity bases (SPCX) on equities scope
+    snap = TelemetrySensorSnapshot(evaluated_at_ts=now_s, price_watcher_alerts=loaded)
+    logs = LogEventSummary(0, 0, 0)
+    cr_txt = build_supervisor_prompt(snap, logs, spec=topic_spec("auto_cryptotrade_executor"), compact_rules=False)
+    assert "Price Watcher Alerts (ntfy-price-1978, 24h): HYPE DROP -9.85% (t2, 30m ago), SPCX RISE +5.10% (t1, 1.0h ago), BTC RISE +6.12% (t1, 2.0h ago)" in cr_txt
+    eq_txt = build_supervisor_prompt(snap, logs, spec=topic_spec("auto_sharetrade_executor"), compact_rules=False)
+    assert "Price Watcher Alerts (ntfy-price-1978, 24h): SPCX RISE +5.10% (t1, 1.0h ago)" in eq_txt
+    assert "HYPE DROP" not in eq_txt
+
+    # 3. G3 event-only delta plan omits unchanged alerts on warm turn and flags [NEW] on escalation
+    plan_cold = evaluate_prompt_delta_plan(snap, prev_state=None, is_warm_resume=False, now_ts=now_s)
+    plan_warm_same = evaluate_prompt_delta_plan(snap, prev_state=plan_cold.next_state, is_warm_resume=True, now_ts=now_s + 360.0)
+    assert plan_warm_same.action_for("price_watcher_alerts") == "OMIT"
+    warm_same_txt = build_supervisor_prompt(
+        snap, logs, spec=topic_spec("auto_cryptotrade_executor"), compact_rules=True, delta_plan=plan_warm_same
+    )
+    assert "Price Watcher Alerts (ntfy-price-1978" not in warm_same_txt
+
+    raw_escalated = {**raw_state, "HYPE_down": {"ts": now_s + 300.0, "tier": 3, "last_pct": 12.40}}
+    snap_esc = TelemetrySensorSnapshot(
+        evaluated_at_ts=now_s + 360.0,
+        price_watcher_alerts=evaluate_price_watcher_alerts(raw_escalated, now_ts=now_s + 360.0),
+    )
+    plan_warm_new = evaluate_prompt_delta_plan(snap_esc, prev_state=plan_cold.next_state, is_warm_resume=True, now_ts=now_s + 360.0)
+    assert plan_warm_new.action_for("price_watcher_alerts") == "SHOW_NEW"
+    warm_new_txt = build_supervisor_prompt(
+        snap_esc, logs, spec=topic_spec("auto_cryptotrade_executor"), compact_rules=True, delta_plan=plan_warm_new
+    )
+    assert "Price Watcher Alerts (ntfy-price-1978, 24h) [NEW]: HYPE DROP -12.40% (t3, 1m ago)" in warm_new_txt
+
+    # 4. Delta-gate ignores old alerts (ts <= prev_ts) on quiet cycles, but wakes immediately on a fresh alert (ts > prev_ts)
+    prev_eval = {
+        "ts": now_s - 600.0,
+        "summary": "HOLD",
+        "market_trading_decisions": [{"decision": "HOLD"}],
+        "model_used": "gemini-4-neon-medium",
+        "delta_gate_meta": {
+            "eval_prices": {"BTCUSDC": 60000.0},
+            "macro_verdict": "",
+            "geo_risk": 0.0,
+            "latest_fill_ts": 0.0,
+            "open_order_ids": [],
+            "order_attention_flags": [],
+            "plan_states": {},
+            "price_watcher_latest_ts": now_s - 1800.0,
+        },
+    }
+    snap_quiet = TelemetrySensorSnapshot(
+        evaluated_at_ts=now_s,
+        prices_and_trends={"BTCUSDC": {"price": 60010.0}},
+        price_watcher_alerts=loaded,
+    )
+    skip_old, _, _, _ = evaluate_crypto_executor_delta_gate(snap_quiet, prev_eval, now_ts=now_s)
+    assert skip_old is True
+
+    snap_fresh_alert = TelemetrySensorSnapshot(
+        evaluated_at_ts=now_s + 360.0,
+        prices_and_trends={"BTCUSDC": {"price": 60010.0}},
+        price_watcher_alerts=evaluate_price_watcher_alerts(raw_escalated, now_ts=now_s + 360.0),
+    )
+    skip_new, wake_rsn, _, meta_new = evaluate_crypto_executor_delta_gate(snap_fresh_alert, prev_eval, now_ts=now_s + 360.0)
+    assert skip_new is False and wake_rsn == "price_watcher_alert"
+    assert meta_new["price_watcher_latest_ts"] == pytest.approx(now_s + 300.0)
+
 
 
 

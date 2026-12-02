@@ -53,6 +53,7 @@ from intelligence.macro_sentiment_ssot import (
     load_cached_long_horizon_snapshot,
 )
 from intelligence.sentiment.evaluators.long_horizon_evaluator import (
+    evaluate_price_watcher_alerts,
     evaluate_symbol_long_horizon,
     format_horizon_label,
     parse_operator_regime_note_text,
@@ -68,6 +69,7 @@ from providers.ohlc_bar_archive import (
 )
 from providers.ohlc_utils import extract_yahoo_chart_ohlcv_bars
 from state_io import atomic_write_json, parse_json_payload, read_text_file
+from state_stores.price_watcher_state import PriceWatcherStateStore
 
 logger = logging.getLogger("intelligence.sentiment.long_horizon_collector")
 
@@ -987,3 +989,24 @@ def load_active_operator_regime_note(
     if parsed is not None:
         parsed["path"] = note_path
     return parsed
+
+
+def load_recent_price_watcher_alerts(
+    workspace_dir: str = ".",
+    *,
+    now_ts: Optional[float] = None,
+    max_age_hours: float = 24.0,
+    read_json_fn: Optional[Callable[[str], Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Passively read ``statedb/prices/price_watcher_state.json`` and return fresh 24h alerts (read-only)."""
+    raw_state = PriceWatcherStateStore.read_state_readonly(
+        workspace_dir,
+        read_json_fn=read_json_fn,
+    )
+    if not raw_state:
+        return None
+    return evaluate_price_watcher_alerts(
+        raw_state,
+        now_ts=now_ts,
+        max_age_hours=max_age_hours,
+    )

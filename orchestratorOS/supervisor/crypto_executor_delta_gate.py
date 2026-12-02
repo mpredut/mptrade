@@ -727,6 +727,14 @@ def evaluate_crypto_executor_delta_gate(
     )
     if op_note_sig:
         snapshot_meta["operator_note_sig"] = op_note_sig
+    pw_alerts_obj = getattr(sensors, "price_watcher_alerts", None)
+    pw_latest_ts = (
+        safe_pos_float(pw_alerts_obj.get("ts"), default=0.0) or 0.0
+        if isinstance(pw_alerts_obj, Mapping) and pw_alerts_obj.get("alerts")
+        else 0.0
+    )
+    if pw_latest_ts > 0.0:
+        snapshot_meta["price_watcher_latest_ts"] = round(pw_latest_ts, 3)
 
     (
         max_move_pct,
@@ -765,6 +773,9 @@ def evaluate_crypto_executor_delta_gate(
     prev_op_note_sig = str(prev_meta.get("operator_note_sig") or "")
     if op_note_sig != prev_op_note_sig:
         return False, ("operator_note_updated" if op_note_sig else "operator_note_cleared"), escalate_high_effort, snapshot_meta
+    prev_pw_latest_ts = safe_pos_float(prev_meta.get("price_watcher_latest_ts"), default=0.0) or 0.0
+    if pw_latest_ts > 0.0 and pw_latest_ts > prev_ts and pw_latest_ts > prev_pw_latest_ts:
+        return False, "price_watcher_alert", escalate_high_effort, snapshot_meta
     if not prev_map or prev_ts <= 0.0 or prev_ts > eff_now + 5.0:
         return False, "no_prev_eval", escalate_high_effort, snapshot_meta
     if is_degraded_trading_model(prev_map.get("model_used")):

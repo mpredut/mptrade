@@ -92,6 +92,7 @@ from instrument_registry import (
     is_equity_symbol,
     observe_only_registry_symbols,
     resolve_symbol_identity,
+    symbols_for,
 )
 from providers.ai_survival_guard import (
     format_ai_calibration_feedback_line,
@@ -468,6 +469,55 @@ def _format_operator_regime_note_line(
     return f"- Operator Strategic Note (updated={op_upd}{exp_s}){op_tag}: {str(op_note['text']).strip()}"
 
 
+def _format_price_watcher_alerts_line(
+    sensors: Any,
+    *,
+    is_equities_scope: bool = False,
+    now_ts: Optional[float] = None,
+    delta_plan: Optional[Any] = None,
+    force_show: bool = False,
+) -> Optional[str]:
+    """Format fresh 24h ``pricewatcher`` (``ntfy-price-1978``) p95 threshold alerts for Section 2."""
+    macro = getattr(sensors, "macro_and_sentiment", None) or {}
+    pw = _resolve_macro_sensor(sensors, macro, "price_watcher_alerts")
+    raw_alerts = pw.get("alerts") if isinstance(pw, dict) else None
+    if not isinstance(raw_alerts, list) or not raw_alerts:
+        return None
+    if not force_show and delta_plan is not None and not delta_plan.should_show("price_watcher_alerts"):
+        return None
+    eq_bases = (
+        {canonical_base_asset(s) for s in symbols_for("t212") if canonical_base_asset(s)}
+        if is_equities_scope
+        else None
+    )
+    eff_now = safe_pos_float(now_ts, default=None)
+    parts: List[str] = []
+    for item in raw_alerts:
+        if not isinstance(item, dict):
+            continue
+        sym = str(item.get("symbol") or "").strip().upper()
+        direction = str(item.get("direction") or "").strip().upper()
+        if not sym or direction not in ("RISE", "DROP"):
+            continue
+        if eq_bases is not None and sym not in eq_bases:
+            continue
+        pct_v = safe_float(item.get("pct"), None)
+        pct_s = f" {fmt_signed(pct_v, 2)}%" if pct_v is not None else ""
+        tier = max(1, safe_int(item.get("tier"), default=1))
+        a_ts = safe_pos_float(item.get("ts"), default=None)
+        if eff_now is not None and a_ts is not None:
+            age_h = max(0.0, (eff_now - a_ts) / 3600.0)
+        else:
+            age_h = safe_nonneg_float(item.get("age_h"), default=0.0)
+        age_s = f"{age_h * 60.0:.0f}m" if age_h < 1.0 else f"{age_h:.1f}h"
+        parts.append(f"{sym} {direction}{pct_s} (t{tier}, {age_s} ago)")
+    if not parts:
+        return None
+    pw_tag = delta_plan.tag_for("price_watcher_alerts") if delta_plan is not None else ""
+    win_h = safe_pos_float(pw.get("window_hours"), default=24.0) or 24.0
+    return f"- Price Watcher Alerts (ntfy-price-1978, {win_h:g}h){pw_tag}: {', '.join(parts)}"
+
+
 def _format_macro_and_news_section(
     sensors: Any,
     asset_scope: Any = "all",
@@ -764,6 +814,13 @@ def _format_macro_and_news_section(
         op_note_line := _format_operator_regime_note_line(sensors, delta_plan=delta_plan)
     ):
         lines.append(op_note_line)
+    if pw_alerts_line := _format_price_watcher_alerts_line(
+        sensors,
+        is_equities_scope=is_equities_scope,
+        now_ts=ref_now,
+        delta_plan=delta_plan,
+    ):
+        lines.append(pw_alerts_line)
     if is_equities_scope:
         lines.extend([
             f"- US Equity & Macro Regime: {eq_reg_line}{_age_sfx(mb_bench, parens=True, now_ts=ref_now) if isinstance(mb_bench, dict) else ''}",

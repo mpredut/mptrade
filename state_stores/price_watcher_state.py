@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from cachepaths import (
     EXACT_LEGACY_FILENAMES,
@@ -12,7 +12,7 @@ from cachepaths import (
     get_cachedb_dir,
     get_statedb_dir,
 )
-from state_io import load_json_state, save_json_state
+from state_io import load_json_state, read_json_dict, save_json_state
 
 from .base import StateStoreBase
 
@@ -108,6 +108,27 @@ class PriceWatcherStateStore(StateStoreBase):
             label="PriceChecker cooldowns",
         )
         return raw if isinstance(raw, dict) else {}
+
+    @classmethod
+    def read_state_readonly(
+        cls,
+        workspace_dir: Optional[str] = None,
+        *,
+        read_json_fn: Optional[Callable[[str], Any]] = None,
+    ) -> dict[str, Any]:
+        """Passively read ``statedb/prices/price_watcher_state.json`` without mutating or migrating files."""
+        target = cls.default_state_path(workspace_dir)
+        reader = read_json_fn if callable(read_json_fn) else read_json_dict
+        for cand in (target, *cls._legacy_candidates(target)):
+            if not cand.is_file():
+                continue
+            try:
+                raw = reader(str(cand))
+            except Exception:
+                raw = None
+            if isinstance(raw, dict) and raw:
+                return dict(raw)
+        return {}
 
     @classmethod
     def save_state(cls, path: str | os.PathLike, payload: dict[str, Any]) -> bool:

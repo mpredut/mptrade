@@ -87,10 +87,16 @@ _LIVE_DOMAIN_AGE_KEYS = frozenset({
 })
 _TRIGGER_SYM_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]{2,18}\b")
 
-# SSOT breakout & adaptive MARKET/LIMIT + auto-TTL execution policy clauses shared by cold (FULL_KEYFRAME) and warm (WARM_DELTA) prompts.
-_CRYPTO_BREAKOUT_CONFIRM_CONDITIONS = (
-    "`vel_90s>0`, `vel_5m>0`, `acc_90s>=0`, `vs_6h>=1.2x` or `rvol>=1.2x` / strong `agg_spot_cvd_15m`, "
-    "supportive `cvd`/`taker_ratio`, clear runway below ask walls"
+# SSOT dip-accumulation, anti-chase, structural-invalidation & adaptive MARKET/LIMIT + auto-TTL execution clauses
+# shared by cold (FULL_KEYFRAME) and warm (WARM_DELTA) prompts.
+_CRYPTO_DIP_ACCUM_CONDITIONS: str = (
+    "decel+absorb (`acc_90s`/`5m>=0` or flat `vel_5m`, bid/`spot_cvd` support near `VAL`/`POC` or 24h `pricewatcher` `DROP`; no falling knives)"
+)
+_CRYPTO_NO_CHASE_POLICY: str = (
+    "no 90s/15m breakout chasing (`pos_15m` 80-100%) or chasing BUY limits higher to front-run walls; enter support pullbacks (`BTC` 24h `RISE` confirms trend)"
+)
+_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE: str = (
+    "`invalidation_px` on 4h/1d structure (>=2.5-4% crypto, no tight -0.8%..-1.2% noise stops)"
 )
 
 
@@ -99,19 +105,9 @@ def _format_crypto_exec_clauses(
     market_min_conf: float,
     near_ttl_min: float,
     deep_ttl_min: float,
-) -> Tuple[str, str, str]:
-    """Build SSOT breakout, full-execution, and compact-execution clauses from configured thresholds."""
+) -> Tuple[str, str]:
+    """Build SSOT full-execution and compact-execution clauses from configured thresholds."""
     mkt_enabled = market_min_conf > 0.0
-    mkt_clause = (
-        f'high-conviction `conf>={market_min_conf:g}` on HL/Binance may use `"order_type":"MARKET"` (HL IOC 50bp cap); '
-        if mkt_enabled
-        else ""
-    )
-    breakout_clause = (
-        f"{mkt_clause}else near-BBO `LIMIT` (crossing on Binance USDC `taker<=maker`, post-only maker on HL/Kraken; "
-        'explicit `limit_price`, `urgency:"NORMAL"`, positive-EV `target_px`, tight `invalidation_px`) '
-        "even at high `pos_15m` (80\u2013100%); skip if wall-capped/distributing"
-    )
     full_spec = (
         f'adaptive `"order_type": "MARKET"` (`conf>={market_min_conf:g}` on HL/Binance; HL IOC 50bp cap) or fee-aware `"LIMIT"` '
         f"(crossing <=+/-0.25% on Binance USDC `taker<=maker`; post-only maker on HL/Kraken; "
@@ -128,7 +124,7 @@ def _format_crypto_exec_clauses(
         if mkt_enabled
         else f"fee-aware `LIMIT` (crossing Binance, post-only HL/Kraken; auto-TTL {near_ttl_min:g}m/{deep_ttl_min:g}m)"
     )
-    return breakout_clause, full_spec, compact_spec
+    return full_spec, compact_spec
 
 
 def _default_crypto_ttl_mins() -> Tuple[float, float]:
@@ -139,7 +135,6 @@ def _default_crypto_ttl_mins() -> Tuple[float, float]:
 
 _DEFAULT_NEAR_TTL_MIN, _DEFAULT_DEEP_TTL_MIN = _default_crypto_ttl_mins()
 (
-    _CRYPTO_BREAKOUT_EXEC_CLAUSE,
     _CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC,
     _CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC,
 ) = _format_crypto_exec_clauses(
@@ -151,10 +146,10 @@ _DEFAULT_NEAR_TTL_MIN, _DEFAULT_DEEP_TTL_MIN = _default_crypto_ttl_mins()
 
 _SWING_RUNNER_EXIT_CLAUSE: str = (
     "scale `target_px`/`horizon_h` to `7d`/`swing_wave`/`major_high` volatility (avoid +2-3% micro-scalps); "
-    "trim 30-50% on 15m/1h fade and hold a 50-70% runner while HTF structure holds"
+    "trim 30-50% on 15m/1h fade or alt `pricewatcher` `RISE` and hold a 50-70% runner while HTF structure holds"
 )
 _SWING_RUNNER_COMPACT_CLAUSE: str = (
-    "dynamic `7d`/`swing_wave` targets (no +2-3% micro-scalps; trim 30-50%, hold runner)"
+    "dynamic `7d`/`swing_wave` targets (no +2-3% micro-scalps; trim 30-50% on fade/alt RISE, hold runner)"
 )
 
 
@@ -163,20 +158,21 @@ def _format_crypto_entry_playbook_clauses(
     full_max_usd: float,
     *,
     compact: bool,
-    breakout_exec_clause: str = _CRYPTO_BREAKOUT_EXEC_CLAUSE,
 ) -> str:
-    """Render crypto deep-dip, breakout, and dynamic swing/runner rules from one SSOT definition for cold and warm prompts."""
+    """Render crypto deep-dip, anti-chase, structural-invalidation, and swing/runner rules from one SSOT definition."""
     if compact:
         return (
-            f"- Playbook: (1) Deep dips (decel+absorb): ${half_max_usd:g}-${full_max_usd:g} when cash ample; "
-            f"(2) Breakouts ({_CRYPTO_BREAKOUT_CONFIRM_CONDITIONS}): {breakout_exec_clause}; "
-            f"(3) Swings: {_SWING_RUNNER_COMPACT_CLAUSE}.\n"
+            f"- Playbook: (1) Dips ({_CRYPTO_DIP_ACCUM_CONDITIONS}): ${half_max_usd:g}-${full_max_usd:g} (`urgency:\"NORMAL\"`); "
+            f"(2) No-chase: {_CRYPTO_NO_CHASE_POLICY}; "
+            f"(3) Stops: {_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE}; "
+            f"(4) Swings: {_SWING_RUNNER_COMPACT_CLAUSE}.\n"
         )
     return (
-        f"1) Deep dips (deceleration+absorption): size decisively at ${half_max_usd:g}-${full_max_usd:g} when cash is ample (no timid $500 tickets). "
-        f"2) Confirmed breakouts ({_CRYPTO_BREAKOUT_CONFIRM_CONDITIONS}): {breakout_exec_clause}. "
-        f"3) Swings/runners: {_SWING_RUNNER_EXIT_CLAUSE}. "
-        "4) De-risk on negative velocity + unabsorbed breakdown.\n"
+        f"1) Deep dips ({_CRYPTO_DIP_ACCUM_CONDITIONS}): size ${half_max_usd:g}-${full_max_usd:g} (`urgency:\"NORMAL\"`) when cash ample. "
+        f"2) No-chase: {_CRYPTO_NO_CHASE_POLICY}. "
+        f"3) Structural stops: {_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE}. "
+        f"4) Swings: {_SWING_RUNNER_EXIT_CLAUSE}. "
+        "5) Defensive exits only on confirmed HTF breakdown + unabsorbed selling.\n"
     )
 
 
@@ -726,7 +722,7 @@ def build_supervisor_prompt(
     rep_min_delta_pct = gw_th["replace_min_price_delta_pct"]
     mkt_min_conf = gw_th["market_min_confidence"]
     near_ttl_m, deep_ttl_m = _default_crypto_ttl_mins()
-    crypto_breakout_clause, crypto_exec_spec, crypto_compact_spec = _format_crypto_exec_clauses(
+    crypto_exec_spec, crypto_compact_spec = _format_crypto_exec_clauses(
         market_min_conf=mkt_min_conf,
         near_ttl_min=near_ttl_m,
         deep_ttl_min=deep_ttl_m,
@@ -761,10 +757,10 @@ def build_supervisor_prompt(
             "Scale in on downside deceleration + absorption; de-risk when negative velocity/acceleration aligns with unabsorbed selling.\n"
             if is_equities
             else (
-                "   - CONTRARIAN DIP ACCUMULATION (SCALE-IN), BREAKOUT MOMENTUM & KINEMATICS: Weigh `kinematics(vel_90s/5m, acc_90s/5m, kalman_z)`, `kalman_vel`, "
-                "`bottom_6h`, `vs_btc`, `cvd_5m/15m`, `spot_cvd_15m` (`[real_spot]` vs `[est:ob+15m]`, never double-count with `ob_imbalance` `[0..1, 0.5=neutral]`), `rvol`, `taker_ratio`, L2 walls. "
+                "   - CONTRARIAN DIP ACCUMULATION (SCALE-IN), KINEMATICS & ANTI-CHASE: Weigh `kinematics(vel_90s/5m, acc_90s/5m, kalman_z)`, `kalman_vel`, "
+                "`bottom_6h`, `vs_btc`, `cvd_5m/15m`, `spot_cvd_15m` (`[real_spot]` vs `[est:ob+15m]`, no double-count with `ob_imbalance`), `rvol`, `taker_ratio`, L2 walls, & Section 2 `Price Watcher Alerts`. "
                 + _format_crypto_entry_playbook_clauses(
-                    half_max_usd, full_max_usd, compact=False, breakout_exec_clause=crypto_breakout_clause
+                    half_max_usd, full_max_usd, compact=False
                 )
             )
         )
@@ -777,10 +773,10 @@ def build_supervisor_prompt(
             if is_equities
             else (
                 f"   - SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL): Submit {crypto_exec_spec}: "
-                "(a) High-conviction momentum/urgent exits on HL/Binance fill immediately via `MARKET` (7bp/7.12bp fee is negligible vs move); when `taker <= maker` (Binance USDC) crossing `LIMIT` also fills cheaper than maker; Kraken stays post-only `LIMIT`. "
-                "(b) Passive `LIMIT` rests at walls/BBO (`[agg_X]`=aggregated zones); unfilled limits auto-cancel in `monitororder` on TTL. "
-                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and `mk15m`/`mk1h` (<0=adverse), `unf_miss1h` (>0=too passive), `arr_bps` (selection bias, NOT alpha), `unfilled_off_bps`, `fill_by_offset`: "
-                "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) or wall-trapped (`front_run=` / `Note` wall flags) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
+                "(a) Urgent exits or confirmed dip fills on HL/Binance may use `MARKET`; Binance USDC `taker <= maker` favors crossing `LIMIT`; Kraken stays post-only `LIMIT`. "
+                "(b) Passive `LIMIT` rests at walls/BBO (`[agg_X]`); auto-TTL cancels unfilled orders. "
+                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`unfilled_off_bps`: "
+                "re-anchor stale/far (`|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` and do NOT chase BUY limits higher to front-run walls (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             )
         )
         structure_macro_rule = (
@@ -811,7 +807,7 @@ def build_supervisor_prompt(
             "   - ZERO PROFIT OR STRATEGY GUARDS (AI SURVIVAL BREAKERS ONLY): Maximize risk-adjusted net NAV (after fees). Deterministic order_guard gates "
             "(G_PROF, GO1, GT_*, G_QLIMIT*, GI_*, GLLM*) are BYPASSED on BUY & SELL. Deterministic bots/configs run in parallel as optional advisory references only--ZERO obligation to follow them. "
             "Only AI survival breakers "
-            "(flip cooldown unless `invalidation_px`/`target_px` or net edge triggers, 6h whipsaw cap, "
+            "(flip cooldown unless `target_px`, net edge, or structural `invalidation_px` >= emergency drop triggers, 6h whipsaw cap, "
             + ev_rr_clause
             + (
                 f"hourly replace churn cap ({max_hr_rep}/h if move < {rep_min_delta_pct:g}%), "
@@ -896,7 +892,7 @@ def build_supervisor_prompt(
             f"- Swings: {_SWING_RUNNER_COMPACT_CLAUSE}.\n"
             if is_equities
             else _format_crypto_entry_playbook_clauses(
-                compact_half_usd, compact_full_usd, compact=True, breakout_exec_clause=crypto_breakout_clause
+                compact_half_usd, compact_full_usd, compact=True
             )
         )
         compact_order_rule = (

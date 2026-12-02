@@ -84,7 +84,8 @@ _FILLED_VENUE_STATUSES: frozenset[str] = frozenset({"FILLED", "CLOSED", "PARTIAL
 _WIN_EDGE_PCT = 0.20
 _LOSS_EDGE_PCT = -0.35
 _OPEN_MTM_LOSS_EDGE_PCT = -1.50
-_EMERGENCY_SELL_EDGE_MULT = 2.5
+_EMERGENCY_SELL_EDGE_MULT = 4.0
+_MIN_EMERGENCY_SELL_DROP_PCT = 2.0
 _MAX_BOT_FLIP_COOLDOWN_SEC = 1800.0
 _WHIPSAW_WINDOW_SEC = 21600.0
 _REFERENCE_RT_FEE_BPS = 20.0
@@ -994,6 +995,17 @@ def evaluate_ai_tokenized_equity_sell_guard(
     return True, "", metrics
 
 
+def _signed_flip_edge_pct(side: str, ref_opp_px: float, cur_px: float) -> Optional[float]:
+    """Return signed favorable percentage move from ``ref_opp_px`` to ``cur_px`` for ``side``."""
+    if ref_opp_px <= 0.0 or cur_px <= 0.0:
+        return None
+    return (
+        ((cur_px - ref_opp_px) / ref_opp_px) * 100.0
+        if side == "SELL"
+        else ((ref_opp_px - cur_px) / ref_opp_px) * 100.0
+    )
+
+
 def evaluate_ai_ping_pong_guard(
     intent: dict[str, Any],
     existing_intents: list[dict[str, Any]],
@@ -1013,11 +1025,12 @@ def evaluate_ai_ping_pong_guard(
     """Deterministic fee-aware anti-ping-pong guard protecting against rapid unprofitable opposite-side flips.
 
     Returns ``(allowed, reason, metrics)``.
-    - Allows opposite-side flips immediately when the AI's pre-committed ``invalidation_px`` or
-      ``target_px`` plan level is triggered.
+    - Allows opposite-side flips immediately on ``TARGET_HIT``, or on ``INVALIDATED`` only when
+      favorable edge >= effective edge or adverse move reaches ``-emergency_drop_pct`` (blocking
+      tight micro-stop whipsaws below ``max(2.0%, 4.0 * effective_edge)``).
     - Scales ``flip_min_edge_pct`` by venue round-trip fee (anchored at Binance 20 bps RT), and
       allows flips when favorable edge >= effective edge or on emergency defensive ``SELL`` drops
-      <= ``-2.5 * effective_edge`` (or ``urgency == "HIGH"`` <= ``-effective_edge``).
+      <= ``-max(2.0%, 4.0 * effective_edge)``.
     - Blocks narrow-band/adverse rapid flips within ``flip_cooldown_min`` (including fresh ``by=BOT`` fills
       within 30m) and caps 6h opposite-side reversals per ``(venue, symbol)`` at ``max_flips_6h``.
     """
@@ -1041,8 +1054,7 @@ def evaluate_ai_ping_pong_guard(
         round_trip_fee_bps=round_trip_fee_bps,
     )
     cap_flips = safe_nonneg_int(max_flips_6h, default=DEFAULT_MAX_FLIPS_6H)
-    emergency_drop_pct = min_edge * _EMERGENCY_SELL_EDGE_MULT
-    urgency = clean_upper_scalar(intent.get("urgency")) or "NORMAL"
+    emergency_drop_pct = max(_MIN_EMERGENCY_SELL_DROP_PCT, min_edge * _EMERGENCY_SELL_EDGE_MULT) if min_edge > 0.0 else 0.0
 
     if cd_min <= 0.0 and cap_flips <= 0:
         return True, "", {}
@@ -1096,20 +1108,27 @@ def evaluate_ai_ping_pong_guard(
 
     # 1. Pre-committed AI trade plan check (only for an active, unclosed opposite AI fill not superseded by a newer same-side or BOT fill)
     opp_ai_is_latest_side = bool(latest_opp_ai is not None and latest_opp_ai[0] > latest_same_ai_ts)
-    plan_status = "ACTIVE"
+    plan_invalidation_suppressed = False
     if opp_ai_is_latest_side and latest_opp_ai[0] >= bot_opp_ts:
         _, opp_px_ai, opp_intent_ai = latest_opp_ai
-        frozen_st = extract_frozen_trade_plan_status(opp_intent_ai)
-        if frozen_st in ("INVALIDATED", "TARGET_HIT"):
-            return True, "", {"plan_triggered": frozen_st, "flip_bypassed_by_plan": True}
-        if eff_spot > 0.0:
+        plan_status = extract_frozen_trade_plan_status(opp_intent_ai)
+        if plan_status not in ("INVALIDATED", "TARGET_HIT") and eff_spot > 0.0:
             inv_px, tgt_px = extract_intent_trade_plan_levels(
                 opp_intent_ai, side=opp_side, ref_price=opp_px_ai if opp_px_ai > 0.0 else None
             )
             if inv_px is not None or tgt_px is not None:
                 plan_status = evaluate_trade_plan_status(opp_side, eff_spot, inv_px, tgt_px)
-                if plan_status in ("INVALIDATED", "TARGET_HIT"):
-                    return True, "", {"plan_triggered": plan_status, "flip_bypassed_by_plan": True}
+        if plan_status == "TARGET_HIT":
+            return True, "", {"plan_triggered": plan_status, "flip_bypassed_by_plan": True}
+        if plan_status == "INVALIDATED":
+            plan_fav_pct = _signed_flip_edge_pct(side, opp_px_ai, eff_px)
+            if (
+                plan_fav_pct is None
+                or plan_fav_pct >= min_edge
+                or plan_fav_pct <= -emergency_drop_pct
+            ):
+                return True, "", {"plan_triggered": plan_status, "flip_bypassed_by_plan": True}
+            plan_invalidation_suppressed = True
 
     # Count 6h opposite-side reversals on this symbol (strictly by=AI fills)
     sym_fills.sort(key=lambda r: r[0])
@@ -1125,7 +1144,10 @@ def evaluate_ai_ping_pong_guard(
         "last_6h_side": prev_side_6h or None,
         "venue_rt_fee_bps": rt_fee_bps,
         "effective_flip_min_edge_pct": min_edge,
+        "emergency_drop_pct": round(emergency_drop_pct, 3),
     }
+    if plan_invalidation_suppressed:
+        metrics["plan_invalidation_below_emergency"] = True
 
     # Resolve the most recent unclosed opposite-side fill within cooldown (AI fill or fresh BOT fill <= 30m)
     ref_opp_ts = 0.0
@@ -1136,22 +1158,14 @@ def evaluate_ai_ping_pong_guard(
     if bot_opp_ts > ref_opp_ts and bot_opp_ts > latest_same_ai_ts:
         ref_opp_ts, ref_opp_px, ref_opp_actor = bot_opp_ts, bot_opp_px, "BOT"
 
-    fav_pct: Optional[float] = None
-    if ref_opp_px > 0.0 and eff_px > 0.0:
-        fav_pct = (
-            ((eff_px - ref_opp_px) / ref_opp_px) * 100.0
-            if side == "SELL"
-            else ((ref_opp_px - eff_px) / ref_opp_px) * 100.0
-        )
+    fav_pct = _signed_flip_edge_pct(side, ref_opp_px, eff_px)
+    if fav_pct is not None:
         metrics["flip_fav_pct"] = round(fav_pct, 3)
 
     is_emergency_sell = bool(
         side == "SELL"
         and fav_pct is not None
-        and (
-            fav_pct <= -emergency_drop_pct
-            or (urgency == "HIGH" and fav_pct <= -min_edge)
-        )
+        and fav_pct <= -emergency_drop_pct
     )
 
     # 2. Opposite-side flip cooldown check
@@ -1175,8 +1189,8 @@ def evaluate_ai_ping_pong_guard(
     # 3. 6-hour whipsaw reversal cap per symbol (always allow emergency crash SELL vs latest AI BUY fill)
     if cap_flips > 0 and prev_side_6h and side != prev_side_6h and flips_6h >= cap_flips:
         ai_sell_fav_pct = fav_pct
-        if side == "SELL" and ai_sell_fav_pct is None and latest_opp_ai is not None and latest_opp_ai[1] > 0.0 and eff_px > 0.0:
-            ai_sell_fav_pct = ((eff_px - latest_opp_ai[1]) / latest_opp_ai[1]) * 100.0
+        if side == "SELL" and ai_sell_fav_pct is None and latest_opp_ai is not None:
+            ai_sell_fav_pct = _signed_flip_edge_pct("SELL", latest_opp_ai[1], eff_px)
         if not (side == "SELL" and ai_sell_fav_pct is not None and ai_sell_fav_pct <= -emergency_drop_pct):
             return (
                 False,

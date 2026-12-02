@@ -3103,7 +3103,7 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["max_hourly_replaces_per_symbol"] == 6
     assert cb_cfg["replace_min_price_delta_pct"] == pytest.approx(0.25)
     assert cb_cfg["max_daily_buy_notional_usd"] == pytest.approx(20000.0)
-    assert cb_cfg["flip_cooldown_min"] == pytest.approx(30.0)
+    assert cb_cfg["flip_cooldown_min"] == pytest.approx(120.0)
     assert cb_cfg["flip_min_edge_pct"] == pytest.approx(0.60)
     assert cb_cfg["target_ev_fee_mult"] == pytest.approx(2.0)
 
@@ -3432,19 +3432,31 @@ def test_ai_ping_pong_guard_and_scorecard_circuit_breaker(tmp_path):
     )
     assert ok_tp is True
 
-    # Formulaic emergency SELL drop (<= -1.50% = -2.5 * 0.60%) passes immediately
+    # Intraday noise drop (-1.60% > -2.40% = -4.0 * 0.60%) stays BLOCKED during 120m cooldown even with urgency=HIGH
+    ok_noise_hi, rsn_noise_hi, _ = evaluate_ai_ping_pong_guard(
+        {"intent_id": "cur_s3_hi", "decision": "SELL", "urgency": "HIGH"},
+        recent_buy_fill,
+        decision="SELL",
+        symbol="BTCUSDC",
+        venue="binance",
+        price=68880.0,  # -1.60% > -2.40%
+        now_ts=now_s,
+    )
+    assert ok_noise_hi is False and "ai_ping_pong_flip_cooldown" in rsn_noise_hi
+
+    # Formulaic emergency SELL drop (<= -2.40% = -max(2.0%, 4.0 * 0.60%)) passes immediately
     ok_emg, _, _ = evaluate_ai_ping_pong_guard(
         {"intent_id": "cur_s3", "decision": "SELL", "urgency": "NORMAL"},
         recent_buy_fill,
         decision="SELL",
         symbol="BTCUSDC",
         venue="binance",
-        price=68880.0,  # -1.60% <= -1.50%
+        price=68250.0,  # -2.50% <= -2.40%
         now_ts=now_s,
     )
     assert ok_emg is True
 
-    # After calibrated 30m cooldown elapses (31m), small-edge flip is allowed cleanly
+    # After calibrated 120m cooldown elapses (121m), small-edge flip is allowed cleanly
     ok_cd_exp, _, _ = evaluate_ai_ping_pong_guard(
         {"intent_id": "cur_s_cd", "decision": "SELL", "urgency": "NORMAL"},
         recent_buy_fill,
@@ -3452,11 +3464,11 @@ def test_ai_ping_pong_guard_and_scorecard_circuit_breaker(tmp_path):
         symbol="BTCUSDC",
         venue="binance",
         price=70100.0,
-        now_ts=now_s + 1260.0,  # 31m after fill
+        now_ts=now_s + 6660.0,  # 121m after fill (fill was 10m before now_s)
     )
     assert ok_cd_exp is True
 
-    # Pre-committed invalidation_px breach bypasses flip cooldown even on small drop (-0.50%)
+    # Tight micro-stop invalidation_px breach (-0.50% > -2.40%) does NOT bypass flip cooldown
     plan_buy_fill = [
         {
             **recent_buy_fill[0],
@@ -3464,8 +3476,8 @@ def test_ai_ping_pong_guard_and_scorecard_circuit_breaker(tmp_path):
             "target_px": 72500.0,
         }
     ]
-    ok_inv, _, m_inv = evaluate_ai_ping_pong_guard(
-        {"intent_id": "cur_s4", "decision": "SELL", "urgency": "NORMAL"},
+    ok_tight_inv, rsn_tight_inv, m_tight_inv = evaluate_ai_ping_pong_guard(
+        {"intent_id": "cur_s4_tight", "decision": "SELL", "urgency": "NORMAL"},
         plan_buy_fill,
         decision="SELL",
         symbol="BTCUSDC",
@@ -3474,22 +3486,62 @@ def test_ai_ping_pong_guard_and_scorecard_circuit_breaker(tmp_path):
         spot_price=69650.0,
         now_ts=now_s,
     )
-    assert ok_inv is True and m_inv.get("plan_triggered") == "INVALIDATED"
+    assert ok_tight_inv is False and "ai_ping_pong_flip_cooldown" in rsn_tight_inv
+    assert m_tight_inv.get("plan_invalidation_below_emergency") is True
 
-    # Frozen path-invalidated / target-hit plan status bypasses flip cooldown even after spot bounces inside [inv, tgt]
-    for frozen_st in ("INVALIDATED", "TARGET_HIT"):
-        frozen_plan_buy = [{**plan_buy_fill[0], "resolved_plan_status": frozen_st}]
-        ok_frz, _, m_frz = evaluate_ai_ping_pong_guard(
-            {"intent_id": f"cur_frz_{frozen_st}", "decision": "SELL", "urgency": "NORMAL"},
-            frozen_plan_buy,
-            decision="SELL",
-            symbol="BTCUSDC",
-            venue="binance",
-            price=70100.0,
-            spot_price=70100.0,
-            now_ts=now_s,
-        )
-        assert ok_frz is True and m_frz.get("plan_triggered") == frozen_st and m_frz.get("flip_bypassed_by_plan") is True
+    # Structural invalidation_px breach (>= emergency_drop_pct, -2.50% <= -2.40%) bypasses flip cooldown immediately
+    struct_plan_buy = [{**recent_buy_fill[0], "invalidation_px": 68300.0, "target_px": 73000.0}]
+    ok_inv, _, m_inv = evaluate_ai_ping_pong_guard(
+        {"intent_id": "cur_s4", "decision": "SELL", "urgency": "NORMAL"},
+        struct_plan_buy,
+        decision="SELL",
+        symbol="BTCUSDC",
+        venue="binance",
+        price=68250.0,
+        spot_price=68250.0,
+        now_ts=now_s,
+    )
+    assert ok_inv is True and m_inv.get("plan_triggered") == "INVALIDATED" and m_inv.get("flip_bypassed_by_plan") is True
+
+    # Frozen TARGET_HIT always bypasses flip cooldown; frozen INVALIDATED bypasses only on structural drop (not bounced scratch)
+    frozen_tgt_buy = [{**plan_buy_fill[0], "resolved_plan_status": "TARGET_HIT"}]
+    ok_frz_tgt, _, m_frz_tgt = evaluate_ai_ping_pong_guard(
+        {"intent_id": "cur_frz_TARGET_HIT", "decision": "SELL", "urgency": "NORMAL"},
+        frozen_tgt_buy,
+        decision="SELL",
+        symbol="BTCUSDC",
+        venue="binance",
+        price=70100.0,
+        spot_price=70100.0,
+        now_ts=now_s,
+    )
+    assert ok_frz_tgt is True and m_frz_tgt.get("plan_triggered") == "TARGET_HIT" and m_frz_tgt.get("flip_bypassed_by_plan") is True
+
+    frozen_inv_buy = [{**struct_plan_buy[0], "resolved_plan_status": "INVALIDATED"}]
+    ok_frz_bounce, rsn_frz_bounce, m_frz_bounce = evaluate_ai_ping_pong_guard(
+        {"intent_id": "cur_frz_inv_bounce", "decision": "SELL", "urgency": "NORMAL"},
+        frozen_inv_buy,
+        decision="SELL",
+        symbol="BTCUSDC",
+        venue="binance",
+        price=70100.0,  # bounced back to +0.14% scratch (< +0.60% edge, not an emergency drop) -> blocked
+        spot_price=70100.0,
+        now_ts=now_s,
+    )
+    assert ok_frz_bounce is False and "ai_ping_pong_flip_cooldown" in rsn_frz_bounce
+    assert m_frz_bounce.get("plan_invalidation_below_emergency") is True
+
+    ok_frz_drop, _, m_frz_drop = evaluate_ai_ping_pong_guard(
+        {"intent_id": "cur_frz_inv_drop", "decision": "SELL", "urgency": "NORMAL"},
+        frozen_inv_buy,
+        decision="SELL",
+        symbol="BTCUSDC",
+        venue="binance",
+        price=68250.0,  # -2.50% <= -2.40% structural drop -> bypasses immediately
+        spot_price=68250.0,
+        now_ts=now_s,
+    )
+    assert ok_frz_drop is True and m_frz_drop.get("plan_triggered") == "INVALIDATED" and m_frz_drop.get("flip_bypassed_by_plan") is True
 
     # Unfilled resting LIMIT order does NOT trigger flip cooldown (including status-less Binance/Kraken/HL ACKs)
     unfilled_buy = [

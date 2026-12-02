@@ -1907,6 +1907,7 @@ class TelemetrySensorSnapshot:
     etf_flows: Optional[Dict[str, Any]] = None
     long_horizon: Optional[Dict[str, Any]] = None
     operator_regime_note: Optional[Dict[str, Any]] = None
+    price_watcher_alerts: Optional[Dict[str, Any]] = None
     breaking_news: List[Dict[str, Any]] = field(default_factory=list)
     active_heartbeats: Dict[str, Any] = field(default_factory=dict)
     state_files: Dict[str, Any] = field(default_factory=dict)

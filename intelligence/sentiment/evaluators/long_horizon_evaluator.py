@@ -29,6 +29,8 @@ _MAX_VALID_TS_MS = 32_503_680_000_000.0  # year 3000 UTC in ms
 _NOTE_TTL_RE = re.compile(r"^\s*TTL\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*([dhDH])?\s*$")
 _NOTE_EXPIRES_RE = re.compile(r"^\s*EXPIRES\s*:\s*(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2}))?\s*$", re.IGNORECASE)
 _YM_RE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?$")
+_PRICE_WATCHER_KEY_RE = re.compile(r"^(.+)_(up|down)$", re.IGNORECASE)
+_DEFAULT_PRICE_WATCHER_WINDOW_H = 24.0
 
 
 def resolve_long_horizon_months(months: Optional[int] = None) -> int:
@@ -637,6 +639,68 @@ def parse_operator_regime_note_text(
         "expires_ts": round(expires_ts, 3),
         "age_days": round(age_days, 2),
         "expires_in_days": round(rem_days, 2),
+    }
+
+
+def evaluate_price_watcher_alerts(
+    raw_state: Mapping[str, Any],
+    *,
+    now_ts: Optional[float] = None,
+    max_age_hours: float = _DEFAULT_PRICE_WATCHER_WINDOW_H,
+) -> Optional[Dict[str, Any]]:
+    """Parse ``price_watcher_state.json`` into fresh, deduplicated 24h ``ntfy-price-1978`` threshold alerts.
+
+    Pure deterministic evaluator (zero I/O). Keeps only non-future alerts within ``max_age_hours``,
+    normalizes symbol keys via ``canonical_base_asset``, and deduplicates per ``(symbol, direction)``
+    retaining the most recent event. Returns ``None`` when no fresh alerts exist.
+    """
+    if not isinstance(raw_state, Mapping) or not raw_state:
+        return None
+    eff_now = resolve_now_ts(now_ts)
+    win_h = safe_pos_float(max_age_hours, default=_DEFAULT_PRICE_WATCHER_WINDOW_H) or _DEFAULT_PRICE_WATCHER_WINDOW_H
+    cutoff_ts = eff_now - win_h * 3600.0
+    dedup: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for raw_key, raw_val in raw_state.items():
+        if not isinstance(raw_key, str):
+            continue
+        m = _PRICE_WATCHER_KEY_RE.match(raw_key.strip())
+        if not m:
+            continue
+        raw_sym = m.group(1).strip()
+        base = canonical_base_asset(raw_sym) or raw_sym.upper()
+        if not base:
+            continue
+        direction = "RISE" if m.group(2).lower() == "up" else "DROP"
+        if isinstance(raw_val, Mapping):
+            ts_val = safe_pos_float(raw_val.get("ts"), default=None)
+            tier = max(1, safe_int(raw_val.get("tier"), default=1))
+            mag = safe_pos_float(raw_val.get("last_pct"), default=None)
+        else:
+            ts_val = safe_pos_float(raw_val, default=None)
+            tier = 1
+            mag = None
+        if ts_val is None or ts_val > eff_now + 60.0 or ts_val < cutoff_ts:
+            continue
+        signed_pct = (round(mag, 2) if direction == "RISE" else round(-mag, 2)) if mag is not None else None
+        key = (base, direction)
+        prev = dedup.get(key)
+        if prev is not None and prev["ts"] >= ts_val:
+            continue
+        dedup[key] = {
+            "symbol": base,
+            "direction": direction,
+            "pct": signed_pct,
+            "tier": tier,
+            "ts": round(ts_val, 3),
+            "age_h": round(max(0.0, (eff_now - ts_val) / 3600.0), 2),
+        }
+    if not dedup:
+        return None
+    alerts = sorted(dedup.values(), key=lambda r: (-r["ts"], r["symbol"], r["direction"]))
+    return {
+        "ts": alerts[0]["ts"],
+        "window_hours": round(win_h, 2),
+        "alerts": alerts,
     }
 
 
