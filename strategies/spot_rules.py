@@ -66,6 +66,32 @@ def dca_price_hit(price: float, last_buy: float, drop_pct: float, tol_pct: float
     return px_f <= threshold or (tol_f > 0.0 and are_close(px_f, threshold, tol_f))
 
 
+STALE_BUY_RUNAWAY_MULT = 1.003
+
+
+def stale_buy_ttl_expired(
+    now_ts: float,
+    order_ts: float,
+    ttl_min: float,
+    price: float,
+    order_price: float,
+) -> bool:
+    """Return whether a resting BUY older than ``ttl_min`` minutes is left behind by a >0.3% rally.
+
+    Single live/replay expiration rule: age is measured from the order timestamp against
+    the current (simulated) clock, never from bar duration; the exact TTL boundary is not
+    expired (strict ``>``).
+    """
+    now_f = safe_float(now_ts, default=None)
+    ts_f = safe_nonneg_float(order_ts, default=None)
+    ttl_f = safe_pos_float(ttl_min, default=None)
+    px_f = safe_pos_float(price, default=None)
+    ord_f = safe_pos_float(order_price, default=None)
+    if now_f is None or ts_f is None or ttl_f is None or px_f is None or ord_f is None:
+        return False
+    return (now_f - ts_f) / 60.0 > ttl_f and px_f > ord_f * STALE_BUY_RUNAWAY_MULT
+
+
 def progressive_dca_drop_pct(
     base_drop_pct: float,
     growth_pct: float,

@@ -1187,6 +1187,28 @@ def test_cycle14_section0_recent_order_new_fill_rules_parity_and_active_plan_rr_
     )
 
 
+def test_prompt_nav_conservation_independent_of_venue_breakdown() -> None:
+    """NAV sums must be validated through the real formatter even when the optional venues(...) breakdown is absent."""
+    from orchestratorOS.supervisor.prompt_sections import _format_portfolio_section
+
+    broken = {"unified_nav_usd": 100.0, "invested_exposure_usd": 30.0, "global_free_cash_usd": 50.0}
+    consistent = {"unified_nav_usd": 100.0, "invested_exposure_usd": 30.0, "global_free_cash_usd": 70.0}
+    for scope in ("crypto", "equities", "all"):
+        for pre in (broken, consistent):
+            for breakdown in (None, {"binance": 60.0, "kraken": 40.0}):
+                ps = {"portfolio_risk_engine": dict(pre)}
+                if breakdown is not None:
+                    ps["portfolio_risk_engine"]["venue_nav_breakdown_usd"] = breakdown
+                rendered = "\n".join(_format_portfolio_section(ps, asset_scope=scope))
+                has_venues = "venues(" in rendered
+                assert has_venues == (breakdown is not None), (scope, rendered)
+                codes = {v.code for v in audit_rendered_prompt_text(rendered)}
+                if pre is broken:
+                    assert "PROMPT_NAV_CONSERVATION" in codes, (scope, breakdown, rendered)
+                else:
+                    assert "PROMPT_NAV_CONSERVATION" not in codes, (scope, breakdown, rendered)
+
+
 def test_full_mathematical_audit_snapshot_and_rendered_prompt_invariants() -> None:
     """Verify full mathematical audit suite across snapshot and rendered prompt text (clean passes, every corruption caught)."""
     clean_snap = {

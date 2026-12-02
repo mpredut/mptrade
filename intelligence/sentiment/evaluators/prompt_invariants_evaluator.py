@@ -40,9 +40,9 @@ from providers.intent_state import extract_intent_side
 from providers.venue_metadata import ProviderVenueMetadataMixin
 
 _NAV_LINE_RE = re.compile(
-    r"(?:crypto|equities|total)_nav=\$([0-9,]+\.\d+),\s*invested=\$([0-9,]+\.\d+),\s*"
-    r"free_cash=\$([0-9,]+\.\d+)[^,]*(?:,\s*locked_quote=\$([0-9,]+\.\d+)[^,]*)?,\s*"
-    r"venues\(([^)]+)\)"
+    r"(?:crypto|equities|total|unified)_nav=\$([0-9,]+\.\d+),\s*invested=\$([0-9,]+\.\d+),\s*"
+    r"free_cash=\$([0-9,]+\.\d+)[^,]*(?:,\s*locked_quote=\$([0-9,]+\.\d+)[^,]*)?"
+    r"(?:,\s*venues\(([^)]+)\))?"
 )
 _VENUE_VAL_RE = re.compile(r"([a-z0-9_]+)=\$([0-9,]+\.\d+)")
 _SEC3C_INST_RE = re.compile(r"^\s*-\s*\[([a-z0-9_]+)\]\s+([A-Za-z0-9_]+):(.*)$", re.MULTILINE)
@@ -1625,7 +1625,7 @@ def audit_rendered_prompt_text(
                         f"nav={nav:.2f} != invested+free+locked={comp:.2f}",
                     )
                 )
-        v_sum = sum(_parse_money(v_s) or 0.0 for _, v_s in _VENUE_VAL_RE.findall(m_nav.group(5)))
+        v_sum = sum(_parse_money(v_s) or 0.0 for _, v_s in _VENUE_VAL_RE.findall(m_nav.group(5) or ""))
         if nav is not None and v_sum > 0.0 and abs(nav - v_sum) > nav_tol_usd:
             violations.append(
                 InvariantViolation(
@@ -3527,7 +3527,7 @@ def _audit_prompt_section1_parity_and_structure(
 
     # 2. Total <Venue> Portfolio Value live_reconciled & Per-Venue NAV conservation vs venues(<venue>=...)
     if (m_nav := _NAV_LINE_RE.search(sec1_body)) is not None:
-        v_map_s1 = {vk.lower(): _parse_money(vv) for vk, vv in _VENUE_VAL_RE.findall(m_nav.group(5))}
+        v_map_s1 = {vk.lower(): _parse_money(vv) for vk, vv in _VENUE_VAL_RE.findall(m_nav.group(5) or "")}
         for m_vlr in _VENUE_LIVE_REC_RE.finditer(sec1_body):
             ven_lbl = m_vlr.group(1).lower()
             ven_amt = v_map_s1.get(ven_lbl)

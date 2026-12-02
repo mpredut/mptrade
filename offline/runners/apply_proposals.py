@@ -9,6 +9,8 @@ Guardrails (applied HERE, on PROD, where the live value is authoritative):
     prod has changed in the meantime, we apply against the real value;
   - AVERAGING, not a jump: new = (current_prod + winner) / 2 (damping, as in the pilot);
   - RATE LIMIT: the same parameter does not change more often than MIN_DAYS_BETWEEN_CHANGES;
+  - IDEMPOTENCY: an identical proposal (full_key/symbol/dev_commit/winner_value) that was
+    already applied is never re-applied, even after the rate-limit window expires;
   - AUDIT: every decision (applied or not) in logger/backtest_pilot_audit.jsonl;
   - a git commit on main after each change (history plus reversibility).
 
@@ -149,6 +151,17 @@ def main(argv: list[str] | None = None):
                 continue
             rec = {"full_key": fk, "symbol": symbol, "source": "apply_proposals",
                    "winner_value": winner, "current_value": current, "dev_commit": p.get("dev_commit")}
+
+            prior = sp.applied_proposal_entry(fk, symbol, p.get("dev_commit"), winner)
+            if prior is not None:
+                rec["action"] = "already_applied"
+                rec["reason"] = (
+                    f"identical proposal (dev {p.get('dev_commit')}, winner {winner}) "
+                    f"already applied at {prior.get('ts')}"
+                )
+                sp._append_audit(rec)
+                print(f"[apply] {fk}: already_applied (identical proposal applied at {prior.get('ts')})")
+                continue
 
             new_value = round((current + winner) / 2, 4)
             if abs(winner - current) < 1e-9 or abs(new_value - current) < 1e-9:

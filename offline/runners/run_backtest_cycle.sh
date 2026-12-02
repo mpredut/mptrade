@@ -2,6 +2,9 @@
 # run_backtest_cycle.sh -- Unified Backtest Proposal Cycle:
 #   ./run_backtest_cycle.sh [local] -- Run on DEV: scheduled_pilot.py --propose + publish to backtest-proposals worktree
 #   ./run_backtest_cycle.sh remote  -- Run on PROD: sync_cache_to.sh dev -> SSH DEV run_backtest_cycle.sh -> apply_proposals.py
+# Local exit codes: 0 = cycle ran (published or unchanged), 75 = another cycle holds the lock,
+# 76 = PILOT_DISABLED, nothing published. Remote/trigger skips apply_proposals on 75/76 so a
+# no-op DEV cycle never re-applies the stale branch tip on PROD.
 set -euo pipefail
 
 RUNNER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,6 +32,9 @@ if [ "$MODE" = "remote" ] || [ "$MODE" = "trigger" ]; then
     if [ "$rc_dev" -eq 75 ]; then
         echo "[trigger $(date '+%F %T')] DEV cycle already in progress (rc=75) -- skipping apply_proposals on PROD."
         exit 0
+    elif [ "$rc_dev" -eq 76 ]; then
+        echo "[trigger $(date '+%F %T')] DEV cycle disabled, nothing published (rc=76) -- skipping apply_proposals on PROD."
+        exit 0
     elif [ "$rc_dev" -ne 0 ]; then
         exit "$rc_dev"
     fi
@@ -41,8 +47,8 @@ fi
 ONLY="${PILOT_ONLY:-}"
 case "${PILOT_DISABLED:-0}" in
     1|true|TRUE|yes|YES|on|ON)
-        echo "[cycle $(date '+%F %T')] PILOT_DISABLED=${PILOT_DISABLED} -- leaving cleanly without publishing"
-        exit 0
+        echo "[cycle $(date '+%F %T')] PILOT_DISABLED=${PILOT_DISABLED} -- leaving cleanly without publishing (rc=76)"
+        exit 76
         ;;
 esac
 

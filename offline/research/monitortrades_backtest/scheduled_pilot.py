@@ -119,14 +119,14 @@ def _append_audit(entry):
     append_jsonl_record(AUDIT_LOG, dict(entry, ts=datetime.now(timezone.utc).isoformat(timespec="seconds")))
 
 
-def _last_change_for(full_key, *, now_utc: datetime | None = None):
-    """Return the newest non-future journal entry with action='applied' for full_key."""
+def _latest_applied_entry(match, *, now_utc: datetime | None = None):
+    """Return the newest non-future journal entry with action='applied' satisfying ``match``."""
     eff_now = now_utc or datetime.now(timezone.utc)
     max_dt = eff_now + timedelta(seconds=60)
     best_entry = None
     best_dt: datetime | None = None
     for entry in read_jsonl_dicts(AUDIT_LOG):
-        if entry.get("full_key") != full_key or entry.get("action") != "applied":
+        if entry.get("action") != "applied" or not match(entry):
             continue
         ts_raw = entry.get("ts")
         if not ts_raw:
@@ -141,6 +141,35 @@ def _last_change_for(full_key, *, now_utc: datetime | None = None):
             best_dt = dt_utc
             best_entry = entry
     return best_entry
+
+
+def _last_change_for(full_key, *, now_utc: datetime | None = None):
+    """Return the newest non-future journal entry with action='applied' for full_key."""
+    return _latest_applied_entry(lambda e: e.get("full_key") == full_key, now_utc=now_utc)
+
+
+def applied_proposal_entry(full_key: str, symbol: str, dev_commit: object, winner_value: float):
+    """Return the newest applied journal entry for the identical proposal identity, if any.
+
+    Identity is (full_key, symbol, dev_commit, winner_value): re-proposing the same winner
+    from the same DEV commit is the SAME proposal and must produce a single config change,
+    even after the rate-limit window expires.
+    """
+    winner_f = safe_float(winner_value, default=None)
+    if winner_f is None:
+        return None
+
+    def _same_proposal(entry) -> bool:
+        entry_winner = safe_float(entry.get("winner_value"), default=None)
+        return (
+            entry.get("full_key") == full_key
+            and entry.get("symbol") == symbol
+            and entry.get("dev_commit") == dev_commit
+            and entry_winner is not None
+            and abs(entry_winner - winner_f) < 1e-9
+        )
+
+    return _latest_applied_entry(_same_proposal)
 
 
 def is_rate_limited(full_key: str, *, now_utc: datetime | None = None) -> tuple[bool, str | None]:

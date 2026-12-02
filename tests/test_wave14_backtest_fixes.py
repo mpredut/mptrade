@@ -96,7 +96,7 @@ def test_wave14_ascii_ast_and_shell_hygiene() -> None:
 
 
 def test_run_backtest_cycle_pilot_disabled_ignores_held_lock(tmp_path: Path) -> None:
-    """PILOT_DISABLED=true exits 0 immediately even if BACKTEST_CYCLE_LOCK is held by another process."""
+    """PILOT_DISABLED=true exits 76 immediately even if BACKTEST_CYCLE_LOCK is held by another process."""
     script = ROOT / "offline" / "runners" / "run_backtest_cycle.sh"
     lock_file = tmp_path / "held_cycle.lock"
     proc = subprocess.run(
@@ -112,7 +112,7 @@ def test_run_backtest_cycle_pilot_disabled_ignores_held_lock(tmp_path: Path) -> 
         text=True,
         check=False,
     )
-    assert proc.returncode == 0
+    assert proc.returncode == 76
     assert "PILOT_DISABLED" in proc.stdout
 
 

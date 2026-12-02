@@ -143,8 +143,8 @@ class ReplayEngineTest(TempDirTestCase):
 
     def test_stale_entry_is_replaced_after_a_rally_like_live_ttl(self):
         # The ENTRY is placed 0.2% under 100; the next bars rally without touching it.
-        # Live cancels it after order_ttl_min and re-places it near the current price,
-        # so the pullback to 110.5 on the last bar must fill the re-placed entry.
+        # Live cancels it once its AGE exceeds order_ttl_min and re-places it near the
+        # current price, so the pullback to 110.5 on the last bar must fill the re-placed entry.
         bars = [(100.0, 100.5, 99.9, 100.0)]
         bars += [(p, p * 1.004, p * 0.9995, p) for p in (103.0, 106.0, 109.0, 111.0)]
         bars += [(111.0, 111.2, 110.5, 111.0)]
@@ -155,12 +155,60 @@ class ReplayEngineTest(TempDirTestCase):
         self.assertGreater(entries[-1]["price"], 110.0)
         self.assertGreater(trace["open_qty"], 0.0)
 
-        # Bars shorter than the TTL keep the order, as live would.
+        # Bars shorter than the TTL still expire the order by AGE, exactly like live:
+        # 240m bars vs a 300m TTL keep the entry for one bar (age 240 <= 300), then the
+        # second bar (age 480 > 300) cancels and re-places it; the pullback fills it.
         short = rp.run_replay(bars, make_spot_test_params(order_ttl_min=300.0), fee_pct=0.26,
                               bar_minutes=240, include_decision_trace=True)
-        self.assertEqual(
-            [e["kind"] for e in short["decision_trace"]].count("ENTRY"), 1)
-        self.assertEqual(short["open_qty"], 0.0)
+        short_entries = [e for e in short["decision_trace"] if e["kind"] == "ENTRY"]
+        self.assertEqual([e["bar"] for e in short_entries], [0, 2, 4])
+        self.assertGreater(short["open_qty"], 0.0)
+
+    def test_ttl_expiration_uses_order_age_not_bar_duration(self):
+        # 5m bars vs a 10m TTL: live keeps the BUY at age 5 and 10 (strict >) and cancels
+        # it on the first bar past the boundary (age 15). Replay must match exactly.
+        bars = [(100.0, 100.5, 99.9, 100.0)]
+        bars += [(p, p * 1.004, p * 0.9995, p) for p in (103.0, 106.0, 109.0, 111.0, 114.0, 117.0)]
+        trace = rp.run_replay(bars, make_spot_test_params(order_ttl_min=10.0), fee_pct=0.26,
+                              bar_minutes=5, include_decision_trace=True)
+        entries = [e["bar"] for e in trace["decision_trace"] if e["kind"] == "ENTRY"]
+        self.assertEqual(entries, [0, 3, 6])
+
+    def test_ttl_exact_boundary_bar_keeps_order_one_more_bar(self):
+        # bar_minutes == order_ttl_min: at the next bar the order age EQUALS the TTL,
+        # which live does not treat as expired (strict >); only the bar after expires it.
+        bars = [(100.0, 100.5, 99.9, 100.0)]
+        bars += [(p, p * 1.004, p * 0.9995, p) for p in (103.0, 106.0, 109.0, 111.0, 114.0, 117.0)]
+        trace = rp.run_replay(bars, make_spot_test_params(order_ttl_min=10.0), fee_pct=0.26,
+                              bar_minutes=10, include_decision_trace=True)
+        entries = [e["bar"] for e in trace["decision_trace"] if e["kind"] == "ENTRY"]
+        self.assertEqual(entries, [0, 2, 4, 6])
+
+    def test_timestamp_gap_expires_entry_by_real_age(self):
+        # A 20m gap between 5m bars must expire a 10m-TTL entry on the first bar after
+        # the gap, using the real timestamps rather than the nominal bar duration.
+        # The re-placed entry then survives ages 5 and 10 and expires again at age 15.
+        bars = [(100.0, 100.5, 99.9, 100.0)]
+        bars += [(p, p * 1.004, p * 0.9995, p) for p in (103.0, 106.0, 109.0, 111.0, 114.0, 117.0)]
+        ts = (0, 1200, 1500, 1800, 2100, 2400, 2700)
+        trace = rp.run_replay(bars, make_spot_test_params(order_ttl_min=10.0), fee_pct=0.26,
+                              bar_minutes=5, timestamps=ts, include_decision_trace=True)
+        entries = [e["bar"] for e in trace["decision_trace"] if e["kind"] == "ENTRY"]
+        self.assertEqual(entries, [0, 1, 4])
+
+    def test_stale_buy_ttl_rule_boundaries(self):
+        from strategies.spot_rules import stale_buy_ttl_expired
+        ts = 1_000_000.0
+        # age == TTL is NOT expired (strict >); the first instant past it is.
+        self.assertFalse(stale_buy_ttl_expired(ts + 600.0, ts, 10.0, 101.0, 100.0))
+        self.assertTrue(stale_buy_ttl_expired(ts + 600.0 + 1e-6, ts, 10.0, 101.0, 100.0))
+        # The price must run away more than 0.3% above the limit.
+        self.assertFalse(stale_buy_ttl_expired(ts + 900.0, ts, 10.0, 100.29, 100.0))
+        self.assertTrue(stale_buy_ttl_expired(ts + 900.0, ts, 10.0, 100.31, 100.0))
+        # Invalid inputs never expire an order.
+        self.assertFalse(stale_buy_ttl_expired(float("nan"), ts, 10.0, 101.0, 100.0))
+        self.assertFalse(stale_buy_ttl_expired(ts + 900.0, ts, 0.0, 101.0, 100.0))
+        self.assertFalse(stale_buy_ttl_expired(ts + 900.0, ts, 10.0, 101.0, 0.0))
 
     def test_market_stop_fills_at_next_open_even_below_reference_price(self):
         bars = [

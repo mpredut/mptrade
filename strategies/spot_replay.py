@@ -43,6 +43,7 @@ from strategies.replay_execution import (
     unpack_ohlc_bar,
 )
 from strategies.replay_metrics import calculate_performance_metrics, round_metric
+from strategies.spot_rules import stale_buy_ttl_expired
 from providers.strategy_executor import PairPrecision
 from strategies import spot_engine as _strat
 from strategies.spot_engine import StratParams
@@ -461,7 +462,6 @@ class _SpotReplaySession(ReplaySessionBase):
         self.current_bar = -1
         self.default_dca_drop = params.dca_drop_pct
         self.default_reentry_drop = params.reentry_drop_pct
-        self.check_ttl = bar_minutes is None or bar_minutes >= params.order_ttl_min
         self.bar_step_sec = bar_minutes * 60 if bar_minutes else 1
         self.side_order = execution.side_order()
         self.client = _ReplayClient(self.allocated_budget)
@@ -662,9 +662,18 @@ class _SpotReplaySession(ReplaySessionBase):
                     market=market,
                     final=complete,
                 )
-        if self.check_ttl and self.strategy.s["orders"]:
+        # Replay never calls reconcile(); apply the live stale-BUY TTL rule on the simulated clock.
+        if self.strategy.s["orders"]:
+            now_ts = self.strategy._now()
             for order in list(self.strategy.s["orders"]):
-                if order["side"] == "buy" and not is_market_order(order) and close > order["price"] * 1.003:
+                if (
+                    order["side"] == "buy"
+                    and not is_market_order(order)
+                    and stale_buy_ttl_expired(
+                        now_ts, safe_nonneg_float(order.get("ts")) or 0.0,
+                        self.params.order_ttl_min, close, order["price"],
+                    )
+                ):
                     self.strategy._remove(order)
 
     def _step_bar(self, bar_index: int, open_: float, high: float, low: float, close: float) -> None:

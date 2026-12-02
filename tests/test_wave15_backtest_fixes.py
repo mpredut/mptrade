@@ -21,7 +21,7 @@ from offline.runners import (
     hyperliquid_walk_forward_baseline as hwfb,
     walk_forward_compare as wfc,
 )
-from state_io import atomic_write_text, read_json_file, read_text_file
+from state_io import atomic_write_jsonl, atomic_write_text, read_json_file, read_text_file
 from strategies import spot_engine as strat, spot_replay
 from tests.conftest import load_venue_modules
 
@@ -459,3 +459,66 @@ def test_pilot_grid_validation_ml_hourly_contiguity_and_cli_validators(
     monkeypatch.setattr("sys.argv", ["run_deep_surge_sweep.py", "--fee-pct", "100"])
     with pytest.raises(SystemExit):
         rdss.main()
+
+
+def test_apply_proposals_identical_proposal_is_applied_only_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An identical already-applied proposal is skipped even after the rate-limit window expires (no second damping)."""
+    from datetime import datetime, timedelta, timezone
+
+    journal = tmp_path / "backtest_pilot_audit.jsonl"
+    old_ts = (
+        datetime.now(timezone.utc) - timedelta(days=sp.MIN_DAYS_BETWEEN_CHANGES + 1.0)
+    ).isoformat(timespec="seconds")
+    atomic_write_jsonl(str(journal), [{
+        "full_key": "BINANCE_BTC.mt.lost", "symbol": "BTCUSDC", "source": "apply_proposals",
+        "winner_value": 4.0, "current_value": 5.5, "dev_commit": "abc1234",
+        "action": "applied", "ts": old_ts,
+    }])
+    monkeypatch.setattr(sp, "AUDIT_LOG", str(journal))
+    monkeypatch.delenv("APPLY_DISABLED", raising=False)
+    monkeypatch.setenv("APPLY_PROPOSALS_LOCK", str(tmp_path / "apply.lock"))
+    monkeypatch.setattr(apply_proposals, "_ALLOWED_PILOT_PARAM_NAMES", frozenset({"mt.lost"}))
+    monkeypatch.setattr(apply_proposals, "load_env_stack", lambda: None)
+    monkeypatch.setattr(sp, "_current_value", lambda _s, _k: 5.0)
+    proposal = {
+        "full_key": "BINANCE_BTC.mt.lost", "section": "BINANCE_BTC", "key": "mt.lost",
+        "symbol": "BTCUSDC", "winner_value": 4.0, "dev_commit": "abc1234",
+    }
+    audits: list[dict] = []
+    orig_append_audit = sp._append_audit
+    monkeypatch.setattr(sp, "_append_audit", lambda rec: audits.append(dict(rec)))
+
+    # Rate limit expired, but the identical proposal (same dev_commit + winner) must NOT
+    # be damped again from 5 to 4.5.
+    monkeypatch.setattr(apply_proposals, "_read_proposals", lambda: [dict(proposal)])
+    assert sp.is_rate_limited("BINANCE_BTC.mt.lost") == (False, None)
+    apply_proposals.main(["--dry-run"])
+    assert [a["action"] for a in audits] == ["already_applied"]
+
+    # A NEW DEV revision proposing the same winner is a new proposal -> would_apply.
+    audits.clear()
+    monkeypatch.setattr(apply_proposals, "_read_proposals", lambda: [dict(proposal, dev_commit="def5678")])
+    apply_proposals.main(["--dry-run"])
+    assert [a["action"] for a in audits] == ["would_apply"]
+
+    # Same revision but a different winner is also a new proposal -> would_apply.
+    audits.clear()
+    monkeypatch.setattr(apply_proposals, "_read_proposals", lambda: [dict(proposal, winner_value=3.0)])
+    apply_proposals.main(["--dry-run"])
+    assert [a["action"] for a in audits] == ["would_apply"]
+
+    # Real (non-dry-run) path: two consecutive runs of the identical proposal produce
+    # exactly ONE config change, journaled with its identity.
+    audits.clear()
+    monkeypatch.setattr(sp, "_append_audit", orig_append_audit)
+    changes: list[tuple] = []
+    monkeypatch.setattr(sp, "_apply_config_change", lambda s, k, old, new: changes.append((s, k, old, new)))
+    monkeypatch.setattr(sp, "_notify_change", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        apply_proposals.subprocess, "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0] if a else [], 0, "", ""),
+    )
+    monkeypatch.setattr(apply_proposals, "_read_proposals", lambda: [dict(proposal, dev_commit="fresh01")])
+    apply_proposals.main([])
+    apply_proposals.main([])
+    assert changes == [("BINANCE_BTC", "mt.lost", 5.0, 4.5)]

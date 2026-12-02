@@ -831,8 +831,10 @@ class Strategy(BaseSpotMixin):
                         if (
                             o.get("side") == "buy"
                             and not _parse_bool_flag(o.get("cancel_requested"), False)
-                            and (self._now() - (safe_nonneg_float(o.get("ts")) or 0.0)) / 60 > self.p.order_ttl_min
-                            and price > o["price"] * 1.003
+                            and sr.stale_buy_ttl_expired(
+                                self._now(), safe_nonneg_float(o.get("ts")) or 0.0,
+                                self.p.order_ttl_min, price, o["price"],
+                            )
                         ):
                             self._log_and_cancel_stale_buy(o, "txid", "buy", "--")
                         continue
@@ -920,8 +922,10 @@ class Strategy(BaseSpotMixin):
                 elif (
                     o.get("side") == "buy"
                     and not _parse_bool_flag(o.get("cancel_requested"), False)
-                    and (self._now() - (safe_nonneg_float(o.get("ts")) or 0.0)) / 60 > self.p.order_ttl_min
-                    and price > o["price"] * 1.003
+                    and sr.stale_buy_ttl_expired(
+                        self._now(), safe_nonneg_float(o.get("ts")) or 0.0,
+                        self.p.order_ttl_min, price, o["price"],
+                    )
                 ):
                     self._log_and_cancel_stale_buy(o, "txid", "buy", "--")
 

@@ -391,7 +391,7 @@ def test_grid_fetch_report2_and_report3_metadata_and_dedup(
 
 
 def test_run_backtest_cycle_invalid_mode_and_pilot_disabled(tmp_path: Path) -> None:
-    """run_backtest_cycle.sh rejects unknown modes with exit 2 and exits 0 cleanly when PILOT_DISABLED=true."""
+    """run_backtest_cycle.sh rejects unknown modes with exit 2 and exits 76 (nothing published) when PILOT_DISABLED=true."""
     script = ROOT / "offline" / "runners" / "run_backtest_cycle.sh"
     bad_proc = subprocess.run(
         ["bash", str(script), "bogus_mode"],
@@ -415,8 +415,58 @@ def test_run_backtest_cycle_invalid_mode_and_pilot_disabled(tmp_path: Path) -> N
         env=env,
         check=False,
     )
-    assert disabled_proc.returncode == 0
+    assert disabled_proc.returncode == 76
     assert "PILOT_DISABLED" in disabled_proc.stdout
+
+
+def test_run_backtest_cycle_remote_skips_apply_when_dev_publishes_nothing(tmp_path: Path) -> None:
+    """A DEV cycle that exits 76 (PILOT_DISABLED, nothing published) must NOT trigger apply_proposals on PROD."""
+    script = ROOT / "offline" / "runners" / "run_backtest_cycle.sh"
+    stub_repo = tmp_path / "repo"
+    runners = stub_repo / "offline" / "runners"
+    runners.mkdir(parents=True)
+    sync_stub = runners / "sync_cache_to.sh"
+    sync_stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+    sync_stub.chmod(0o755)
+    marker = tmp_path / "apply_marker.txt"
+    (runners / "apply_proposals.py").write_text(
+        "import os\nfrom pathlib import Path\nPath(os.environ['APPLY_MARKER']).write_text('applied')\n"
+    )
+    profile = tmp_path / "dev_backtest.env"
+    profile.write_text(
+        "DEV_HOST=dev.invalid\nDEV_PORT=22\nDEV_USER=test\nDEV_PATH=/tmp/dev\n"
+        "DEV_CODE_BRANCH=main\nBACKTEST_PROPOSALS_BRANCH=backtest-proposals\n"
+    )
+    ssh_bin = tmp_path / "bin"
+    ssh_bin.mkdir()
+    ssh_stub = ssh_bin / "ssh"
+    ssh_stub.write_text("#!/usr/bin/env bash\nexit \"${FAKE_SSH_RC:-0}\"\n")
+    ssh_stub.chmod(0o755)
+
+    env = {
+        "PATH": f"{ssh_bin}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "BINANCE_REPO_ROOT": str(stub_repo),
+        "DEV_BACKTEST_ENV": str(profile),
+        "APPLY_MARKER": str(marker),
+        "BACKTEST_CYCLE_LOCK": str(tmp_path / "cycle.lock"),
+    }
+    disabled = subprocess.run(
+        ["bash", str(script), "remote"],
+        capture_output=True, text=True, check=False,
+        env={**env, "FAKE_SSH_RC": "76"},
+    )
+    assert disabled.returncode == 0, disabled.stderr
+    assert "rc=76" in disabled.stdout
+    assert not marker.exists(), "apply_proposals must be skipped when the DEV cycle published nothing"
+
+    published = subprocess.run(
+        ["bash", str(script), "remote"],
+        capture_output=True, text=True, check=False,
+        env={**env, "FAKE_SSH_RC": "0"},
+    )
+    assert published.returncode == 0, published.stderr
+    assert marker.exists(), "apply_proposals must run after a successful DEV cycle"
 
 
 def test_monitortrades_npz_validation_worker_cap_and_chop_cli(
