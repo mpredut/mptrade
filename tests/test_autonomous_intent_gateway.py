@@ -6526,16 +6526,119 @@ def test_high_conviction_market_execution_policy_ttl_and_ledger_cancel_reconcili
     assert "msg" not in ep
 
 
+def test_annual_low_panic_sell_guard_unit_and_gateway_integration(tmp_path) -> None:
+    """Verify deterministic annual-low loss-sell guard blocks tentative panic SELLs near 52w low while allowing breakouts/profits/high-conviction exits."""
+    from cachepaths import CACHE_LONG_HORIZON_FILENAME, resolve_cachedb_filepath
+    from providers.ai_survival_guard import evaluate_ai_annual_low_sell_guard
 
+    now_ts = 1_796_228_954.0
+    prior_buy = [
+        {
+            "intent_id": "buy_btc_1",
+            "timestamp": now_ts - 7200.0,
+            "decision": "BUY",
+            "symbol": "BTCUSDC",
+            "venue": "binance",
+            "status": "EXECUTED",
+            "fill_price": 62500.0,
+            "execution_payload": {"orderId": "ord_b1", "status": "FILLED", "executedQty": "0.02"},
+        }
+    ]
 
+    # 1. Loss SELL at Pos52w=11.2% with normal confidence/urgency -> BLOCKED
+    ok_panic, rsn_panic, m_panic = evaluate_ai_annual_low_sell_guard(
+        {"intent_id": "s1", "decision": "SELL", "urgency": "NORMAL"},
+        prior_buy,
+        decision="SELL",
+        symbol="BTCUSDC",
+        venue="binance",
+        price=59900.0,
+        confidence=0.88,
+        low_52w=55100.0,
+        high_52w=98000.0,
+        spot_price=59900.0,
+    )
+    assert ok_panic is False
+    assert "ai_annual_low_panic_sell_guard" in rsn_panic
+    assert m_panic["annual_low_guard_triggered"] is True
+    assert m_panic["pos_52w_pct"] < 15.0
+    assert m_panic["pnl_vs_cost_pct"] < 0.0
 
+    # 2. High-conviction + HIGH urgency breakdown SELL at Pos52w=11.2% -> ALLOWED
+    ok_hi, rsn_hi, _ = evaluate_ai_annual_low_sell_guard(
+        {"intent_id": "s2", "decision": "SELL", "urgency": "HIGH"},
+        prior_buy,
+        decision="SELL",
+        symbol="BTCUSDC",
+        venue="binance",
+        price=59900.0,
+        confidence=0.93,
+        low_52w=55100.0,
+        high_52w=98000.0,
+        spot_price=59900.0,
+    )
+    assert ok_hi is True and rsn_hi == ""
 
+    # 3. Confirmed break strictly BELOW 52-week low ($54,500 < $55,100) -> ALLOWED even at conf=0.86 / NORMAL
+    ok_brk, rsn_brk, m_brk = evaluate_ai_annual_low_sell_guard(
+        {"intent_id": "s3", "decision": "SELL", "urgency": "NORMAL"},
+        prior_buy,
+        decision="SELL",
+        symbol="BTCUSDC",
+        venue="binance",
+        price=54500.0,
+        confidence=0.86,
+        low_52w=55100.0,
+        high_52w=98000.0,
+        spot_price=54500.0,
+    )
+    assert ok_brk is True and rsn_brk == ""
+    assert m_brk["below_52w_low"] is True
 
+    # 4. Profitable SELL near 52-week low ($59,900 vs cost $58,000) -> ALLOWED
+    ok_prof, rsn_prof, _ = evaluate_ai_annual_low_sell_guard(
+        {"intent_id": "s4", "decision": "SELL", "urgency": "NORMAL"},
+        [],
+        decision="SELL",
+        symbol="BTCUSDC",
+        venue="binance",
+        price=59900.0,
+        confidence=0.86,
+        low_52w=55100.0,
+        high_52w=98000.0,
+        cost_basis_px=58000.0,
+        spot_price=59900.0,
+    )
+    assert ok_prof is True and rsn_prof == ""
 
+    # 5. Loss SELL well above 20% of 52-week range (Pos52w=35%) -> ALLOWED
+    ok_mid, rsn_mid, _ = evaluate_ai_annual_low_sell_guard(
+        {"intent_id": "s5", "decision": "SELL", "urgency": "NORMAL"},
+        prior_buy,
+        decision="SELL",
+        symbol="BTCUSDC",
+        venue="binance",
+        price=70115.0,
+        confidence=0.86,
+        low_52w=55100.0,
+        high_52w=98000.0,
+        cost_basis_px=75000.0,
+        spot_price=70115.0,
+    )
+    assert ok_mid is True and rsn_mid == ""
 
-
-
-
-
-
+    # 6. Gateway integration: _resolve_symbol_52w_bounds_and_cost reads cachedb/macro/long_horizon_collect.json
+    from pathlib import Path
+    cdir = tmp_path / "cachedb"
+    lh_path = Path(resolve_cachedb_filepath(os.path.join(str(cdir), CACHE_LONG_HORIZON_FILENAME)))
+    lh_path.parent.mkdir(parents=True, exist_ok=True)
+    lh_path.write_text(
+        json.dumps({"items": {"BTCUSDC": {"low_52w": 55100.0, "high_52w": 98000.0}}}),
+        encoding="utf-8",
+    )
+    gw = AutonomousIntentGateway(workspace_dir=str(tmp_path), cache_dir=str(cdir), notify_enabled=False)
+    lo_52, hi_52, cost_px = gw._resolve_symbol_52w_bounds_and_cost("binance", "BTCUSDC")
+    assert lo_52 == pytest.approx(55100.0)
+    assert hi_52 == pytest.approx(98000.0)
+    assert cost_px is None
 

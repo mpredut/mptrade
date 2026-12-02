@@ -93,6 +93,8 @@ _MIN_FLIP_EDGE_FLOOR_PCT = 0.15
 _MIN_TARGET_EV_FLOOR_PCT = 0.10
 _RESTING_UNFILLED_GRACE_SEC = 3600.0
 _LIFO_REMAINDER_DUST_USD = 2.0
+DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT: float = 20.0
+DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE: float = 0.92
 _LIFO_REMAINDER_DUST_MAX_FRAC = 0.05
 DEFAULT_LIFO_MAX_PAIR_HOLD_SEC = 7.0 * 86400.0
 DEFAULT_LIFO_MAX_SELL_RELOAD_HOLD_SEC = 24.0 * 3600.0
@@ -1003,6 +1005,122 @@ def _signed_flip_edge_pct(side: str, ref_opp_px: float, cur_px: float) -> Option
         ((cur_px - ref_opp_px) / ref_opp_px) * 100.0
         if side == "SELL"
         else ((ref_opp_px - cur_px) / ref_opp_px) * 100.0
+    )
+
+
+def evaluate_ai_annual_low_sell_guard(
+    intent: dict[str, Any],
+    existing_intents: list[dict[str, Any]],
+    *,
+    decision: str,
+    symbol: str,
+    venue: str,
+    price: float,
+    confidence: float,
+    low_52w: Optional[float],
+    high_52w: Optional[float],
+    cost_basis_px: Optional[float] = None,
+    spot_price: Optional[float] = None,
+    max_pos52w_pct: float = DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT,
+    min_confidence: float = DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Deterministic anti-panic guard for loss-realizing SELLs near the 52-week low.
+
+    Allows all BUY orders, all profitable SELLs, all SELLs when ``Pos52w > max_pos52w_pct``,
+    all SELLs when live spot breaks strictly below ``low_52w`` (confirmed annual floor break),
+    and high-conviction urgent defensive exits (``confidence >= min_confidence`` and
+    ``urgency == "HIGH"``). Blocks tentative loss-realizing SELLs sitting at annual support.
+    """
+    side = normalize_side(decision) or extract_intent_side(intent)
+    if side != "SELL":
+        return True, "", {}
+
+    lo_52 = safe_pos_float(low_52w, default=None)
+    hi_52 = safe_pos_float(high_52w, default=None)
+    thr_pos = safe_nonneg_float(max_pos52w_pct, default=DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT)
+    if lo_52 is None or hi_52 is None or hi_52 <= lo_52 or thr_pos <= 0.0:
+        return True, "", {}
+
+    eff_px = safe_pos_float(price, default=0.0) or 0.0
+    eff_spot = safe_pos_float(spot_price, default=eff_px) or eff_px
+    if eff_px <= 0.0 or eff_spot <= 0.0:
+        return True, "", {}
+
+    # Confirmed breakdown strictly below the 52-week floor is NEVER blocked.
+    if eff_spot < lo_52:
+        return True, "", {"pos_52w_pct": 0.0, "low_52w": round(lo_52, 6), "below_52w_low": True}
+
+    pos_52w_pct = ((eff_spot - lo_52) / (hi_52 - lo_52)) * 100.0
+    if pos_52w_pct > thr_pos:
+        return True, "", {"pos_52w_pct": round(pos_52w_pct, 2), "low_52w": round(lo_52, 6)}
+
+    ref_cost = safe_pos_float(cost_basis_px, default=None)
+    if ref_cost is None:
+        cur_iid = _extract_intent_id(intent)
+        items = existing_intents if isinstance(existing_intents, list) else []
+        canceled_oids = _collect_canceled_order_ids(items, exclude_iid=cur_iid)
+        latest_buy_ts = 0.0
+        for it in items:
+            if not isinstance(it, dict) or (cur_iid and _extract_intent_id(it) == cur_iid):
+                continue
+            if not _is_filled_ai_intent(it, canceled_oids):
+                continue
+            if extract_intent_side(it) != "BUY":
+                continue
+            if not symbols_match_intent_scope_and_quote(
+                it.get("symbol"), symbol, venue_a=it.get("venue"), venue_b=venue
+            ):
+                continue
+            it_ts = _extract_intent_exec_ts(it)
+            ep_obj = it.get("execution_payload")
+            ep_px = extract_order_price(ep_obj) if isinstance(ep_obj, Mapping) else None
+            it_px = first_pos_float(
+                it.get("fill_price"),
+                it.get("avg_fill_price"),
+                ep_px,
+                it.get("price"),
+                it.get("limit_price"),
+                default=None,
+            )
+            if it_px is not None and it_ts >= latest_buy_ts:
+                latest_buy_ts = it_ts
+                ref_cost = it_px
+
+    if ref_cost is None or ref_cost <= 0.0:
+        return True, "", {"pos_52w_pct": round(pos_52w_pct, 2), "low_52w": round(lo_52, 6)}
+
+    pnl_pct = ((eff_px - ref_cost) / ref_cost) * 100.0
+    if pnl_pct >= 0.0:
+        return True, "", {
+            "pos_52w_pct": round(pos_52w_pct, 2),
+            "ref_cost_px": round(ref_cost, 6),
+            "pnl_vs_cost_pct": round(pnl_pct, 2),
+        }
+
+    conf_f = safe_nonneg_float(confidence, default=0.0) or 0.0
+    req_conf = safe_pos_float(min_confidence, default=DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE) or DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE
+    urgency = clean_upper_scalar(intent.get("urgency")) or "NORMAL"
+    metrics: dict[str, Any] = {
+        "pos_52w_pct": round(pos_52w_pct, 2),
+        "low_52w": round(lo_52, 6),
+        "high_52w": round(hi_52, 6),
+        "ref_cost_px": round(ref_cost, 6),
+        "pnl_vs_cost_pct": round(pnl_pct, 2),
+        "confidence": round(conf_f, 4),
+        "min_confidence": req_conf,
+        "urgency": urgency,
+    }
+    if conf_f >= req_conf and urgency == "HIGH":
+        return True, "", metrics
+
+    sym_lbl = canonical_display_symbol(symbol) or str(symbol or "").strip().upper()
+    ven_lbl = normalize_venue_name(venue) or str(venue or "").strip().lower()
+    metrics["annual_low_guard_triggered"] = True
+    return (
+        False,
+        f"ai_annual_low_panic_sell_guard({sym_lbl}@{ven_lbl}: Pos52w={pos_52w_pct:.1f}%<={thr_pos:g}%, "
+        f"pnl={pnl_pct:.2f}%<0, requires conf>={req_conf:g} & urgency=HIGH or break<{lo_52:g})",
+        metrics,
     )
 
 
@@ -2185,12 +2303,15 @@ def format_ai_calibration_feedback_line(calibration: Any) -> str:
 
 
 __all__ = [
+    "DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE",
+    "DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT",
     "DEFAULT_LIFO_MAX_PAIR_HOLD_SEC",
     "DEFAULT_LIFO_MAX_SELL_RELOAD_HOLD_SEC",
     "build_intent_live_price_map",
     "build_normalized_filled_ai_intent_row",
     "build_persisted_round_trip_fee_resolver",
     "compute_signed_price_edge_pct",
+    "evaluate_ai_annual_low_sell_guard",
     "evaluate_ai_calibration_feedback",
     "evaluate_ai_decision_scorecard",
     "evaluate_ai_ping_pong_guard",

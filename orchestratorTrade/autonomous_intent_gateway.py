@@ -58,7 +58,9 @@ from botcore import (
 from cachepaths import (
     AUTO_ORDER_INTENTS_STATE_FILENAME,
     CACHE_CURRENT_PRICE_FILENAME,
+    CACHE_LONG_HORIZON_FILENAME,
     VENUE_RUNTIME_DIR_MAP,
+    clean_symbol_key,
     cycle_state_filename,
     is_equity_venue_or_suffix,
     normalize_venue_name,
@@ -104,7 +106,10 @@ from providers.ai_circuit_breaker import (
     parse_intent_circuit_breaker_config,
 )
 from providers.ai_survival_guard import (
+    DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE,
+    DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT,
     build_persisted_round_trip_fee_resolver,
+    evaluate_ai_annual_low_sell_guard,
     evaluate_ai_decision_scorecard,
     evaluate_ai_ping_pong_guard,
     evaluate_ai_target_ev_guard,
@@ -567,6 +572,62 @@ class AutonomousIntentGateway:
                     return cfg_px
         return None
 
+    def _resolve_symbol_52w_bounds_and_cost(
+        self, venue: str, symbol: str
+    ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+        """Read cached 52-week bounds from ``long_horizon_collect.json`` and optional cycle cost basis."""
+        if not self.cache_dir:
+            return None, None, None
+        lh_path = str(resolve_cachedb_filepath(os.path.join(self.cache_dir, CACHE_LONG_HORIZON_FILENAME)))
+        if not cachedb_exists(lh_path, include_previous=True):
+            return None, None, None
+        lh_doc = read_json_dict(lh_path, default={}, recover_previous=True)
+        items = lh_doc.get("items") if isinstance(lh_doc, dict) and isinstance(lh_doc.get("items"), dict) else {}
+        if not items:
+            return None, None, None
+        sym_raw = str(symbol or "").strip()
+        sym_u = sym_raw.upper()
+        sym_ck = clean_symbol_key(sym_raw) or sym_u
+        rec = items.get(sym_raw) or items.get(sym_u)
+        if not isinstance(rec, dict):
+            for k, v in items.items():
+                if not isinstance(v, dict):
+                    continue
+                ku = str(k).strip().upper()
+                if ku == sym_u or (clean_symbol_key(ku) or ku) == sym_ck:
+                    rec = v
+                    break
+        if not isinstance(rec, dict):
+            return None, None, None
+        lo_52 = safe_pos_float(rec.get("low_52w"), default=None)
+        hi_52 = safe_pos_float(rec.get("high_52w"), default=None)
+        if lo_52 is None or hi_52 is None or hi_52 <= lo_52:
+            return None, None, None
+
+        cost_px: Optional[float] = None
+        ven = normalize_venue_name(venue) or ""
+        rel_dir = VENUE_RUNTIME_DIR_MAP.get(ven, ven)
+        if rel_dir and self.workspace_dir:
+            venue_dir = os.path.join(self.workspace_dir, rel_dir)
+            for cand in dict.fromkeys((sym_raw, sym_u)):
+                if not cand:
+                    continue
+                st_path = os.path.join(venue_dir, cycle_state_filename(cand, preserve_case=True))
+                if cachedb_exists(st_path, include_previous=True):
+                    st_data = read_json_dict(st_path, default={}, recover_previous=True)
+                    qty_f = safe_nonneg_float(st_data.get("qty"), default=0.0) or 0.0
+                    cost_f = first_pos_float(st_data.get("cost_usd"), st_data.get("cost"), default=0.0) or 0.0
+                    if qty_f > 1e-6:
+                        cost_px = first_pos_float(
+                            (cost_f / qty_f) if cost_f > 0.0 else None,
+                            st_data.get("avg_cost_px"),
+                            st_data.get("avg_cost"),
+                            st_data.get("entry_price"),
+                        )
+                        if cost_px is not None:
+                            break
+        return lo_52, hi_52, cost_px
+
     def _dispatch_notify(self, title: str, body: str, symbol: str) -> bool:
         """Dispatches an alert notification via notify_engine."""
         if not self.notify_enabled:
@@ -1014,6 +1075,34 @@ class AutonomousIntentGateway:
                 ),
                 effective_usd,
             )
+
+        if decision == "SELL":
+            lo_52w, hi_52w, ann_cost_px = self._resolve_symbol_52w_bounds_and_cost(venue, symbol)
+            if lo_52w is not None and hi_52w is not None:
+                ann_allowed, ann_reason, ann_metrics = evaluate_ai_annual_low_sell_guard(
+                    intent,
+                    all_intents,
+                    decision=decision,
+                    symbol=symbol,
+                    venue=venue,
+                    price=price,
+                    confidence=confidence,
+                    low_52w=lo_52w,
+                    high_52w=hi_52w,
+                    cost_basis_px=ann_cost_px,
+                    spot_price=live_spot_px,
+                    max_pos52w_pct=getattr(self, "annual_low_sell_pos52w_pct", DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT),
+                    min_confidence=getattr(self, "annual_low_sell_min_confidence", DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE),
+                )
+                if not ann_allowed:
+                    return (
+                        self._block_by_circuit_breaker(
+                            inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
+                            confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
+                            is_limit=is_limit, reason_str=ann_reason, metrics_dict=ann_metrics,
+                        ),
+                        effective_usd,
+                    )
 
         sc_win = getattr(self, "scorecard_window_trades", DEFAULT_SCORECARD_WINDOW_TRADES)
         sc_streak = getattr(self, "scorecard_max_loss_streak", DEFAULT_SCORECARD_MAX_LOSS_STREAK)

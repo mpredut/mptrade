@@ -48,6 +48,7 @@ from intelligence.macro_sentiment_ssot import (
     resolve_kalman_vel_z,
 )
 from intelligence.sentiment.evaluators.long_horizon_evaluator import (
+    format_conditional_12m_ascii_charts,
     format_long_horizon_section_lines,
 )
 from intelligence.sentiment.evaluators.macro_telemetry_evaluator import (
@@ -918,6 +919,15 @@ def _format_macro_and_news_section(
                     extra_live_prices=lh_extra_px or None,
                     asset_scope=scope_s,
                     tag=lh_tag,
+                )
+            )
+            lines.extend(
+                format_conditional_12m_ascii_charts(
+                    lh_snap,
+                    portfolio_summary=ps,
+                    prices_and_trends=getattr(sensors, "prices_and_trends", None),
+                    extra_live_prices=lh_extra_px or None,
+                    asset_scope=scope_s,
                 )
             )
     clean_breaking_news = [

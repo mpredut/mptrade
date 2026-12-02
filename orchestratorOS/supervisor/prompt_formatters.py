@@ -165,14 +165,15 @@ def _format_crypto_entry_playbook_clauses(
             f"- Playbook: (1) Dips ({_CRYPTO_DIP_ACCUM_CONDITIONS}): ${half_max_usd:g}-${full_max_usd:g} (`urgency:\"NORMAL\"`); "
             f"(2) No-chase: {_CRYPTO_NO_CHASE_POLICY}; "
             f"(3) Stops: {_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE}; "
-            f"(4) Swings: {_SWING_RUNNER_COMPACT_CLAUSE}.\n"
+            f"(4) Swings: {_SWING_RUNNER_COMPACT_CLAUSE}; "
+            "(5) Loss SELL: check `Pos52w`/12m chart (no panic <=25% without HTF break).\n"
         )
     return (
         f"1) Deep dips ({_CRYPTO_DIP_ACCUM_CONDITIONS}): size ${half_max_usd:g}-${full_max_usd:g} (`urgency:\"NORMAL\"`) when cash ample. "
         f"2) No-chase: {_CRYPTO_NO_CHASE_POLICY}. "
         f"3) Structural stops: {_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE}. "
         f"4) Swings: {_SWING_RUNNER_EXIT_CLAUSE}. "
-        "5) Defensive exits only on confirmed HTF breakdown + unabsorbed selling.\n"
+        "5) Defensive exits: before any loss/stop-loss SELL, check `Pos52w` & the 12m chart -- when `Pos52w<=25%` (near 1y low), do NOT panic-sell normal dips/annual-support retests; exit only on confirmed annual/HTF support break + unabsorbed selling (else HOLD/trim).\n"
     )
 
 

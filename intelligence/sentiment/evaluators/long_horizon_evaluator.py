@@ -14,11 +14,12 @@ from botcore import (
     fmt_signed,
     optional_env,
     resolve_now_ts,
+    safe_float,
     safe_int,
     safe_nonneg_float,
     safe_pos_float,
 )
-from cachepaths import canonical_base_asset, is_kraken_tokenized_asset
+from cachepaths import canonical_base_asset, clean_symbol_key, is_kraken_tokenized_asset
 from instrument_registry import is_equity_or_tokenized_symbol, is_equity_symbol
 from intelligence.sentiment.evaluators.price_series_evaluator import TelemetryEvaluatorFactory
 from intelligence.sentiment.evaluators.prompt_view_evaluator import PromptViewEvaluatorBase
@@ -31,6 +32,10 @@ _NOTE_EXPIRES_RE = re.compile(r"^\s*EXPIRES\s*:\s*(\d{4}-\d{2}-\d{2})(?:[T\s](\d
 _YM_RE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?$")
 _PRICE_WATCHER_KEY_RE = re.compile(r"^(.+)_(up|down)$", re.IGNORECASE)
 _DEFAULT_PRICE_WATCHER_WINDOW_H = 24.0
+ANNUAL_CHART_POS52W_THRESHOLD: float = 25.0
+ANNUAL_CHART_MIN_POSITION_USD: float = 50.0
+ANNUAL_CHART_NEAR_INVALIDATION_PCT: float = 3.0
+ANNUAL_CHART_MAX_SYMBOLS: int = 4
 
 
 def resolve_long_horizon_months(months: Optional[int] = None) -> int:
@@ -754,6 +759,7 @@ def render_ascii_chart_view(
     timeframe: str = "1w",
     width: int = 60,
     height: int = 12,
+    live_price: Optional[float] = None,
 ) -> str:
     """Render an exact ASCII price chart and OHLC summary for any chosen slice (auto, 1w, 1d, 4h, or 1h)."""
     tf = str(timeframe or "auto").strip().lower()
@@ -821,9 +827,17 @@ def render_ascii_chart_view(
     if start_ms is None and months is not None:
         m_val = max(1, safe_int(months, default=12))
         start_ms = end_ms - round(m_val * _DAYS_PER_MONTH) * _MS_PER_DAY
-    sliced = [b for b in bars if (start_ms is None or b[0] >= start_ms) and b[0] <= end_ms]
+    sliced = [list(b) for b in bars if (start_ms is None or b[0] >= start_ms) and b[0] <= end_ms]
     if not sliced:
         return f"No bars in requested window for {item.get('symbol', '?')}."
+    lp_f = safe_pos_float(live_price, default=None)
+    if lp_f is not None and sliced:
+        last_b = sliced[-1]
+        last_b[4] = lp_f
+        if lp_f > last_b[2]:
+            last_b[2] = lp_f
+        if lp_f < last_b[3]:
+            last_b[3] = lp_f
 
     date_fmt = "%Y-%m-%d %H:%M" if is_intraday else "%Y-%m-%d"
     d0 = datetime.fromtimestamp(sliced[0][0] / 1000.0, tz=timezone.utc).strftime(date_fmt)
@@ -871,10 +885,11 @@ def render_ascii_chart_view(
 
     chg_s = f"{fmt_signed(chg, 1)}%" if chg is not None else "-"
     ytd_s = f"{fmt_signed(item.get('ytd_pct'), 1)}%" if item.get("ytd_pct") is not None else "-"
+    pos_s = f"{pos}%" if pos is not None else "-"
     lines = [
         f"=== {item.get('symbol', '?')} ({tf}, {d0} .. {d1}, n={n} bars) ===",
         f"Open={_fmt_range_px(open_p)} Close={_fmt_range_px(close_p)} ({chg_s}) | "
-        f"Range=[{_fmt_range_px(lo_p)}..{_fmt_range_px(hi_p)}] Pos={pos}% | "
+        f"Range=[{_fmt_range_px(lo_p)}..{_fmt_range_px(hi_p)}] Pos={pos_s} | "
         f"YTD={ytd_s} | "
         f"MA50={_fmt_range_px(item.get('ma50'))} MA200={_fmt_range_px(item.get('ma200'))}",
         f"Swings: {sw_str}",
@@ -891,6 +906,218 @@ def render_ascii_chart_view(
     pad = max(1, (w - len(a0) - len(mid_d) - len(a1)) // 2)
     lines.append(f"{'':>11s}{a0}{' ' * pad}{mid_d}{' ' * pad}{a1}")
     return "\n".join(lines)
+
+
+def format_conditional_12m_ascii_charts(
+    snapshot: Any,
+    *,
+    portfolio_summary: Optional[Mapping[str, Any]] = None,
+    prices_and_trends: Optional[Mapping[str, Any]] = None,
+    extra_live_prices: Optional[Mapping[str, Any]] = None,
+    asset_scope: str = "all",
+    pos52w_threshold: float = ANNUAL_CHART_POS52W_THRESHOLD,
+    min_position_usd: float = ANNUAL_CHART_MIN_POSITION_USD,
+    near_invalidation_pct: float = ANNUAL_CHART_NEAR_INVALIDATION_PCT,
+    max_symbols: int = ANNUAL_CHART_MAX_SYMBOLS,
+    width: int = 48,
+    height: int = 7,
+) -> List[str]:
+    """Auto-attach compact 12-month ASCII charts for held positions at stop-loss / annual-low risk.
+
+    Zero disk/network I/O: renders directly from in-memory ``weekly_bars`` (or ``recent_daily_bars``)
+    in ``long_horizon`` ONLY for held tradable positions (``value_usd >= min_position_usd``) that are
+    underwater (``pnl_vs_cost < 0%``), near the 52-week low (``Pos52w <= pos52w_threshold``), or
+    within ``near_invalidation_pct`` of an active BUY plan's ``invalidation_px``.
+    """
+    if not isinstance(snapshot, Mapping) or not isinstance(portfolio_summary, Mapping):
+        return []
+    raw_items = snapshot.get("items")
+    if not isinstance(raw_items, Mapping) or not raw_items:
+        return []
+    tradable = portfolio_summary.get("tradable_positions")
+    if not isinstance(tradable, (list, tuple)) or not tradable:
+        return []
+
+    scope_s = str(asset_scope or "all").strip().lower()
+    is_eq_scope = scope_s in ("equities", "equity")
+    pt_map = prices_and_trends if isinstance(prices_and_trends, Mapping) else {}
+    ex_map = extra_live_prices if isinstance(extra_live_prices, Mapping) else {}
+
+    # Index long_horizon items by uppercase key and normalized symbol key for fast lookup
+    lh_by_key: Dict[str, Tuple[str, Mapping[str, Any]]] = {}
+    for k_raw, v_raw in raw_items.items():
+        if not isinstance(v_raw, Mapping):
+            continue
+        ks = str(k_raw).strip()
+        if not ks:
+            continue
+        lh_by_key[ks.upper()] = (ks, v_raw)
+        ck = clean_symbol_key(ks)
+        if ck and ck not in lh_by_key:
+            lh_by_key[ck] = (ks, v_raw)
+
+    # Index cycle PnL / avg cost across venues
+    cycle_pnl_by_sym: Dict[str, float] = {}
+    cycle_cost_by_sym: Dict[str, float] = {}
+    for cyc_map_key in ("kraken_cycles", "hyperliquid_cycles", "t212_cycles"):
+        cmap = portfolio_summary.get(cyc_map_key)
+        if not isinstance(cmap, Mapping):
+            continue
+        for c_sym, c_info in cmap.items():
+            if not isinstance(c_info, Mapping):
+                continue
+            cu = str(c_sym).strip().upper()
+            ck = clean_symbol_key(c_sym) or cu
+            pnl_v = safe_float(c_info.get("pnl_vs_avg_pct"), default=None)
+            if pnl_v is None:
+                pnl_v = safe_float(c_info.get("dd_pct"), default=None)
+            cost_v = safe_pos_float(c_info.get("avg_cost_px"), default=None)
+            for key_s in (cu, ck):
+                if key_s:
+                    if pnl_v is not None:
+                        cycle_pnl_by_sym[key_s] = pnl_v
+                    if cost_v is not None:
+                        cycle_cost_by_sym[key_s] = cost_v
+
+    # Index active BUY plan invalidation_px by symbol
+    buy_inv_by_sym: Dict[str, float] = {}
+    raw_plans = portfolio_summary.get("active_trade_plans")
+    plan_items: Sequence[Any] = (
+        raw_plans.values() if isinstance(raw_plans, Mapping) else (raw_plans if isinstance(raw_plans, (list, tuple)) else ())
+    )
+    for pl in plan_items:
+        if not isinstance(pl, Mapping):
+            continue
+        p_side = str(pl.get("side") or pl.get("decision") or "").strip().upper()
+        if p_side != "BUY":
+            continue
+        inv_v = safe_pos_float(pl.get("invalidation_px"), default=None)
+        p_sym = str(pl.get("symbol") or "").strip().upper()
+        if inv_v is not None and p_sym:
+            for key_s in (p_sym, clean_symbol_key(p_sym) or p_sym):
+                prev_inv = buy_inv_by_sym.get(key_s)
+                if prev_inv is None or inv_v > prev_inv:
+                    buy_inv_by_sym[key_s] = inv_v
+
+    candidates: List[Tuple[float, float, str, str, str]] = []
+    seen_syms: set[str] = set()
+    for pos in tradable:
+        if not isinstance(pos, Mapping):
+            continue
+        raw_sym = str(pos.get("disp_symbol") or pos.get("symbol") or "").strip()
+        if not raw_sym:
+            continue
+        sym_u = raw_sym.upper()
+        sym_ck = clean_symbol_key(raw_sym) or sym_u
+        if sym_u in seen_syms:
+            continue
+        is_eq = is_equity_symbol(raw_sym)
+        if is_eq_scope and not is_eq:
+            continue
+        if scope_s == "crypto" and is_eq:
+            continue
+
+        matched_lh = lh_by_key.get(sym_u) or lh_by_key.get(sym_ck)
+        if matched_lh is None:
+            continue
+        lh_sym, lh_item = matched_lh
+        if not (isinstance(lh_item.get("weekly_bars"), list) and lh_item.get("weekly_bars")) and not (
+            isinstance(lh_item.get("recent_daily_bars"), list) and lh_item.get("recent_daily_bars")
+        ):
+            continue
+
+        # Live price & value check (skip flat/dust holdings)
+        pt_entry = pt_map.get(lh_sym) or pt_map.get(raw_sym) or pt_map.get(sym_u)
+        live_px = safe_pos_float(pt_entry.get("price"), default=None) if isinstance(pt_entry, Mapping) else None
+        if live_px is None:
+            live_px = safe_pos_float(pos.get("price"), default=None)
+        if live_px is None and ex_map:
+            live_px = safe_pos_float(ex_map.get(lh_sym) or ex_map.get(sym_u), default=None)
+
+        val_usd = safe_nonneg_float(pos.get("value_usd"), default=None)
+        if val_usd is None and live_px is not None:
+            qty_b = (safe_nonneg_float(pos.get("free_base"), default=0.0) or 0.0) + (
+                safe_nonneg_float(pos.get("locked_base"), default=0.0) or 0.0
+            )
+            val_usd = qty_b * live_px
+        if val_usd is None or val_usd < min_position_usd:
+            continue
+
+        live_lo = None
+        live_hi = None
+        if isinstance(pt_entry, Mapping):
+            lo_cands = [v for k in ("low_15m", "low_24h", "low_7d") if (v := safe_pos_float(pt_entry.get(k), default=None)) is not None]
+            hi_cands = [v for k in ("high_15m", "high_24h", "high_7d") if (v := safe_pos_float(pt_entry.get(k), default=None)) is not None]
+            live_lo = min(lo_cands) if lo_cands else None
+            live_hi = max(hi_cands) if hi_cands else None
+
+        rec = recalculate_long_horizon_with_live_price(lh_item, live_px, live_low=live_lo, live_high=live_hi)
+        pos52_v = safe_float(rec.get("pos_52w_pct"), default=None)
+
+        pnl_v = safe_float(pos.get("pnl_vs_avg_pct"), default=None)
+        if pnl_v is None:
+            pnl_v = safe_float(pos.get("pnl_vs_cost_pct"), default=None)
+        if pnl_v is None:
+            pnl_v = cycle_pnl_by_sym.get(sym_u)
+            if pnl_v is None:
+                pnl_v = cycle_pnl_by_sym.get(sym_ck)
+        if pnl_v is None and live_px is not None:
+            avg_c = (
+                safe_pos_float(pos.get("avg_cost_px"), default=None)
+                or cycle_cost_by_sym.get(sym_u)
+                or cycle_cost_by_sym.get(sym_ck)
+            )
+            if avg_c is not None and avg_c > 0.0:
+                pnl_v = ((live_px - avg_c) / avg_c) * 100.0
+
+        inv_px = buy_inv_by_sym.get(sym_u) or buy_inv_by_sym.get(sym_ck)
+
+        reasons: List[str] = []
+        if pos52_v is not None and pos52_v <= pos52w_threshold:
+            reasons.append(f"Pos52w={pos52_v:.1f}%")
+        if pnl_v is not None and pnl_v < 0.0:
+            reasons.append(f"pnl={fmt_signed(pnl_v, 1)}%")
+        if (
+            inv_px is not None
+            and live_px is not None
+            and live_px > 0.0
+            and ((live_px - inv_px) / live_px) * 100.0 <= near_invalidation_pct
+        ):
+            reasons.append(f"near_inv={_fmt_range_px(inv_px)}")
+        if not reasons:
+            continue
+
+        chart_txt = render_ascii_chart_view(
+            rec,
+            months=12,
+            timeframe="1w",
+            width=width,
+            height=height,
+            live_price=live_px,
+        )
+        if not chart_txt or chart_txt.startswith("No "):
+            continue
+        seen_syms.add(sym_u)
+        candidates.append((
+            pos52_v if pos52_v is not None else 999.0,
+            pnl_v if pnl_v is not None else 999.0,
+            lh_sym,
+            ", ".join(reasons),
+            chart_txt,
+        ))
+
+    if not candidates:
+        return []
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    out: List[str] = [
+        f"  * 12-Month Annual Support Charts (auto-attached for held positions underwater, near invalidation, or Pos52w<={pos52w_threshold:g}% -- inspect annual support before any defensive SELL):"
+    ]
+    for _, _, sym_lbl, reason_s, chart_txt in candidates[: max(1, safe_int(max_symbols, default=ANNUAL_CHART_MAX_SYMBOLS))]:
+        out.append(f"    [{sym_lbl} | {reason_s}]")
+        for cln in chart_txt.splitlines():
+            if cln.strip():
+                out.append(f"    {cln}")
+    return out
 
 
 class LongHorizonStructureEvaluator(PromptViewEvaluatorBase):

@@ -1916,8 +1916,109 @@ def test_operator_note_promoted_next_to_trigger_without_section2_duplication() -
     assert cold_normal.index("### 2. MACRO, REGIME & CROSS-MARKET:") < cold_normal.index("- Operator Strategic Note (updated=")
 
 
+def test_conditional_12m_ascii_charts_and_annual_low_anti_panic_prompt() -> None:
+    """Verify conditional 12m ASCII chart auto-injection, Pos52w anti-panic prompt rule, and zero invariant violations."""
+    from intelligence.sentiment.evaluators.long_horizon_evaluator import (
+        format_conditional_12m_ascii_charts,
+    )
 
+    t0 = datetime(2026, 12, 2, 16, 0, 0, tzinfo=timezone.utc).timestamp()
+    start = datetime(2025, 12, 1, tzinfo=timezone.utc)
+    # BTCUSDC drops from $98K to $59.9K (low_52w=$55.1K -> Pos52w ~ 11.2%)
+    btc_closes = [95000.0 - i * 100.0 for i in range(320)] + [55100.0] + [59900.0 for _ in range(44)]
+    btc_bars = _make_daily_bars(start, btc_closes)
+    # TAOUSDC sits high in 52w range ($150 -> $350 -> $320 -> Pos52w ~ 85%)
+    tao_closes = [150.0 + i * 0.6 for i in range(330)] + [320.0 for _ in range(35)]
+    tao_bars = _make_daily_bars(start, tao_closes)
+    # ARBUSDC sits mid-range ($0.10 -> $0.25 -> $0.18 -> Pos52w ~ 53%)
+    arb_closes = [0.10 + i * 0.00045 for i in range(330)] + [0.18 for _ in range(35)]
+    arb_bars = _make_daily_bars(start, arb_closes)
 
+    ev_btc = evaluate_symbol_long_horizon("BTCUSDC", btc_bars, months=12, now_ts=t0, live_price=59900.0)
+    ev_tao = evaluate_symbol_long_horizon("TAOUSDC", tao_bars, months=12, now_ts=t0, live_price=320.0)
+    ev_arb = evaluate_symbol_long_horizon("ARBUSDC", arb_bars, months=12, now_ts=t0, live_price=0.18)
+    assert ev_btc is not None and ev_tao is not None and ev_arb is not None
 
+    lh_snap = {"months": 12, "horizon_label": "1y", "ts": t0 - 60.0, "items": {"BTCUSDC": ev_btc, "TAOUSDC": ev_tao, "ARBUSDC": ev_arb}}
+    prices = {
+        "BTCUSDC": {"price": 59900.0, "chg_24h_pct": -1.5, "low_24h": 59000.0, "high_24h": 61000.0},
+        "TAOUSDC": {"price": 320.0, "chg_24h_pct": 1.2, "low_24h": 310.0, "high_24h": 325.0},
+        "ARBUSDC": {"price": 0.18, "chg_24h_pct": -0.8, "low_24h": 0.175, "high_24h": 0.185},
+    }
 
+    # 1. Held BTCUSDC (Pos52w<=25% & underwater) + held ARBUSDC (underwater even though Pos52w~53%) get 12m charts;
+    #    held TAOUSDC (profitable & Pos52w~85%) does NOT get a chart (zero wasted tokens).
+    ps_mixed = {
+        "tradable_positions": [
+            {"venue": "binance", "symbol": "BTCUSDC", "free_base": 0.05, "value_usd": 2995.0, "price": 59900.0, "avg_cost_px": 62500.0},
+            {"venue": "binance", "symbol": "TAOUSDC", "free_base": 5.0, "value_usd": 1600.0, "price": 320.0, "avg_cost_px": 250.0},
+            {"venue": "binance", "symbol": "ARBUSDC", "free_base": 2000.0, "value_usd": 360.0, "price": 0.18, "avg_cost_px": 0.21},
+        ]
+    }
+    chart_lines = format_conditional_12m_ascii_charts(
+        lh_snap, portfolio_summary=ps_mixed, prices_and_trends=prices, asset_scope="crypto"
+    )
+    chart_txt = "\n".join(chart_lines)
+    assert "12-Month Annual Support Charts" in chart_txt
+    assert "[BTCUSDC |" in chart_txt and "Pos52w=" in chart_txt and "pnl=" in chart_txt
+    assert "=== BTCUSDC (1w," in chart_txt
+    assert "[ARBUSDC |" in chart_txt and "pnl=" in chart_txt
+    assert "[TAOUSDC |" not in chart_txt
+    assert "Pos=None" not in chart_txt
 
+    # 2. Dust holding (< $50) or profitable holding well above 25% Pos52w emits zero charts
+    ps_safe = {
+        "tradable_positions": [
+            {"venue": "binance", "symbol": "BTCUSDC", "free_base": 0.0001, "value_usd": 5.99, "price": 59900.0, "avg_cost_px": 65000.0},
+            {"venue": "binance", "symbol": "TAOUSDC", "free_base": 5.0, "value_usd": 1600.0, "price": 320.0, "avg_cost_px": 250.0},
+        ]
+    }
+    assert format_conditional_12m_ascii_charts(lh_snap, portfolio_summary=ps_safe, prices_and_trends=prices, asset_scope="crypto") == []
+
+    # 3. Near active BUY invalidation_px triggers 12m chart even if profitable & high Pos52w
+    ps_near_inv = {
+        "tradable_positions": [
+            {"venue": "binance", "symbol": "TAOUSDC", "free_base": 5.0, "value_usd": 1600.0, "price": 320.0, "avg_cost_px": 250.0},
+        ],
+        "active_trade_plans": [
+            {"symbol": "TAOUSDC", "side": "BUY", "invalidation_px": 315.0, "target_px": 360.0},
+        ],
+    }
+    inv_txt = "\n".join(
+        format_conditional_12m_ascii_charts(lh_snap, portfolio_summary=ps_near_inv, prices_and_trends=prices, asset_scope="crypto")
+    )
+    assert "[TAOUSDC | near_inv=" in inv_txt
+
+    # 4. Full prompt rendering includes anti-panic Pos52w rule + conditional 12m chart and passes all invariants
+    sensors = TelemetrySensorSnapshot(
+        evaluated_at_ts=t0,
+        macro_calendar={"session_label": "EU/US_OVERLAP", "next_high_impact_event": "US Core PCE (2026-12-04 13:30 UTC)"},
+        prices_and_trends=prices,
+        long_horizon=lh_snap,
+        portfolio_summary=ps_mixed,
+    )
+    logs = LogEventSummary(0, 0, 0)
+    spec = topic_spec("auto_cryptotrade_executor")
+    p1 = evaluate_prompt_delta_plan(sensors, asset_scope="crypto", now_ts=t0, is_warm_resume=False, conversation_id="ann-1")
+    cold = build_supervisor_prompt(sensors, logs, spec=spec, compact_rules=False, delta_plan=p1)
+    assert "when `Pos52w<=25%` (near 1y low), do NOT panic-sell" in cold
+    assert "12-Month Annual Support Charts" in cold
+    assert "=== BTCUSDC (1w," in cold
+    assert audit_rendered_prompt_text(cold) == []
+
+    # Warm turn keeps Pos52w rule in compact prefix, stays <35% prefix ratio, and cleanly elides Long_Horizon + 12m charts
+    t2 = t0 + 360.0
+    sensors_t2 = TelemetrySensorSnapshot(
+        evaluated_at_ts=t2,
+        macro_calendar={"session_label": "EU/US_OVERLAP", "next_high_impact_event": "US Core PCE (2026-12-04 13:30 UTC)"},
+        prices_and_trends=prices,
+        long_horizon=lh_snap,
+        portfolio_summary=ps_mixed,
+    )
+    p2 = evaluate_prompt_delta_plan(sensors_t2, asset_scope="crypto", now_ts=t2, is_warm_resume=True, prev_state=p1.next_state, conversation_id="ann-1")
+    warm = build_supervisor_prompt(sensors_t2, logs, spec=spec, compact_rules=True, delta_plan=p2)
+    assert "Loss SELL: check `Pos52w`/12m chart" in warm
+    assert "12-Month Annual Support Charts" not in warm
+    assert audit_rendered_prompt_text(warm) == []
+    marker = "LIVE TELEMETRY SNAPSHOT:\n"
+    assert len(warm.split(marker, 1)[0]) < len(cold.split(marker, 1)[0]) * 0.35
