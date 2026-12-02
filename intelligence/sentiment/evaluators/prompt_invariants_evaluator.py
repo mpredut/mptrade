@@ -65,7 +65,7 @@ _SESSION_VWAP_RE = re.compile(
     r"session_vwap=\$([0-9,]+(?:\.[0-9]+)?)\s*\(([+-]?[0-9.]+)%(?:,\s*z=([+-]?[0-9.]+))?"
 )
 _OB_IMB_RE = re.compile(
-    r"ob_imbalance=([0-9.]+)\s*\(bid_depth=\$([0-9.,]+[KMBkmb]?),\s*ask_depth=\$([0-9.,]+[KMBkmb]?)\)"
+    r"ob_imbalance=([0-9.]+)(?:\s*\(bid_depth=\$([0-9.,]+[KMBkmb]?),\s*ask_depth=\$([0-9.,]+[KMBkmb]?)\))?"
 )
 _VENUE_SPEC_ROW_RE = re.compile(
     r"^\s*\|\s*([a-z0-9_]+)\s*\|\s*([A-Za-z0-9_]+)\s*\|[^|]*\|\s*([^|]+?)\s*\|[^|]*\|\s*([0-9.eE+-]+)\s*\|\s*([0-9.eE+-]+)\s*\|\s*([0-9.eE+-]+)\s*\|$",
@@ -141,10 +141,10 @@ _SPOT_VOL_1H_RE = re.compile(r"\bspot_vol_1h=\$([0-9.,]+[KMBkmb]?)")
 _AGG_SPOT_CVD_VOL_RE = re.compile(
     r"\bagg_spot_cvd_15m=([+-]?)\$([0-9.,]+[KMBkmb]?)\[[^,\]]+,\s*vol=\$([0-9.,]+[KMBkmb]?)\]"
 )
-_EXEC_FILL_RE = re.compile(r"\b(BUY|SELL)\s+LIMIT\s+(FILLED|PARTIALLY_FILLED)\s*\(([^)]+)\)")
+_EXEC_FILL_RE = re.compile(r"\b(BUY|SELL)\s+(?:(?:LIMIT|MARKET)\s+)?(FILLED|PARTIALLY_FILLED)\s*\(([^)]+)\)")
 _EXEC_KV_RE = re.compile(r"([a-z_]+)=([+-]?\$?[0-9,.]*[0-9])")
 _EQ_CROSS_ROW_RE = re.compile(
-    r"^\s*\|\s*([A-Z0-9_]+_EQ)\s*\|\s*\$([0-9.]+)\s*\|[^|]+\|[^|]+\|[^|]+\|\s*([+-][0-9.]+)%\s*\|\s*\$([0-9.]+)\s*\|",
+    r"^\s*\|\s*([A-Z0-9_]+_EQ)\s*\|\s*\$([0-9,]+\.?\d*)\s*\|[^|]+\|[^|]+\|[^|]+\|\s*([+-][0-9.]+)%\s*\|\s*\$([0-9,]+\.?\d*)\s*\|",
     re.MULTILINE,
 )
 _BREADTH_ETH_BTC_RE = re.compile(r"\bETH/BTC=([0-9.]+).*?\bETH=\$([0-9,.]+)")
@@ -180,10 +180,10 @@ _DEPTH_1PCT_RE = re.compile(
     r"\bdepth_1pct=\(bid=\$([0-9.,]+[KMBkmb]?)/ask=\$([0-9.,]+[KMBkmb]?)"
 )
 _CVD_15M_RE = re.compile(
-    r"\bcvd_15m=([+-]?[0-9.,]+)\s+[A-Za-z0-9_]+\s+\(([+-]?)\$([0-9.,]+[KMBkmb]?)\)"
+    r"\bcvd_15m=([+-]?)\$?([0-9.,]+[KMBkmb]?)"
 )
 _NET_BUY_EDGE_RE = re.compile(r"\bnet_buy_edge=([+-]?[0-9.]+)bps\[maker\]")
-_CAL_PLANS_RE = re.compile(r"\bplans=(\d+)\s*\(([^)]+)\)")
+_CAL_PLANS_RE = re.compile(r"\bplans=(\d+)(?:\s*\(([^)]+)\))?")
 _CAL_SIDE_RE = re.compile(r"\b(?:BUY|SELL):(\d+)hit/(\d+)inv/(\d+)early/(\d+)open\b")
 _CAL_HIT_RE = re.compile(r"\bhit=(\d+)%")
 _CAL_LIM_RE = re.compile(r"\bLIM\s+(\d+)(?:/(\d+)\[(\d+)%\])?(?!/)")
@@ -218,9 +218,9 @@ _WARM_OMITTED_HEADER_SPECS: tuple[tuple[str, str], ...] = (
 )
 _LH_ROW_RE = re.compile(
     r"^\s*\|\s*([A-Za-z0-9_]+)\s*\|\s*(?:[+-]?[0-9.]+%|-)\s*\|\s*(?:[+-]?[0-9.]+%|-)\s*\|\s*(?:[+-]?[0-9.]+%|-)\s*\|\s*"
-    r"\[\$([0-9.]+[KMBkmb]?)\.\.\$([0-9.]+[KMBkmb]?)\]\s*\(([0-9.]+)%\)\s*\|"
-    r"(?:\s*\[\$([0-9.]+[KMBkmb]?)\.\.\$([0-9.]+[KMBkmb]?)\]\s*\(([0-9.]+)%\)\s*\|)?"
-    r"[^|]+\|[^|]+\|([^|]*)now:([0-9.]+[KMBkmb]?)\s*\|$",
+    r"\[\$([0-9.,]+[KMBkmb]?)\.\.\$([0-9.,]+[KMBkmb]?)\]\s*\(([0-9.]+)%\)\s*\|"
+    r"(?:\s*(?:\[\$([0-9.,]+[KMBkmb]?)\.\.\$([0-9.,]+[KMBkmb]?)\]\s*\(([0-9.]+)%\)|-)\s*\|)?"
+    r"[^|]+\|[^|]+\|(?:([^|]*)now:([0-9.,]+[KMBkmb]?)\s*\|)?\s*$",
     re.MULTILINE,
 )
 _SEC2_CRYPTO_BW_ROW_RE = re.compile(r"^\s*\|\s*([A-Z0-9]+)\s*\|\s*\$([0-9,]+\.?\d*)\s*\|", re.MULTILINE)
@@ -358,13 +358,13 @@ _RO_TRANCHE_PAIR_RE = re.compile(r"([0-9.]+)@([0-9.]+)")
 _NET_BUY_EDGE_BEST_RE = re.compile(
     r"\bnet_buy_edge=([+-]?[0-9.]+)bps\[maker\]\(best_buy=[a-z0-9_]+:([A-Za-z0-9_]+)\)"
 )
-_LH_SWING_PX_RE = re.compile(r"\b\d\d-\d\d:([0-9.]+[KMBkmb]?)")
+_LH_SWING_PX_RE = re.compile(r"\b\d\d-\d\d:([0-9.,]+[KMBkmb]?)")
 _LH_RET_CELL_RE = re.compile(r"\|\s*([+-]?[0-9.]+)%\s*(?=\|)")
 _GEO_RISK_SCORE_RE = re.compile(r"\brisk_score=([+-]?[0-9.]+)\b")
 _ADV_CONF_RE = re.compile(r"Macro Sentiment Advisor[^\n]*\bconf=([+-]?[0-9.]+)\b")
 _OO_FILL1H_CELL_RE = re.compile(r"\|\s*[+-]?[0-9.]+%\s*\|\s*([+-]?[0-9.]+)%\s*\|")
 _NUMERIC_HYGIENE_SPECS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("NONE_LITERAL", re.compile(r"(?:=None\b|\|\s*None\s*\||\(None\)|\[None\])")),
+    ("NONE_LITERAL", re.compile(r"(?:=None\b(?!\[pre_ipo_unlisted\])|\|\s*None\s*\||\(None\)|\[None\])")),
     ("NAN_OR_INF", re.compile(r"(?:[=:(,\[\s\$])(?:nan|NaN|[+-]?inf|Inf)\b")),
     ("DOUBLE_SIGN", re.compile(r"(?:[+-]{2}\d|\$\s*[+-]{2}|\$-[+])")),
     ("NEG_ZERO", re.compile(r"(?:-0\.0+%|-\$0\.00\b)")),
@@ -688,6 +688,19 @@ def audit_snapshot_invariants(
                                 f"equity orderbook price {px_k}={pv} exceeds 4 decimal places",
                             )
                         )
+        rep_imb = safe_nonneg_float(minfo.get("ob_imbalance"), default=None)
+        bd_v = safe_nonneg_float(minfo.get("bid_depth_usd"), default=None)
+        ad_v = safe_nonneg_float(minfo.get("ask_depth_usd"), default=None)
+        if rep_imb is not None and bd_v is not None and ad_v is not None and (bd_v + ad_v) > 0.0:
+            exp_imb = bd_v / (bd_v + ad_v)
+            if abs(exp_imb - rep_imb) > 0.015:
+                violations.append(
+                    InvariantViolation(
+                        "OB_IMBALANCE_MATH",
+                        str(sym),
+                        f"ob_imbalance={rep_imb:.3f} vs expected {exp_imb:.3f} (bid=${bd_v:.1f}, ask=${ad_v:.1f})",
+                    )
+                )
         ob_mid = safe_pos_float(minfo.get("ob_mid_price"), default=None)
         if ob_mid is None:
             continue
@@ -2817,30 +2830,20 @@ def _audit_prompt_cross_section_math(
                         f"depth_1pct ask=${d1_a:.1f} exceeds total ask_depth=${ad_tot:.1f}",
                     )
                 )
-        if (m_cvd := _CVD_15M_RE.search(rest)) is not None and (px_s := sec3_px_by_sym.get(sym_u)) is not None:
-            base_q = safe_float(m_cvd.group(1).replace(",", ""), default=None)
-            usd_sgn = -1.0 if m_cvd.group(2) == "-" else 1.0
-            usd_mag = _parse_money(m_cvd.group(3))
-            if base_q is not None and usd_mag is not None and usd_mag > 0.0:
+        if (m_cvd := _CVD_15M_RE.search(rest)) is not None:
+            usd_sgn = -1.0 if m_cvd.group(1) == "-" else 1.0
+            usd_mag = _parse_money(m_cvd.group(2))
+            if usd_mag is not None and usd_mag > 0.0 and bv_found is not None and sv_found is not None:
                 usd_signed = usd_sgn * usd_mag
-                if (base_q * usd_signed < -1.0) or abs(abs(base_q) * px_s - usd_mag) > max(50.0, usd_mag * 0.03):
+                exp_cvd_u = bv_found - sv_found
+                if abs(exp_cvd_u - usd_signed) > max(1000.0, (bv_found + sv_found) * 0.02):
                     violations.append(
                         InvariantViolation(
                             "PROMPT_FLOW_DEPTH_EDGE_MATH",
-                            f"{sym}:cvd_15m",
-                            f"cvd_15m base({base_q:g})*px({px_s:g})={base_q * px_s:.1f} != reported {fmt_signed(usd_signed, 1)} USD",
+                            f"{sym}:cvd_vs_buy_sell",
+                            f"buy_v(${bv_found:.0f})-sell_v(${sv_found:.0f})={fmt_signed(exp_cvd_u, 0)} != cvd_15m={fmt_signed(usd_signed, 0)}",
                         )
                     )
-                if bv_found is not None and sv_found is not None:
-                    exp_cvd_u = bv_found - sv_found
-                    if abs(exp_cvd_u - usd_signed) > max(1000.0, (bv_found + sv_found) * 0.02):
-                        violations.append(
-                            InvariantViolation(
-                                "PROMPT_FLOW_DEPTH_EDGE_MATH",
-                                f"{sym}:cvd_vs_buy_sell",
-                                f"buy_v(${bv_found:.0f})-sell_v(${sv_found:.0f})={fmt_signed(exp_cvd_u, 0)} != cvd_15m={fmt_signed(usd_signed, 0)}",
-                            )
-                        )
         if (m_fh := _FLOW_HORIZONS_BLOCK_RE.search(rest)) is not None:
             for m_fhi in _FLOW_HORIZON_ITEM_RE.finditer(m_fh.group(1)):
                 fh_h = m_fhi.group(1)
@@ -3292,9 +3295,9 @@ def _audit_prompt_cross_section_math(
                     )
     for m_eqx in _EQ_CROSS_ROW_RE.finditer(prompt_text):
         eq_s = m_eqx.group(1)
-        px_e = safe_pos_float(m_eqx.group(2), default=None)
+        px_e = _parse_money(m_eqx.group(2))
         rep_ext = safe_float(m_eqx.group(3), default=None)
-        cl_e = safe_pos_float(m_eqx.group(4), default=None)
+        cl_e = _parse_money(m_eqx.group(4))
         if px_e is not None and rep_ext is not None and cl_e is not None:
             exp_ext = ((px_e - cl_e) / cl_e) * 100.0
             if abs(exp_ext - rep_ext) > 0.15:
@@ -3396,9 +3399,9 @@ def _audit_prompt_calibration_and_breadth(
         if "AI Execution & Plan Calibration" in ln:
             if (m_pl := _CAL_PLANS_RE.search(ln)) is not None:
                 rep_plans = safe_nonneg_int(m_pl.group(1), default=None)
-                inner = m_pl.group(2)
+                inner = m_pl.group(2) or ""
                 side_rows = list(_CAL_SIDE_RE.finditer(inner))
-                if rep_plans is not None and side_rows:
+                if rep_plans is not None and (side_rows or rep_plans > 0):
                     tot_h = tot_i = tot_e = tot_o = 0
                     for m_s in side_rows:
                         tot_h += safe_nonneg_int(m_s.group(1), default=0)

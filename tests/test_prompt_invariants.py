@@ -1209,6 +1209,93 @@ def test_prompt_nav_conservation_independent_of_venue_breakdown() -> None:
                     assert "PROMPT_NAV_CONSERVATION" not in codes, (scope, breakdown, rendered)
 
 
+def test_prompt_text_contracts_match_real_formatter_output() -> None:
+    """Text-audit regexes must parse what the formatters actually emit: optional LH Swings column, comma thousands,
+    compact CVD, MARKET fills, depth_1pct-only orderbooks, bare plans=N and the pre-IPO None sentinel."""
+    from intelligence.sentiment.evaluators.long_horizon_evaluator import format_long_horizon_section_lines
+
+    # 1. Long-Horizon rows: crypto scope drops the Swings column (no now: anchor) and $1k-$10k prices
+    #    render with comma thousands; both must still be parsed and math-checked.
+    item = {
+        "low_52w": 1800.0, "high_52w": 4000.0, "low_horizon": 1200.0, "high_horizon": 4800.0,
+        "ma50": 3000.0, "ma200": 2800.0, "ytd_ref": 2500.0, "ref_30d": 2900.0, "ref_90d": 3100.0,
+        "swings": [{"ym": "25-03", "px": 2000.0}, {"ym": "25-09", "px": 3800.0}],
+    }
+    snap = {"items": {"ETHUSDC": item}, "months": 36}
+    pt = {"ETHUSDC": {"price": 3000.0}}
+    crypto = "\n".join(format_long_horizon_section_lines(snap, prices_and_trends=pt, asset_scope="crypto"))
+    assert "now:" not in crypto and "$1,800" in crypto
+    bad_crypto = crypto.replace("+20.0%", "-150.0%")
+    assert any(
+        v.code == "PROMPT_LONG_HORIZON_MATH" and v.subject.endswith(":lh_impossible_return")
+        for v in audit_rendered_prompt_text(bad_crypto)
+    )
+    full = "\n".join(format_long_horizon_section_lines(snap, prices_and_trends=pt, asset_scope="all"))
+    assert "$1,800..$4,000" in full and "now:3,000" in full and "(54.5%)" in full
+    assert not any(v.code == "PROMPT_LONG_HORIZON_MATH" for v in audit_rendered_prompt_text(full))
+    bad_full = full.replace("(54.5%)", "(90.0%)")
+    assert any(
+        v.code == "PROMPT_LONG_HORIZON_MATH" and v.subject.endswith(":Pos52w")
+        for v in audit_rendered_prompt_text(bad_full)
+    )
+
+    # 2. Orderbook imbalance: live books with depth_1pct omit (bid_depth=...) -- the text regex must not
+    #    require it, and the snapshot audit must validate imbalance from bid/ask_depth_usd directly.
+    live_fmt = "  * BTCUSDC: ob_imbalance=0.900, depth_1pct=(bid=$50.0K/ask=$50.0K)\n"
+    assert "PROMPT_OB_IMBALANCE_MATH" not in {v.code for v in audit_rendered_prompt_text(live_fmt)}
+    old_fmt = "  * BTCUSDC: ob_imbalance=0.900 (bid_depth=$50000.0, ask_depth=$50000.0)\n"
+    assert "PROMPT_OB_IMBALANCE_MATH" in {v.code for v in audit_rendered_prompt_text(old_fmt)}
+    snap_bad = {"microstructure": {"BTCUSDC": {"ob_imbalance": 0.9, "bid_depth_usd": 50000.0, "ask_depth_usd": 50000.0}}}
+    assert "OB_IMBALANCE_MATH" in {v.code for v in audit_snapshot_invariants(snap_bad)}
+    snap_ok = {"microstructure": {"BTCUSDC": {"ob_imbalance": 0.5, "bid_depth_usd": 50000.0, "ask_depth_usd": 50000.0}}}
+    assert "OB_IMBALANCE_MATH" not in {v.code for v in audit_snapshot_invariants(snap_ok)}
+
+    # 3. cvd_15m renders as compact signed USD (cvd_15m=+$100.0K), not base-quantity + regime;
+    #    the buy_v/sell_v conservation check must run on that real format.
+    cvd_ok = "  * BTCUSDC: taker_ratio=1.2 (buy_v=$600.0K/sell_v=$500.0K), cvd_15m=+$100.0K\n"
+    assert "PROMPT_FLOW_DEPTH_EDGE_MATH" not in {v.code for v in audit_rendered_prompt_text(cvd_ok)}
+    cvd_bad = cvd_ok.replace("cvd_15m=+$100.0K", "cvd_15m=+$300.0K")
+    assert any(
+        v.code == "PROMPT_FLOW_DEPTH_EDGE_MATH" and v.subject.endswith(":cvd_vs_buy_sell")
+        for v in audit_rendered_prompt_text(cvd_bad)
+    )
+
+    # 4. MARKET fills (and intents without order_type) must get the same notional math as LIMIT fills.
+    mkt_bad = "  - [binance] BTCUSDC BUY MARKET FILLED (fill_px=60000.0, qty=0.01, notional=$500.00, id=oid_m1)\n"
+    assert any(
+        v.code == "PROMPT_EXEC_AND_CROSS_MARKET_MATH" and v.subject == "Exec.BUY.notional"
+        for v in audit_rendered_prompt_text(mkt_bad)
+    )
+    mkt_ok = mkt_bad.replace("notional=$500.00", "notional=$600.00")
+    assert not any(v.subject == "Exec.BUY.notional" for v in audit_rendered_prompt_text(mkt_ok))
+
+    # 5. Cross-Market equities rows with comma thousands (px >= $1000) must get ExtVsRTH math.
+    eq_bad = "    | NVDA_US_EQ | $1,500.00 | +1.0% | +2.0% | 50.0% | +5.00% | $1,400.00 | t212 (5m) |\n"
+    assert any(
+        v.code == "PROMPT_EXEC_AND_CROSS_MARKET_MATH" and v.subject.endswith(":ExtVsRTH")
+        for v in audit_rendered_prompt_text(eq_bad)
+    )
+    eq_ok = eq_bad.replace("+5.00%", "+7.14%")
+    assert not any(v.subject.endswith(":ExtVsRTH") for v in audit_rendered_prompt_text(eq_ok))
+
+    # 6. Calibration plans=N without a side breakdown (empty by_side) must fail the plans-sum check.
+    cal_bare = "  * AI Execution & Plan Calibration (crypto, last 7d): plans=3\n"
+    assert any(
+        v.code == "PROMPT_CALIBRATION_MATH" and v.subject == "Calibration.plans"
+        for v in audit_rendered_prompt_text(cal_bare)
+    )
+    cal_ok = "  * AI Execution & Plan Calibration (crypto, last 7d): plans=3 (BUY:1hit/1inv/0early/1open, hit=50%)\n"
+    assert not any(v.code == "PROMPT_CALIBRATION_MATH" for v in audit_rendered_prompt_text(cal_ok))
+
+    # 7. The intentional pre-IPO unlisted sentinel is not a NONE_LITERAL hygiene violation.
+    sentinel = "    - [t212] SPCX_US_EQ: px=None[pre_ipo_unlisted], free_base=0\n"
+    assert not any(v.code == "PROMPT_NUMERIC_HYGIENE" for v in audit_rendered_prompt_text(sentinel))
+    assert any(
+        v.code == "PROMPT_NUMERIC_HYGIENE" and v.subject == "NONE_LITERAL"
+        for v in audit_rendered_prompt_text("    - [t212] SPCX_US_EQ: px=None, free_base=0\n")
+    )
+
+
 def test_full_mathematical_audit_snapshot_and_rendered_prompt_invariants() -> None:
     """Verify full mathematical audit suite across snapshot and rendered prompt text (clean passes, every corruption caught)."""
     clean_snap = {
@@ -1476,7 +1563,7 @@ def test_cross_section_prompt_invariants_and_live_evaluator() -> None:
         "    - Trend: 24h=+1.00% | vol_profile(POC=59500.0[-0.83%], VAL=59000.0[-1.67%], VAH=60500.0[+0.83%], va_pos=66.7%)\n"
         "    - Book: ob_imbalance=0.500 (bid_depth=$100.0K, ask_depth=$100.0K), depth_1pct=(bid=$60.0K/ask=$50.0K), "
         "bid_wall=59700.0 ($50.0K, dist=-0.50%), ask_wall=60300.0 ($50.0K, dist=+0.50%), spread=0.33bps (bid=59999.0/ask=60001.0), ob_mid=60000.0\n"
-        "    - Flow: taker_ratio=1.20 (buy_v=$1.20M/sell_v=$1.00M), cvd_15m=+3.333 BTC (+$200.0K)\n"
+        "    - Flow: taker_ratio=1.20 (buy_v=$1.20M/sell_v=$1.00M), cvd_15m=+$200.0K\n"
         "  * HYPEUSDC: Price=$50.01\n"
         "    - Trend: 24h=+2.00%\n"
         "    - Flow: arb_vs_HYPEUSD=+2.0bps, net_buy_edge=+16.0bps[maker]\n"
@@ -2339,7 +2426,7 @@ def test_cycle19_kalman_sci_hygiene_and_wave2_micro_flow_nesting_invariants() ->
         "alt_btc_24h(pos=51.3%, dd_high=-1.75%, bounce_low=+1.91%, beta=1.10, corr=0.78) | kalman_vel=+0.00007\n"
         "    - Book: spread=0.33bps (bid=59999.0/ask=60001.0), ob_mid=60000.0, "
         "liq_clusters(long_liq=$59000.0[$50.0M, -1.67%], short_liq=$61000.0[$30.0M, +1.67%], deep_long=$57000.0[$80.0M, -5.00%], deep_short=$63000.0[$50.0M, +5.00%], src=model_est)\n"
-        "    - Flow: taker_ratio=1.2000 (buy_v=$12.00M/sell_v=$10.00M), cvd_15m=+33.333 BTC (+$2.00M), "
+        "    - Flow: taker_ratio=1.2000 (buy_v=$12.00M/sell_v=$10.00M), cvd_15m=+$2.00M, "
         "flow_horizons(5m=tr:1.15/cvd:+$250.0K, 1h=tr:0.85/cvd:-$400.0K, 4h=tr:1.05/cvd:+$1.20M)\n"
     )
     assert audit_rendered_prompt_text(clean_c19) == []

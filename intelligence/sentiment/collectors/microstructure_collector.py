@@ -808,6 +808,8 @@ def load_symbol_microstructure(
                     m_info["taker_buy_sell_ratio"] = round(tr_ref, 4)
                     m_info["taker_buy_vol_usd"] = round(tot_v * wl_norm, 2)
                     m_info["taker_sell_vol_usd"] = round(tot_v * (1.0 - wl_norm), 2)
+                    # Keep cvd_15m == buy_v - sell_v after the split normalization (prompt invariant).
+                    m_info["cvd_15m_usd"] = round(tot_v * (2.0 * wl_norm - 1.0), 0)
                     if (
                         m_info.get("taker_ratio_5m") == 0.5
                         and (safe_float(m_info.get("cvd_5m_usd"), default=0.0) or 0.0) < 0.0
