@@ -177,7 +177,13 @@ def _format_lifo_rem_avg_tag(
     return f"{label}={vwap}{sfx}"
 
 
-def _format_venue_cycle_line(venue: str, sym: str, cyc: Dict[str, Any]) -> str:
+def _format_venue_cycle_line(
+    venue: str,
+    sym: str,
+    cyc: Dict[str, Any],
+    *,
+    compact_in_tradable: bool = False,
+) -> str:
     """Format a normalized venue cycle anchor entry for Section 3C of the AI prompt."""
     extra_parts: List[str] = []
     dir_norm = str(cyc.get("direction") or "").strip().upper()
@@ -187,13 +193,14 @@ def _format_venue_cycle_line(venue: str, sym: str, cyc: Dict[str, Any]) -> str:
     lb_px_f = safe_float(cyc.get("last_buy_price"), None)
     avg_c_f = safe_float(cyc.get("avg_cost_px"), None)
     spot_px_f = safe_float(cyc.get("_spot_px"), None)
-    if cyc.get("pos_peak") is not None and not _same_anchor_px(cyc.get("pos_peak"), cyc.get("avg_cost_px")):
+    if not compact_in_tradable and cyc.get("pos_peak") is not None and not _same_anchor_px(cyc.get("pos_peak"), cyc.get("avg_cost_px")):
         pk_dd = safe_float(cyc.get("dd_from_peak_pct"), None)
         pk_dd_val = (pk_dd + 0.0) if pk_dd is not None else cyc.get("dd_from_peak_pct")
         pk_sfx = f" (dd_from_peak={pk_dd_val}%)" if pk_dd_val is not None else ""
         extra_parts.append(f"peak_px={cyc.get('pos_peak')}{pk_sfx}")
     if (
-        isinstance(open_lots_c_init := cyc.get("_open_lots"), list)
+        not compact_in_tradable
+        and isinstance(open_lots_c_init := cyc.get("_open_lots"), list)
         and open_lots_c_init
         and avg_c_f is not None
         and avg_c_f > 0.0
@@ -222,8 +229,24 @@ def _format_venue_cycle_line(venue: str, sym: str, cyc: Dict[str, Any]) -> str:
     for lbl, k in (("tp_sold", "tp_sold_levels"), ("resting_orders", "resting_orders")):
         if cyc.get(k):
             extra_parts.append(f"{lbl}={cyc.get(k)}")
-    extra_sfx = f", {', '.join(extra_parts)}" if extra_parts else ""
     exit_kind = cyc.get("last_exit_kind")
+    if compact_in_tradable:
+        compact_parts: List[str] = []
+        if cyc.get("cost_usd") is not None:
+            compact_parts.append(f"cost=${cyc.get('cost_usd')}")
+        if cyc.get("entry_price") is not None and not _same_anchor_px(cyc.get("entry_price"), cyc.get("avg_cost_px")):
+            compact_parts.append(f"entry_px={cyc.get('entry_price')}")
+        if cyc.get("dca_buys") is not None:
+            compact_parts.append(f"dca_buys={cyc.get('dca_buys')}")
+        if exit_kind:
+            if cyc.get("last_sell_price") is not None:
+                compact_parts.append(f"last_sell={cyc.get('last_sell_price')} ({exit_kind})")
+            else:
+                compact_parts.append(f"last_exit={exit_kind}")
+        compact_parts.extend(extra_parts)
+        body_c = ", ".join(compact_parts) if compact_parts else f"cost=${cyc.get('cost_usd')}, dca_buys={cyc.get('dca_buys')}"
+        return f"    - [{venue}] {sym}: {body_c}"
+    extra_sfx = f", {', '.join(extra_parts)}" if extra_parts else ""
     exit_kind_sfx = f" ({exit_kind})" if exit_kind else ""
     dd_val = cyc.get("pnl_vs_avg_pct") if cyc.get("pnl_vs_avg_pct") is not None else cyc.get("dd_pct")
     dd_f = safe_float(dd_val, None)
@@ -787,7 +810,8 @@ def _format_macro_and_news_section(
         ):
             gt_d_parts.append(f"Fut_Lead={fmt_signed(gt_fl, 2)}%")
         if (
-            (btc_sk := safe_float(mb_bench.get("btc_skew_25d_pct"), None)) is not None
+            not is_equities_scope
+            and (btc_sk := safe_float(mb_bench.get("btc_skew_25d_pct"), None)) is not None
             and abs(btc_sk) >= 4.0
             and any(tok in gt_sum_low for tok in ("calm", "steady", "subdued"))
             and (gt_d_parts or any(tok in gt_sum_low for tok in ("volatility", "dvol", "options", "skew")))
@@ -833,7 +857,11 @@ def _format_macro_and_news_section(
         if gt else "None"
     )
     if is_equities_scope:
-        eq_reg_line = format_equity_macro_regime_line(mb_bench) if isinstance(mb_bench, dict) and mb_bench else "NEUTRAL"
+        eq_reg_line = (
+            format_equity_macro_regime_line(mb_bench, include_crypto=False)
+            if isinstance(mb_bench, dict) and mb_bench
+            else "NEUTRAL"
+        )
         lines = [
             "\n### 2. MACRO, REGIME & CROSS-MARKET:",
         ]
@@ -878,7 +906,7 @@ def _format_macro_and_news_section(
         if mc_tag and ": " in mc_line:
             mc_line = mc_line.replace(": ", f"{mc_tag}: ", 1)
         lines.append(mc_line)
-    mb_bench_line = _extract_macro_benchmarks_line(mb_bench, include_crypto=True, now_ts=ref_now)
+    mb_bench_line = _extract_macro_benchmarks_line(mb_bench, include_crypto=not is_equities_scope, now_ts=ref_now)
     eq_already_rendered_benchmarks = bool(
         is_equities_scope
         and isinstance(mb_bench, dict)
@@ -1972,6 +2000,7 @@ def _format_unified_markets_and_bellwethers_sections(
     held_symbols: Optional[set[str]] = None,
     open_order_symbols: Optional[set[str]] = None,
     priority_symbols: Optional[set[str]] = None,
+    compact_illiquid_symbols: Optional[set[str]] = None,
 ) -> List[str]:
     """Format Section 3 (Per-Symbol Unified Price/Book/Flow Cards) and Section 4 (Observe-Only Bellwether Table)."""
     scope_spec = resolve_scope_presentation(asset_scope)
@@ -1995,6 +2024,12 @@ def _format_unified_markets_and_bellwethers_sections(
             open_u.add(str(s).strip().upper())
             if sk_o := clean_symbol_key(s):
                 open_u.add(sk_o)
+    compact_illiq_u: set[str] = set()
+    for s in (compact_illiquid_symbols or ()):
+        if s:
+            compact_illiq_u.add(str(s).strip().upper())
+            if sk_i := clean_symbol_key(s):
+                compact_illiq_u.add(sk_i)
 
     p_records: Dict[str, Dict[str, Any]] = {}
     if prices_and_trends:
@@ -2053,12 +2088,22 @@ def _format_unified_markets_and_bellwethers_sections(
                     return True
         return False
 
+    def _is_compact_illiquid(s: str) -> bool:
+        return bool(
+            compact_illiq_u
+            and _sym_matches_group(s, compact_illiq_u)
+            and not _sym_matches_group(s, prio_u)
+            and not _sym_matches_group(s, open_u)
+        )
+
     def _tradable_sort_key(s: str) -> tuple[int, str]:
         su = s.strip().upper()
         if _sym_matches_group(s, prio_u):
             return (0, su)
         if not scope_spec.is_equities and not is_equity_or_tokenized_symbol(s) and canonical_base_asset(s) == "BTC":
             return (1, su)
+        if _is_compact_illiquid(s):
+            return (5, su)
         if _sym_matches_group(s, held_u):
             return (2, su)
         if _sym_matches_group(s, open_u):
@@ -2078,6 +2123,30 @@ def _format_unified_markets_and_bellwethers_sections(
         lines.append(s3_hdr)
         for sym in tradable_syms:
             prec = p_records[sym]
+            if _is_compact_illiquid(sym):
+                used_micro.add(sym)
+                pinfo_i = prices_and_trends.get(sym) if isinstance(prices_and_trends.get(sym), dict) else {}
+                minfo_i = microstructure.get(sym) if isinstance(microstructure.get(sym), dict) else {}
+                c_parts: List[str] = []
+                chg_bits: List[str] = []
+                if (c24 := safe_float(pinfo_i.get("chg_24h_pct"), None)) is not None:
+                    chg_bits.append(f"24h={fmt_signed(c24)}%")
+                if (c7d := safe_float(pinfo_i.get("chg_7d_pct"), None)) is not None:
+                    chg_bits.append(f"7d={fmt_signed(c7d)}%")
+                if chg_bits:
+                    c_parts.append(", ".join(chg_bits))
+                liq_bits: List[str] = []
+                if (sp_b := safe_float(minfo_i.get("spread_bps"), None)) is not None:
+                    liq_bits.append(f"spread={sp_b:g}bps")
+                if (sl_b := safe_float(minfo_i.get("est_slip_2k_bps"), None)) is not None:
+                    liq_bits.append(f"slip_2k={sl_b:g}bps")
+                if liq_bits:
+                    c_parts.append(", ".join(liq_bits))
+                c_tail = f" | {' | '.join(c_parts)}" if c_parts else ""
+                lines.append(
+                    f"  * {sym}{prec['sib_lbl']} [dust/illiquid]: Price={prec['px_str']}{prec['eq_qmeta_sfx']}{c_tail} (dust not AI-exitable)"
+                )
+                continue
             lines.append(f"  * {sym}{prec['sib_lbl']}: Price={prec['px_str']}{prec['obs_lbl']}{prec['eq_qmeta_sfx']}")
             if prec["full_extras"]:
                 lines.append(f"    - Trend: {' | '.join(prec['full_extras'])}")
@@ -2665,7 +2734,14 @@ def _format_hyperliquid_summary_line(hl_ro: Any, *, tag: str = "") -> str:
     return f"  * Hyperliquid Spot/Perp Equity Summary{tag}: {body}"
 
 
-def _format_recent_order_line(sym: str, oinfo: Dict[str, Any], now_ms: int) -> str:
+def _format_recent_order_line(
+    sym: str,
+    oinfo: Dict[str, Any],
+    now_ms: int,
+    *,
+    already_in_tradable: bool = False,
+    lifo_pnl_in_tradable: Optional[bool] = None,
+) -> str:
     """Format a single recent order summary line for Section 3C."""
     ro_ident = resolve_symbol_identity(sym)
     if ro_ident.is_tokenized_equity and ro_ident.display_symbol:
@@ -2703,6 +2779,7 @@ def _format_recent_order_line(sym: str, oinfo: Dict[str, Any], now_ms: int) -> s
         return f"{qty_pfx}{_fmt_plain_float(px)}{meta_sfx}"
 
     last_b_px = round_opt_px((oinfo.get("last_buy") or {}).get("price") if isinstance(oinfo.get("last_buy"), dict) else None, 6)
+    inc_lifo_pnl = (not lifo_pnl_in_tradable) if lifo_pnl_in_tradable is not None else (not already_in_tradable)
     subcycle_sfx = "".join(
         f" | {part}"
         for part in format_recent_fill_subcycle_parts(
@@ -2712,6 +2789,8 @@ def _format_recent_order_line(sym: str, oinfo: Dict[str, Any], now_ms: int) -> s
             round_anchors=True,
             include_open_lots=False,
             include_markout=True,
+            include_cost_anchors=not already_in_tradable,
+            include_lifo_pnl=inc_lifo_pnl,
         )
     )
     last_act_tag = oinfo.get("last_action_actor_tag") or format_actor_tag(
@@ -2946,12 +3025,42 @@ def _format_portfolio_section(
         if cal_tag and ": " in cal_line:
             cal_line = cal_line.replace(": ", f"{cal_tag}: ", 1)
         lines.append(f"  * {cal_line}")
+    tradable_avg_syms: set[str] = set()
+    tradable_lifo_pnl_syms: set[str] = set()
+    tradable_venue_avg_keys: set[tuple[str, str]] = set()
+    for pv in (view.get("tradable_positions") or ()):
+        if not isinstance(pv, dict):
+            continue
+        pv_ven = str(pv.get("venue") or "").strip().lower()
+        pv_has_avg = any(a.get("lbl") == "avg_cost" for a in (pv.get("anchors") or ()) if isinstance(a, dict))
+        pv_has_lifo_pnl = pv.get("lifo_realized_pnl_usd") is not None
+        for p_sym in (pv.get("disp_symbol"), pv.get("symbol")):
+            if not p_sym:
+                continue
+            pu = str(p_sym).strip().upper()
+            pk = clean_symbol_key(p_sym) or ""
+            if pv_has_avg:
+                tradable_avg_syms.add(pu)
+                if pk:
+                    tradable_avg_syms.add(pk)
+                if pv_ven:
+                    tradable_venue_avg_keys.add((pv_ven, pu))
+                    if pk:
+                        tradable_venue_avg_keys.add((pv_ven, pk))
+            if pv_has_lifo_pnl:
+                tradable_lifo_pnl_syms.add(pu)
+                if pk:
+                    tradable_lifo_pnl_syms.add(pk)
     if (delta_plan is None or delta_plan.should_show("venue_cycles")) and view["venue_cycles"]:
         vc_tag = delta_plan.tag_for("venue_cycles") if delta_plan is not None else ""
         for venue_lbl, venue_id, cyc_items in view["venue_cycles"]:
             lines.append(f"  * {venue_lbl} Active Cycle Cost & Drawdown Anchors{vc_tag}:")
+            vid_l = str(venue_id or "").strip().lower()
             for c_sym, c_data in cyc_items:
-                lines.append(_format_venue_cycle_line(venue_id, c_sym, c_data))
+                cu = str(c_sym or "").strip().upper()
+                ck = clean_symbol_key(c_sym) or ""
+                in_trad = (vid_l, cu) in tradable_venue_avg_keys or (bool(ck) and (vid_l, ck) in tradable_venue_avg_keys)
+                lines.append(_format_venue_cycle_line(venue_id, c_sym, c_data, compact_in_tradable=in_trad))
     if (delta_plan is None or delta_plan.should_show("kraken_xstocks")) and (xs_view := view["kraken_xstocks"]):
         xs_tag = delta_plan.tag_for("kraken_xstocks") if delta_plan is not None else ""
         lines.append(_format_kraken_xstocks_line(xs_view, scope_s=scope_s, tag=xs_tag))
@@ -3018,7 +3127,15 @@ def _format_portfolio_section(
                 continue
             if delta_plan is not None and not delta_plan.should_show_recent_order(str(sym)):
                 continue
-            ro_line = _format_recent_order_line(sym, oinfo, now_ms)
+            in_trad_avg = s_u in tradable_avg_syms or (bool(s_k) and s_k in tradable_avg_syms)
+            in_trad_lp = s_u in tradable_lifo_pnl_syms or (bool(s_k) and s_k in tradable_lifo_pnl_syms)
+            ro_line = _format_recent_order_line(
+                sym,
+                oinfo,
+                now_ms,
+                already_in_tradable=in_trad_avg,
+                lifo_pnl_in_tradable=in_trad_lp,
+            )
             if delta_plan is not None and (ro_tag := delta_plan.recent_order_tag(str(sym))) and ": " in ro_line:
                 ro_line = ro_line.replace(": ", f"{ro_tag}: ", 1)
             lines.append(ro_line)

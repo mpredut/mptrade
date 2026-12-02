@@ -1763,7 +1763,7 @@ def test_cross_asset_regime_vix_and_symmetric_ai_telemetry(tmp_path):
     assert pt_crypto.get("Equity & Macro Regime") == eq_macro_line
     assert pt_equity.get("Equity & Macro Regime") == eq_macro_line
 
-    # Both Crypto and Equities prompt sections receive the full cross-asset benchmark line
+    # Crypto prompt section receives full cross-asset benchmark line; Equities scope keeps pure equity/macro benchmarks without crypto derivatives
     sensors_ns = SimpleNamespace(
         fear_greed={"value": 48, "classification": "Neutral"},
         market_breadth={"advance_ratio": 0.52, "regime": "NEUTRAL"},
@@ -1774,12 +1774,17 @@ def test_cross_asset_regime_vix_and_symmetric_ai_telemetry(tmp_path):
     )
     sec1_eq = "\n".join(_format_macro_and_news_section(sensors_ns, asset_scope="equities"))
     sec1_cr = "\n".join(_format_macro_and_news_section(sensors_ns, asset_scope="crypto"))
-    for sec_txt in (sec1_eq, sec1_cr):
-        assert "VIX=21.40" in sec_txt
-        assert "IBIT=$46.80" in sec_txt
-        assert "CB_Premium=+9.4bps" in sec_txt
-        assert "BTC_DVOL=51.2%" in sec_txt
-        assert "BTC_Options(" in sec_txt
+    assert "VIX=21.40" in sec1_eq
+    assert "SPY=$576.00" in sec1_eq
+    assert "IBIT=$46.80" not in sec1_eq
+    assert "CB_Premium=+9.4bps" not in sec1_eq
+    assert "BTC_DVOL=51.2%" not in sec1_eq
+    assert "BTC_Options(" not in sec1_eq
+    assert "VIX=21.40" in sec1_cr
+    assert "IBIT=$46.80" in sec1_cr
+    assert "CB_Premium=+9.4bps" in sec1_cr
+    assert "BTC_DVOL=51.2%" in sec1_cr
+    assert "BTC_Options(" in sec1_cr
 
     # SentimentAdvisor.review injects Cross-Asset Macro & Options Surface into the LLM prompt
     sa_client = DummyGeminiClient(
@@ -1917,11 +1922,15 @@ def test_cross_asset_regime_vix_and_symmetric_ai_telemetry(tmp_path):
 
     sup_cr = build_supervisor_prompt(sensors_ns, SimpleNamespace(), topic_key="auto_cryptotrade_executor")
     sup_eq = build_supervisor_prompt(sensors_ns, SimpleNamespace(), topic_key="auto_sharetrade_executor")
+    assert "CROSS-ASSET MACRO:" in sup_cr
+    assert "ETH_Options" in sup_cr
+    assert "Futures_Lead" in sup_cr
+    assert "`Skew_25d`=Put-Call IV, >0 fear" in sup_cr
+    assert "CROSS-ASSET MACRO:" in sup_eq
+    assert "Futures_Lead" in sup_eq
+    assert "ETH_Options" not in sup_eq
+    assert "CB_Premium" not in sup_eq
     for sp in (sup_cr, sup_eq):
-        assert "CROSS-ASSET MACRO:" in sp
-        assert "ETH_Options" in sp
-        assert "Futures_Lead" in sp
-        assert "`Skew_25d`=Put_IV-Call_IV, >0 fear, <0 call demand" in sp
         assert "CRYPTO_BULLISH_DECOUPLING" not in sp
         assert "EQUITY_BULLISH_DECOUPLING" not in sp
 

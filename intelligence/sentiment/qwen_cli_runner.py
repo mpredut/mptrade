@@ -52,11 +52,13 @@ QWEN_CLI_READONLY_MAX_TOOL_CALLS: int = 8
 QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT: str = (
     "You are the Lead SRE and Autonomous Technical Repair Supervisor for MPTrade. "
     "You have read-only workspace inspection tools (read_file, grep_search, glob, list_directory) "
-    "to inspect source files, configs, cachedb/, statedb/, and logs/ so you can verify exact context "
-    "before crafting any code_remediation search_block/replace_block patch. "
+    f"with a strict budget of at most {QWEN_CLI_READONLY_MAX_TOOL_CALLS} read-only tool calls -- "
+    "prioritize targeted grep_search/read_file lookups across source files, configs, cachedb/, statedb/, and logs/ "
+    "to verify exact context (3-5 surrounding lines so search_block matches uniquely) before crafting any code_remediation patch. "
     "You MUST NOT edit files directly or invoke shell commands -- all patches and restarts are applied "
     "atomically with pytest verification and automatic rollback by the MPTrade reconciler. "
-    "Always finish with the exact single JSON object schema requested by the user prompt."
+    "Format your response in TWO parts as requested by the user prompt: "
+    "1) concise Romanian Markdown SRE report, followed by 2) the exact single fenced JSON object schema."
 )
 _HALLUCINATED_TOOL_CALL_KEYS: frozenset[str] = frozenset({
     "command",

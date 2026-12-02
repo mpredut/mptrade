@@ -1,0 +1,574 @@
+"""Regression tests for Prompt Audit Waves 3 & 4 (P2 behavioral/Delta-Gate/dedup/dust + P3 secondary prompts)."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+import time
+
+from intelligence.macro.geopolitical_analyzer import GeopoliticalThreatAnalyzer
+from intelligence.sentiment.evaluators.prompt_invariants_evaluator import (
+    audit_rendered_prompt_text,
+)
+from intelligence.sentiment.guards.high_stake_guard import (
+    HighStakeGuard,
+    LLM_GUARD_JSON_SCHEMA_FOOTER,
+    _HIGH_STAKE_DECISION_CACHE,
+    _format_guard_snapshot_value,
+)
+from intelligence.sentiment.guards.post_stop_reentry_guard import (
+    PostStopReentryGuard,
+    clear_post_stop_reentry_cache,
+)
+from intelligence.sentiment.qwen_cli_runner import (
+    QWEN_CLI_READONLY_MAX_TOOL_CALLS,
+    QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT,
+)
+from intelligence.sentiment.sentiment_advisor import SentimentAdvisor
+from orchestratorOS.supervisor.autonomous_ai_reconciler import (
+    LogEventSummary,
+    TelemetrySensorSnapshot,
+    topic_spec,
+)
+from orchestratorOS.supervisor.crypto_executor_delta_gate import (
+    evaluate_crypto_executor_delta_gate,
+)
+from orchestratorOS.supervisor.prompt_formatters import build_supervisor_prompt
+from orchestratorOS.supervisor.prompt_sections import (
+    _format_macro_and_news_section,
+    _format_portfolio_section,
+    _format_recent_order_line,
+    _format_venue_cycle_line,
+)
+
+
+from tests.conftest import DummyGeminiClient
+
+
+def test_wave3_p2_1_prompt_reframing_tca_rubric_and_size_bounds():
+    """Verify P2.1 anti-action-bias Section 5, actionable TCA rules, confidence rubric, and prompt size invariants."""
+    sensors = SimpleNamespace(
+        evaluated_at_ts=1796000000.0,
+        prices_and_trends={"BTCUSDC": {"price": 60000.0}, "SPCX_US_EQ": {"price": 130.0}},
+        microstructure={},
+        portfolio_summary={},
+    )
+    logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
+
+    cr_cold = build_supervisor_prompt(
+        sensors, logs, topic_spec("auto_cryptotrade_executor"), focus_symbols=["BTCUSDC"]
+    )
+    cr_warm = build_supervisor_prompt(
+        sensors, logs, topic_spec("auto_cryptotrade_executor"), compact_rules=True, focus_symbols=["BTCUSDC"]
+    )
+    eq_cold = build_supervisor_prompt(
+        sensors, logs, topic_spec("auto_sharetrade_executor"), focus_symbols=["SPCX_US_EQ"]
+    )
+    eq_warm = build_supervisor_prompt(
+        sensors, logs, topic_spec("auto_sharetrade_executor"), compact_rules=True, focus_symbols=["SPCX_US_EQ"]
+    )
+
+    for txt in (cr_cold, eq_cold):
+        assert "Trigger-only inspection (NOT a trade mandate)" in txt
+        assert "default is HOLD unless 15m/1h flow + structure confirm" in txt
+        assert "`conf` rubric: `0.85-0.87`=valid, `0.88-0.91`=multi-TF+flow, `>=0.92`=extreme" in txt
+
+    # Actionable TCA rules per scope
+    assert "when `mk15m<-10bp`, require `acc_5m>=0` or `spot_cvd_15m>0` before passive BUY" in cr_cold
+    assert "when `unf_miss1h>+30bp` & `FR<50%`, place `limit_price` <=15-25bp from spot" in eq_cold
+
+    # Equities header must not mention crypto derivatives in structure/macro rule
+    assert "IBIT" not in eq_cold.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
+    assert "CB_Premium" not in eq_cold.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
+    assert "BTC_DVOL" not in eq_cold.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
+    assert "ETH_Options" not in eq_cold.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
+    assert "Skew_25d" not in eq_cold.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
+
+    # Header size & WARM/COLD ratio invariants
+    p_bare_cr = build_supervisor_prompt(SimpleNamespace(), logs, topic_spec("auto_cryptotrade_executor"))
+    assert len(p_bare_cr) < 9000
+    assert len(p_bare_cr.split()) < 1150
+    for cold_t, warm_t in ((cr_cold, cr_warm), (eq_cold, eq_warm)):
+        fp = cold_t.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
+        cp = warm_t.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
+        assert len(cp) < len(fp) * 0.35
+
+
+def test_wave3_p2_1_delta_gate_xstock_and_illiquid_dust_throttling():
+    """Verify Delta-Gate raises move threshold for SELL-only xStocks (2.5%) and unexitable illiquid dust (3.0%), unless an open order exists."""
+    now_ts = 1796000000.0
+
+    def _base_sensors(prices, open_orders=None):
+        return SimpleNamespace(
+            evaluated_at_ts=now_ts,
+            prices_and_trends=prices,
+            microstructure={
+                "BTCUSDC": {"spread_bps": 1.0, "est_slip_2k_bps": 1.5, "ob_imbalance": 0.52},
+                "SPCXxUSD": {"spread_bps": 15.0, "est_slip_2k_bps": 25.0, "ob_imbalance": 0.50},
+                "RGNT_US_EQ": {"spread_bps": 90.0, "est_slip_2k_bps": 211.0, "ob_imbalance": 0.48},
+            },
+            portfolio_summary={
+                "tradable_positions": [
+                    {
+                        "venue": "binance",
+                        "symbol": "BTCUSDC",
+                        "free_base": 0.05,
+                        "price": 60000.0,
+                        "value_usd": 3000.0,
+                        "effective_max_sell_usd": 3000.0,
+                    },
+                    {
+                        "venue": "kraken",
+                        "symbol": "SPCXxUSD",
+                        "free_base": 10.0,
+                        "price": 130.0,
+                        "value_usd": 1300.0,
+                        "effective_max_sell_usd": 1300.0,
+                    },
+                    {
+                        "venue": "t212",
+                        "symbol": "RGNT_US_EQ",
+                        "free_base": 3.93,
+                        "price": 1.09,
+                        "value_usd": 4.28,
+                        "effective_max_buy_usd": 1500.0,
+                        "effective_max_sell_usd": 0.0,
+                        "max_sell_below_min": True,
+                    },
+                ],
+                "open_limit_orders": open_orders or [],
+                "recent_orders": {},
+            },
+            macro_context={},
+        )
+
+    base_sensors = _base_sensors({"BTCUSDC": {"price": 60000.0}, "SPCXxUSD": {"price": 130.0}, "RGNT_US_EQ": {"price": 1.09}})
+    _, _, _, base_meta = evaluate_crypto_executor_delta_gate(
+        base_sensors,
+        None,
+        now_ts=now_ts - 600.0,
+        min_price_move_pct=1.0,
+        max_idle_sec=3600.0,
+    )
+    prev_state = {"ts": now_ts - 600.0, "delta_gate_meta": base_meta}
+
+    # 1. SPCXxUSD +1.5% move is skipped (< 2.5% xStock threshold)
+    skip_xs_small, _, _, _ = evaluate_crypto_executor_delta_gate(
+        _base_sensors({"BTCUSDC": {"price": 60050.0}, "SPCXxUSD": {"price": 131.95}, "RGNT_US_EQ": {"price": 1.09}}),
+        prev_state,
+        now_ts=now_ts,
+        min_price_move_pct=1.0,
+        max_idle_sec=3600.0,
+    )
+    assert skip_xs_small is True
+
+    # 2. SPCXxUSD +2.8% move wakes (>= 2.5% xStock threshold)
+    skip_xs_big, reason_xs_big, _, _ = evaluate_crypto_executor_delta_gate(
+        _base_sensors({"BTCUSDC": {"price": 60050.0}, "SPCXxUSD": {"price": 133.64}, "RGNT_US_EQ": {"price": 1.09}}),
+        prev_state,
+        now_ts=now_ts,
+        min_price_move_pct=1.0,
+        max_idle_sec=3600.0,
+    )
+    assert skip_xs_big is False
+    assert "SPCXxUSD" in reason_xs_big
+
+    # 3. RGNT_US_EQ +2.2% move is skipped (< 3.0% illiquid dust threshold)
+    skip_dust_small, _, _, _ = evaluate_crypto_executor_delta_gate(
+        _base_sensors({"BTCUSDC": {"price": 60050.0}, "SPCXxUSD": {"price": 130.0}, "RGNT_US_EQ": {"price": 1.114}}),
+        prev_state,
+        now_ts=now_ts,
+        min_price_move_pct=1.0,
+        max_idle_sec=3600.0,
+    )
+    assert skip_dust_small is True
+
+    # 4. RGNT_US_EQ +3.3% move wakes (>= 3.0% illiquid dust threshold)
+    skip_dust_big, reason_dust_big, _, _ = evaluate_crypto_executor_delta_gate(
+        _base_sensors({"BTCUSDC": {"price": 60050.0}, "SPCXxUSD": {"price": 130.0}, "RGNT_US_EQ": {"price": 1.126}}),
+        prev_state,
+        now_ts=now_ts,
+        min_price_move_pct=1.0,
+        max_idle_sec=3600.0,
+    )
+    assert skip_dust_big is False
+    assert "RGNT_US_EQ" in reason_dust_big
+
+    # 5. Active open order on SPCXxUSD restores normal 1.0% threshold
+    oo_list = [{"venue": "kraken", "symbol": "SPCXxUSD", "order_id": "oid-1", "side": "SELL", "price": 135.0}]
+    _, _, _, base_meta_oo = evaluate_crypto_executor_delta_gate(
+        _base_sensors({"BTCUSDC": {"price": 60000.0}, "SPCXxUSD": {"price": 130.0}, "RGNT_US_EQ": {"price": 1.09}}, open_orders=oo_list),
+        None,
+        now_ts=now_ts - 600.0,
+        min_price_move_pct=1.0,
+        max_idle_sec=3600.0,
+    )
+    prev_with_order = {"ts": now_ts - 600.0, "delta_gate_meta": base_meta_oo}
+    skip_xs_open, reason_xs_open, _, _ = evaluate_crypto_executor_delta_gate(
+        _base_sensors(
+            {"BTCUSDC": {"price": 60050.0}, "SPCXxUSD": {"price": 131.95}, "RGNT_US_EQ": {"price": 1.09}},
+            open_orders=oo_list,
+        ),
+        prev_with_order,
+        now_ts=now_ts,
+        min_price_move_pct=1.0,
+        max_idle_sec=3600.0,
+    )
+    assert skip_xs_open is False
+    assert "SPCXxUSD" in reason_xs_open
+
+
+def test_wave3_p2_3_section1_dedup_section2_scope_and_compact_dust_section3():
+    """Verify Section 1 dedup (Last Action + venue_cycles), Section 2 equities macro isolation, and Section 3 compact dust rendering."""
+    now_ts = 1796000000.0
+    now_ms = int(now_ts) * 1000
+
+    # 1. Direct helpers preserve full backwards-compatible output by default
+    ro_full = _format_recent_order_line(
+        "BTCUSDC",
+        {
+            "last_action_side": "BUY",
+            "last_action_actor": "AI",
+            "last_buy": {"price": 59000.0, "qty": 0.02, "actor": "AI", "ts_ms": now_ms - 3600_000},
+            "last_sell": {"price": 61000.0, "qty": 0.01, "actor": "AI", "ts_ms": now_ms - 7200_000},
+            "active_avg_buy_px": 59000.0,
+            "lifo_realized_pnl_usd": 25.5,
+            "buy_markout_bps": 12.0,
+        },
+        now_ms,
+    )
+    assert "avg_cost=59000.0" in ro_full
+    assert "Sub-Cycle LIFO Realized PnL=+$25.50" in ro_full
+
+    cyc_full = _format_venue_cycle_line(
+        "t212",
+        "SPCX_US_EQ",
+        {
+            "qty": 7.75,
+            "cost_usd": 1085.0,
+            "avg_cost_px": 140.0,
+            "last_buy_price": 140.0,
+            "last_sell_price": 148.0,
+            "last_exit_kind": "REDUCE",
+            "dca_buys": 1,
+            "dd_pct": -7.14,
+            "realized_pnl_usd": 15.25,
+        },
+    )
+    assert "qty=7.75" in cyc_full and "avg_cost=140.0" in cyc_full
+
+    # 2. Full Section 1 deduplicates avg_cost/lifo_pnl in Last Action and repeated anchors in venue_cycles
+    ps_eq = {
+        "venue_quote_cash": {"t212": {"venue": "t212", "asset": "USD", "free": 1500.0}},
+        "tradable_positions": [
+            {
+                "venue": "t212",
+                "symbol": "SPCX_US_EQ",
+                "free_base": 7.75,
+                "price": 130.0,
+                "value_usd": 1007.50,
+                "active_avg_buy_px": 140.0,
+                "pnl_vs_avg_pct": -7.14,
+                "lifo_realized_pnl_usd": 15.25,
+                "effective_max_sell_usd": 1007.50,
+                "effective_max_buy_usd": 1500.0,
+            },
+            {
+                "venue": "t212",
+                "symbol": "RGNT_US_EQ",
+                "free_base": 3.93,
+                "price": 1.09,
+                "value_usd": 4.28,
+                "active_avg_buy_px": 1.43,
+                "pnl_vs_avg_pct": -23.78,
+                "effective_max_sell_usd": 0.0,
+                "max_sell_below_min": True,
+                "effective_max_buy_usd": 1500.0,
+            },
+        ],
+        "t212_cycles": {
+            "SPCX_US_EQ": {
+                "qty": 7.75,
+                "cost_usd": 1085.0,
+                "avg_cost_px": 140.0,
+                "last_buy_price": 140.0,
+                "last_sell_price": 148.0,
+                "last_exit_kind": "REDUCE",
+                "dca_buys": 1,
+                "dd_pct": -7.14,
+                "realized_pnl_usd": 15.25,
+            }
+        },
+        "recent_orders": {
+            "SPCX_US_EQ": {
+                "last_action_side": "BUY",
+                "last_action_actor": "AI",
+                "last_buy": {"price": 140.0, "qty": 7.75, "actor": "AI", "ts_ms": now_ms - 3600_000},
+                "last_sell": {"price": 148.0, "qty": 2.0, "actor": "AI", "ts_ms": now_ms - 7200_000},
+                "active_avg_buy_px": 140.0,
+                "lifo_realized_pnl_usd": 15.25,
+                "buy_markout_bps": -18.0,
+            }
+        },
+        "open_limit_orders": [],
+    }
+    sec1_txt = "\n".join(_format_portfolio_section(ps_eq, asset_scope="equities", now_ts=now_ts))
+    assert "Trading212 Active Cycle Cost & Drawdown Anchors:" in sec1_txt
+    cyc_lines = [ln for ln in sec1_txt.splitlines() if "cost=$1085.0" in ln]
+    assert len(cyc_lines) == 1
+    assert "dca_buys=1" in cyc_lines[0]
+    assert "last_sell=148.0 (REDUCE)" in cyc_lines[0]
+    assert "realized_pnl=+$15.25" in cyc_lines[0]
+    assert "avg_cost=" not in cyc_lines[0]
+    assert "qty=" not in cyc_lines[0]
+
+    ro_lines = [ln for ln in sec1_txt.splitlines() if "SPCX_US_EQ Last Action=" in ln]
+    assert len(ro_lines) == 1
+    assert "avg_cost=" not in ro_lines[0]
+    assert "Sub-Cycle LIFO Realized PnL=" not in ro_lines[0]
+    assert "Post-Trade Markout(buy=-18bps)" in ro_lines[0]
+
+    # 3. Section 2 equities hides BTC Skew_25d from Geopolitical live_macro_delta and crypto derivatives from macro line
+    macro_bench = {
+        "ts": now_ts - 60.0,
+        "items": {
+            "SPY": {"symbol": "SPY", "price": 580.0, "chg_24h_pct": -0.5},
+            "QQQ": {"symbol": "QQQ", "price": 500.0, "chg_24h_pct": -0.7},
+            "VIX": {"symbol": "VIX", "price": 22.0, "chg_24h_pct": 5.0, "unit": "index"},
+            "IBIT": {"symbol": "IBIT", "price": 46.5, "chg_24h_pct": 1.2},
+        },
+        "coinbase_premium_bps": 8.0,
+        "btc_dvol": 52.0,
+        "btc_skew_25d_pct": 6.5,
+        "btc_rv_pct": 44.0,
+        "btc_vrp_pct": 8.0,
+        "btc_pc_oi_ratio": 0.5,
+    }
+    sensors_geo = SimpleNamespace(
+        evaluated_at_ts=now_ts,
+        macro_benchmarks=macro_bench,
+        geopolitical_threat={
+            "ts": now_ts - 1800.0,
+            "risk_score": 0.25,
+            "threat_level": "NORMAL",
+            "summary": "Markets calm and volatility subdued across options surface.",
+        },
+        breaking_news=[],
+    )
+    sec2_eq = "\n".join(_format_macro_and_news_section(sensors_geo, asset_scope="equities", now_ts=now_ts))
+    sec2_cr = "\n".join(_format_macro_and_news_section(sensors_geo, asset_scope="crypto", now_ts=now_ts))
+    assert "Skew_25d=" not in sec2_eq
+    assert "IBIT=" not in sec2_eq
+    assert "CB_Premium=" not in sec2_eq
+    assert "BTC_DVOL=" not in sec2_eq
+    assert "Skew_25d=+6.50%" in sec2_cr
+    assert "IBIT=" in sec2_cr
+
+    # 4. Section 3 compact dust/illiquid rendering for RGNT_US_EQ (stays active/tradable in Section 1!)
+    sensors_dust = SimpleNamespace(
+        evaluated_at_ts=now_ts,
+        portfolio_summary=ps_eq,
+        macro_benchmarks=macro_bench,
+        prices_and_trends={
+            "SPCX_US_EQ": {
+                "price": 130.0,
+                "chg_24h_pct": 1.5,
+                "chg_7d_pct": -2.0,
+                "low_24h": 127.0,
+                "high_24h": 131.0,
+                "poc_px": 129.0,
+                "val_px": 128.0,
+                "vah_px": 130.5,
+            },
+            "RGNT_US_EQ": {
+                "price": 1.09,
+                "chg_24h_pct": -1.8,
+                "chg_7d_pct": -6.2,
+                "low_24h": 1.05,
+                "high_24h": 1.12,
+                "poc_px": 1.08,
+                "val_px": 1.06,
+                "vah_px": 1.11,
+            },
+        },
+        microstructure={
+            "SPCX_US_EQ": {
+                "spread_bps": 12.0,
+                "est_slip_2k_bps": 18.0,
+                "ob_imbalance": 0.55,
+                "bid_depth_usd": 50000.0,
+                "ask_depth_usd": 45000.0,
+                "bid_wall_px": 129.5,
+                "bid_wall_usd": 15000.0,
+                "ask_wall_px": 130.5,
+                "ask_wall_usd": 14000.0,
+                "taker_buy_sell_ratio": 1.12,
+                "taker_buy_vol_usd": 200000.0,
+                "taker_sell_vol_usd": 178571.0,
+            },
+            "RGNT_US_EQ": {
+                "spread_bps": 88.0,
+                "est_slip_2k_bps": 211.0,
+                "ob_imbalance": 0.45,
+                "bid_depth_usd": 2000.0,
+                "ask_depth_usd": 2500.0,
+                "bid_wall_px": 1.07,
+                "bid_wall_usd": 500.0,
+                "ask_wall_px": 1.11,
+                "ask_wall_usd": 600.0,
+            },
+        },
+    )
+    logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
+    eq_prompt = build_supervisor_prompt(sensors_dust, logs, topic_spec("auto_sharetrade_executor"))
+    # Active in Section 1
+    assert "[t212] RGNT_US_EQ: free_RGNT=3.93 ($4.28 USD)" in eq_prompt
+    # Compact single line in Section 3 (no verbose Trend/Book/Flow)
+    sec3_part = eq_prompt.split("### 3. TRADABLE US EQUITIES", 1)[1]
+    assert "RGNT_US_EQ [dust/illiquid]: Price=$1.09" in sec3_part
+    assert "spread=88bps, slip_2k=211bps (dust not AI-exitable)" in sec3_part
+    assert "RGNT_US_EQ: Price=" not in sec3_part
+    assert audit_rendered_prompt_text(eq_prompt) == []
+
+    # When RGNT_US_EQ is a priority trigger symbol, it expands to full telemetry
+    eq_prompt_focus = build_supervisor_prompt(
+        sensors_dust, logs, topic_spec("auto_sharetrade_executor"), focus_symbols=["RGNT_US_EQ"]
+    )
+    sec3_focus = eq_prompt_focus.split("### 3. TRADABLE US EQUITIES", 1)[1]
+    assert "RGNT_US_EQ [dust/illiquid]:" not in sec3_focus
+    assert "RGNT_US_EQ: Price=$1.09" in sec3_focus
+    assert audit_rendered_prompt_text(eq_prompt_focus) == []
+
+
+def test_wave4_p3_five_secondary_ai_prompts(tmp_path):
+    """Verify P3 upgrades across Geopolitical, SentimentAdvisor, HighStakeGuard, PostStopReentryGuard, and SRE prompts."""
+    _HIGH_STAKE_DECISION_CACHE.clear()
+    clear_post_stop_reentry_cache()
+    now_ts = time.time()
+
+    # 1. GeopoliticalThreatAnalyzer: emerging_crisis_terms + <=220 chars + risk_score anchors
+    geo_client = DummyGeminiClient({
+        "threat_level": "ELEVATED",
+        "risk_score": 0.52,
+        "summary": "Escalating Red Sea shipping strikes lifted Brent while ES=F dipped modestly.",
+        "recommended_brake": "DOWNSCALE_50",
+        "emerging_crisis_terms": ["red sea blockade"],
+    })
+    geo = GeopoliticalThreatAnalyzer(
+        gemini_client=geo_client,
+        state_file=str(tmp_path / "geo.json"),
+    )
+    headlines = [
+        SimpleNamespace(
+            title="Red Sea missile strike hits tanker",
+            source="Reuters",
+            published_ts=now_ts - 300.0,
+            severity="HIGH",
+            is_high_severity=True,
+            matched_keywords=("missile", "strike"),
+        )
+    ]
+    geo.assess(SimpleNamespace(headlines=headlines), force_refresh=True, now_ts=now_ts, allow_llm=True)
+    assert '"emerging_crisis_terms"' in geo_client.last_prompt
+    assert "<=220 chars" in geo_client.last_prompt
+    assert "NORMAL 0.0-0.35, ELEVATED 0.36-0.69, CRITICAL_SHOCK 0.70-1.0" in geo_client.last_prompt
+
+    # 2. SentimentAdvisor: hysteresis rule against intraday chop
+    sa_client = DummyGeminiClient({
+        "market_bias": "NEUTRAL",
+        "risk_level": "MODERATE",
+        "confidence": 0.80,
+        "summary": "BTC flat near $60k with balanced flow.",
+        "key_risks": ["Macro event risk"],
+        "recommended_action": "HOLD",
+    })
+    advisor = SentimentAdvisor(gemini_client=sa_client, cache_file=str(tmp_path / "sent.json"))
+    advisor.review(
+        fear_greed=SimpleNamespace(value=50, classification="Neutral"),
+        breadth=SimpleNamespace(advance_ratio=0.50, mean_change_pct=0.1, regime="NEUTRAL"),
+        force_refresh=True,
+        now_ts=now_ts,
+        allow_llm=True,
+    )
+    assert "HYSTERESIS & SIGNAL STABILITY" in sa_client.last_prompt
+    assert "[TOPIC MEMORY]" in sa_client.last_prompt
+    assert "confirmed 1h-4h" in sa_client.last_prompt
+
+    # 3. HighStakeGuard: schema footer, clean dict formatting, equities scope isolation, stale rule
+    assert "1.0 for APPROVED, 0.1-0.9 for DOWNSCALE, 0.0 for REJECTED" in LLM_GUARD_JSON_SCHEMA_FOOTER
+    fmt_nested = _format_guard_snapshot_value({"spread_bps": 12.5, "walls": {"bid": 100.0}})
+    assert "'" not in fmt_nested and "{" not in fmt_nested
+    assert "spread_bps=12.5" in fmt_nested and "walls(bid=100.0)" in fmt_nested
+
+    hsg_client = DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Strong RTH flow"})
+    hsg = HighStakeGuard(gemini_client=hsg_client, min_notional_usd=500.0, notify_enabled=False)
+    hsg.check(
+        "NVDA_US_EQ",
+        "BUY",
+        price=140.0,
+        qty=10.0,
+        telemetry={"Book Snapshot": {"spread_bps": 4.2, "rvol_1h": 1.6}},
+        now=now_ts,
+    )
+    p_eq_buy = hsg_client.last_prompt
+    assert "CORE RISK POLICIES & PRIORITY RULES (US CASH EQUITIES):" in p_eq_buy
+    assert "RTH INTRADAY FLOW & VOLUME PARTICIPATION" in p_eq_buy
+    assert "STALE TELEMETRY POLICY" in p_eq_buy
+    assert "Book Snapshot: spread_bps=4.2, rvol_1h=1.6" in p_eq_buy
+    assert "Whale Taker Flow" not in p_eq_buy
+    assert "CB_Premium" not in p_eq_buy
+    assert "BTC_DVOL" not in p_eq_buy
+    assert "do NOT veto a crypto BUY" not in p_eq_buy
+
+    p_eq_sell = hsg._build_high_stake_prompt("SELL", 1200.0, "- RTH Flow: strong", symbol="NVDA_US_EQ", ccy_sym="$", ccy_code="USD")
+    assert "CORE RISK POLICIES & PRIORITY RULES (US CASH EQUITIES):" in p_eq_sell
+    assert "STALE TELEMETRY POLICY" in p_eq_sell
+    assert "CB_Premium" not in p_eq_sell
+
+    p_cr_buy = hsg._build_high_stake_prompt("BUY", 1200.0, "- Whale Taker Flow: 1.2", symbol="BTCUSDC", ccy_sym="$", ccy_code="USDC")
+    assert "WHALE TAKER FLOW SUPREMACY" in p_cr_buy
+    assert "STALE TELEMETRY POLICY" in p_cr_buy
+
+    # 4. PostStopReentryGuard: currency resolution + equities persona/policies + stale rule
+    psg_client = DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Confirmed reclaim"})
+    psg = PostStopReentryGuard(gemini_client=psg_client, notify_enabled=False)
+    psg.check(
+        symbol="SPCX_US_EQ",
+        current_price=132.0,
+        last_sell_price=130.0,
+        trough=126.0,
+        bounce_pct=0.0476,
+        qty=5.0,
+        telemetry={"RTH Flow": "taker_ratio=1.18"},
+        now=now_ts,
+    )
+    p_psg_eq = psg_client.last_prompt
+    assert "principal quantitative equities and multi-asset risk officer" in p_psg_eq
+    assert "Estimated Notional Value: 660.00 USD" in p_psg_eq
+    assert "660.00 EUR" not in p_psg_eq
+    assert "CB_Premium" not in p_psg_eq
+    assert "STALE TELEMETRY POLICY" in p_psg_eq
+
+    clear_post_stop_reentry_cache()
+    psg.check(
+        symbol="BTCEUR",
+        current_price=55000.0,
+        last_sell_price=54000.0,
+        trough=52500.0,
+        bounce_pct=0.0476,
+        qty=0.02,
+        telemetry={"Whale Taker Flow": "1.22"},
+        now=now_ts + 10.0,
+    )
+    assert "Previous Stop-Loss Exit Price: €54000.0000" in psg_client.last_prompt
+    assert "Estimated Notional Value: 1,100.00 EUR" in psg_client.last_prompt
+    assert "STALE TELEMETRY POLICY" in psg_client.last_prompt
+
+    # 5. auto_technical_repair Task 3 & QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT
+    sre_prompt = build_supervisor_prompt(
+        TelemetrySensorSnapshot(),
+        LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0),
+        topic_spec("auto_technical_repair"),
+    )
+    assert "Every `search_block` MUST match verbatim and uniquely (exactly 1 occurrence" in sre_prompt
+    assert "3-5 surrounding context lines" in sre_prompt
+    assert f"at most {QWEN_CLI_READONLY_MAX_TOOL_CALLS} read-only tool calls" in QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT
+    assert "Romanian Markdown SRE report" in QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT

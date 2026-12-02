@@ -54,10 +54,32 @@ LLM_GUARD_JSON_SCHEMA_FOOTER = (
     "Respond strictly in valid JSON format with exact keys:\n"
     "{\n"
     '  "decision": "APPROVED" | "REJECTED" | "DOWNSCALE",\n'
-    '  "suggested_scale": 0.0 to 1.0,\n'
+    '  "suggested_scale": 1.0 for APPROVED, 0.1-0.9 for DOWNSCALE, 0.0 for REJECTED,\n'
     '  "reason": "Concise 1-2 sentence rationale for the decision"\n'
     "}"
 )
+
+
+def _format_guard_snapshot_value(val: Any) -> str:
+    """Format telemetry snapshot values cleanly without raw single-quoted Python dict repr."""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, dict):
+        parts = []
+        for k, v in val.items():
+            if v is None:
+                continue
+            if isinstance(v, dict):
+                inner = _format_guard_snapshot_value(v)
+                parts.append(f"{k}({inner})" if inner else f"{k}()")
+            else:
+                parts.append(f"{k}={_format_guard_snapshot_value(v)}")
+        return ", ".join(parts)
+    if isinstance(val, (list, tuple)):
+        return f"[{', '.join(_format_guard_snapshot_value(x) for x in val if x is not None)}]"
+    return str(val)
 
 
 def is_llm_guard_exempt(explicit_client: bool = False) -> bool:
@@ -451,7 +473,7 @@ class PreTradeLLMGuardBase(OrderGuardEvaluatorBase, ABC):
                     f"- Telemetry Snapshot: symbol={resolved_snapshot.canonical_symbol} "
                     f"(scope={resolved_snapshot.asset_scope}, source={src_str}, age={age_str}, fresh={resolved_snapshot.is_fresh})"
                 )
-            context_items.extend(f"- {k}: {v}" for k, v in resolved_snapshot.items())
+            context_items.extend(f"- {k}: {_format_guard_snapshot_value(v)}" for k, v in resolved_snapshot.items())
         context_str = "\n".join(context_items)
 
         _query_fn = resolve_patched_attr(
@@ -510,6 +532,19 @@ class PreTradeLLMGuardBase(OrderGuardEvaluatorBase, ABC):
             decision_cache[cache_key] = (now_ts, final_dec)
         return final_dec
 
+    @staticmethod
+    def _resolve_currency_for_symbol(symbol: str, *, legacy_eur_unit: bool = False) -> tuple[str, str]:
+        """Resolve display currency symbol and code from instrument symbol."""
+        if is_eur_pair(symbol):
+            return "\u20ac", "EUR"
+        if has_equity_suffix(symbol, include_compact=True):
+            return "$", "USD"
+        if legacy_eur_unit:
+            return "\u20ac", "EUR"
+        if is_usdc_pair(symbol):
+            return "$", "USDC"
+        return "$", "USD"
+
 
 class HighStakeGuard(PreTradeLLMGuardBase):
     """Invokes LLM reasoning before executing large BUY/SELL orders (>= 700 EUR/USD)."""
@@ -551,15 +586,7 @@ class HighStakeGuard(PreTradeLLMGuardBase):
         self.min_notional_usd = self.min_notional_eur = resolved_min
 
     def _resolve_currency_display(self, symbol: str) -> tuple[str, str]:
-        if is_eur_pair(symbol):
-            return "\u20ac", "EUR"
-        if has_equity_suffix(symbol, include_compact=True):
-            return "$", "USD"
-        if self._legacy_eur_unit:
-            return "\u20ac", "EUR"
-        if is_usdc_pair(symbol):
-            return "$", "USDC"
-        return "$", "USD"
+        return self._resolve_currency_for_symbol(symbol, legacy_eur_unit=self._legacy_eur_unit)
 
     def _build_high_stake_prompt(
         self,
@@ -572,30 +599,66 @@ class HighStakeGuard(PreTradeLLMGuardBase):
         ccy_code: str = "EUR",
     ) -> str:
         is_eq = has_equity_suffix(symbol, include_compact=True)
+        stale_rule = (
+            "5. STALE TELEMETRY POLICY: If Telemetry Snapshot shows gate_fresh=False or core live price/book/flow feeds are marked [stale] or STALE_FROZEN, "
+            "do NOT issue an unrestricted APPROVED on new BUY entries (prefer DOWNSCALE <= 0.50 or REJECTED); for risk-reducing SELL exits, stale feeds do not block APPROVED."
+        )
         if side_norm == "BUY":
             action_desc = "HIGH-VALUE BUY order"
-            risk_context = (
-                "whether this entry is sound or if there are critical red flags "
-                "(e.g., euphoric top buying, aggressive institutional/whale distribution, severe positioning imbalance, or active cascade)."
-            )
-            policy_rules = (
-                "CORE RISK POLICIES & PRIORITY RULES:\n"
-                "1. WHALE TAKER FLOW SUPREMACY: Dynamic Whale Taker Flow (Buyer/Seller ratio) strictly trumps static open positions (% Top Traders Long) and Orderbook Bid Depth. Static long holdings can be trapped or liquidated (note: on US cash equities *_US_EQ without perpetual futures, Open Interest reflects Cboe options chain OI rather than leveraged perp positions). If Whale Taker Flow is below 0.85 (net sell aggression), you must NEVER issue an unrestricted APPROVED. If Whale Taker Flow is below 0.80 in a FLAT or BEAR market, you must issue REJECTED (or DOWNSCALE <= 0.25 only if at verified structural support).\n"
-                "2. ORDERBOOK SUPPORT LIMITATION: Bid walls and orderbook depth are passive and can be pulled or absorbed by aggressive market selling. Do NOT use orderbook depth alone to override persistent taker selling.\n"
-                "3. MACRO, GEOPOLITICAL & CONTRARIAN BOTTOM ACCUMULATION: If Macro Sentiment recommends CAUTION or Geopolitical threat is elevated, do not fight negative taker flow. However, when 6h Intraday Bottom Structure shows 1h_low holding above prior_6h_low (positive hl_diff or reclaim > 0, especially with positive relative strength in vs_btc) AND Whale Taker Flow is >= 1.0 (or 15m CVD / spot_cvd_15m is positive), issue APPROVED -- do NOT veto or downscale a verified contrarian bottom entry merely because lagging 24h breadth or residual geopolitical headlines remain elevated.\n"
-                "4. CROSS-ASSET MACRO, VIX & INSTITUTIONAL FLOW SYMMETRY (Equities <-> Crypto): Synthesize 'Equity & Macro Regime' across both Stocks and Crypto: weigh SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y and Futures_Lead (%) alongside IBIT (US ETF flow), CB_Premium (Coinbase vs Binance institutional spot basis bps), BTC_DVOL/ETH_DVOL, and BTC_Options & ETH_Options (RV, VRP, PC_OI, Skew_25d) to judge coupled risk-on/off vs cross-asset decoupling directly from the numbers. When equities/futures are selling off with surging VIX, deeply negative CB_Premium (<= -8 bps), or elevated positive Skew_25d (Put_IV - Call_IV > 0, put-buying fear), require strict Taker/CVD absorption before approving large BUY entries; conversely, when crypto decouples higher or trades risk-on with positive CB_Premium / IBIT strength, positive Futures_Lead, or negative/subdued Skew_25d, do NOT veto a crypto BUY solely due to soft prior-day equity indices."
-            )
+            if is_eq:
+                risk_context = (
+                    "whether this US equity entry is sound or if there are critical red flags "
+                    "(e.g., chasing an overextended intraday spike, heavy RTH distribution, wide spread/thin liquidity, or acute macro/earnings shock)."
+                )
+                policy_rules = (
+                    "CORE RISK POLICIES & PRIORITY RULES (US CASH EQUITIES):\n"
+                    "1. RTH INTRADAY FLOW & VOLUME PARTICIPATION: Evaluate live RTH CLV / taker_ratio, rvol_1h, and session VWAP position (US cash equities *_US_EQ have no crypto perpetual futures; Open Interest reflects Cboe options chain OI). If RTH flow is persistently bearish (taker_ratio < 0.85 or heavy negative intraday flow) below VWAP in a weak session, NEVER issue an unrestricted APPROVED; issue REJECTED (or DOWNSCALE <= 0.35 only at verified structural support).\n"
+                    "2. BOOK & LIQUIDITY DEPTH: Passive bid walls can be pulled and do not override sustained RTH selling. Also check NBBO spread_bps, 1% depth, and slip_2k: thin books or wide spreads warrant DOWNSCALE or REJECTED rather than full-size entry.\n"
+                    "3. STRUCTURE, GEOPOLITICAL & CONTRARIAN RECLAIMS: Do not fight bearish RTH flow during acute macro, geopolitical, earnings, or regulatory shocks. However, when 6h Intraday Bottom Structure shows 1h_low holding/reclaiming above prior_6h_low (positive hl_diff or reclaim > 0) AND RTH flow is constructive (taker_ratio >= 1.0 / positive intraday flow), issue APPROVED rather than vetoing solely on lagging 24h metrics.\n"
+                    "4. US EQUITIES MACRO & RATES SYMMETRY: Weigh SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y and Futures_Lead (%) alongside delayed=/closed session tags directly from the numbers. When equity indices/futures sell off with surging VIX or spiking US10Y, require strict RTH flow absorption before approving large BUY orders.\n"
+                    f"{stale_rule}"
+                )
+            else:
+                risk_context = (
+                    "whether this entry is sound or if there are critical red flags "
+                    "(e.g., euphoric top buying, aggressive institutional/whale distribution, severe positioning imbalance, or active cascade)."
+                )
+                policy_rules = (
+                    "CORE RISK POLICIES & PRIORITY RULES:\n"
+                    "1. WHALE TAKER FLOW SUPREMACY: Dynamic Whale Taker Flow (Buyer/Seller ratio) strictly trumps static open positions (% Top Traders Long) and Orderbook Bid Depth. Static long holdings can be trapped or liquidated. If Whale Taker Flow is below 0.85 (net sell aggression), you must NEVER issue an unrestricted APPROVED. If Whale Taker Flow is below 0.80 in a FLAT or BEAR market, you must issue REJECTED (or DOWNSCALE <= 0.25 only if at verified structural support).\n"
+                    "2. ORDERBOOK SUPPORT LIMITATION: Bid walls and orderbook depth are passive and can be pulled or absorbed by aggressive market selling. Do NOT use orderbook depth alone to override persistent taker selling.\n"
+                    "3. MACRO, GEOPOLITICAL & CONTRARIAN BOTTOM ACCUMULATION: If Macro Sentiment recommends CAUTION or Geopolitical threat is elevated, do not fight negative taker flow. However, when 6h Intraday Bottom Structure shows 1h_low holding above prior_6h_low (positive hl_diff or reclaim > 0, especially with positive relative strength in vs_btc) AND Whale Taker Flow is >= 1.0 (or 15m CVD / spot_cvd_15m is positive), issue APPROVED -- do NOT veto or downscale a verified contrarian bottom entry merely because lagging 24h breadth or residual geopolitical headlines remain elevated.\n"
+                    "4. CROSS-ASSET MACRO, VIX & INSTITUTIONAL FLOW SYMMETRY (Equities <-> Crypto): Synthesize 'Equity & Macro Regime' across both Stocks and Crypto: weigh SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y and Futures_Lead (%) alongside IBIT (US ETF flow), CB_Premium (Coinbase vs Binance institutional spot basis bps), BTC_DVOL/ETH_DVOL, and BTC_Options & ETH_Options (RV, VRP, PC_OI, Skew_25d) to judge coupled risk-on/off vs cross-asset decoupling directly from the numbers. When equities/futures are selling off with surging VIX, deeply negative CB_Premium (<= -8 bps), or elevated positive Skew_25d (Put_IV - Call_IV > 0, put-buying fear), require strict Taker/CVD absorption before approving large BUY entries; conversely, when crypto decouples higher or trades risk-on with positive CB_Premium / IBIT strength, positive Futures_Lead, or negative/subdued Skew_25d, do NOT veto a crypto BUY solely due to soft prior-day equity indices.\n"
+                    f"{stale_rule}"
+                )
         else:
-            action_desc, risk_context, policy_rules = (
-                "HIGH-VALUE SELL order",
-                "whether this sale is sound or if there are critical red flags "
-                "(e.g., dumping directly into major institutional/whale support/walls, panic-selling at local bottom during accumulation, or excessive slippage).",
-                "CORE RISK POLICIES & PRIORITY RULES:\n"
-                "1. WHALE TAKER FLOW SUPREMACY: Dynamic Whale Taker Flow (Buyer/Seller ratio) strictly trumps static open positions and Orderbook Ask Depth. Static short holdings can be squeezed or liquidated (on US cash equities *_US_EQ, Open Interest reflects Cboe options chain OI rather than leveraged perps). If Whale Taker Flow is above 1.18 (net buy aggression), you must NEVER issue an unrestricted APPROVED for a non-stop-loss SELL into strength. If Whale Taker Flow is above 1.25 in a FLAT or BULL market during whale accumulation or short squeeze, you must issue REJECTED (or DOWNSCALE <= 0.25 only if at verified structural resistance).\n"
-                "2. ORDERBOOK RESISTANCE LIMITATION: Ask walls and orderbook ask depth are passive and can be pulled or absorbed by aggressive market buying. Do NOT use orderbook ask depth alone to override persistent taker buying.\n"
-                "3. CAPITULATION & SQUEEZE PROTECTION (6H DOUBLE-BOTTOM & RECLAIM DEFENSE): Do not approve panic-selling into deeply negative annualized funding, active taker buying / rising OI, or a 6h Intraday Bottom Structure where 1h_low is holding or reclaiming above prior_6h_low (positive hl_diff or reclaim > 0) at local bottoms.\n"
-                "4. CROSS-ASSET MACRO, VIX & INSTITUTIONAL FLOW SYMMETRY (Equities <-> Crypto): Synthesize 'Equity & Macro Regime' across both Stocks and Crypto: weigh SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y and Futures_Lead (%) alongside IBIT, CB_Premium, BTC_DVOL/ETH_DVOL, and BTC_Options & ETH_Options (RV, VRP, PC_OI, Skew_25d) to judge coupled risk-on/off vs cross-asset decoupling directly from the numbers. Do NOT approve non-stop-loss panic SELLs at local lows when crypto is decoupling higher or trading risk-on with positive CB_Premium (>= +5 bps), IBIT strength, positive Futures_Lead, or negative/subdued Skew_25d; conversely, approve defensive profit-taking or risk-reduction SELLs when risk-off pressure aligns with negative CB_Premium, negative Futures_Lead, rising VIX/BTC_DVOL, and elevated positive Skew_25d (Put_IV - Call_IV > 0, put-buying fear).",
-            )
+            action_desc = "HIGH-VALUE SELL order"
+            if is_eq:
+                risk_context = (
+                    "whether this US equity sale is sound or if there are critical red flags "
+                    "(e.g., panic-selling at a local RTH support reclaim during strong accumulation or excessive slippage in a thin book)."
+                )
+                policy_rules = (
+                    "CORE RISK POLICIES & PRIORITY RULES (US CASH EQUITIES):\n"
+                    "1. RTH INTRADAY FLOW & VOLUME PARTICIPATION: Evaluate live RTH CLV / taker_ratio, rvol_1h, and session VWAP position (US cash equities *_US_EQ have no crypto perpetual futures; Open Interest reflects Cboe options chain OI). If RTH accumulation is strong (taker_ratio > 1.18 with expanding rvol_1h above VWAP), NEVER issue an unrestricted APPROVED for a non-stop-loss SELL into strength; issue REJECTED (or DOWNSCALE <= 0.35 only at verified structural resistance).\n"
+                    "2. BOOK & LIQUIDITY DEPTH: Passive ask walls can be pulled and do not override sustained RTH buying. Check NBBO spread_bps and slip_2k to guard against excessive market-impact slippage on thin books.\n"
+                    "3. CAPITULATION & RECLAIM PROTECTION: Avoid approving panic-selling into a verified 6h Intraday Bottom Structure where 1h_low is holding or reclaiming above prior_6h_low (positive hl_diff or reclaim > 0) backed by positive RTH accumulation.\n"
+                    "4. US EQUITIES MACRO & RATES SYMMETRY: Weigh SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y and Futures_Lead (%) directly from the numbers: approve defensive profit-taking or risk-reduction SELLs when equity risk-off pressure aligns with negative SPY/QQQ/Futures_Lead and rising VIX/US10Y; avoid non-stop-loss panic SELLs at local lows during broad equity risk-on strength.\n"
+                    f"{stale_rule}"
+                )
+            else:
+                risk_context = (
+                    "whether this sale is sound or if there are critical red flags "
+                    "(e.g., dumping directly into major institutional/whale support/walls, panic-selling at local bottom during accumulation, or excessive slippage)."
+                )
+                policy_rules = (
+                    "CORE RISK POLICIES & PRIORITY RULES:\n"
+                    "1. WHALE TAKER FLOW SUPREMACY: Dynamic Whale Taker Flow (Buyer/Seller ratio) strictly trumps static open positions and Orderbook Ask Depth. Static short holdings can be squeezed or liquidated. If Whale Taker Flow is above 1.18 (net buy aggression), you must NEVER issue an unrestricted APPROVED for a non-stop-loss SELL into strength. If Whale Taker Flow is above 1.25 in a FLAT or BULL market during whale accumulation or short squeeze, you must issue REJECTED (or DOWNSCALE <= 0.25 only if at verified structural resistance).\n"
+                    "2. ORDERBOOK RESISTANCE LIMITATION: Ask walls and orderbook ask depth are passive and can be pulled or absorbed by aggressive market buying. Do NOT use orderbook ask depth alone to override persistent taker buying.\n"
+                    "3. CAPITULATION & SQUEEZE PROTECTION (6H DOUBLE-BOTTOM & RECLAIM DEFENSE): Do not approve panic-selling into deeply negative annualized funding, active taker buying / rising OI, or a 6h Intraday Bottom Structure where 1h_low is holding or reclaiming above prior_6h_low (positive hl_diff or reclaim > 0) at local bottoms.\n"
+                    "4. CROSS-ASSET MACRO, VIX & INSTITUTIONAL FLOW SYMMETRY (Equities <-> Crypto): Synthesize 'Equity & Macro Regime' across both Stocks and Crypto: weigh SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y and Futures_Lead (%) alongside IBIT, CB_Premium, BTC_DVOL/ETH_DVOL, and BTC_Options & ETH_Options (RV, VRP, PC_OI, Skew_25d) to judge coupled risk-on/off vs cross-asset decoupling directly from the numbers. Do NOT approve non-stop-loss panic SELLs at local lows when crypto is decoupling higher or trading risk-on with positive CB_Premium (>= +5 bps), IBIT strength, positive Futures_Lead, or negative/subdued Skew_25d; conversely, approve defensive profit-taking or risk-reduction SELLs when risk-off pressure aligns with negative CB_Premium, negative Futures_Lead, rising VIX/BTC_DVOL, and elevated positive Skew_25d (Put_IV - Call_IV > 0, put-buying fear).\n"
+                    f"{stale_rule}"
+                )
         persona_role = (
             "principal quantitative equities and multi-asset risk officer"
             if is_eq

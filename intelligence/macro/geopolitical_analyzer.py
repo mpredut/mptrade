@@ -411,9 +411,10 @@ class GeopoliticalThreatAnalyzer(CachedTopicAssessmentAgent):
             "Respond strictly in valid JSON format with exact keys:\n"
             "{\n"
             '  "threat_level": "NORMAL" | "ELEVATED" | "CRITICAL_SHOCK",\n'
-            '  "risk_score": 0.0 to 1.0,\n'
-            '  "summary": "1-2 sentence purely factual assessment of geopolitical events and cross-asset market reaction (do NOT prescribe position sizing, downscales, brakes, or vetoes in the summary text)",\n'
-            '  "recommended_brake": "NONE" | "DOWNSCALE_50" | "HARD_VETO_NEW_BUYS"\n'
+            '  "risk_score": 0.0 to 1.0 (calibration: NORMAL 0.0-0.35, ELEVATED 0.36-0.69, CRITICAL_SHOCK 0.70-1.0),\n'
+            '  "summary": "1-2 sentence (<=220 chars) purely factual assessment of geopolitical events and cross-asset market reaction (do NOT prescribe position sizing, downscales, brakes, or vetoes in the summary text)",\n'
+            '  "recommended_brake": "NONE" | "DOWNSCALE_50" | "HARD_VETO_NEW_BUYS",\n'
+            '  "emerging_crisis_terms": ["up to 3 short lowercase crisis phrases ONLY when ELEVATED or CRITICAL_SHOCK, else []"]\n'
             "}"
         )
 

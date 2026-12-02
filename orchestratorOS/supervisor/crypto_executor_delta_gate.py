@@ -15,7 +15,7 @@ from botcore import (
     safe_pos_float,
     value_diff_to_percent,
 )
-from cachepaths import clean_symbol_key, normalize_venue_name
+from cachepaths import clean_symbol_key, is_kraken_tokenized_asset, normalize_venue_name
 from instrument_registry import (
     canonical_display_symbol,
     disabled_registry_symbols,
@@ -32,6 +32,13 @@ from providers.intent_telemetry import (
 )
 
 _ATR_15M_DELTA_GATE_MULT = 0.75
+_XSTOCK_DELTA_GATE_MIN_MOVE_PCT = 2.5
+_XSTOCK_DELTA_GATE_HIGH_MOVE_PCT = 4.0
+_ILLIQUID_DUST_DELTA_GATE_MIN_MOVE_PCT = 3.0
+_ILLIQUID_DUST_DELTA_GATE_HIGH_MOVE_PCT = 5.0
+_ILLIQUID_DUST_MAX_VALUE_USD = 10.0
+_ILLIQUID_DUST_MIN_SLIP_2K_BPS = 100.0
+_ILLIQUID_DUST_MIN_SPREAD_BPS = 50.0
 
 
 def _is_geopolitical_shock(gt: Any) -> bool:
@@ -545,6 +552,83 @@ def _resolve_unactionable_delta_gate_symbols(ps_map: Mapping[str, Any]) -> set[s
     return (seen_syms - actionable_syms) | (non_tradable - act_keys)
 
 
+def _resolve_high_threshold_delta_gate_symbols(
+    eval_prices: Mapping[str, float],
+    ps_map: Mapping[str, Any],
+    microstructure: Any = None,
+) -> Dict[str, Tuple[float, float]]:
+    """Return per-symbol ``(min_move_pct, high_move_pct)`` overrides for SELL-only xStocks and dust-illiquid symbols.
+
+    Symbols with active open resting orders are never throttled so open-order management stays responsive.
+    """
+    raw_open = ps_map.get("open_limit_orders")
+    if not isinstance(raw_open, list):
+        raw_open = ps_map.get("open_orders") if isinstance(ps_map.get("open_orders"), list) else []
+    open_syms: set[str] = set()
+    for oo in raw_open:
+        if not isinstance(oo, Mapping):
+            continue
+        oo_raw = str(oo.get("symbol") or "").strip()
+        oo_sym = canonical_display_symbol(oo_raw, venue=oo.get("venue")) or oo_raw.upper()
+        if oo_sym:
+            open_syms.add(oo_sym)
+            if ok := clean_symbol_key(oo_sym):
+                open_syms.add(ok)
+
+    overrides: Dict[str, Tuple[float, float]] = {}
+    for sym_u in eval_prices:
+        if sym_u in open_syms or (clean_symbol_key(sym_u) or "") in open_syms:
+            continue
+        if is_kraken_tokenized_asset(sym_u):
+            overrides[sym_u] = (_XSTOCK_DELTA_GATE_MIN_MOVE_PCT, _XSTOCK_DELTA_GATE_HIGH_MOVE_PCT)
+
+    micro_map = microstructure if isinstance(microstructure, Mapping) else {}
+    micro_by_key: Dict[str, Mapping[str, Any]] = {}
+    for mk, mv in micro_map.items():
+        if not isinstance(mv, Mapping):
+            continue
+        ms_raw = str(mk or "").strip()
+        ms_canon = canonical_display_symbol(ms_raw) or ms_raw.upper()
+        if ms_canon:
+            micro_by_key[ms_canon] = mv
+            if ck := clean_symbol_key(ms_canon):
+                micro_by_key.setdefault(ck, mv)
+
+    raw_positions = ps_map.get("tradable_positions")
+    if isinstance(raw_positions, list):
+        for pos in raw_positions:
+            if not isinstance(pos, Mapping):
+                continue
+            sym_raw = str(pos.get("disp_symbol") or pos.get("symbol") or "").strip()
+            sym_k = canonical_display_symbol(sym_raw, venue=pos.get("venue")) or sym_raw.upper()
+            if not sym_k or sym_k in open_syms or (clean_symbol_key(sym_k) or "") in open_syms:
+                continue
+            max_sell = safe_float(pos.get("effective_max_sell_usd"), default=None)
+            val_usd = safe_float(pos.get("value_usd"), default=None)
+            is_dust_unexitable = bool(
+                max_sell is not None
+                and max_sell <= 0.0
+                and val_usd is not None
+                and 0.0 < val_usd < _ILLIQUID_DUST_MAX_VALUE_USD
+            )
+            if not is_dust_unexitable:
+                continue
+            minfo = micro_by_key.get(sym_k) or micro_by_key.get(clean_symbol_key(sym_k) or "")
+            slip_2k = safe_pos_float(minfo.get("est_slip_2k_bps"), default=None) if isinstance(minfo, Mapping) else None
+            spread_bps = safe_pos_float(
+                minfo.get("spread_bps") if isinstance(minfo, Mapping) else pos.get("spread_bps"),
+                default=None,
+            )
+            if (slip_2k is not None and slip_2k >= _ILLIQUID_DUST_MIN_SLIP_2K_BPS) or (
+                spread_bps is not None and spread_bps >= _ILLIQUID_DUST_MIN_SPREAD_BPS
+            ):
+                overrides[sym_k] = (
+                    _ILLIQUID_DUST_DELTA_GATE_MIN_MOVE_PCT,
+                    _ILLIQUID_DUST_DELTA_GATE_HIGH_MOVE_PCT,
+                )
+    return overrides
+
+
 def _compute_max_spot_move(
     eval_prices: Mapping[str, float],
     prev_prices_raw: Any,
@@ -553,6 +637,7 @@ def _compute_max_spot_move(
     high_move_pct: float = 1.0,
     atr_15m_by_sym: Optional[Mapping[str, float]] = None,
     unactionable_syms: Optional[Collection[str]] = None,
+    sym_move_overrides: Optional[Mapping[str, Tuple[float, float]]] = None,
 ) -> Tuple[float, str, float, str, float, float, int, Dict[str, float], bool]:
     """Compute raw max spot move, strongest ATR-scaled wakeup breach, and high-effort breach via ``are_close``."""
     prev_prices: Dict[str, float] = {}
@@ -565,6 +650,7 @@ def _compute_max_spot_move(
                 prev_prices[sym_k] = px
     atr_map = atr_15m_by_sym if isinstance(atr_15m_by_sym, Mapping) else {}
     ignored_syms = set(unactionable_syms) if unactionable_syms else set()
+    ov_map = sym_move_overrides if isinstance(sym_move_overrides, Mapping) else {}
     max_move_pct = 0.0
     max_move_sym = ""
     max_move_thresh_pct = min_move_pct
@@ -589,16 +675,19 @@ def _compute_max_spot_move(
         base_px = prev_prices[sym_u]
         move_pct = abs(value_diff_to_percent(base_px, cur_px))
         atr_15m = safe_pos_float(atr_map.get(sym_u), default=None)
+        ov_pair = ov_map.get(sym_u)
+        eff_sym_min = max(min_move_pct, ov_pair[0]) if ov_pair is not None else min_move_pct
+        eff_sym_high = max(high_move_pct, ov_pair[1]) if ov_pair is not None else high_move_pct
         sym_thresh = (
-            min(high_move_pct, max(min_move_pct, atr_15m * _ATR_15M_DELTA_GATE_MULT))
+            min(eff_sym_high, max(eff_sym_min, atr_15m * _ATR_15M_DELTA_GATE_MULT))
             if atr_15m is not None
-            else min_move_pct
+            else eff_sym_min
         )
         if move_pct > max_move_pct:
             max_move_pct = move_pct
             max_move_sym = sym_u
             max_move_thresh_pct = sym_thresh
-        if high_move_pct > 0.0 and not are_close(cur_px, base_px, tolerance_percent=high_move_pct):
+        if eff_sym_high > 0.0 and not are_close(cur_px, base_px, tolerance_percent=eff_sym_high):
             high_effort_breach = True
         if sym_thresh > 0.0 and not are_close(cur_px, base_px, tolerance_percent=sym_thresh):
             ratio = move_pct / sym_thresh
@@ -736,6 +825,9 @@ def evaluate_crypto_executor_delta_gate(
     if pw_latest_ts > 0.0:
         snapshot_meta["price_watcher_latest_ts"] = round(pw_latest_ts, 3)
 
+    sym_move_overrides = _resolve_high_threshold_delta_gate_symbols(
+        eval_prices, ps_map, getattr(sensors, "microstructure", None)
+    )
     (
         max_move_pct,
         _max_move_sym,
@@ -753,6 +845,7 @@ def evaluate_crypto_executor_delta_gate(
         high_move_pct=eff_high_move_pct,
         atr_15m_by_sym=atr_15m_by_sym,
         unactionable_syms=unactionable_syms,
+        sym_move_overrides=sym_move_overrides,
     )
     has_new_fill = _has_new_fill_since_prev(ps_map, prev_map, latest_fill_ts=latest_fill_ts, max_ts=eff_now)
 

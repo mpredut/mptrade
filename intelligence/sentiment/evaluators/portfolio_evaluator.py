@@ -476,6 +476,8 @@ def format_recent_fill_subcycle_parts(
     round_anchors: bool = False,
     include_open_lots: bool = False,
     include_markout: bool = False,
+    include_cost_anchors: bool = True,
+    include_lifo_pnl: Optional[bool] = None,
 ) -> List[str]:
     """Format sub-cycle BUY anchors, LIFO realized PnL, optional markout/open-lots, and recent tranches."""
     if not isinstance(fills, dict):
@@ -486,7 +488,7 @@ def format_recent_fill_subcycle_parts(
     _anch = (lambda v: round_opt_px(v, 6)) if round_anchors else (lambda v: safe_pos_float(v, default=None))
     lb_px = _anch(last_buy_px)
     act_avg = _anch(fills.get("active_avg_buy_px"))
-    if act_avg is not None and act_avg > 0.0:
+    if include_cost_anchors and act_avg is not None and act_avg > 0.0:
         parts.append(f"avg_cost={act_avg}")
         if lots_seq:
             lifo_avg, _, _ = compute_open_lots_vwap(
@@ -517,7 +519,8 @@ def format_recent_fill_subcycle_parts(
         and not same_anchor_px(sw_avg, lb_px)
     ):
         parts.append(f"Swing Sub-Cycle Avg BUY={sw_avg}")
-    if (lifo_pnl := safe_float(fills.get("lifo_realized_pnl_usd"), None)) is not None and abs(lifo_pnl) >= 0.01:
+    show_lifo_pnl = include_cost_anchors if include_lifo_pnl is None else bool(include_lifo_pnl)
+    if show_lifo_pnl and (lifo_pnl := safe_float(fills.get("lifo_realized_pnl_usd"), None)) is not None and abs(lifo_pnl) >= 0.01:
         parts.append(f"Sub-Cycle LIFO Realized PnL={format_signed_usd(lifo_pnl, decimals=2)}")
     def _fmt_plain_anchor(val: Any, dec: int) -> str:
         rv = round_opt_px(val, dec)

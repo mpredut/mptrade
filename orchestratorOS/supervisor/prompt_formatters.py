@@ -732,6 +732,37 @@ def build_supervisor_prompt(
             for o in (portfolio_summary.get("open_limit_orders") or ())
             if isinstance(o, dict) and o.get("symbol")
         }
+        compact_illiquid_syms: set[str] = set()
+        dust_cap_usd = max(min_usd, 10.0)
+        for p in (portfolio_summary.get("tradable_positions") or ()):
+            if not isinstance(p, dict) or not p.get("symbol"):
+                continue
+            p_sym_u = str(p.get("symbol") or "").strip().upper()
+            if not p_sym_u or p_sym_u in open_ord_syms or p_sym_u in trigger_syms:
+                continue
+            val_u = safe_nonneg_float(p.get("value_usd"), default=0.0) or 0.0
+            locked_b = safe_nonneg_float(p.get("locked_base_qty"), default=0.0) or 0.0
+            locked_q = safe_nonneg_float(p.get("locked_quote_usd"), default=0.0) or 0.0
+            eff_ms = safe_float(p.get("effective_max_sell_usd"), default=None)
+            is_unexitable_dust = (
+                0.0 < val_u < dust_cap_usd
+                and locked_b <= 0.0
+                and locked_q <= 0.0
+                and (
+                    bool(p.get("max_sell_below_min"))
+                    or (eff_ms is not None and eff_ms <= 0.0)
+                    or val_u < min_usd
+                )
+            )
+            if not is_unexitable_dust:
+                continue
+            m_ent = microstructure.get(p_sym_u) or microstructure.get(str(p.get("symbol") or ""))
+            if not isinstance(m_ent, dict):
+                continue
+            slip_2k = safe_float(m_ent.get("est_slip_2k_bps"), default=None)
+            spr_bps = safe_float(m_ent.get("spread_bps"), default=None)
+            if (slip_2k is not None and slip_2k >= 100.0) or (spr_bps is not None and spr_bps >= 50.0):
+                compact_illiquid_syms.add(p_sym_u)
         context_items.extend(
             _format_unified_markets_and_bellwethers_sections(
                 prices_and_trends,
@@ -743,6 +774,7 @@ def build_supervisor_prompt(
                 held_symbols=held_syms,
                 open_order_symbols=open_ord_syms,
                 priority_symbols=trigger_syms,
+                compact_illiquid_symbols=compact_illiquid_syms,
             )
         )
     if not is_pure_sre and focus_symbols:
@@ -750,7 +782,7 @@ def build_supervisor_prompt(
         if clean_syms:
             context_items.append(
                 f"\n### 5. TACTICAL PRIORITY SYMBOLS: {', '.join(clean_syms)}\n"
-                f"- Pay heightened attention to these symbols alongside all other live tradable {scope_spec.priority_universe_lbl} above."
+                f"- Trigger-only inspection (NOT a trade mandate): verify whether this short-horizon impulse reflects genuine multi-TF absorption/breakdown or transient noise across these symbols (and all live tradable {scope_spec.priority_universe_lbl}); default is HOLD unless 15m/1h flow + structure confirm."
             )
 
     context_str = "\n".join(context_items)
@@ -764,7 +796,7 @@ def build_supervisor_prompt(
         tasks.extend([
             f"1. Audit functional system anomalies: fleet processes and modules (procs.conf), bot heartbeats, Linux OS resources (CPU load, RAM, disk), internet & VPN tunnel (wgpia0), configuration files ({cfg_list_str}), LLM model catalog availability (config.env vs agy models), and persistent unresolved errors in logs: explain the technical root cause of any bot exceptions, fail-closed blocks, stale heartbeats, OS/network/VPN issues, or configuration errors.",
             "2. Determine whether hung/errored bots or modules require restart (RESTART_BOT / RESTART_MODULE), whether the entire fleet or VPN/DNS/clock requires repair (RESTART_FLEET / RESTART_VPN / PIN_DNS / SYNC_CLOCK), or whether a critical unrecoverable Linux OS / kernel / system-wide hang requires a full machine reboot (REBOOT_SYSTEM).",
-            "3. If a reproducible code bug or configuration error exists in the workspace, formulate an exact search_block and replace_block in `code_remediation` to fix the code or configuration file. Note: when AUTO_CONFIG_UPDATES or MISSING_CONFIGURED_MODELS are reported for config.env, auto_technical_repair updates config.env automatically via verified code_remediation so the next fleet hot-reload adopts the new models.",
+            "3. If a reproducible code bug or configuration error exists in the workspace, formulate an exact search_block and replace_block in `code_remediation` to fix the code or configuration file. Every `search_block` MUST match verbatim and uniquely (exactly 1 occurrence in `target_file`, with 3-5 surrounding context lines); keep patches minimal and targeted. Note: when AUTO_CONFIG_UPDATES or MISSING_CONFIGURED_MODELS are reported for config.env, auto_technical_repair updates config.env automatically via verified code_remediation so the next fleet hot-reload adopts the new models.",
         ])
         schema.extend([
             '  "summary": "1-2 sentence executive technical assessment of functional system, Linux OS, internet/VPN, configurations, and fleet health"',
@@ -842,21 +874,23 @@ def build_supervisor_prompt(
         limit_exec_rule = (
             "   - SPOT 'LIMIT' EXECUTION (PASSIVE OR NEAR-SPOT): Submit `\"order_type\": \"LIMIT\"` (never MARKET) to control fill price and spread: "
             "passive `limit_price` near `vol_profile`/`session_vwap` for swings; explicit near-spot `limit_price` (`urgency:\"NORMAL\"`) for momentum; `limit_price: null` (`urgency:\"HIGH\"`) only for urgent defensive exits/reversals. "
-            "Audit `open_limit_orders` (`Dist`, `Fill1h`), `last_cycle_execution_status`, and calibration `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`slip_bps`/`unfilled_off_bps`: "
+            "Audit `open_limit_orders` (`Dist`, `Fill1h`), `last_cycle_execution_status`, and TCA `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`slip_bps`/`unfilled_off_bps` "
+            "(when `unf_miss1h>+30bp` & `FR<50%`, place `limit_price` <=15-25bp from spot or cross on confirmed setups): "
             "re-anchor stale/far (`Fill1h<=5%` or `|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders. "
             "T212 limits are DAY-validity: unfilled orders expire at the RTH close (no overnight resting); near the close prefer crossing fills or re-plan for the next session.\n"
             if is_equities
             else (
                 f"   - SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL): Submit {crypto_exec_spec}; "
-                "passive `LIMIT` rests at walls/BBO (`[agg_X]`). "
-                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`unfilled_off_bps`: "
+                "passive `LIMIT` (maker fee) rests at walls/BBO (`[agg_X]`). "
+                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and TCA `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`unfilled_off_bps` "
+                "(when `mk15m<-10bp`, require `acc_5m>=0` or `spot_cvd_15m>0` before passive BUY or bid deeper at `VAL`/wall): "
                 "re-anchor stale/far (`|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` and do NOT chase BUY limits higher to front-run walls (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             )
         )
         structure_macro_rule = (
             "   - STRUCTURE & CROSS-ASSET MACRO: Combine `vol_profile` (`POC`/`VAL`/`VAH`/`LVN`, `REAL_VOL` vs `TPO`), "
             "`session_vwap`, venue fees/spread/`limits`, and Section 2 macro "
-            "(`SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y`, `Futures_Lead`, `IBIT`, `CB_Premium`, `BTC_DVOL/ETH_DVOL`, `BTC_Options`/`ETH_Options`; note `delayed=`; `Skew_25d`=Put-Call IV, >0 fear).\n"
+            "(`SPY/QQQ/ES=F/NQ=F/VIX/DXY/US10Y`, `Futures_Lead`; note `delayed=`).\n"
             if is_equities
             else (
                 "   - STRUCTURE, LIQUIDATIONS & CROSS-ASSET MACRO: Combine `vol_profile` (`POC`/`VAL`/`VAH`/`LVN`, `REAL_VOL` vs `TPO`; dist `(level-spot)/spot`), "
@@ -869,7 +903,7 @@ def build_supervisor_prompt(
         )
         ev_rr_parts: List[str] = []
         if ev_fee_mult > 0:
-            ev_rr_parts.append(f"EV `target_px`>=max(0.10%, {ev_fee_mult:g}x RT fee)")
+            ev_rr_parts.append(f"positive-EV `target_px` >= max(0.10%, {ev_fee_mult:g}x venue RT fee)")
         if min_tgt_rr > 0:
             ev_rr_parts.append(f"min R:R >= {min_tgt_rr:g}x when `target_px` & `invalidation_px` set")
         ev_rr_clause = (
@@ -881,7 +915,7 @@ def build_supervisor_prompt(
             ""
             if stateless_headless
             else (
-                "   - FULL READ ACCESS TO `cachedb/` & `statedb/` (`mptrade` workspace): Read `cachedb/`, "
+                "   - FULL READ ACCESS TO `cachedb/` & `statedb/` (`mptrade` workspace): Read `cachedb/` (`cachedb/account/`), "
                 "`statedb/orders/`, `logs/`, `providers.market_api`, and multi-year zoom via `verify_tools/chart_view.py`.\n"
             )
         )
@@ -889,12 +923,12 @@ def build_supervisor_prompt(
             f"{len(tasks) + 1}. Formulate symmetric autonomous trading decisions across {target_desc}:\n"
             + read_access_clause
             + "   - ZERO PROFIT OR STRATEGY GUARDS (AI SURVIVAL BREAKERS ONLY): Maximize risk-adjusted net NAV (after fees). Deterministic order_guard gates "
-            "(G_PROF, GO1, GT_*, G_QLIMIT*, GI_*, GLLM*) are BYPASSED on BUY & SELL; parallel bots are advisory only. "
+            "(G_PROF, GO1, GT_*, G_QLIMIT*, GI_*, GLLM*) are BYPASSED on BUY & SELL \u2014 zero artificial cooldowns or dedup locks; parallel bots are advisory only. "
             "Active AI breakers: "
             f"flip cooldown ({flip_cd_min:g}m `by=AI` / {bot_flip_cd_min:g}m `by=BOT`, unless `target_px`, net edge>=`flip_min_edge`, or emergency `invalidation_px` drop), 6h whipsaw cap, "
             + ev_rr_clause
             + (
-                f"{max_hr_rep}/h replace cap (<{rep_min_delta_pct:g}% move), "
+                f"hourly replace churn cap ({max_hr_rep}/h if move < {rep_min_delta_pct:g}%), "
                 if max_hr_rep > 0
                 else ""
             )
@@ -907,23 +941,23 @@ def build_supervisor_prompt(
             + (
                 "`LIMIT` at live spot:\n"
                 "     1) If a bot SOLD prematurely or when it should NOT have, submit corrective `BUY` `LIMIT` at live spot.\n"
-                "     2) If a bot BOUGHT prematurely (breakdown), submit corrective `SELL` `LIMIT` at live spot.\n"
+                "     2) If a bot BOUGHT prematurely or when it should NOT have (breakdown), submit corrective `SELL` `LIMIT` at live spot.\n"
                 if is_equities
                 else (
                     "spot `LIMIT` right at live BBO (`best_bid` for BUY / `best_ask` for SELL):\n"
                     "     1) If a bot SOLD prematurely or when it should NOT have, submit corrective `BUY` `LIMIT` at `best_bid`.\n"
-                    "     2) If a bot BOUGHT prematurely (breakdown), submit corrective `SELL` `LIMIT` at `best_ask`.\n"
+                    "     2) If a bot BOUGHT prematurely or when it should NOT have (breakdown), submit corrective `SELL` `LIMIT` at `best_ask`.\n"
                 )
             )
             + "     3) `cancel_order_ids:[...]` cancels only listed IDs (standalone `CANCEL` targets AI/bot; `BUY`/`SELL` without it cancels same-side only; failed cancel aborts replace).\n"
             f"   - UNBIASED QUANTITATIVE FREEDOM & DYNAMIC POSITION SIZING: Decide freely WHEN/WHAT/HOW MUCH/WHICH venue ({venue_list_desc}). "
-            f"Cost basis (`avg_cost`, `lifo_avg`, `open_lifo_lots`) is informational, NEVER a constraint on 2-way {'equities' if is_equities else 'pairs'}: avoid +2-3% micro-scalps in intact trends (trim 30-50% + hold runner; up to 100%/{max_usd:g} USD on swing extension or breakdown, even at/below cost){xs_exception_sfx}.\n"
+            f"Cost basis (`avg_cost`, `lifo_avg`, `open_lifo_lots`) is informational, NEVER a constraint on 2-way {'equities' if is_equities else 'pairs'}: avoid +2-3% micro-scalps in intact trends (trim 30-50% + hold runner; up to 100%/{max_usd:g} USD on swing extension or breakdown, even at breakeven or below cost basis){xs_exception_sfx}.\n"
             + dip_flow_rule
             + limit_exec_rule
             + structure_macro_rule
             + stale_data_rule
-            + f"   - Emit one entry per actionable instrument in `market_trading_decisions` (`confidence >= {min_conf:g}`, `suggested_notional_usd` {min_usd:g}-{max_usd:g} USD; "
-            "gateway clamps to free balance), or a single `'HOLD'` entry. "
+            + f"   - Emit one entry per actionable instrument in `market_trading_decisions` (`confidence >= {min_conf:g}`, `suggested_notional_usd` between {min_usd:g} and {max_usd:g} USD; "
+            "gateway clamps to free balance; `conf` rubric: `0.85-0.87`=valid, `0.88-0.91`=multi-TF+flow, `>=0.92`=extreme [MARKET/xStock/Pos52w<=20% loss SELL]), or a single `'HOLD'` entry. "
             "Set numeric `limit_price` for `LIMIT` (`null` only for `MARKET` or equities `urgency:\"HIGH\"` exits), plus numeric `invalidation_px`, `target_px`, optional `horizon_h` on BUY/SELL."
         )
         order_type_schema = '"LIMIT"' if is_equities else ('"LIMIT" | "MARKET"' if mkt_min_conf > 0.0 else '"LIMIT"')
@@ -957,7 +991,7 @@ def build_supervisor_prompt(
             )
         )
         compact_exec_desc = (
-            "spot DAY-validity LIMIT (expires at RTH close)"
+            "spot DAY-validity LIMIT execution (unfilled expire at RTH close), active open-order management"
             if is_equities
             else crypto_compact_spec
         )
@@ -1059,9 +1093,9 @@ def build_supervisor_prompt(
             report_format_rule = (
                 "- Format your response in TWO parts:\n"
                 "  1) Concise Markdown in **Romanian** (`### \u23f1\ufe0f Raport Execu\u021bie [YYYY-MM-DD HH:MM:SS EET]`):\n"
-                "     - Routine pure `HOLD` (no action, no Section 5 priority): 2-3 short bullets max "
-                f"(NAV + free cash, market pulse, HOLD rationale; omit {unit_tables}).\n"
-                "     - Otherwise: concise bullets for "
+                "     - Routine pure `HOLD` (no action, no Section 5 priority): keep ULTRA-COMPACT (2-3 short bullet lines max: "
+                f"NAV + free cash, market pulse, HOLD rationale; omit {unit_tables}).\n"
+                "     - Otherwise: concise bullet points for: "
                 f"Pia\u021ba Live & Pante ({ro_all_assets}), Portofoliu/Pozi\u021bii Active, Decizia AI.\n"
             )
         else:
@@ -1073,9 +1107,9 @@ def build_supervisor_prompt(
             report_format_rule = (
                 "- Format your response in TWO parts:\n"
                 "  1) Concise Markdown in **Romanian** (`### \u23f1\ufe0f Raport Execu\u021bie [YYYY-MM-DD HH:MM:SS EET]`):\n"
-                "     - Routine pure `HOLD` (no action, no Section 5 priority, no user chat): 2-3 short bullets max "
-                f"(NAV + free cash, market pulse, HOLD rationale; omit {unit_tables}).\n"
-                "     - Otherwise: concise bullets for "
+                "     - Routine pure `HOLD` (no action, no Section 5 priority, no user chat): keep ULTRA-COMPACT (2-3 short bullet lines max: "
+                f"NAV + free cash, market pulse, HOLD rationale; omit {unit_tables}).\n"
+                "     - Otherwise: concise bullet points for: "
                 f"Pia\u021ba Live & Pante ({ro_all_assets}), Portofoliu/Pozi\u021bii Active, Decizia AI / R\u0103spuns chat.\n"
             )
 
