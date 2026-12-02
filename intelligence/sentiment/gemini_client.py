@@ -42,11 +42,13 @@ from intelligence.sentiment.llm_quota_router import (
     canonical_rest_model,
     is_degraded_trading_model,
     resolve_configured_openai_compat_model,
+    derive_xhigh_model_from_high,
     is_external_transport_model,
     resolve_crypto_executor_model_override,
     resolve_stateless_topic_soft_conserve_model,
     resolve_topic_primary_route,
 )
+from intelligence.sentiment.llm_trace_logger import record_llm_trace
 from intelligence.sentiment.openai_compat_rest import (
     query_openai_compat_chat,
     resolve_openai_compat_config,
@@ -1305,6 +1307,7 @@ class GeminiClient(GeminiQuotaRouterMixin):
         base_cli_model: str,
         quota_snapshot: Optional[Dict[str, Any]] = None,
         allow_unmocked: bool = False,
+        escalate_xhigh: bool = False,
         now: float,
     ) -> str:
         """Select the healthiest paid ``agy`` CLI model when an external primary/soft route fails."""
@@ -1314,6 +1317,11 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 (m for m in self.fallback_models if m and not is_external_transport_model(m)),
                 "" if is_external_transport_model(self.model) else self.model,
             )
+        xhigh_model = (
+            derive_xhigh_model_from_high(eff_base, optional_env("LLM_XHIGH_STAKE_MODEL", ""))
+            if escalate_xhigh and eff_base
+            else ""
+        )
         q_snap = (
             quota_snapshot
             if isinstance(quota_snapshot, dict)
@@ -1321,10 +1329,12 @@ class GeminiClient(GeminiQuotaRouterMixin):
         )
         alt_cli_fb, _ = resolve_crypto_executor_model_override(
             q_snap,
-            high_model="",
+            high_model=eff_base if escalate_xhigh else "",
             default_model=eff_base,
             fallback_models=self.fallback_models,
             escalate_high_effort=False,
+            xhigh_model=xhigh_model,
+            escalate_xhigh=bool(escalate_xhigh and xhigh_model),
             openai_compat_model="",
             now_ts=now,
         )
@@ -1360,6 +1370,7 @@ class GeminiClient(GeminiQuotaRouterMixin):
             except Exception as exc:
                 logger.debug("Failed loading topic history prefix for %s: %s", topic_key, exc)
 
+        self._last_effective_prompt = eff_prompt
         out_text = query_fn(
             eff_prompt,
             selected_model=selected_model,
@@ -1527,6 +1538,7 @@ class GeminiClient(GeminiQuotaRouterMixin):
         """Query Gemini with a prompt and return the text response."""
         self.last_model_used = None
         self.last_used_warm_resume = False
+        self._last_effective_prompt: Optional[str] = None
         if not isinstance(prompt, str) or not prompt.strip():
             return None
         now = time.time()
@@ -1620,6 +1632,40 @@ class GeminiClient(GeminiQuotaRouterMixin):
             logger.debug("%s", "Gemini LLM external query suppressed by runtime policy.")
             return None
 
+        initial_requested_model = selected_model
+        trace_enabled = allow_unmocked or bool((optional_env("LLM_TRACE_DIR", "") or "").strip())
+        fallback_state = {"used": False}
+
+        def _finalize(result_text: Optional[str]) -> Optional[str]:
+            if trace_enabled:
+                if self.last_used_warm_resume and isinstance(resume_prompt, str) and resume_prompt.strip():
+                    traced_prompt, p_mode = resume_prompt, "warm_resume"
+                elif self._last_effective_prompt and self._last_effective_prompt != prompt:
+                    traced_prompt, p_mode = self._last_effective_prompt, "stateless_with_memory"
+                else:
+                    traced_prompt, p_mode = prompt, "full"
+                if result_text is None:
+                    tr_status = "FAILED"
+                elif fallback_state["used"] or (
+                    self.last_model_used
+                    and initial_requested_model
+                    and self.last_model_used != initial_requested_model
+                ):
+                    tr_status = "FALLBACK_OK"
+                else:
+                    tr_status = "OK"
+                record_llm_trace(
+                    topic_key=topic_key,
+                    prompt=traced_prompt,
+                    response=result_text,
+                    requested_model=initial_requested_model or "",
+                    model_used=self.last_model_used,
+                    prompt_mode=p_mode,
+                    status=tr_status,
+                    latency_sec=max(0.0, time.time() - now),
+                )
+            return result_text
+
         # 1a. Direct Qwen Code CLI routing when targeted (e.g. "qwen_cli:qwen4-max")
         #     with automatic fallback to agy CLI when allow_cli_fallback=True.
         tried_qwen_cli = False
@@ -1638,11 +1684,13 @@ class GeminiClient(GeminiQuotaRouterMixin):
                     topic_key=topic_key,
                     allow_unmocked=allow_unmocked,
                 ):
-                    return qwen_direct_out
+                    return _finalize(qwen_direct_out)
                 if allow_cli_fallback:
+                    fallback_state["used"] = True
                     fallback_cli_model = self._resolve_agy_cli_fallback_model(
                         base_cli_model=base_cli_model,
                         allow_unmocked=allow_unmocked,
+                        escalate_xhigh=include_repo_rules,
                         now=now,
                     )
                     logger.warning(
@@ -1653,9 +1701,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
                     )
                     selected_model = fallback_cli_model
                 else:
-                    return None
+                    return _finalize(None)
             else:
-                return None
+                return _finalize(None)
 
         # 1b. Direct OpenAI-compatible REST routing when explicitly targeted (e.g. "openai_compat:glm-5.4")
         #     or delegated via soft-conserve (allow_cli_fallback=True falls back cleanly to agy CLI on failure).
@@ -1675,11 +1723,13 @@ class GeminiClient(GeminiQuotaRouterMixin):
                     topic_key=topic_key,
                     allow_unmocked=allow_unmocked,
                 ):
-                    return openai_direct_out
+                    return _finalize(openai_direct_out)
                 if allow_cli_fallback:
+                    fallback_state["used"] = True
                     fallback_cli_model = self._resolve_agy_cli_fallback_model(
                         base_cli_model=base_cli_model,
                         allow_unmocked=allow_unmocked,
+                        escalate_xhigh=include_repo_rules,
                         now=now,
                     )
                     logger.warning(
@@ -1690,9 +1740,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
                     )
                     selected_model = fallback_cli_model
                 else:
-                    return None
+                    return _finalize(None)
             else:
-                return None
+                return _finalize(None)
 
         # 1c. Automatic <=25% quota soft-conservation for non-self-heal stateless topics (macro/guard).
         #     Self-healing topics (auto_technical_repair) and explicit per-call/per-topic overrides are never shifted.
@@ -1738,7 +1788,8 @@ class GeminiClient(GeminiQuotaRouterMixin):
                         topic_key=topic_key,
                         allow_unmocked=allow_unmocked,
                     ):
-                        return openai_soft_out
+                        return _finalize(openai_soft_out)
+                    fallback_state["used"] = True
                     selected_model = self._resolve_agy_cli_fallback_model(
                         base_cli_model=selected_model,
                         quota_snapshot=q_snap,
@@ -1753,6 +1804,7 @@ class GeminiClient(GeminiQuotaRouterMixin):
                     )
 
         # 2. Local authenticated CLI runner (subscription mode)
+        self._last_effective_prompt = None
         if self.cli_path and os.path.exists(self.cli_path) and (allow_unmocked or cli_mocked):
             handled, cli_out = self._query_cli_runner(
                 prompt,
@@ -1769,10 +1821,11 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 cli_mocked=cli_mocked,
             )
             if handled:
-                return cli_out
+                return _finalize(cli_out)
 
         # 3a. Optional OpenAI-compatible REST resilience fallback (configured via OPENAI_COMPAT_FALLBACK_*)
         if not tried_openai_compat and (allow_unmocked or rest_mocked):
+            fallback_state["used"] = True
             if openai_out := self._query_openai_compat_topic(
                 prompt,
                 selected_model=selected_model,
@@ -1783,10 +1836,11 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 topic_key=topic_key,
                 allow_unmocked=allow_unmocked,
             ):
-                return openai_out
+                return _finalize(openai_out)
 
         # 3b. Optional headless Qwen Code CLI resilience fallback for non-self-heal topics
         if not tried_qwen_cli and not include_repo_rules and (allow_unmocked or qwen_mocked):
+            fallback_state["used"] = True
             if qwen_out := self._query_qwen_cli_topic(
                 prompt,
                 selected_model=selected_model,
@@ -1797,20 +1851,24 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 topic_key=topic_key,
                 allow_unmocked=allow_unmocked,
             ):
-                return qwen_out
+                return _finalize(qwen_out)
 
         # 3c. Direct Google AI Studio REST API fallback if API key is provided
         if self.api_key:
-            return self._query_rest_fallback(
-                prompt,
-                selected_model=selected_model,
-                timeout_sec=timeout_sec,
-                cache_ttl_sec=cache_ttl_sec,
-                now=now,
-                require_json=require_json,
+            fallback_state["used"] = True
+            self._last_effective_prompt = None
+            return _finalize(
+                self._query_rest_fallback(
+                    prompt,
+                    selected_model=selected_model,
+                    timeout_sec=timeout_sec,
+                    cache_ttl_sec=cache_ttl_sec,
+                    now=now,
+                    require_json=require_json,
+                )
             )
 
-        return None
+        return _finalize(None)
 
     @staticmethod
     def _remove_detached_thread(bot_cli_base: str, cid: str) -> None:

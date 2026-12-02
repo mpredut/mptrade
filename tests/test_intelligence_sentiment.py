@@ -20361,6 +20361,106 @@ def test_qwen_cli_system_prompt_and_hallucinated_tool_call_rejection(tmp_path):
     assert out_txt == '{"summary":"HOLD valid","market_trading_decisions":[]}'
 
 
+def test_llm_trace_archival_retention_and_repair_xhigh_agy_fallback(tmp_path, monkeypatch):
+    """Verify full prompt+response trace archival under logs/llm_traces/<topic>/, ring-buffer pruning, and xhigh agy fallback for auto_technical_repair."""
+    from intelligence.sentiment.gemini_client import GeminiClient
+
+    fake_bin = tmp_path / "qwen"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+
+    trace_dir = tmp_path / "llm_traces"
+    monkeypatch.setenv("LLM_TRACE_DIR", str(trace_dir))
+    monkeypatch.setenv("LLM_TRACE_MAX_FILES_PER_TOPIC", "2")
+    monkeypatch.setenv("QWEN_CLI_BIN", str(fake_bin))
+    monkeypatch.setenv("QWEN_CLI_MODELS", "qwen4-max")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "all")
+    monkeypatch.setenv("LLM_HIGH_STAKE_MODEL", "gemini-4-neon-high")
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR", raising=False)
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
+
+    monkeypatch.setattr(
+        "intelligence.sentiment.gemini_client.format_topic_history_prefix",
+        lambda tk: "[TOPIC MEMORY]\n- prev HOLD\n\n",
+    )
+
+    client = GeminiClient(
+        cli_path="/bin/sh",
+        model="gemini-4-neon-medium",
+        fallback_models=("gemini-4-neon-medium", "claude-sonnet-5-5-medium"),
+    )
+    client._explicit_model = False
+    monkeypatch.setattr(
+        client,
+        "probe_live_model_quota",
+        lambda **_kw: {
+            "available_credits": 0.0,
+            "buckets": {
+                "gemini-4-neon-xhigh": 0.95,
+                "gemini-4-neon-high": 0.95,
+                "gemini-4-neon-medium": 0.95,
+                "claude-sonnet-5-5-medium": 1.0,
+            },
+        },
+    )
+
+    # 1. Three Qwen turns for auto_cryptotrade_executor -> ring buffer keeps only latest 2 traces with [TOPIC MEMORY] + response
+    monkeypatch.setattr(
+        "intelligence.sentiment.gemini_client.query_qwen_cli_chat",
+        lambda prompt, cfg, **kw: ('{"summary": "qwen ok"}', "qwen_cli:qwen4-max"),
+    )
+    for idx in range(3):
+        out = client.query_text(f"crypto prompt #{idx}", topic_key="auto_cryptotrade_executor")
+        assert out == '{"summary": "qwen ok"}'
+        time.sleep(0.005)
+
+    crypto_traces = sorted((trace_dir / "auto_cryptotrade_executor").glob("*.txt"))
+    assert len(crypto_traces) == 2
+    latest_crypto = crypto_traces[-1].read_text(encoding="utf-8")
+    assert "TOPIC:          auto_cryptotrade_executor" in latest_crypto
+    assert "PROMPT_MODE:    stateless_with_memory" in latest_crypto
+    assert "MODEL_USED:     qwen_cli:qwen4-max" in latest_crypto
+    assert "STATUS:         OK" in latest_crypto
+    assert "[TOPIC MEMORY]" in latest_crypto
+    assert "crypto prompt #2" in latest_crypto
+    assert '{"summary": "qwen ok"}' in latest_crypto
+
+    # 2. auto_technical_repair: Qwen fails -> agy fallback automatically escalates to gemini-4-neon-xhigh and logs FALLBACK_OK trace
+    agy_models_called = []
+    monkeypatch.setattr(
+        "intelligence.sentiment.gemini_client.query_qwen_cli_chat",
+        lambda prompt, cfg, **kw: (None, None),
+    )
+    monkeypatch.setattr(
+        client,
+        "_execute_cli",
+        lambda resume, text, call_timeout, cli_model, *a, **kw: (
+            agy_models_called.append(str(cli_model)),
+            SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({"response": '{"summary": "repair ok", "code_remediation": {}}'}),
+                stderr="",
+            ),
+        )[1],
+    )
+    rep_out = client.query_text("nightly SRE audit prompt", topic_key="auto_technical_repair")
+    assert rep_out == '{"summary": "repair ok", "code_remediation": {}}'
+    assert agy_models_called == ["gemini-4-neon-xhigh"]
+
+    repair_traces = sorted((trace_dir / "auto_technical_repair").glob("*.txt"))
+    assert len(repair_traces) == 1
+    rep_txt = repair_traces[0].read_text(encoding="utf-8")
+    assert "REQUESTED:      qwen_cli:qwen4-max" in rep_txt
+    assert "MODEL_USED:     gemini-4-neon-xhigh" in rep_txt
+    assert "STATUS:         FALLBACK_OK" in rep_txt
+    assert "nightly SRE audit prompt" in rep_txt
+
+    # 3. Retention 0 disables writing new trace files
+    monkeypatch.setenv("LLM_TRACE_MAX_FILES_PER_TOPIC", "0")
+    client.query_text("disabled trace prompt", topic_key="macro_sentiment")
+    assert not (trace_dir / "macro_sentiment").exists()
+
+
 
 
 

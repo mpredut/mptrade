@@ -11444,7 +11444,7 @@ def test_qwen_cli_variant3_primary_crypto_executor_and_disabled_zai_config(tmp_p
     root_cfg = parse_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), "config.env"))
     assert root_cfg.get("OPENAI_COMPAT_FALLBACK_URL", "") == ""
     assert root_cfg.get("OPENAI_COMPAT_FALLBACK_MODEL", "") == ""
-    assert root_cfg.get("QWEN_CLI_MODELS", "") == "qwen4-max,qwen3.8-max"
+    assert root_cfg.get("QWEN_CLI_MODELS", "") == "qwen4-max"
     assert root_cfg.get("QWEN_CLI_PRIMARY_TOPICS", "") == "all"
     assert resolve_openai_compat_config(url=root_cfg.get("OPENAI_COMPAT_FALLBACK_URL"), models=root_cfg.get("OPENAI_COMPAT_FALLBACK_MODEL")) is None
 

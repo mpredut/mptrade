@@ -105,7 +105,7 @@ def _isolate_cachedb_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("NOTIFICATION_QUEUE_FILE", str(tmp_path / "notify_queue_state.json"))
     monkeypatch.delenv("OPENAI_COMPAT_FALLBACK_API_KEY", raising=False)
     monkeypatch.setenv("QWEN_CLI_BIN", "")
-    for _qwen_env_var in ("QWEN_CLI_AUTH_TYPE", "QWEN_CLI_MODELS", "QWEN_CLI_PRIMARY_TOPICS"):
+    for _qwen_env_var in ("QWEN_CLI_AUTH_TYPE", "QWEN_CLI_MODELS", "QWEN_CLI_PRIMARY_TOPICS", "LLM_TRACE_DIR"):
         monkeypatch.delenv(_qwen_env_var, raising=False)
     _botcore_init.configure_runtime_services(
         clock_fn=None,
