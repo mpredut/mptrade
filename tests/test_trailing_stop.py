@@ -11,7 +11,7 @@ import instrument_registry as ic
 from kraken.market_data import pair_precision
 from providers.strategy_executor import OrderStatus
 from tests.conftest import DummyTrailingAdapter, TrailingTestBase, load_venue_modules
-from trailing_core import TrailingCore, should_sell
+from trailing_core import TrailingCore, should_sell, trailing_tick_step
 
 _hl_md = load_venue_modules("hyperliquid", "market_data")
 
@@ -1342,6 +1342,46 @@ def test_pass24_trailing_loop_forces_heartbeat_on_status_transitions(tmp_path):
     assert len(hb_calls) == 6
     assert [force for _st, force in hb_calls] == [True, False, True, False, True, True]
     assert [st for st, _force in hb_calls[1:]] == ["ok", "skipped", "skipped", "error", "ok"]
+
+
+def test_trailing_tick_step_warmup_crash_breaker_and_trend_deferral():
+    """Pure SSOT rule shared by live TrailingCore and the mt replay harness: warm-up gates the
+    ratchet (not the crash breaker), and an up-trend sell is deferred up to max_sec then forced."""
+    # Warm-up gates the ratchet: peak stays 100 while 104 < warmup 105.
+    pk, wu, act, _ds = trailing_tick_step(104.0, 100.0, 105.0, 13.375)
+    assert pk == 100.0 and wu == 105.0 and act == "hold"
+    # A 10% dip to 90 is above the crash level 86.625 -> no sell (the old harness sold here).
+    pk, wu, act, _ds = trailing_tick_step(90.0, 100.0, 105.0, 13.375)
+    assert act == "hold" and pk == 100.0
+    # Reaching warm-up activates the ratchet.
+    pk, wu, act, _ds = trailing_tick_step(106.0, 100.0, 105.0, 13.375)
+    assert wu is None and pk == 106.0 and act == "hold"
+    # Crash breaker fires even during warm-up (decoupled from profit): 80 <= 86.625.
+    _pk, _wu, act, _ds = trailing_tick_step(80.0, 100.0, 105.0, 13.375)
+    assert act == "sell"
+    # Up-trend deferral: defer until max_sec elapses, then force the emergency sell.
+    _pk, _wu, act, ds = trailing_tick_step(
+        80.0, 100.0, None, 13.375, trend_up=True, now_ts=1000.0,
+        sell_skip_if_trend_up=True, sell_trend_defer_max_sec=420.0)
+    assert act == "defer" and ds == 1000.0
+    _pk, _wu, act, _ds = trailing_tick_step(
+        80.0, 100.0, None, 13.375, trend_up=True, now_ts=1419.0, defer_started_at=1000.0,
+        sell_skip_if_trend_up=True, sell_trend_defer_max_sec=420.0)
+    assert act == "defer"
+    _pk, _wu, act, _ds = trailing_tick_step(
+        80.0, 100.0, None, 13.375, trend_up=True, now_ts=1420.0, defer_started_at=1000.0,
+        sell_skip_if_trend_up=True, sell_trend_defer_max_sec=420.0)
+    assert act == "sell"
+    # max_sec <= 0 defers indefinitely (live semantics).
+    _pk, _wu, act, _ds = trailing_tick_step(
+        80.0, 100.0, None, 13.375, trend_up=True, now_ts=99999.0, defer_started_at=1000.0,
+        sell_skip_if_trend_up=True, sell_trend_defer_max_sec=0.0)
+    assert act == "defer"
+    # Down-trend sells immediately and clears the defer anchor.
+    _pk, _wu, act, ds = trailing_tick_step(
+        80.0, 100.0, None, 13.375, trend_up=False, now_ts=1000.0, defer_started_at=900.0,
+        sell_skip_if_trend_up=True, sell_trend_defer_max_sec=420.0)
+    assert act == "sell" and ds is None
 
 
 

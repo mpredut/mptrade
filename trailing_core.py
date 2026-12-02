@@ -235,6 +235,53 @@ def should_sell(current: float, peak: float, trail_pct: float) -> bool:
     return c <= p * (1 - t / 100.0)
 
 
+def trailing_tick_step(
+    price: float,
+    peak: float,
+    warmup_at: float | None,
+    trail_pct: float,
+    *,
+    allow_ratchet: bool = True,
+    trend_up: bool = False,
+    now_ts: float | None = None,
+    defer_started_at: float | None = None,
+    sell_skip_if_trend_up: bool = False,
+    sell_trend_defer_max_sec: float = 0.0,
+) -> tuple[float, float | None, str, float | None]:
+    """Pure per-tick trailing decision shared by live TrailingCore and replay harnesses.
+
+    Returns ``(peak, warmup_at, action, defer_started_at)`` with action in
+    ``{"hold", "defer", "sell"}``. Warm-up gates the peak ratchet but NOT the crash
+    circuit breaker; a sell against an up-trend is deferred up to
+    ``sell_trend_defer_max_sec`` (<= 0 defers indefinitely), then forced.
+    """
+    px = safe_pos_float(price, default=None)
+    pk = safe_pos_float(peak, default=None)
+    tr = safe_pos_float(trail_pct, default=None)
+    if px is None or pk is None or tr is None:
+        return peak, warmup_at, "hold", defer_started_at
+    wu = safe_pos_float(warmup_at, default=None)
+    if wu is not None and px >= wu:
+        wu = None
+    if allow_ratchet and wu is None and px > pk:
+        pk = px
+    if not should_sell(px, pk, tr):
+        return pk, wu, "hold", None
+    if sell_skip_if_trend_up and trend_up:
+        ds = safe_pos_float(defer_started_at, default=None)
+        now_f = safe_pos_float(now_ts, default=None)
+        if now_f is None:
+            now_f = ds if ds is not None else 0.0
+        if ds is None or ds > now_f:
+            ds = now_f
+        elapsed = max(0.0, now_f - ds)
+        max_f = safe_nonneg_float(sell_trend_defer_max_sec, default=0.0) or 0.0
+        if max_f <= 0.0 or elapsed < max_f:
+            return pk, wu, "defer", ds
+        return pk, wu, "sell", ds
+    return pk, wu, "sell", None
+
+
 class TrailingCore:
     OUTLIER_MAX_JUMP_RATIO = 2.5
     OUTLIER_CONFIRM_TOLERANCE = 1.25
@@ -602,11 +649,26 @@ class TrailingCore:
                 if st.get("pending_order"):
                     return
 
-        if "warmup_at" in st and price >= st["warmup_at"]:
+        is_flat = _parse_bool_flag(st.get("is_flat"), default=False)
+        trend_up = self.sell_skip_if_trend_up and self._safe_trend(pair) > 0
+        now_ts = None
+        if trend_up:
+            now_fn = getattr(self.a, "now", None)
+            adapter_now = safe_pos_float(now_fn(), default=None) if callable(now_fn) else None
+            now_ts = adapter_now if adapter_now is not None else time.time()
+        new_peak, new_wu, action, new_ds = trailing_tick_step(
+            price, st["peak"], st.get("warmup_at"), trail,
+            allow_ratchet=not is_flat,
+            trend_up=trend_up,
+            now_ts=now_ts,
+            defer_started_at=st.get("sell_defer_started_at"),
+            sell_skip_if_trend_up=self.sell_skip_if_trend_up,
+            sell_trend_defer_max_sec=self.sell_trend_defer_max_sec,
+        )
+        if new_wu is None:
             st.pop("warmup_at", None)                         # threshold reached; trailing is now active
-
-        if not _parse_bool_flag(st.get("is_flat"), default=False) and "warmup_at" not in st and price > st["peak"]:
-            st["peak"] = price                                # new peak moves the trailing level up
+        if new_peak != st["peak"]:
+            st["peak"] = new_peak                             # new peak moves the trailing level up
             self._flush_exit_progress(st, pair, price)
         stop_at = st["peak"] * (1 - trail / 100.0)
 
@@ -615,28 +677,22 @@ class TrailingCore:
         can_sell = has_pos or (
             self.enabled
             and callable(getattr(self.a, "unlock_qty", None))
-            and not _parse_bool_flag(st.get("is_flat"), default=False)
+            and not is_flat
             and safe_nonneg_float(st.get("exit_sold_qty", 0.0)) <= 0
         )
-        if can_sell and should_sell(price, st["peak"], trail):
-            if self.sell_skip_if_trend_up and self._safe_trend(pair) > 0:
-                now_fn = getattr(self.a, "now", None)
-                adapter_now = safe_pos_float(now_fn(), default=None) if callable(now_fn) else None
-                now_ts = adapter_now if adapter_now is not None else time.time()
-                defer_start = safe_pos_float(st.get("sell_defer_started_at"), default=None)
-                if defer_start is None or defer_start > now_ts:
-                    defer_start = now_ts
-                    st["sell_defer_started_at"] = defer_start
-                elapsed = max(0.0, now_ts - defer_start)
-                if self.sell_trend_defer_max_sec <= 0 or elapsed < self.sell_trend_defer_max_sec:
-                    self.a.log_skip_sell_trend(key, asset, pair, trail)
-                    return
+        if can_sell and action == "defer":
+            st["sell_defer_started_at"] = new_ds
+            self.a.log_skip_sell_trend(key, asset, pair, trail)
+            return
+        if can_sell and action == "sell":
+            if new_ds is None:
+                st.pop("sell_defer_started_at", None)
+            else:
+                st["sell_defer_started_at"] = new_ds
                 self.log(
                     f"  [WARN] [TRAIL] {asset}: -{trail}% sell trend deferral expired "
-                    f"({elapsed:.0f}s >= {self.sell_trend_defer_max_sec:.0f}s) -- forcing emergency SELL"
+                    f"({max(0.0, (now_ts or 0.0) - new_ds):.0f}s >= {self.sell_trend_defer_max_sec:.0f}s) -- forcing emergency SELL"
                 )
-            else:
-                st.pop("sell_defer_started_at", None)
             if self.enabled:
                 st.pop("warmup_at", None)
                 # Emergency stop triggered: attempt to unlock coins locked in resting TP orders

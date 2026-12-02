@@ -382,6 +382,25 @@ def test_monitortrades_backtest_signals_wait_and_order_cache_immutability():
     assert csl._series_span_sec([(100.0, 1.0), (500.0, 2.0)]) == 400.0
 
 
+def test_mt_replay_trailing_warmup_matches_live_no_early_dip_sell():
+    """The mt replay harness must apply the live trailing warm-up: a dip to 90 after a 104 peak
+    (below the 105 warm-up) stays above the 86.625 crash level and does NOT sell, while a real
+    crash to 80 still triggers the breaker. mt gain/lost are raised so trailing is the only exit."""
+    params = {"mt.gain": "90.0", "mt.lost": "90.0", "mt.maxage_days": "365", "trailing.pct": "13.375"}
+    dip = rrb.run_symbol(
+        "BTCUSDC", params, "BTC", quiet=True,
+        series=[(float(i * 120), p) for i, p in enumerate([100.0, 100.0, 104.0, 90.0, 90.0, 90.0, 90.0], start=1)],
+    )
+    assert dip is not None
+    assert dip["sells"] == 0, "warm-up must block the 104 ratchet, so the 10% dip measures from cost 100 (no sell)"
+    crash = rrb.run_symbol(
+        "BTCUSDC", params, "BTC", quiet=True,
+        series=[(float(i * 120), p) for i, p in enumerate([100.0, 100.0, 104.0, 90.0, 85.0, 80.0, 78.0, 76.0], start=1)],
+    )
+    assert crash is not None
+    assert crash["sells"] >= 1, "the crash circuit breaker must still fire below the trail level"
+
+
 def test_grid_reports_missing_live_and_strict_json(tmp_path):
     k_dir = tmp_path / "kgrid"
     k_dir.mkdir()

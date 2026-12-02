@@ -41,6 +41,7 @@ os.environ.setdefault("BINANCE_AUTO_START_WEBSOCKETS", "0")
 from botcore import (
     bool_env,
     first_pos_float,
+    load_dotenv,
     load_ini_config,
     lru_dict_put,
     resolve_mem_bounded_worker_cap,
@@ -61,6 +62,7 @@ from providers.replay_provider import (
 from state_io import read_text_file
 from providers.market_api import MarketApi
 from instrument import Instrument
+from trailing_core import load_trailing_common_env, trailing_tick_step
 from intelligence.external.guards.smart_stop_loss_guard import clear_smart_stop_loss
 from pricewindow import calculate_volatility_1h
 import monitortrades as mt
@@ -85,19 +87,51 @@ _VENUE_FEE_PCT = {
 _REPLAY_MT_LOCK = threading.RLock()
 
 
-def _resolve_symbol_meta(symbol: str) -> tuple[str, float]:
-    """Resolve (quote_currency, taker_fee_pct) for an mt symbol from instruments.conf."""
-    conf_path = os.path.join(ROOT, "instruments.conf")
+def _resolve_symbol_spec(symbol: str):
     try:
-        for spec in select_instruments(role="mt", path=conf_path).values():
+        for spec in select_instruments(role="mt", path=os.path.join(ROOT, "instruments.conf")).values():
             if spec.symbol == symbol:
-                venue = str(getattr(spec, "provider", "") or "").strip().lower()
-                quote = str(getattr(spec, "quote", "") or "USDC").strip().upper() or "USDC"
-                fee = _VENUE_FEE_PCT.get(venue, FEE_PCT)
-                return quote, fee
+                return spec
     except Exception:  # noqa: BLE001
         pass
+    return None
+
+
+def _resolve_symbol_meta(symbol: str) -> tuple[str, float]:
+    """Resolve (quote_currency, taker_fee_pct) for an mt symbol from instruments.conf."""
+    spec = _resolve_symbol_spec(symbol)
+    if spec is not None:
+        venue = str(getattr(spec, "provider", "") or "").strip().lower()
+        quote = str(getattr(spec, "quote", "") or "USDC").strip().upper() or "USDC"
+        fee = _VENUE_FEE_PCT.get(venue, FEE_PCT)
+        return quote, fee
     return "USDC", FEE_PCT
+
+
+_TRAILING_POLICY_CACHE: dict[str, tuple[float, bool, float]] = {}
+_VENUE_TRAILING_CONF = {
+    "binance": ("binance_api/trailing.conf", "TRAILING_"),
+    "kraken": ("kraken/trailing.conf", "KRAKEN_TRAILING_"),
+    "hyperliquid": ("hyperliquid/trailing.conf", "HL_TRAILING_"),
+}
+
+
+def _resolve_trailing_policy(symbol: str) -> tuple[float, bool, float]:
+    """(min_profit_pct, sell_skip_if_trend_up, sell_trend_defer_max_sec) from the symbol venue's
+    canonical trailing.conf, so the replay mirrors the live trailing warm-up/deferral policy.
+    Venues without a trailing.conf get (0, False, 0): trailing active immediately, no deferral."""
+    spec = _resolve_symbol_spec(symbol)
+    venue = str(getattr(spec, "provider", "") or "").strip().lower() if spec is not None else ""
+    if venue not in _TRAILING_POLICY_CACHE:
+        entry = _VENUE_TRAILING_CONF.get(venue)
+        if entry is None:
+            _TRAILING_POLICY_CACHE[venue] = (0.0, False, 0.0)
+        else:
+            rel, prefix = entry
+            load_dotenv(os.path.join(ROOT, rel))
+            (_chk, _rebuy, _bounce, _skip_down, sell_skip, defer_max, min_profit) = load_trailing_common_env(prefix)
+            _TRAILING_POLICY_CACHE[venue] = (min_profit, sell_skip, defer_max)
+    return _TRAILING_POLICY_CACHE[venue]
 
 
 def _live_mt_params(section):
@@ -405,7 +439,11 @@ def run_symbol(
 
             trail_pct = safe_nonneg_float(params.get("trailing.pct"), 0.0)
             trail_ratio = trail_pct / 100.0
+            min_profit_pct, sell_skip_trend_up, sell_defer_max_sec = _resolve_trailing_policy(symbol)
             trail_peak = first_price
+            trail_warmup_at = None
+            trail_defer_started = None
+            was_holding = False
             min_trail_trigger_ratio = math.inf
             max_untriggered_trail_ratio = 0.0
 
@@ -434,23 +472,45 @@ def run_symbol(
 
                 open_qty, open_cost = provider.position(symbol)
                 if open_qty > _cfg_min_qty:
-                    if price >= trail_peak:
-                        trail_peak = price
-                    elif trail_ratio > 0:
+                    avg_cost = (open_cost / open_qty) if open_qty > 0 else 0.0
+                    if not was_holding:
+                        # Live parity: on flat->position the peak starts at max(price, avg_cost)
+                        # and trailing only ratchets after the profit warm-up threshold.
+                        was_holding = True
+                        ref = avg_cost if avg_cost > 0.0 else price
+                        trail_peak = max(price, ref)
+                        trail_warmup_at = ref * (1.0 + min_profit_pct / 100.0) if min_profit_pct > 0 else None
+                        trail_defer_started = None
+                    trend_up = bool(recorded_tape[-1]) if recorded_tape else bool(mt.is_trend_up(symbol))
+                    new_peak, new_wu, action, new_ds = trailing_tick_step(
+                        price, trail_peak, trail_warmup_at, trail_pct,
+                        trend_up=trend_up,
+                        now_ts=now_s,
+                        defer_started_at=trail_defer_started,
+                        sell_skip_if_trend_up=sell_skip_trend_up,
+                        sell_trend_defer_max_sec=sell_defer_max_sec,
+                    )
+                    trail_peak, trail_warmup_at, trail_defer_started = new_peak, new_wu, new_ds
+                    if trail_ratio > 0 and trail_peak > 0:
                         dd_ratio = (trail_peak - price) / trail_peak
-                        if dd_ratio >= trail_ratio:
+                        if action == "sell":
                             if dd_ratio < min_trail_trigger_ratio:
                                 min_trail_trigger_ratio = dd_ratio
-                            avg_cost = (open_cost / open_qty) if open_qty > 0 else 0.0
                             exit_kind = "STOP" if (avg_cost > 0.0 and price < avg_cost) else "TP"
                             if provider.place_order(symbol, "SELL", price, open_qty) is not None:
                                 mt._resolve_exit(symbol, inst, kind=exit_kind)
+                            was_holding = False
                             trail_peak = price
+                            trail_warmup_at = None
+                            trail_defer_started = None
                             continue
-                        elif dd_ratio > max_untriggered_trail_ratio:
+                        if dd_ratio > max_untriggered_trail_ratio:
                             max_untriggered_trail_ratio = dd_ratio
                 else:
+                    was_holding = False
                     trail_peak = price
+                    trail_warmup_at = None
+                    trail_defer_started = None
 
                 if open_qty <= _cfg_min_qty and not provider.has_orders_since(symbol, maxage_s):
                     if provider.place_order(symbol, "BUY", price, SEED_NOTIONAL_USD / price) is not None:
