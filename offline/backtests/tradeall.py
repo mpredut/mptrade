@@ -37,7 +37,7 @@ from botcore import lru_dict_put, normalize_side, resolve_now_ts, safe_int, safe
 from providers.replay_provider import SimClock, backtest_isolation_context  # noqa: F401
 from state_io import append_text_line, atomic_write_json, iter_jsonl_dicts, read_json_dict
 from cachepaths import cache_path, cache_symbol_variants, legacy_filenames_for, migrate_legacy_filename_if_needed
-from pricewindow import adaptive_thresholds, calculate_volatility_1h, filter_isolated_price_points
+from pricewindow import KALMAN_SAMPLE_SEC, adaptive_thresholds, calculate_volatility_1h, filter_isolated_price_points
 from instrument_registry import casefold_get
 from offline.backtests.evaluation import parse_cli_float
 from offline.research.monitortrades_backtest.replay_trend_source import (  # noqa: E402
@@ -548,7 +548,7 @@ def run_backtest(symbol, start_ts, end_ts, speed, run_id, source, cache24_file=N
                         ta.logic("BIG", not bool(small_placed), symbol, gradient, slope_big, trend_state_big, price)
 
                     need_eps = (
-                        ts - shadow._last_fed.get(symbol, -1e18) >= cachetrend.KALMAN_SAMPLE_SEC
+                        ts - shadow._last_fed.get(symbol, -1e18) >= KALMAN_SAMPLE_SEC
                         and len(shadow._fed_prices.get(symbol, ())) < 4
                     )
                     shadow_fields = shadow.update(

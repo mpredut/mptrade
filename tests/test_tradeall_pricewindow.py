@@ -190,6 +190,25 @@ class TestTradeallOrderBoundary(unittest.TestCase):
                 sim_now[0] += ta.GATE_STALE_SEC + 1.0
                 self.assertTrue(ta._kalman_gate_blocks("TAOUSDC", "BUY")[0])
 
+        with self.subTest("gap reset does not refresh a stale signal"):
+            sim_now = [1_780_000_000.0]
+            shadow = cachetrend.KalmanStateTracker(
+                journal=cachetrend.KalmanJournal(fixed_path=os.devnull),
+                now_fn=lambda: sim_now[0], compute_vol=False)
+            price = 100.0
+            for _ in range(30):
+                sim_now[0] += pw_mod.KALMAN_SAMPLE_SEC
+                price *= 1.003
+                shadow.update("TAOUSDC", sim_now[0], price, epsilon=0.01)
+            with (patch.object(ta, "_kalman_ref", shadow),
+                  patch.dict(ta.KALMAN_MODES, {"TAOUSDC": "strict"})):
+                self.assertFalse(ta._kalman_gate_blocks("TAOUSDC", "BUY")[0])
+                sim_now[0] += 3600.0
+                self.assertTrue(ta._kalman_gate_blocks("TAOUSDC", "BUY")[0])
+                # The post-gap reset must not re-stamp the old UP signal as fresh.
+                shadow.update("TAOUSDC", sim_now[0], price, epsilon=0.01)
+                self.assertTrue(ta._kalman_gate_blocks("TAOUSDC", "BUY")[0])
+
 
 # ===========================================================================
 # Helpers

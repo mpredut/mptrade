@@ -34,7 +34,6 @@ from botcore import (
     normalize_epoch_sec,
     normalize_side,
     normalize_timestamp_ms,
-    pos_float_env,
     require_pos_float,
     required_env,
     required_float_env,
@@ -2231,9 +2230,7 @@ class CacheShortTrendManager(CacheTrendManagerBase):
 # 4. KALMAN STATE TRACKER & TRANSITION JOURNAL
 # =============================================================================
 
-KALMAN_SAMPLE_SEC = pos_float_env("SHADOW_KALMAN_SAMPLE_SEC", 60.0)
 _DEFAULT_LOG_DIR = os.path.join(_CONFIG_ROOT, "logger")
-_KALMAN_KEYS = ("kalman_vel", "kalman_vel_std", "kalman_trend")
 _ENVELOPE_KEYS = frozenset({"items", "ts", "updated_ts"})
 
 
@@ -2349,22 +2346,16 @@ class KalmanStateTracker:
 
     @staticmethod
     def _merge_state_entry(cur_v: Optional[dict], cand_v: dict) -> dict:
+        """Pick one whole entry so a Kalman signal always keeps its own ``ts``.
+
+        A calibrated estimate beats an unseeded (cold or gap-reset) one; otherwise the newer entry wins.
+        """
         if not isinstance(cur_v, dict):
             return dict(cand_v)
-        cur_ts = safe_nonneg_ts(cur_v.get("ts"), 0.0)
-        cand_ts = safe_nonneg_ts(cand_v.get("ts"), 0.0)
-        cur_unseeded = (
-            safe_nonneg_float(cur_v.get("kalman_vel_std"), 6.0) >= 5.99
-            and abs(safe_float(cur_v.get("kalman_vel"), 0.0)) < 1e-12
-        )
-        cand_seeded = safe_nonneg_float(cand_v.get("kalman_vel_std"), 6.0) < 5.99
-        if cand_ts > cur_ts:
-            if cand_seeded or cur_unseeded:
-                return dict(cand_v)
-            return {**cand_v, **{fk: cur_v[fk] for fk in _KALMAN_KEYS if fk in cur_v}}
-        if cur_unseeded and cand_seeded:
-            return {**cur_v, **{fk: cand_v[fk] for fk in _KALMAN_KEYS if fk in cand_v}}
-        return cur_v
+        cur_unseeded = pw.is_unseeded_kalman_fields(cur_v)
+        if cur_unseeded != pw.is_unseeded_kalman_fields(cand_v):
+            return dict(cand_v) if cur_unseeded else cur_v
+        return dict(cand_v) if safe_nonneg_ts(cand_v.get("ts"), 0.0) > safe_nonneg_ts(cur_v.get("ts"), 0.0) else cur_v
 
     @classmethod
     def _coalesce_state_map(cls, raw_map: dict) -> dict:
@@ -2434,22 +2425,6 @@ class KalmanStateTracker:
         age = now_f - ts_f
         return (None, 1e18) if age < -60.0 else (math.trunc(kt_f), max(0.0, age))
 
-    @staticmethod
-    def _grad_std(fed: list[float]) -> float:
-        n = len(fed)
-        if n <= 2:
-            return 0.0
-        g0 = fed[1] - fed[0]
-        gn = fed[-1] - fed[-2]
-        sum_g = g0 + gn
-        sum_g2 = g0 * g0 + gn * gn
-        for i in range(1, n - 1):
-            gi = (fed[i + 1] - fed[i - 1]) * 0.5
-            sum_g += gi
-            sum_g2 += gi * gi
-        mean = sum_g / n
-        return math.sqrt(max(0.0, sum_g2 / n - mean * mean))
-
     def update(
         self,
         symbol: str,
@@ -2493,24 +2468,22 @@ class KalmanStateTracker:
                     "adapt_reentry_pct": adapt_reentry,
                     "adapt_dca_pct": adapt_dca,
                 }
-            sr_val = safe_pos_float(big_sample_rate, 1.0)
+            sr_val = max(safe_pos_float(big_sample_rate, 1.0), 0.1)
             eps_val = safe_nonneg_float(epsilon, 0.0)
             last_fed = self._last_fed.get(symbol, -1e18)
             if last_fed > ts:
                 last_fed = -1e18
-            step_n = max(1, round(KALMAN_SAMPLE_SEC / max(sr_val, 0.1)))
+            step_n = max(1, round(pw.KALMAN_SAMPLE_SEC / sr_val))
             if _has_seq_min_len(big_prices, 6) and step_n * 2 >= len(big_prices):
                 step_n = max(1, (len(big_prices) - 1) // 2)
-            step_dt = step_n * max(sr_val, 0.1)
+            step_dt = step_n * sr_val
             is_cold = len(self._fed_prices.get(symbol, ())) < 2
             has_big_warmup = ts >= step_dt and _has_seq_min_len(big_prices, step_n + 1)
-            if ts - last_fed >= KALMAN_SAMPLE_SEC or (is_cold and has_big_warmup):
+            if ts - last_fed >= pw.KALMAN_SAMPLE_SEC or (is_cold and has_big_warmup):
                 kf = self._kalman.get(symbol)
                 fed = self._fed_prices.setdefault(symbol, [])
                 if kf is None or (is_cold and has_big_warmup):
-                    kf = self._kalman[symbol] = pw.KalmanTrend(
-                        qr=pw.KALMAN_QR, gap_reset_sec=pw.GAP_RESET_SEC
-                    )
+                    kf = self._kalman[symbol] = pw.KalmanTrend()
                     fed.clear()
                     if _has_seq_min_len(big_prices, 2):
                         seq_prices = big_prices if isinstance(big_prices, (list, tuple)) else list(big_prices)
@@ -2533,11 +2506,7 @@ class KalmanStateTracker:
                             fed.append(p_h)
                             if len(fed) > 60:
                                 fed.pop(0)
-                            eps_h = (
-                                self._grad_std(fed)
-                                if len(fed) >= 5
-                                else max(eps_val * math.sqrt(KALMAN_SAMPLE_SEC / max(sr_val, 0.1)), p_h * 0.0008)
-                            )
+                            eps_h = pw.kalman_measurement_epsilon(fed, eps_val, sr_val, warmup=True)
                             kf.update(ts - steps_back * step_dt, p_h, eps_h)
                 # Measure R at the Kalman step scale rather than one-second tick scale,
                 # which would appear unrealistically precise and flicker. Derive it from
@@ -2545,12 +2514,7 @@ class KalmanStateTracker:
                 fed.append(price)
                 if len(fed) > 60:
                     fed.pop(0)
-                if len(fed) >= 5:
-                    eps_eff = self._grad_std(fed)
-                else:
-                    base_eps = max(eps_val * math.sqrt(KALMAN_SAMPLE_SEC / max(sr_val, 0.1)), price * 0.0008)
-                    eps_eff = max(base_eps, self._grad_std(fed)) if len(fed) >= 2 else base_eps
-                k = kf.update(ts, price, eps_eff)
+                k = kf.update(ts, price, pw.kalman_measurement_epsilon(fed, eps_val, sr_val))
                 self._last_fed[symbol] = ts
                 self._last_kfields[symbol] = k
                 if k["trend"] != k["old_trend"]:
@@ -2572,7 +2536,7 @@ class KalmanStateTracker:
                 last_vol_t = self._last_vol_time.get(symbol, -1e18)
                 if last_vol_t > ts:
                     last_vol_t = -1e18
-                if (ts - last_vol_t) >= 2.0 or (ts - last_fed >= KALMAN_SAMPLE_SEC):
+                if (ts - last_vol_t) >= 2.0 or (ts - last_fed >= pw.KALMAN_SAMPLE_SEC):
                     v1h = pw.calculate_volatility_1h(big_prices, big_sample_rate)
                     should_store_vol = True
                 else:
@@ -2591,17 +2555,11 @@ class KalmanStateTracker:
                 "adapt_reentry_pct": adapt_reentry,
                 "adapt_dca_pct": adapt_dca,
             }
+            entry = {**fields, "ts": ts, "price": price}
             prev_st = self._state.get(symbol)
-            if (
-                isinstance(prev_st, dict)
-                and safe_nonneg_float(fields.get("kalman_vel_std"), 6.0) >= 5.99
-                and abs(safe_float(fields.get("kalman_vel"), 0.0)) < 1e-12
-                and safe_nonneg_float(prev_st.get("kalman_vel_std"), 6.0) < 5.99
-            ):
-                for fk in _KALMAN_KEYS:
-                    if fk in prev_st:
-                        fields[fk] = prev_st[fk]
-            self._state[symbol] = {**fields, "ts": ts, "price": price}
+            # A reset carries no signal: keep the calibrated prior with its own ts so it ages honestly.
+            if not (pw.is_unseeded_kalman_fields(entry) and isinstance(prev_st, dict) and not pw.is_unseeded_kalman_fields(prev_st)):
+                self._state[symbol] = entry
             self._write_state(ts)
             return fields
 
@@ -2717,7 +2675,6 @@ __all__ = [
     "CacheLongTrendManager",
     "CacheShortTrendManager",
     "CacheTrendManagerBase",
-    "KALMAN_SAMPLE_SEC",
     "KalmanJournal",
     "KalmanStateTracker",
     "LONG_TREND_SYNC_INTERVAL_SEC",

@@ -547,6 +547,21 @@ def _telescoped_mean_gradient(p, a: int, b: int, r: int) -> tuple[float, float]:
     return sum_g_all, grad_recent
 
 
+def std_of_gradient(prices) -> float:
+    """Return std(np.gradient(prices)) in a single centered pass using the exact telescoping mean."""
+    n = len(prices)
+    if n < 3:
+        return 0.0
+    mean_g = (1.5 * (prices[n - 1] - prices[0]) - 0.5 * (prices[n - 2] - prices[1])) / n
+    d0 = (prices[1] - prices[0]) - mean_g
+    dn = (prices[n - 1] - prices[n - 2]) - mean_g
+    ssq = d0 * d0 + dn * dn
+    for i in range(1, n - 1):
+        di = 0.5 * (prices[i + 1] - prices[i - 1]) - mean_g
+        ssq += di * di
+    return math.sqrt(ssq / n)
+
+
 class PriceTrendAnalyzer:
     def __init__(self, prices):
         clean = []
@@ -1216,22 +1231,7 @@ class PriceWindow:
                 res = self._eval_synced_trend_buf()
                 return (k_val * res[4]) * 1.0
             prices = list(self.prices)
-        return (k_val * self._std_of_gradient(prices)) * 1.0
-
-    @staticmethod
-    def _std_of_gradient(prices) -> float:
-        """Return std(np.gradient(prices)) in a single centered pass using the exact telescoping mean."""
-        n = len(prices)
-        if n < 3:
-            return 0.0
-        mean_g = (1.5 * (prices[n - 1] - prices[0]) - 0.5 * (prices[n - 2] - prices[1])) / n
-        d0 = (prices[1] - prices[0]) - mean_g
-        dn = (prices[n - 1] - prices[n - 2]) - mean_g
-        ssq = d0 * d0 + dn * dn
-        for i in range(1, n - 1):
-            di = 0.5 * (prices[i + 1] - prices[i - 1]) - mean_g
-            ssq += di * di
-        return math.sqrt(ssq / n)
+        return (k_val * std_of_gradient(prices)) * 1.0
 
     def get_short_trend(self):
         """Return ``(final_trend, growth_coefficient, slope_full, gradient_recent)``.
@@ -1723,7 +1723,43 @@ CONF_ENTER = 1.64
 CONF_EXIT = pos_float_env("SHADOW_KALMAN_EXIT", 0.8)
 MIN_VEL_PCT_MIN = 0.005
 DT_MIN = 0.05
-GAP_RESET_SEC = 300.0
+# Cadence anchor: live trackers feed one observation per KALMAN_SAMPLE_SEC, and a
+# feed gap longer than GAP_RESET_SAMPLES samples restarts the filter.
+KALMAN_SAMPLE_SEC = pos_float_env("SHADOW_KALMAN_SAMPLE_SEC", 60.0)
+GAP_RESET_SAMPLES = 5.0
+GAP_RESET_SEC = GAP_RESET_SAMPLES * KALMAN_SAMPLE_SEC
+# A (re)initialized filter starts at zero velocity with a velocity std of this
+# fraction of price per second, which _out() reports as KALMAN_RESET_VEL_STD_PCT_MIN.
+KALMAN_RESET_VEL_STD_FRAC = 1e-3
+KALMAN_RESET_VEL_STD_PCT_MIN = round(KALMAN_RESET_VEL_STD_FRAC * 100.0 * 60.0, 5)
+# Measurement noise: std(np.gradient) of the fed prices once KALMAN_EPS_MIN_FED are
+# available; before that, the step-scaled tick epsilon floored at this price fraction.
+KALMAN_EPS_MIN_FED = 5
+KALMAN_EPS_FLOOR_FRAC = 0.0008
+
+
+def kalman_measurement_epsilon(fed, tick_epsilon: float, sample_rate_sec: float, *, warmup: bool = False) -> float:
+    """Return the Kalman measurement noise for the last price in ``fed`` at KALMAN_SAMPLE_SEC scale.
+
+    History warm-up keeps the base value; the live stream may raise it to the observed noise.
+    """
+    noise = std_of_gradient(fed)
+    if len(fed) >= KALMAN_EPS_MIN_FED:
+        return noise
+    step_scale = math.sqrt(KALMAN_SAMPLE_SEC / max(sample_rate_sec, 0.1))
+    base = max(tick_epsilon * step_scale, fed[-1] * KALMAN_EPS_FLOOR_FRAC)
+    return base if warmup else max(base, noise)
+
+
+def is_unseeded_kalman_fields(mapping) -> bool:
+    """Return True when ``kalman_*`` fields carry no calibrated estimate.
+
+    That covers absent or never-fed fields and the prior KalmanTrend emits on a cold
+    start or gap reset (zero velocity at KALMAN_RESET_VEL_STD_PCT_MIN).
+    """
+    vel = safe_float(mapping.get("kalman_vel"), default=0.0)
+    std = safe_nonneg_float(mapping.get("kalman_vel_std"), default=0.0)
+    return abs(vel) < 1e-12 and (std <= 0.0 or std >= KALMAN_RESET_VEL_STD_PCT_MIN)
 
 
 class KalmanTrend:
@@ -1746,7 +1782,7 @@ class KalmanTrend:
         self._x1 = 0.0
         self._p00 = r_f * 10.0
         self._p01 = self._p10 = 0.0
-        self._p11 = (px_f * 1e-3) ** 2
+        self._p11 = (px_f * KALMAN_RESET_VEL_STD_FRAC) ** 2
         self.x = [self._x0, self._x1]
         self.last_ts = ts_f
 

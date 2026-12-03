@@ -26,9 +26,12 @@ from botcore import (
     safe_pos_int,
 )
 from pricewindow import (
+    KALMAN_EPS_FLOOR_FRAC,
+    KALMAN_RESET_VEL_STD_PCT_MIN,
     adaptive_thresholds,
     calculate_volatility_1h,
     filter_isolated_price_points,
+    is_unseeded_kalman_fields,
     KalmanTrend as _DefaultKalmanTrend,
 )
 from cachepaths import canonical_base_asset
@@ -1510,14 +1513,17 @@ def is_unseeded_kalman_state(
     *,
     treat_none_as_unseeded: bool = False,
 ) -> bool:
-    """Return True when a Kalman state dictionary is unseeded or cold-initialized."""
+    """Return True when a Kalman mapping carries no directional information for telemetry merging.
+
+    Zero velocity (a reset prior, never-fed fields, or a flat filter) loses to a non-zero
+    estimate from another source.
+    """
     if not isinstance(mapping, dict):
         return treat_none_as_unseeded
     vel = safe_float(mapping.get("kalman_vel"), default=None)
     if vel is None:
         return treat_none_as_unseeded
-    std = safe_float(mapping.get("kalman_vel_std"), default=None)
-    return abs(vel) < 1e-9 or (abs(vel) < 1e-12 and (std is None or std >= 5.99))
+    return abs(vel) < 1e-9
 
 
 def apply_short_trend_item(
@@ -1557,7 +1563,7 @@ def apply_short_trend_item(
     _backfill_kinematic_keys(entry, (tinfo, wins["222"], wins["90"], wins["900"]))
     t_kv = safe_float(tinfo.get("kalman_vel"), default=None)
     t_ks = safe_pos_float(tinfo.get("kalman_vel_std"), default=None)
-    if t_kv is not None and not (abs(t_kv) < 1e-12 and (t_ks is None or t_ks >= 5.99)):
+    if t_kv is not None and not is_unseeded_kalman_fields(tinfo):
         if entry.get("kalman_vel") is None:
             entry["kalman_vel"] = t_kv
         if entry.get("kalman_vel_std") is None and t_ks is not None:
@@ -1704,7 +1710,7 @@ def compute_kalman_from_series(series_24h: List[Any]) -> Optional[Dict[str, Any]
             var_d = sum((d - mean_d) ** 2 for d in diffs) / len(diffs)
             eps_eff = max(math.sqrt(max(0.0, var_d)), px_v * 1e-4)
         else:
-            eps_eff = max(px_v * 8e-4, 1e-9)
+            eps_eff = max(px_v * KALMAN_EPS_FLOOR_FRAC, 1e-9)
         last_out = kf.update(ts_s, px_v, eps_eff)
     if not isinstance(last_out, dict):
         return None
@@ -2425,7 +2431,7 @@ def apply_24h_series_enrichment(
         and (st_ts_e - s24_last_ts_s) > 60.0
         and k_cur_vel is not None
         and k_cur_std is not None
-        and k_cur_std < 5.99
+        and k_cur_std < KALMAN_RESET_VEL_STD_PCT_MIN
     )
     unseeded_kalman = is_unseeded_kalman_state(entry, treat_none_as_unseeded=True)
     if (
@@ -2434,7 +2440,7 @@ def apply_24h_series_enrichment(
         and series_24h
         and isinstance(k_fb := compute_kalman_from_series(series_24h), dict)
     ):
-        if k_cur_vel is None or k_cur_std is None or k_cur_std >= 5.99 or abs(safe_float(k_fb.get("kalman_vel"), 0.0)) >= 1e-5:
+        if k_cur_vel is None or k_cur_std is None or k_cur_std >= KALMAN_RESET_VEL_STD_PCT_MIN or abs(safe_float(k_fb.get("kalman_vel"), 0.0)) >= 1e-5:
             for kk, kv in k_fb.items():
                 if kv is not None and (entry.get(kk) is None or unseeded_kalman):
                     entry[kk] = kv

@@ -137,7 +137,7 @@ class ReplayTrendSource:
         gaps = [pts[i + 1][0] - pts[i][0] for i in range(len(pts) - 1) if pts[i + 1][0] > pts[i][0]]
         sr = safe_pos_float(np.median(gaps), default=pw.DEFAULT_SAMPLE_RATE_SEC) if gaps else pw.DEFAULT_SAMPLE_RATE_SEC
         prices = [p for _, p in pts]
-        eps = pw.PriceWindow._std_of_gradient(prices) if len(prices) >= 3 else 0.0
+        eps = pw.std_of_gradient(prices) if len(prices) >= 3 else 0.0
         tup = pw.instant_trend_from_prices(prices, sr, window_seconds=ws_f, symbol=symbol)
         return tup, eps, len(prices)
 
@@ -323,7 +323,7 @@ class DynamicReplayTrendSource:
         prices, sample_rate = self._prices_and_rate(symbol, timeout_sec)
         if len(prices) < 2:
             return False
-        eps = pw.PriceWindow._std_of_gradient(prices) if len(prices) >= 3 else 0.0
+        eps = pw.std_of_gradient(prices) if len(prices) >= 3 else 0.0
         return _is_trend_up_tuple(
             pw.instant_trend_from_prices(
                 prices, sample_rate, window_seconds=timeout_sec, symbol=symbol
@@ -363,7 +363,7 @@ class DynamicReplayTrendSource:
         )
         cand_ek = safe_nonneg_float(epsilon_k, default=None) if use_noise_gate else None
         ek = cand_ek if cand_ek is not None else 1.0
-        base_eps = ek * pw.PriceWindow._std_of_gradient(prices) if use_noise_gate else 0.0
+        base_eps = ek * pw.std_of_gradient(prices) if use_noise_gate else 0.0
         return _should_wait_for_gradient(
             side_str,
             growth_coefficient,

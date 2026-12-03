@@ -196,7 +196,7 @@ from cachepaths import (
     is_kraken_tokenized_asset,
     resolve_cachedb_filepath,
 )
-from pricewindow import filter_isolated_price_points
+from pricewindow import KALMAN_RESET_VEL_STD_PCT_MIN, filter_isolated_price_points
 from providers.portfolio_state_store import (
     VENUE_BALANCE_CACHE_FILENAMES,
     load_venue_balances_state_dict,
@@ -998,7 +998,7 @@ def resolve_kalman_vel_z(entry_or_vel: Any, vel_std: Any = None, *, populate: bo
     else:
         kv = safe_float(entry_or_vel, default=None)
         ks = safe_pos_float(vel_std, default=None)
-    if kv is not None and ks is not None and abs(kv) >= 1e-6 and 1e-6 < ks < 5.99:
+    if kv is not None and ks is not None and abs(kv) >= 1e-6 and 1e-6 < ks < KALMAN_RESET_VEL_STD_PCT_MIN:
         kz = round(kv / ks, 2)
         if do_populate and isinstance(entry_or_vel, dict):
             entry_or_vel["kalman_vel_z"] = kz

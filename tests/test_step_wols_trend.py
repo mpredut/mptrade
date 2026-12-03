@@ -257,7 +257,7 @@ class TestStepWolsGeneralization(unittest.TestCase):
 
         sample_grad_px = [100.0, 102.0, 98.0, 102.0, 98.0, 100.01]
         self.assertAlmostEqual(
-            pw.PriceWindow._std_of_gradient(sample_grad_px),
+            pw.std_of_gradient(sample_grad_px),
             float(np.std(np.gradient(np.asarray(sample_grad_px, dtype=np.float64)))),
             places=12,
         )
@@ -600,7 +600,7 @@ class TestStepWolsGeneralization(unittest.TestCase):
 
         fed = [100.0, 101.2, 100.8, 102.5, 103.1, 102.9, 104.0]
         ref_std = float(np.std(np.gradient(np.asarray(fed, dtype=float))))
-        self.assertAlmostEqual(cachetrend.KalmanStateTracker._grad_std(fed), ref_std, places=11)
+        self.assertAlmostEqual(pw.std_of_gradient(fed), ref_std, places=11)
 
         tracker = cachetrend.KalmanStateTracker(journal=cachetrend.KalmanJournal(fixed_path=os.devnull), state_path=None)
         big_prices = [100.0 + 0.05 * math.sin(i * 0.2) for i in range(60)]

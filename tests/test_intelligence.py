@@ -5165,7 +5165,7 @@ def test_iter87_kalman_multiprocess_merge_execution_audit_cancel_ts_and_archive_
 ):
 
     # 1. Multi-process KalmanStateTracker._write_state preserves newer disk_ts entries from another process
-    #    and preserves seeded Kalman fields over unseeded cold-tick fields
+    #    and keeps the seeded entry (signal with its own ts) over an unseeded cold tick
     state_file = tmp_path / "cache_kalman_trend.json"
     state_file.write_text(
         json.dumps(
@@ -5206,14 +5206,16 @@ def test_iter87_kalman_multiprocess_merge_execution_audit_cancel_ts_and_archive_
     )
     # proc_b (which loaded BTCUSDC at ts=1000) updates SOLUSDC at ts=2005 on a cold tick
     res_sol_cold = proc_b.update("SOLUSDC", price=151.0, ts=2005.0, epsilon=0.1)
-    assert res_sol_cold["kalman_vel_std"] == pytest.approx(0.2)
-    assert res_sol_cold["kalman_trend"] == -1
+    assert res_sol_cold["kalman_vel_std"] == pytest.approx(pw.KALMAN_RESET_VEL_STD_PCT_MIN)
+    assert res_sol_cold["kalman_trend"] == 0
+    assert proc_b._state["SOLUSDC"]["ts"] == pytest.approx(1000.0)
 
     raw_saved = json.loads(state_file.read_text(encoding="utf-8"))
     saved_items = raw_saved.get("items", raw_saved)
     assert saved_items["BTCUSDC"]["ts"] == pytest.approx(2000.0)
     assert saved_items["BTCUSDC"]["price"] == pytest.approx(76000.0)
-    assert saved_items["SOLUSDC"]["ts"] == pytest.approx(2005.0)
+    assert saved_items["SOLUSDC"]["ts"] == pytest.approx(1000.0)
+    assert saved_items["SOLUSDC"]["kalman_trend"] == -1
 
     # 2. reconcile_intents_from_execution_audit sets terminal_ts on canceled_prior_oids and _ts_backfill_checked
     #    on unmatched reconciled_terminal intents, and build_last_cycle_execution_status does not let a

@@ -621,3 +621,90 @@ def test_kalman_state_tracker_coalesces_xstock_case_aliases_without_dropping_see
     assert persisted["SPCXxUSD"]["kalman_trend"] == -1
 
 
+
+
+def _kalman_fields(out):
+    return {"kalman_vel": out["vel"], "kalman_vel_std": out["vel_std"], "kalman_trend": out["trend"]}
+
+
+class TestKalmanResetSignature(unittest.TestCase):
+    """The reset prior and the signature that recognizes it live together in pricewindow."""
+
+    def test_cold_and_gap_reset_outputs_match_the_shared_signature(self):
+        kf = pw.KalmanTrend()
+        out = kf.update(1_000_000.0, 123.45, epsilon=0.01)
+        self.assertEqual(out["vel_std"], pw.KALMAN_RESET_VEL_STD_PCT_MIN)
+        self.assertTrue(pw.is_unseeded_kalman_fields(_kalman_fields(out)))
+        ts, price = 1_000_000.0, 123.45
+        for _ in range(30):
+            ts += 1.0
+            price += 0.05
+            out = kf.update(ts, price, epsilon=0.01)
+        self.assertFalse(pw.is_unseeded_kalman_fields(_kalman_fields(out)))
+        out = kf.update(ts + 3600.0, price, epsilon=0.01)
+        self.assertTrue(pw.is_unseeded_kalman_fields(_kalman_fields(out)))
+
+    def test_flat_calibrated_filter_is_seeded_but_never_fed_is_not(self):
+        kf = pw.KalmanTrend()
+        for i in range(6):
+            out = kf.update(1_000_000.0 + 60.0 * i, 100.0, epsilon=0.08)
+        self.assertEqual(out["vel"], 0.0)
+        self.assertFalse(pw.is_unseeded_kalman_fields(_kalman_fields(out)))
+        self.assertTrue(pw.is_unseeded_kalman_fields({"kalman_vel": 0.0, "kalman_vel_std": 0.0}))
+        self.assertTrue(pw.is_unseeded_kalman_fields({}))
+
+    def test_gap_reset_is_derived_from_the_sample_cadence(self):
+        self.assertEqual(pw.GAP_RESET_SEC, pw.GAP_RESET_SAMPLES * pw.KALMAN_SAMPLE_SEC)
+        self.assertEqual(pw.KalmanTrend().gap_reset_sec, pw.GAP_RESET_SEC)
+
+
+def test_kalman_measurement_epsilon_warmup_keeps_base_and_live_adds_observed_noise():
+    fed = [100.0, 103.0, 97.0]
+    base = max(0.01 * np.sqrt(pw.KALMAN_SAMPLE_SEC), 97.0 * pw.KALMAN_EPS_FLOOR_FRAC)
+    assert pw.kalman_measurement_epsilon(fed, 0.01, 1.0, warmup=True) == pytest.approx(base)
+    assert pw.kalman_measurement_epsilon(fed, 0.01, 1.0) == pytest.approx(pw.std_of_gradient(fed))
+    full = [100.0, 101.0, 100.0, 102.0, 101.0]
+    for warmup in (True, False):
+        assert pw.kalman_measurement_epsilon(full, 0.01, 1.0, warmup=warmup) == pw.std_of_gradient(full)
+
+
+def test_merge_state_entry_never_pairs_a_signal_with_another_entrys_ts():
+    seeded_old = {"kalman_vel": 0.4, "kalman_vel_std": 0.2, "kalman_trend": 1, "ts": 1000.0, "price": 50.0}
+    reset_new = {
+        "kalman_vel": 0.0,
+        "kalman_vel_std": pw.KALMAN_RESET_VEL_STD_PCT_MIN,
+        "kalman_trend": 0,
+        "ts": 5000.0,
+        "price": 51.0,
+    }
+    assert KalmanStateTracker._merge_state_entry(seeded_old, reset_new) == seeded_old
+    assert KalmanStateTracker._merge_state_entry(reset_new, seeded_old) == seeded_old
+    seeded_new = {**seeded_old, "ts": 6000.0, "kalman_trend": -1}
+    assert KalmanStateTracker._merge_state_entry(seeded_old, seeded_new) == seeded_new
+
+
+def test_gap_reset_keeps_prior_signal_with_its_own_ts_until_the_next_calibrated_step():
+    sim_now = [1_000_000.0]
+    tracker = KalmanStateTracker(
+        journal=ct.KalmanJournal(fixed_path=os.devnull), now_fn=lambda: sim_now[0], compute_vol=False
+    )
+    price = 100.0
+    for _ in range(30):
+        sim_now[0] += pw.KALMAN_SAMPLE_SEC
+        price *= 1.003
+        fields = tracker.update("BTCUSDC", sim_now[0], price, epsilon=0.01)
+    assert fields["kalman_trend"] == 1
+    last_ts = sim_now[0]
+
+    sim_now[0] += 3600.0
+    fields = tracker.update("BTCUSDC", sim_now[0], price, epsilon=0.01)
+    assert fields["kalman_trend"] == 0 and pw.is_unseeded_kalman_fields(fields)
+    assert tracker.current_trend("BTCUSDC") == (1, 3600.0)
+    sim_now[0] += 10.0
+    tracker.update("BTCUSDC", sim_now[0], price, epsilon=0.01)
+    assert tracker._state["BTCUSDC"]["ts"] == last_ts
+
+    sim_now[0] += pw.KALMAN_SAMPLE_SEC
+    fields = tracker.update("BTCUSDC", sim_now[0], price, epsilon=0.01)
+    assert not pw.is_unseeded_kalman_fields(fields)
+    assert tracker._state["BTCUSDC"]["ts"] == sim_now[0]
