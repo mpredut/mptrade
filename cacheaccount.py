@@ -4830,6 +4830,8 @@ def stop_account_ws_streams(shutdown_deadline: float) -> None:
 # =============================================================================
 # 6. VENUE ACCOUNT TRADE BRIDGES (Base, Hyperliquid, Kraken, Trading 212)
 # =============================================================================
+# Deliberately in the cache layer, not providers/: the bridges write producer-owned account caches
+# via publish_venue_fills_bundle, and ssot_ast_audit forbids providers/ importing cache modules.
 
 def _wait_or_sleep(stop_event: Optional[threading.Event], delay_sec: float) -> bool:
     """Wait on ``stop_event`` when present, else sleep; return True when stop is signaled."""
