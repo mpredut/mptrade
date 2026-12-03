@@ -19,6 +19,7 @@ from intelligence.sentiment import gemini_client as gc_mod
 from intelligence.sentiment import llm_quota_router as lqr_mod
 from intelligence.sentiment.gemini_client import GeminiClient
 from intelligence.sentiment.llm_quota_router import (
+    GeminiQuotaRouterMixin,
     resolve_topic_primary_route,
     resolve_transport_failure_cooldown_sec,
     should_suppress_agy_low_quota_alert,
@@ -48,6 +49,7 @@ def qwen_primary_env(tmp_path, monkeypatch):
     monkeypatch.setenv("NTFY_TOPIC_SERVER", "ntfy-server-test")
     monkeypatch.delenv("LLM_TRANSPORT_FAILURE_COOLDOWN_SEC", raising=False)
     monkeypatch.setattr(GeminiClient, "_QUOTA_MEM_CACHE", {})
+    monkeypatch.setattr(GeminiQuotaRouterMixin, "_QUOTA_MEM_CACHE", {})
     alerts: list[tuple[str, str]] = []
     monkeypatch.setattr(
         "orchestratorOS.lib.watchdog_common.send_ntfy",

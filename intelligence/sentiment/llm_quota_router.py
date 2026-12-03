@@ -1615,7 +1615,9 @@ class GeminiQuotaRouterMixin:
             return False
         now = safe_pos_float(now_ts, default=None) or time.time()
         cand = cls._QUOTA_MEM_CACHE
-        if not isinstance(cand, dict) or not cand:
+        # The memcache may belong to a different class in the hierarchy (mixin vs GeminiClient)
+        # or predate a cross-process failure record: fall back to disk whenever it lacks the key.
+        if not isinstance(cand, dict) or "external_transport_health" not in cand:
             state_path = cls._get_quota_state_path()
             _read_json_dict = _gc_attr("read_json_dict", read_json_dict)
             cand = cls._read_quota_state_path(state_path, _read_json_dict, default={})
