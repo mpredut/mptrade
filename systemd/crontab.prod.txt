@@ -20,8 +20,10 @@ SHELL=/bin/bash
 12 */4 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.venue_fee_maintenance.lock /usr/bin/timeout 90 ./orchestratorOS/run_python.sh orchestratorOS/admin/maintain_venue_fees.py >> logs/venue_fee_maintenance.log 2>&1
 # 4-hour LLM model catalog, OAuth token/credit probe & primary-model latency recovery monitor
 18 */4 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.llm_model_monitor.lock /usr/bin/timeout 120 ./orchestratorOS/run_python.sh orchestratorOS/admin/monitor_llm_models.py >> logs/llm_model_monitor.log 2>&1
-# Nightly technical audit + verified self-heal on the permanent auto_technical_repair thread (never trades)
-35 3 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_technical_repair.lock /usr/bin/timeout 780 nice -n 10 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_technical_repair >> logs/auto_technical_repair.log 2>&1; nice -n 15 ./orchestratorOS/admin/manage_agy.sh ui-sync >> logs/manage_agy.log 2>&1
+# Nightly technical audit + verified self-heal on the permanent auto_technical_repair thread (never trades).
+# Outer timeout budgets primary + one fallback LLM hard wait (2 * 240 * 3 + 60 = 1500s): the audit runs once
+# daily with no cadence pressure, so a fallback killed by a tight 780s cap loses the whole day's audit.
+35 3 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_technical_repair.lock /usr/bin/timeout 1500 nice -n 10 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_technical_repair >> logs/auto_technical_repair.log 2>&1; nice -n 15 ./orchestratorOS/admin/manage_agy.sh ui-sync >> logs/manage_agy.log 2>&1
 # 6-min 24/7 crypto trade executor on the permanent auto_cryptotrade_executor thread (Binance, Kraken, Hyperliquid)
 */6 * * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_cryptotrade_executor.lock /usr/bin/timeout 780 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_cryptotrade_executor >> logs/auto_trade_executor.log 2>&1
 # 30-min staggered US RTH share trade executor on the permanent auto_sharetrade_executor thread (Trading212 SPCX, NVDA, RGNT)

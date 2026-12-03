@@ -1965,15 +1965,23 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
     )
     assert "latency_demoted_models" not in snap_restored
 
-    # 5. Bug Fix #4: Outer timeout alignment (>= 240s * 3 = 720s) + unified /compact soft-extend flow
+    # 5. Bug Fix #4: Outer timeout alignment (>= 240s * 3 = 720s) + unified /compact soft-extend flow.
+    #    The nightly audit additionally budgets one fallback hard wait (2 * 720 + 60 = 1500s): it runs once
+    #    daily with no cadence pressure, so a fallback killed by a tight cap loses the whole day's audit.
+    #    The frequent executors keep the single-wait 780s cap (kill-and-retry on the next tick is fine).
+    from core.llm_topics import DEFAULT_LLM_TIMEOUT_SEC, resolve_llm_hard_timeout_sec
+
     derived = resolve_derived_telemetry_intervals(executor_interval_sec=360.0)
     assert derived["ai_impulse_exec_timeout_sec"] >= 780.0
+    repair_timeout = round(2 * resolve_llm_hard_timeout_sec(DEFAULT_LLM_TIMEOUT_SEC) + 60.0)
+    assert repair_timeout == 1500
     cron_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "systemd", "crontab.prod.txt")
     cron_txt = open(cron_path, encoding="utf-8").read()
     for job_key in ("auto_technical_repair", "auto_cryptotrade_executor", "auto_sharetrade_executor"):
         matching = [ln for ln in cron_txt.splitlines() if f"--topic-key {job_key}" in ln]
         assert len(matching) == 1
-        assert "/usr/bin/timeout 780 " in matching[0]
+        expected = repair_timeout if job_key == "auto_technical_repair" else 780
+        assert f"/usr/bin/timeout {expected} " in matching[0]
 
     # 6. /compact uses the exact same soft-extend flow without killing and schedules next-turn rotation when slow
     compact_calls = []
