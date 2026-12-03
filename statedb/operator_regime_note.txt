@@ -19,8 +19,8 @@
 
 TTL: 2d
 [CRYPTO]
-Dec 3 plumbing: tradeall now auto panic-exits extreme-acceleration plunges at a capped loss (max -5% vs its BUY reference, 30m cooldown/symbol); do not instantly re-buy or duplicate that exit - AI owns structural loss-sells and dip entries.
-BTC: High-conviction support near $56,000 (Nov 21 low); buy dips aggressively and tolerate normal drawdown unless macro support breaks on volume.
-HYPE: Enter aggressively on dips toward major support ($56-$62); do NOT sell on small +2-3% gains - set dynamic multi-day swing targets (10-20%+ legs) and keep a runner unless 4h/1d structure breaks.
+tradeall panic-exits plunges; no instant re-buy.
+BTC: High-conviction support near $56,000 (Nov 21 low); buy dips aggressively, tolerate normal drawdown unless macro support breaks on volume.
+HYPE: Enter aggressively on dips toward major support ($56-$62); do NOT sell +2-3% gains - dynamic multi-day swing targets (10-20%+ legs), keep runner unless 4h/1d structure breaks.
 SPCXxUSD: High-conviction hold (Kraken SELL-only xStock); sell very rarely, only after a major surge.
 

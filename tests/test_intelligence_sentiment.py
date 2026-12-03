@@ -10274,8 +10274,8 @@ def test_kinematic_velocity_acceleration_and_impulse_wakeup(tmp_path, monkeypatc
     monkeypatch.setattr("intelligence.globaltelemetry_collector.subprocess.Popen", _DummyPopen)
     gtc = GlobalTelemetryCollector(symbols=["BTCUSDC", "ETHUSDC"], cache_dir=str(c_dir), skip_external=True, skip_news=True)
 
-    # Near cron boundary (:05:30 -> 330s into 360s cycle, <45s before next cron) -> skipped
-    assert gtc.maybe_trigger_kinematic_ai_wakeup(now=1_794_500_000.0 - (1_794_500_000.0 % 360.0) + 330.0) is None
+    # Near cron boundary (:05:50 -> 350s into 360s cycle, <15s before next cron) -> skipped
+    assert gtc.maybe_trigger_kinematic_ai_wakeup(now=1_794_500_000.0 - (1_794_500_000.0 % 360.0) + 350.0) is None
     assert len(spawned_calls) == 0
 
     # Valid mid-cycle offset (120s into 360s cycle) -> spawns detached flock wakeup
