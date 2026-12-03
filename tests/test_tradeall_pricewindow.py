@@ -32,7 +32,7 @@ from orchestratorOS.lib.technical_repair_ssot import parse_procs_manifest
 from orchestratorOS.livecheck import os_resources_watchdog
 from orchestratorOS.livecheck.fleet_health_monitor import FleetHealthMonitor
 from pricewindow import PriceTrendAnalyzer, PriceWindow, WindowAnalyzer, instant_trend_from_prices
-from tests.conftest import TempDirTestCase, make_cache24_test_manager, make_synthetic_price_entries
+from tests.conftest import TempDirTestCase, make_cache24_test_manager, make_synthetic_price_entries, write_empty_price_snapshot
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from visuals import tradeall_observe
@@ -1712,8 +1712,7 @@ def test_af_unix_tick_fanout_delivers_multivenue_ticks_sub_100ms(tmp_path):
     syms = ["BTCUSDC", "HYPEUSD", "HYPEUSDC"]
     provs = {"HYPEUSD": "kraken", "HYPEUSDC": "hyperliquid"}
     # An existing empty snapshot skips the producer's first-run seeding over Kraken/Hyperliquid HTTP.
-    prod_file = tmp_path / "prod_cp.json"
-    prod_file.write_text(json.dumps({"items": {}, "fetchtime": {}}), encoding="utf-8")
+    prod_file = write_empty_price_snapshot(tmp_path, "prod_cp.json")
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="mptr_tk_") as sock_dir:
         sock_path = os.path.join(sock_dir, "current_price_ticks.sock")
         producer = cm.CacheCurrentPriceManager(
@@ -1851,12 +1850,8 @@ def test_coordinator_sub_100ms_tick_wakeup_and_confirm_calibration(tmp_path, mon
     assert ts.confirm_count == 2
 
 
-def test_multivenue_provider_routing_and_closed_rth_skip(monkeypatch, tmp_path):
+def test_multivenue_provider_routing_and_closed_rth_skip(monkeypatch, tmp_path, no_kraken_pair_precision):
     """TradeAll routes non-Binance venues explicitly via provider_name and skips closed RTH equities."""
-    from providers.kraken_provider import KrakenProvider
-
-    # Kraken pair metadata is fetched over HTTP; without it the reprice bounds use no venue tick size.
-    monkeypatch.setattr(KrakenProvider, "pair_precision", lambda _self, _symbol: None)
     monkeypatch.setitem(ta.PROVIDER_BY_SYMBOL, "HYPEUSD", "kraken")
     monkeypatch.setitem(ta.PROVIDER_BY_SYMBOL, "NVDA_US_EQ", "t212")
     monkeypatch.setattr(ta, "TRADEALL_FIRE_SYMBOLS", {"HYPEUSD", "BTCUSDC"})
@@ -2136,8 +2131,7 @@ def test_unlisted_symbol_missing_price_no_busy_spin_and_live_http_backoff(tmp_pa
     # Live forced HTTP fetch in CacheCurrentPriceManager backs off repeated None responses,
     # while immediately serving any fresh tick pushed via push_price/on_items_update.
     # An existing empty snapshot skips the constructor's first-run seeding over Kraken HTTP.
-    cp_file = tmp_path / "cp_backoff.json"
-    cp_file.write_text(json.dumps({"items": {}, "fetchtime": {}}), encoding="utf-8")
+    cp_file = write_empty_price_snapshot(tmp_path, "cp_backoff.json")
     cpm = cm.CacheCurrentPriceManager(
         sync_ts=0.8,
         symbols=["ANTxUSD"],

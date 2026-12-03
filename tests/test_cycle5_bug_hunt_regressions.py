@@ -401,9 +401,8 @@ def test_cycle5_gemini_cli_timeout_returns_unhandled_for_rest_fallback(monkeypat
     assert out is None
 
 
-def test_cycle5_intelligence_cli_finds_equity_and_xstock_pillar2_telemetry(tmp_path, monkeypatch):
+def test_cycle5_intelligence_cli_finds_equity_and_xstock_pillar2_telemetry(tmp_path, monkeypatch, no_kline_history):
     from intelligence.cli import inspect_symbol_intelligence
-    from intelligence.internal.state import survival
     from cachepaths import telemetry_cache_file_path
     import state_io as sio
 
@@ -415,8 +414,6 @@ def test_cycle5_intelligence_cli_finds_equity_and_xstock_pillar2_telemetry(tmp_p
         Path(p).parent.mkdir(parents=True, exist_ok=True)
         sio.atomic_write_json(p, {"ts": 1_700_000_000.0, "bid_depth_usd": 12345.0})
 
-    # No kline history: estimate_T falls back to defaults instead of fetching candles over HTTP.
-    monkeypatch.setattr(survival, "fetch_klines", lambda *_a, **_kw: ([], []))
     st_eq = inspect_symbol_intelligence("NVDA_US_EQ", cache_dir=str(cache_dir))
     assert st_eq["pillar2_external"]["orderbook"] is not None
     assert st_eq["pillar2_external"]["orderbook"]["bid_depth_usd"] == 12345.0

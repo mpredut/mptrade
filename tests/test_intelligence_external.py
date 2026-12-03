@@ -1367,7 +1367,7 @@ def test_liquidationcapitulationtrigger_now_propagation_iter19_s4():
     ev_liq = liq_trig.evaluate("BTCUSDC", 100.0, now=3050.0)
     assert ev_liq is not None and ev_liq.reason == "liquidation_capitulation_burst"
 
-def test_intelligence_cli_previous_recovery_iter19_s5(tmp_path, monkeypatch):
+def test_intelligence_cli_previous_recovery_iter19_s5(tmp_path, monkeypatch, no_kline_history):
     """[ITER19 #5] intelligence.cli .previous recovery."""
     WhalePositioningCollector(cache_ttl_sec=120.0, cache_dir=str(tmp_path), disk_ttl_sec=300.0).record_snapshot(
         WhalePositioningSnapshot(
@@ -1390,8 +1390,6 @@ def test_intelligence_cli_previous_recovery_iter19_s5(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     assert get_daemon_status(str(tmp_path))["running"] is True
-    # No kline history: estimate_T falls back to defaults instead of fetching candles over HTTP.
-    monkeypatch.setattr(survival, "fetch_klines", lambda *_a, **_kw: ([], []))
     rep = inspect_symbol_intelligence("BTCUSDC", cache_dir=str(tmp_path))
     assert rep["pillar2_external"]["whale"] is not None
 
@@ -1809,13 +1807,11 @@ def test_intelligence_collectors_macroanalyzer_sanitize_bool_nan_inf_ttl_iter53_
     assert ma.advisor_interval_sec > 1.0
     assert ma.thread_prune_interval_sec == 86400.0
 
-def test_intelligence_cli_daemon_globaltelemetrycollector_iter54_s3(tmp_path, monkeypatch):
+def test_intelligence_cli_daemon_globaltelemetrycollector_iter54_s3(tmp_path, monkeypatch, no_kline_history):
     """[ITER54 #3] Intelligence CLI & Daemon / GlobalTelemetryCollector."""
     # 3. Intelligence CLI & Daemon / GlobalTelemetryCollector
     ob_file = tmp_path / "orderbook_depth_BTCUSDC.json"
     ob_file.write_text(json.dumps({"mid_price": None, "imbalance_ratio": float("nan"), "ts": 0.0}).replace("NaN", "null"))
-    # No kline history: estimate_T falls back to defaults instead of fetching candles over HTTP.
-    monkeypatch.setattr(survival, "fetch_klines", lambda *_a, **_kw: ([], []))
     rep = inspect_symbol_intelligence("BTCUSDC", cache_dir=str(tmp_path))
     assert rep["pillar2_external"]["orderbook"]["age_seconds"] is None
     assert rep["pillar2_external"]["orderbook"]["age_formatted"] == "unknown"

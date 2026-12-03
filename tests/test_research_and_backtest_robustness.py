@@ -2186,7 +2186,7 @@ def test_composite_and_macro_advisor_robustness(tmp_path):
     assert th["up_percent"] == 9.5 and th["down_percent"] == 11.5
 
 
-def test_intelligence_cli_bapi_ws_and_pricefetcher_robustness(tmp_path, monkeypatch):
+def test_intelligence_cli_bapi_ws_and_pricefetcher_robustness(tmp_path, monkeypatch, no_kline_history):
     """Verify intelligence.cli, bapi_ws_health, bapi_ws, and pricefetcher handle string booleans, whitespace symbols, and FearGreedSnapshot schema."""
 
     # 1. intelligence.cli: whitespace symbol + FearGreedSnapshot timestamp/classification fields
@@ -2195,8 +2195,6 @@ def test_intelligence_cli_bapi_ws_and_pricefetcher_robustness(tmp_path, monkeypa
         json.dumps({"value": 24, "classification": "Extreme Fear", "timestamp": 1700000000.0}),
         encoding="utf-8",
     )
-    # No kline history: estimate_T falls back to defaults instead of fetching candles over HTTP.
-    monkeypatch.setattr(survival, "fetch_klines", lambda *_a, **_kw: ([], []))
     info = inspect_symbol_intelligence(" btcusdc ", cache_dir=str(tmp_path))
     assert info["symbol"] == "BTCUSDC"
     fg_res = info["pillar3_sentiment"]["fear_greed"]
@@ -4299,7 +4297,7 @@ def test_batch34_spot_engine_market_regime_llm_guard_and_state_io_hardening(tmp_
     assert bc_mod._sign_ed25519(fake_key, "hello") == bc_mod._sign_ed25519(fake_key, b"hello")
 
 
-def test_batch35_spot_replay_intelligence_volatility_and_verify_tools_hardening(tmp_path, monkeypatch):
+def test_batch35_spot_replay_intelligence_volatility_and_verify_tools_hardening(tmp_path, monkeypatch, no_kline_history):
     """Verify spot_replay non-finite metric rounding, intelligence_backtest._safe_float, volatility._extract_vol_ratio_from_file fallback, high_stake_guard telemetry fault isolation, intelligence.cli symbol variants, and verify_tools recovery."""
 
     # 1. intelligence_backtest.safe_float handles malformed strings, bools, and NaN
@@ -4372,8 +4370,6 @@ def test_batch35_spot_replay_intelligence_volatility_and_verify_tools_hardening(
     # 4. intelligence.cli.inspect_symbol_intelligence resolves symbol variants (e.g. BTC/USDC -> BTCUSDC)
 
     monkeypatch.setattr(order_guard, "check_intelligence_guards", lambda **kw: (True, "ok", 1.0))
-    # No kline history: estimate_T falls back to defaults instead of fetching candles over HTTP.
-    monkeypatch.setattr(survival, "fetch_klines", lambda *_a, **_kw: ([], []))
     (tmp_path / "orderbook_depth_BTCUSDC.json").write_text(
         json.dumps({"symbol": "BTCUSDC", "imbalance_ratio": 0.6}),
         encoding="utf-8",

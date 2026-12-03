@@ -8,7 +8,7 @@ with WS preemption and hard-timeout eviction/reset.
 """
 
 import cacheManager as cm
-from tests.conftest import TempDirTestCase
+from tests.conftest import TempDirTestCase, write_empty_price_snapshot
 import cacheprice
 import concurrent.futures as futures
 import json
@@ -128,10 +128,7 @@ class TestFetchDeadline(TempDirTestCase):
         self.assertEqual(cpm.provider_name_for("HYPEUSD"), "Kraken")
 
     def _empty_cp_file(self, name: str) -> str:
-        path = os.path.join(self.tmp, name)
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"items": {}, "fetchtime": {}}, fh)
-        return path
+        return write_empty_price_snapshot(self.tmp, name)
 
     def test_poller_survives_a_hang_and_recovers(self):
         """Unified CacheCurrentPriceManager with a fetch that hangs and then recovers must NOT

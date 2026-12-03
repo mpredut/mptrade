@@ -610,14 +610,7 @@ def test_alertnotifiers__parse_bool_flag_default_preservation_iter163_s3():
     assert an._parse_bool_flag("false", default=True) is False
 
 
-def _offline_price_platforms(monkeypatch):
-    """Price platforms load their symbol lists over HTTP when constructed; fail those fetches like an offline host."""
-    for verb in ("get", "post"):
-        monkeypatch.setattr(f"requests.{verb}", MagicMock(side_effect=ConnectionError("offline")))
-
-
-def test_cache_all_price_fetcher_accepts_data_sync_mode_and_clears_recovered_type_error(tmp_path, monkeypatch):
-    _offline_price_platforms(monkeypatch)
+def test_cache_all_price_fetcher_accepts_data_sync_mode_and_clears_recovered_type_error(tmp_path, monkeypatch, offline_requests):
     monkeypatch.setattr(
         "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},
@@ -930,7 +923,7 @@ def test_alert_notifier_default_log_path_writes_to_logs_dir(tmp_path, monkeypatc
     assert not legacy.exists()
 
 
-def test_pricefetcher_carries_forward_legacy_quote_series_and_cleans_legacy_heartbeat(tmp_path, monkeypatch):
+def test_pricefetcher_carries_forward_legacy_quote_series_and_cleans_legacy_heartbeat(tmp_path, monkeypatch, offline_requests):
     """Cutover from BTCUSDC -> BTC preserves cached history without stale shadowing, and cleans legacy heartbeat."""
     import json
 
@@ -954,7 +947,6 @@ def test_pricefetcher_carries_forward_legacy_quote_series_and_cleans_legacy_hear
         ),
         encoding="utf-8",
     )
-    _offline_price_platforms(monkeypatch)
     monkeypatch.setattr(
         "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},
@@ -995,7 +987,7 @@ def test_pricefetcher_carries_forward_legacy_quote_series_and_cleans_legacy_hear
     assert len(NotifyQueueStateStore.read_lines_nolock(q_target)) == 1
 
 
-def test_pricewatcher_heartbeat_liveness_and_pricefetcher_nonpos_fetchtime_sanitization(tmp_path, monkeypatch):
+def test_pricewatcher_heartbeat_liveness_and_pricefetcher_nonpos_fetchtime_sanitization(tmp_path, monkeypatch, offline_requests):
     """Pass #10 invariant + cross-check: pricewatcher detects dead threads and pricefetcher strips non-positive fetchtimes."""
     import json
     from types import SimpleNamespace
@@ -1044,7 +1036,6 @@ def test_pricewatcher_heartbeat_liveness_and_pricefetcher_nonpos_fetchtime_sanit
     assert core_err2 is True
 
     # 2. Dependent cross-check on CacheAllPriceFetcherManager.save_state_to_file stripping non-positive fetchtimes & cursors
-    _offline_price_platforms(monkeypatch)
     monkeypatch.setattr(
         "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},
@@ -1083,7 +1074,7 @@ def test_pricewatcher_heartbeat_liveness_and_pricefetcher_nonpos_fetchtime_sanit
     assert meta["rest_sync_cursor"] == {"BTC": save_ms}
 
 
-def test_pass27_market_monitor_rejects_far_future_prices_and_dynamic_coin_timestamps(tmp_path, monkeypatch):
+def test_pass27_market_monitor_rejects_far_future_prices_and_dynamic_coin_timestamps(tmp_path, monkeypatch, offline_requests):
     """Pass 27 invariant + cross-check: market_monitor rejects far-future ticks/added_time across PriceChecker, PriceFetcher, and NewCoinsMonitor."""
     import json
     import pytest
@@ -1115,7 +1106,6 @@ def test_pass27_market_monitor_rejects_far_future_prices_and_dynamic_coin_timest
     assert breaches == []
 
     # 2. Pure invariant + cross-check on CacheAllPriceFetcherManager: cleanup_old_prices, cleanup_old_symbols, and _load_symbol_metadata reject far-future timestamps.
-    _offline_price_platforms(monkeypatch)
     monkeypatch.setattr(
         "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},

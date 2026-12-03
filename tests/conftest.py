@@ -256,6 +256,43 @@ def _isolate_binance_rest_credentials(_isolation_patch):
 
 
 @pytest.fixture
+def no_kline_history(monkeypatch):
+    """Serve empty kline history so estimate_T falls back to defaults instead of fetching candles over HTTP."""
+    from intelligence.internal.state import survival
+
+    monkeypatch.setattr(survival, "fetch_klines", lambda *_a, **_kw: ([], []))
+
+
+@pytest.fixture
+def offline_requests(monkeypatch):
+    """Fail requests.get/post like an offline host (price-platform symbol discovery and other requests seams)."""
+    from unittest.mock import MagicMock
+
+    import requests
+
+    for verb in ("get", "post"):
+        monkeypatch.setattr(requests, verb, MagicMock(side_effect=ConnectionError("offline")))
+
+
+@pytest.fixture
+def no_kraken_pair_precision(monkeypatch):
+    """Skip the Kraken pair-metadata HTTP fetch; round_price keeps the raw reprice target."""
+    from unittest.mock import MagicMock
+
+    from providers.kraken_provider import KrakenProvider
+
+    monkeypatch.setattr(KrakenProvider, "pair_precision", MagicMock(return_value=None))
+
+
+def write_empty_price_snapshot(directory: object, name: str) -> str:
+    """Write an empty price-cache snapshot so a manager skips first-run live seeding; return its path."""
+    path = os.path.join(str(directory), name)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"items": {}, "fetchtime": {}}, fh)
+    return path
+
+
+@pytest.fixture
 def temp_cache_dir(tmp_path):
     """Shared temporary cachedb directory fixture."""
     cache_dir = tmp_path / "cachedb"

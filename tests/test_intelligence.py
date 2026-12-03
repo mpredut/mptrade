@@ -870,7 +870,7 @@ def test_daemon_heartbeat_inspection(temp_cache_dir):
     assert status["symbols"] == ["BTCUSDC"]
 
 
-def test_inspect_symbol_intelligence(temp_cache_dir, monkeypatch):
+def test_inspect_symbol_intelligence(temp_cache_dir, monkeypatch, no_kline_history):
     ob_path = os.path.join(temp_cache_dir, "orderbook_depth_BTCUSDC.json")
     with open(ob_path, "w", encoding="utf-8") as f:
         json.dump(
@@ -889,8 +889,6 @@ def test_inspect_symbol_intelligence(temp_cache_dir, monkeypatch):
             f,
         )
 
-    # No kline history: estimate_T falls back to defaults instead of fetching candles over HTTP.
-    monkeypatch.setattr(survival, "fetch_klines", lambda *_a, **_kw: ([], []))
     with patch("order_guard.check_intelligence_guards", return_value=(True, "ok", 1.0)):
         report = inspect_symbol_intelligence("BTCUSDC", cache_dir=temp_cache_dir)
     assert report["symbol"] == "BTCUSDC"
