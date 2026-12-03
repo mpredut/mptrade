@@ -848,7 +848,10 @@ def _format_macro_and_news_section(
             gt_sum_disp = (cut_gt[:sp_i] if sp_i >= 120 else cut_gt).rstrip(" ;:,.-") + "..."
     gt_sum_part = f" | summary={gt_sum_disp}" if show_gt_sum else " | summary=[unchanged in thread]"
     gt_line = (
-        f"risk_score={gt.get('risk_score', 'N/A')}{_age_sfx(gt, now_ts=ref_now)}"
+        f"risk_score={gt.get('risk_score', 'N/A')}"
+        + (f", level={gt.get('threat_level')}" if gt.get("threat_level") else "")
+        + (f", brake={gt.get('recommended_brake')}" if gt.get("recommended_brake") else "")
+        + _age_sfx(gt, now_ts=ref_now)
         + (f" | live_deescalation={gt.get('live_deescalation_note')}" if gt.get("live_deescalation_note") else "")
         + (f" | live_unassessed={gt.get('live_unassessed_high_sev_note')}" if gt.get("live_unassessed_high_sev_note") else "")
         + (f" | live_macro_delta={gt_live_macro_delta}" if gt_live_macro_delta else "")
