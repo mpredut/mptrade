@@ -34,6 +34,12 @@ from botcore import (
     topic_spec,
 )
 from cachepaths import cache_path  # noqa: F401
+from intelligence.sentiment.claude_code_runner import (
+    ClaudeCodeConfig,
+    query_claude_code_chat,
+    resolve_claude_code_config,
+    strip_claude_code_prefix,
+)
 from intelligence.sentiment.llm_quota_router import (
     LOAD_ASSIST_API_URL,  # noqa: F401
     QUOTA_API_URL,  # noqa: F401
@@ -41,6 +47,8 @@ from intelligence.sentiment.llm_quota_router import (
     _is_model_runtime_exhausted,
     canonical_rest_model,
     is_degraded_trading_model,
+    resolve_claude_code_fallback_model,
+    resolve_qwen_cli_primary_model,
     resolve_configured_openai_compat_model,
     derive_xhigh_model_from_high,
     is_external_transport_model,
@@ -107,6 +115,7 @@ _ORIG_RECORD_TOPIC_SLOW_ROTATION = record_topic_slow_rotation
 _ORIG_RECORD_TOPIC_TURN = record_topic_turn
 _ORIG_FORMAT_TOPIC_HISTORY_PREFIX = format_topic_history_prefix
 _ORIG_QUERY_QWEN_CLI_CHAT = query_qwen_cli_chat
+_ORIG_QUERY_CLAUDE_CODE_CHAT = query_claude_code_chat
 _ORIG_PROBE_LIVE_MODEL_QUOTA_FUNC = getattr(
     GeminiQuotaRouterMixin.probe_live_model_quota, "__func__", GeminiQuotaRouterMixin.probe_live_model_quota
 )
@@ -137,6 +146,8 @@ class GeminiClient(GeminiQuotaRouterMixin):
         qwen_cli_bin: Optional[str] = None,
         qwen_cli_models: Optional[tuple[str, ...] | list[str]] = None,
         qwen_cli_auth_type: Optional[str] = None,
+        claude_code_bin: Optional[str] = None,
+        claude_code_models: Optional[tuple[str, ...] | list[str]] = None,
     ) -> None:
         cleaned_model = model.strip() if isinstance(model, str) and model.strip() else ""
         self._explicit_model = bool(cleaned_model)
@@ -169,6 +180,8 @@ class GeminiClient(GeminiQuotaRouterMixin):
         self._qwen_cli_bin = qwen_cli_bin
         self._qwen_cli_models = qwen_cli_models
         self._qwen_cli_auth_type = qwen_cli_auth_type
+        self._claude_code_bin = claude_code_bin
+        self._claude_code_models = claude_code_models
         self._cache: Dict[Any, tuple[Any, ...]] = {}
         self.last_model_used: Optional[str] = None
         self.last_used_warm_resume: bool = False
@@ -1487,6 +1500,89 @@ class GeminiClient(GeminiQuotaRouterMixin):
             label="Qwen CLI",
         )
 
+    def _query_claude_code_fallback(
+        self,
+        prompt: str,
+        *,
+        selected_model: str = "",
+        explicit_model: str = "",
+        timeout_sec: float,
+        cache_ttl_sec: float,
+        now: float,
+        require_json: bool,
+    ) -> Optional[str]:
+        """Query Claude Code CLI across configured subscription models (strictly headless one-shot)."""
+        if self.external_transport_failure_active("claude_code"):
+            logger.info("Claude Code transport in failure cooldown; skipping external route.")
+            return None
+        _, exp_slug = strip_claude_code_prefix(explicit_model)
+        cfg = resolve_claude_code_config(
+            bin_path=self._claude_code_bin,
+            models=self._claude_code_models,
+            allow_empty_models=bool(exp_slug),
+        )
+        if cfg is None:
+            return None
+        if not exp_slug or not is_degraded_trading_model(exp_slug):
+            non_degraded = tuple(m for m in cfg.models if not is_degraded_trading_model(m))
+            if not non_degraded and not exp_slug:
+                return None
+            cfg = ClaudeCodeConfig(
+                bin_path=cfg.bin_path,
+                models=non_degraded,
+                primary_topics=cfg.primary_topics,
+            )
+        text, model_id = query_claude_code_chat(
+            prompt,
+            cfg,
+            explicit_model=exp_slug,
+            timeout_sec=timeout_sec,
+            require_json=require_json,
+            run_fn=subprocess.run,
+            failure_sink=lambda slug, detail: self.record_external_transport_failure("claude_code", slug, detail),
+        )
+        if not text:
+            return None
+        self.record_external_transport_success("claude_code")
+        self.last_model_used = model_id
+        self._cache_put(
+            selected_model or model_id or "",
+            prompt,
+            now=now,
+            text=text,
+            model_used=model_id,
+            cache_ttl_sec=cache_ttl_sec,
+        )
+        return text
+
+    def _query_claude_code_topic(
+        self,
+        prompt: str,
+        *,
+        selected_model: str = "",
+        explicit_model: str = "",
+        timeout_sec: float,
+        cache_ttl_sec: float,
+        now: float,
+        require_json: bool,
+        topic_key: Optional[str] = None,
+        allow_unmocked: bool = False,
+    ) -> Optional[str]:
+        """Run a Claude Code CLI turn with topic rolling_history prefix and memory continuity."""
+        return self._query_stateless_topic_adapter(
+            prompt,
+            self._query_claude_code_fallback,
+            selected_model=selected_model,
+            explicit_model=explicit_model,
+            timeout_sec=timeout_sec,
+            cache_ttl_sec=cache_ttl_sec,
+            now=now,
+            require_json=require_json,
+            topic_key=topic_key,
+            allow_unmocked=allow_unmocked,
+            label="Claude Code",
+        )
+
     def _query_rest_fallback(
         self,
         prompt: str,
@@ -1596,6 +1692,15 @@ class GeminiClient(GeminiQuotaRouterMixin):
             if primary_route.is_external and primary_route.transport_ready and primary_route.model:
                 selected_model = primary_route.model
                 allow_cli_fallback = True
+            elif (
+                resolve_qwen_cli_primary_model(topic_key)
+                and self.external_transport_failure_active("qwen_cli")
+                and (cc_fb_model := resolve_claude_code_fallback_model())
+            ):
+                # Qwen primary is configured but inside a failure cooldown: prefer the Claude Code
+                # subscription fallback over agy so exhausted agy credits/quota are never burned first.
+                selected_model = cc_fb_model
+                allow_cli_fallback = True
         timeout_sec = safe_pos_float(timeout_sec, 15.0)
         cache_ttl_sec = safe_pos_float(cache_ttl_sec, 0.0)
         require_json = bool(getattr(self._JSON_MODE_LOCAL, "require_json", False))
@@ -1655,7 +1760,12 @@ class GeminiClient(GeminiQuotaRouterMixin):
             or hasattr(query_qwen_cli_chat, "_mock_name")
             or query_qwen_cli_chat is not _ORIG_QUERY_QWEN_CLI_CHAT
         )
-        if not allow_unmocked and not cli_mocked and not rest_mocked and not qwen_mocked:
+        claude_mocked = (
+            cli_mocked
+            or hasattr(query_claude_code_chat, "_mock_name")
+            or query_claude_code_chat is not _ORIG_QUERY_CLAUDE_CODE_CHAT
+        )
+        if not allow_unmocked and not cli_mocked and not rest_mocked and not qwen_mocked and not claude_mocked:
             logger.debug("%s", "Gemini LLM external query suppressed by runtime policy.")
             return None
 
@@ -1694,8 +1804,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
             return result_text
 
         # 1a. Direct Qwen Code CLI routing when targeted (e.g. "qwen_cli:qwen4-max")
-        #     with automatic fallback to agy CLI when allow_cli_fallback=True.
+        #     with automatic fallback to Claude Code subscription, then agy CLI when allow_cli_fallback=True.
         tried_qwen_cli = False
+        tried_claude_code = False
         is_explicit_qwen, explicit_qwen_slug = strip_qwen_cli_prefix(selected_model)
         if is_explicit_qwen:
             if allow_unmocked or qwen_mocked:
@@ -1715,6 +1826,23 @@ class GeminiClient(GeminiQuotaRouterMixin):
                     return _finalize(qwen_direct_out)
                 if allow_cli_fallback:
                     fallback_state["used"] = True
+                    if not tried_claude_code and (allow_unmocked or claude_mocked):
+                        cc_model = resolve_claude_code_fallback_model()
+                        if cc_model:
+                            tried_claude_code = True
+                            _, cc_slug = strip_claude_code_prefix(cc_model)
+                            if cc_out := self._query_claude_code_topic(
+                                prompt,
+                                selected_model=cc_model,
+                                explicit_model=cc_slug,
+                                timeout_sec=timeout_sec,
+                                cache_ttl_sec=cache_ttl_sec,
+                                now=now,
+                                require_json=require_json,
+                                topic_key=topic_key,
+                                allow_unmocked=allow_unmocked,
+                            ):
+                                return _finalize(cc_out)
                     fallback_cli_model = self._resolve_agy_cli_fallback_model(
                         base_cli_model=base_cli_model,
                         allow_unmocked=allow_unmocked,
@@ -1725,6 +1853,45 @@ class GeminiClient(GeminiQuotaRouterMixin):
                     )
                     logger.warning(
                         "Qwen CLI route '%s' failed for topic '%s'; falling back to agy CLI model '%s'.",
+                        selected_model,
+                        topic_key or "detached",
+                        fallback_cli_model,
+                    )
+                    selected_model = fallback_cli_model
+                else:
+                    return _finalize(None)
+            else:
+                return _finalize(None)
+
+        # 1a-cc. Direct Claude Code CLI routing (subscription fallback) with agy CLI fallback.
+        is_explicit_claude, explicit_claude_slug = strip_claude_code_prefix(selected_model)
+        if is_explicit_claude:
+            if allow_unmocked or claude_mocked:
+                tried_claude_code = True
+                if claude_direct_out := self._query_claude_code_topic(
+                    prompt,
+                    selected_model=selected_model,
+                    explicit_model=explicit_claude_slug,
+                    timeout_sec=timeout_sec,
+                    cache_ttl_sec=cache_ttl_sec,
+                    now=now,
+                    require_json=require_json,
+                    topic_key=topic_key,
+                    allow_unmocked=allow_unmocked,
+                ):
+                    return _finalize(claude_direct_out)
+                if allow_cli_fallback:
+                    fallback_state["used"] = True
+                    fallback_cli_model = self._resolve_agy_cli_fallback_model(
+                        base_cli_model=base_cli_model,
+                        allow_unmocked=allow_unmocked,
+                        escalate_high_effort=escalate_high_effort,
+                        urgent_escalation=urgent_escalation,
+                        escalate_xhigh=bool(include_repo_rules or escalate_xhigh),
+                        now=now,
+                    )
+                    logger.warning(
+                        "Claude Code route '%s' failed for topic '%s'; falling back to agy CLI model '%s'.",
                         selected_model,
                         topic_key or "detached",
                         fallback_cli_model,
@@ -1885,6 +2052,26 @@ class GeminiClient(GeminiQuotaRouterMixin):
                 allow_readonly_tools=include_repo_rules,
             ):
                 return _finalize(qwen_out)
+
+        # 3b-cc. Optional Claude Code CLI resilience fallback (subscription-backed, strictly headless).
+        if not tried_claude_code and (allow_unmocked or claude_mocked):
+            cc_model = resolve_claude_code_fallback_model()
+            if cc_model:
+                fallback_state["used"] = True
+                tried_claude_code = True
+                _, cc_slug = strip_claude_code_prefix(cc_model)
+                if cc_out := self._query_claude_code_topic(
+                    prompt,
+                    selected_model=cc_model,
+                    explicit_model=cc_slug,
+                    timeout_sec=timeout_sec,
+                    cache_ttl_sec=cache_ttl_sec,
+                    now=now,
+                    require_json=require_json,
+                    topic_key=topic_key,
+                    allow_unmocked=allow_unmocked,
+                ):
+                    return _finalize(cc_out)
 
         # 3c. Direct Google AI Studio REST API fallback if API key is provided
         if self.api_key:

@@ -35,6 +35,13 @@ from core.llm_topics import (
     resolve_configured_llm_models,
     topic_spec,
 )
+from intelligence.sentiment.claude_code_runner import (
+    CLAUDE_CODE_MODEL_PREFIX,
+    classify_claude_code_failure,
+    format_claude_code_model_id,
+    resolve_claude_code_config,
+    strip_claude_code_prefix,
+)
 from intelligence.sentiment.openai_compat_rest import (
     OPENAI_COMPAT_MODEL_PREFIX,
     format_openai_compat_model_id,
@@ -125,9 +132,31 @@ EXTERNAL_TRANSPORT_SPECS: tuple[ExternalTransportSpec, ...] = (
         format_fn=format_openai_compat_model_id,
         config_resolver=resolve_openai_compat_config,
     ),
+    ExternalTransportSpec(
+        name="claude_code",
+        prefix=CLAUDE_CODE_MODEL_PREFIX,
+        strip_fn=strip_claude_code_prefix,
+        format_fn=format_claude_code_model_id,
+        config_resolver=resolve_claude_code_config,
+    ),
 )
 EXTERNAL_TRANSPORT_BY_NAME: dict[str, ExternalTransportSpec] = {
     spec.name: spec for spec in EXTERNAL_TRANSPORT_SPECS
+}
+_TRANSPORT_FAILURE_CLASSIFIERS: dict[str, Callable[[Any], str]] = {
+    "qwen_cli": classify_qwen_cli_failure,
+    "claude_code": classify_claude_code_failure,
+}
+_TRANSPORT_REMEDIATION: dict[str, tuple[str, str]] = {
+    "qwen_cli": (
+        "Re-authenticate the headless Qwen CLI on the trading host "
+        "(run `qwen`, then `/auth`, choose qwen-subscription).",
+        "Verify `QWEN_CLI_MODELS` via `qwen` `/model` and sign-in via `/auth`.",
+    ),
+    "claude_code": (
+        "Re-authenticate the headless Claude Code CLI on the trading host (run `claude`, then `/login`).",
+        "Verify `CLAUDE_CODE_MODELS` against the Claude Code catalog (`claude` `/model`).",
+    ),
 }
 
 
@@ -295,6 +324,16 @@ def resolve_configured_qwen_cli_model(
     return _first_eligible_transport_model(
         cfg.models, format_qwen_cli_model_id, allow_degraded=allow_degraded
     )
+
+
+def resolve_claude_code_fallback_model() -> str:
+    """Return canonical ``claude_code:<slug>`` for the first healthy configured subscription fallback model, or ``""``."""
+    cfg = resolve_claude_code_config()
+    if cfg is None or not cfg.models:
+        return ""
+    if GeminiQuotaRouterMixin.external_transport_failure_active("claude_code"):
+        return ""
+    return _first_eligible_transport_model(cfg.models, format_claude_code_model_id)
 
 
 def resolve_qwen_cli_primary_model(
@@ -1646,7 +1685,8 @@ class GeminiQuotaRouterMixin:
             return False
         cleaned_model = model_name.strip() if isinstance(model_name, str) else ""
         clean_detail = (detail.strip() if isinstance(detail, str) else "")[:200]
-        reason = classify_qwen_cli_failure(clean_detail) if t_name == "qwen_cli" else ""
+        classifier = _TRANSPORT_FAILURE_CLASSIFIERS.get(t_name)
+        reason = classifier(clean_detail) if classifier else ""
         cooldown_sec = resolve_transport_failure_cooldown_sec()
         persistent = reason in ("auth_expired", "model_unavailable")
         eff_ttl = cooldown_sec if persistent else max(60.0, cooldown_sec / 10.0)
@@ -1707,17 +1747,18 @@ class GeminiQuotaRouterMixin:
             t_name, cleaned_model, reason or "transient", failures, eff_ttl,
         )
         if send_alert:
+            auth_fix, model_fix = _TRANSPORT_REMEDIATION.get(
+                t_name,
+                (f"Re-authenticate the headless '{t_name}' CLI on the trading host.", f"Verify the configured '{t_name}' model slugs."),
+            )
             if reason == "auth_expired":
                 title = f"\U0001f6d1 AI LLM {t_name} Subscription Session Expired"
-                fix = (
-                    "Re-authenticate the headless Qwen CLI on the trading host "
-                    "(run `qwen`, then `/auth`, choose qwen-subscription)."
-                )
+                fix = auth_fix
             else:
                 title = f"\u26a0\ufe0f AI LLM {t_name} Model Unavailable"
                 fix = (
                     "Model slug missing from the subscription catalog (or the session expired and the catalog "
-                    "could not load). Verify `QWEN_CLI_MODELS` via `qwen` `/model` and sign-in via `/auth`."
+                    f"could not load). {model_fix}"
                 )
             msg = (
                 f"Primary transport '{t_name}' model '{cleaned_model}' failed ({failures} consecutive): "

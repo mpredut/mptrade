@@ -107,6 +107,9 @@ def _isolate_cachedb_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("QWEN_CLI_BIN", "")
     for _qwen_env_var in ("QWEN_CLI_AUTH_TYPE", "QWEN_CLI_MODELS", "QWEN_CLI_PRIMARY_TOPICS", "LLM_TRACE_DIR"):
         monkeypatch.delenv(_qwen_env_var, raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_BIN", "")
+    for _claude_env_var in ("CLAUDE_CODE_MODELS", "CLAUDE_CODE_PRIMARY_TOPICS"):
+        monkeypatch.delenv(_claude_env_var, raising=False)
     _botcore_init.configure_runtime_services(
         clock_fn=None,
         sleep_fn=None,
