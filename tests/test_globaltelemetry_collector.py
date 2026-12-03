@@ -1457,8 +1457,11 @@ def test_global_telemetry_collector_publishes_venue_balances_and_cycle_deltas(tm
     cache_dir.mkdir(parents=True, exist_ok=True)
     (tmp_path / "instruments.conf").write_text("BTCUSDC binance\n", encoding="utf-8")
 
-    now_s = time.time()
+    # Pin the canonical runtime clock: the venue-balances harvest stamps open-orders `verified_ts` via
+    # resolve_now_ts(), so a wall-clock anchor drifted past any tolerance under full-suite load.
+    now_s = 1_750_200_000.0
     now_ms = int(now_s * 1000)
+    botcore.configure_runtime_services(clock_fn=lambda: now_s)
     save_json_state(
         str(resolve_cachedb_filepath(str(cache_dir / "cache_current_price.json"))),
         {"items": {"BTCUSDC": [[now_ms, 95000.0]]}, "fetchtime": {"BTCUSDC": now_ms}},
@@ -1493,6 +1496,10 @@ def test_global_telemetry_collector_publishes_venue_balances_and_cycle_deltas(tm
         patch.object(collector, "update_fear_greed", return_value=True),
         patch.object(collector, "update_market_breadth", return_value=True),
         patch.object(collector, "update_macro_benchmarks", return_value=True),
+        patch.object(collector, "update_macro_calendar", return_value=True),
+        patch.object(collector, "update_etf_flows", return_value=True),
+        patch.object(collector, "update_long_horizon", return_value=True),
+        patch.object(collector, "update_intraday_ohlc_archives", return_value=True),
         patch.object(collector, "update_pretrade_caches", return_value=True),
     ):
         res = collector.run_cycle(force=True, now=now_s)
@@ -1521,7 +1528,7 @@ def test_global_telemetry_collector_publishes_venue_balances_and_cycle_deltas(tm
     with open(open_path, encoding="utf-8") as fh:
         open_doc = json.load(fh)
     assert len(open_doc["items"]["BTCUSDC"]) == 1
-    assert open_doc["verified_ts"] == pytest.approx(now_s, abs=5.0)
+    assert open_doc["verified_ts"] == now_s
 
     mhist_path = resolve_cachedb_filepath(str(cache_dir / "microstructure_cycle_history.json"))
     assert os.path.exists(mhist_path)
