@@ -1256,6 +1256,31 @@ class TestLogicSmall(unittest.TestCase):
         ta._ACCEL_LOSS_SELL_LAST_TS.clear()
         ta._ACCEL_LOSS_SELL_STREAK.clear()
 
+    def test_logic_small_panic_cooldown_not_burned_without_fire(self):
+        """Bug regression: extreme observations that never reach a fire branch must not burn the cooldown."""
+        clock = [1000.0]
+        trend_state = ta.TrendState(300, 300, now_fn=lambda: clock[0])
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        ta._ACCEL_LOSS_SELL_STREAK.clear()
+        pw = MagicMock()
+        pw.calculate_acceleration.return_value = (-1.0, -0.8)
+        tiny_slope = -(ta.PRICE_CHANGE_THRESHOLD_EUR / 2.0)
+        with patch.object(ta, "resolve_cached_volatility_1h_pct", return_value=1.48), \
+             patch.object(ta, "track_and_place_order", return_value=[789]) as mock_order:
+            # Extreme kinematics persist 3 ticks, but the slope is below both fire thresholds.
+            for t in (1000.0, 1001.0, 1002.0):
+                clock[0] = t
+                ta.logic_small("SMALL", True, "TAOUSDC", -1, tiny_slope, trend_state, 275.0, price_window=pw)
+            mock_order.assert_not_called()
+            self.assertIsNone(ta._ACCEL_LOSS_SELL_LAST_TS.get("TAOUSDC"))
+            # A real plunge signal now fires with the cap: streak matured, cooldown still intact.
+            clock[0] = 1003.0
+            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            self.assertEqual(mock_order.call_count, 1)
+            self.assertAlmostEqual(mock_order.call_args.kwargs.get("profit_margin"), -5.92, places=6)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        ta._ACCEL_LOSS_SELL_STREAK.clear()
+
     def test_logic_small_extreme_accel_cooldown_blocks_repeat_cap(self):
         clock = [1000.0]
         trend_state = ta.TrendState(300, 300, now_fn=lambda: clock[0])

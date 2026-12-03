@@ -664,7 +664,7 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
     # guards stay.
     prev_accel_streak = _ACCEL_LOSS_SELL_STREAK.get(symbol, 0)
     _ACCEL_LOSS_SELL_STREAK[symbol] = 0
-    panic_kwargs: dict = {}
+    panic_ready = False
     panic_kin = None
     if ACCEL_LOSS_SELL_ENABLED and gradient < 0 and price_window is not None:
         try:
@@ -676,29 +676,32 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
             )
             streak = prev_accel_streak + 1 if extreme else 0
             _ACCEL_LOSS_SELL_STREAK[symbol] = streak
-            if extreme and streak >= ACCEL_LOSS_SELL_MIN_TICKS and check_cooldown_gate(
-                _ACCEL_LOSS_SELL_LAST_TS, symbol, trend_state._now_sec(),
-                cooldown_sec=ACCEL_LOSS_SELL_COOLDOWN_SEC,
-            ):
-                cap_pct = _resolve_accel_loss_cap_pct(symbol)
-                panic_kwargs = {"profit_margin": -cap_pct}
-                print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
-                      f"vel_90s={vel_p:.3f}%/m, acc_90s={acc_p:.3f}%/m^2, "
-                      f"loss cap -{cap_pct:.2f}% vs BUY reference (streak={streak})")
+            panic_ready = extreme and streak >= ACCEL_LOSS_SELL_MIN_TICKS
         except Exception as e:
             panic_kin = None
             print(f"[SMALL-WINDOW] Panic-exit kinematics error for {symbol}: {e}")
 
-    def _advance_and_fire_small_window(is_up: bool, reason: str, log_prefix: str, log_detail: str, panic_kwargs=None):
+    def _advance_and_fire_small_window(is_up: bool, reason: str, log_prefix: str, log_detail: str, panic_ready=False):
         direction, action = _dir_action(is_up)
         print(f"[SMALL-WINDOW] {log_prefix} {action} {'surge' if is_up else 'plunge'}: {log_detail}")
         if trend_state.is_trend_up() if direction == "UP" else trend_state.is_trend_down():
             trend_state.confirm_trend()
         else:
             trend_state.start_trend(direction)
+        # Consume the panic cooldown and resolve the cap only when a plunge actually fires,
+        # so an extreme observation that never reaches a fire branch cannot burn the cooldown.
+        fire_kwargs: dict = {}
+        if enable and panic_ready and not is_up and check_cooldown_gate(
+            _ACCEL_LOSS_SELL_LAST_TS, symbol, trend_state._now_sec(),
+            cooldown_sec=ACCEL_LOSS_SELL_COOLDOWN_SEC,
+        ):
+            cap_pct = _resolve_accel_loss_cap_pct(symbol)
+            fire_kwargs["profit_margin"] = -cap_pct
+            print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
+                  f"loss cap -{cap_pct:.2f}% vs BUY reference ({reason})")
         return _fire_trend_order(
             enable, symbol, trend_state, direction, action, current_price,
-            reason, regime_ctx=regime_ctx, panic_exit=bool(panic_kwargs), **(panic_kwargs or {}),
+            reason, regime_ctx=regime_ctx, panic_exit=bool(fire_kwargs), **fire_kwargs,
         )
 
     if (gradient > 0 and slope > SMALL_SLOPE_THRESHOLD) or (gradient < 0 and slope < -SMALL_SLOPE_THRESHOLD):
@@ -707,7 +710,7 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
         reason = "small_window_surge_up" if is_up else "small_window_plunge_down"
         return _advance_and_fire_small_window(
             is_up, reason, "Momentum", f"gradient={gradient}, slope={slope} {cmp_str}",
-            panic_kwargs=panic_kwargs,
+            panic_ready=panic_ready,
         )
 
     if ACCEL_ENABLED and price_window is not None and (
@@ -736,7 +739,7 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
                         f"gradient={gradient}, slope={slope:.3f}, "
                         f"vel_90s={vel_short:.3f}%/m, acc_90s={acc_short:.3f}%/m^2, vel_180s={vel_med:.3f}%/m"
                     ),
-                    panic_kwargs=panic_kwargs,
+                    panic_ready=panic_ready,
                 )
         except Exception as e:
             print(f"[SMALL-WINDOW] Acceleration calculation error for {symbol}: {e}")
