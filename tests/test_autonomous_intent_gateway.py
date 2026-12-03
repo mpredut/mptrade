@@ -5761,11 +5761,11 @@ def test_min_target_rr_guard_explicit_cancel_decision_horizon_and_prompt_parity(
     empty_logs = LogEventSummary(0, 0, 0)
     full_p = build_supervisor_prompt(TelemetrySensorSnapshot(), empty_logs, topic_spec("auto_cryptotrade_executor"), compact_rules=False)
     comp_p = build_supervisor_prompt(TelemetrySensorSnapshot(), empty_logs, topic_spec("auto_cryptotrade_executor"), compact_rules=True)
-    assert "min R:R >= 0.3x" in full_p
+    assert "min R:R >=" not in full_p  # deterministic EV/RR floor stays in code, out of the prompt
     assert "always re-evaluate R:R from the new `limit_price`" in full_p
     assert '"horizon_h": null' in full_p and '"horizon_h": null' in comp_p
     assert "AI survival breakers active:" in comp_p
-    assert "RR>=0.3x" in comp_p
+    assert "RR>=" not in comp_p  # deterministic RR floor stays in code, out of the compact prompt
     assert "re-evaluate R:R from new `limit_price` on replace" in comp_p
     assert "zero deterministic guards," not in comp_p
     assert "only on poor R:R" not in full_p and "only on poor R:R" not in comp_p

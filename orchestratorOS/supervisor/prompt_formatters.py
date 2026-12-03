@@ -906,16 +906,6 @@ def build_supervisor_prompt(
         stale_data_rule = (
             "   - STALE TELEMETRY POLICY: on Section 0 `[stale]` live domains or `STALE_FROZEN` books, no new BUY entries or BUY-limit re-anchors on stale signals; HOLD or risk-reducing SELL/CANCEL only.\n"
         )
-        ev_rr_parts: List[str] = []
-        if ev_fee_mult > 0:
-            ev_rr_parts.append(f"positive-EV `target_px` >= max(0.10%, {ev_fee_mult:g}x venue RT fee)")
-        if min_tgt_rr > 0:
-            ev_rr_parts.append(f"min R:R >= {min_tgt_rr:g}x when `target_px` & `invalidation_px` set")
-        ev_rr_clause = (
-            f"{' and '.join(ev_rr_parts)} on `BUY` & `urgency=NORMAL` `SELL`, "
-            if ev_rr_parts
-            else ""
-        )
         read_access_clause = (
             ""
             if stateless_headless
@@ -931,9 +921,7 @@ def build_supervisor_prompt(
             + read_access_clause
             + "   - ZERO PROFIT OR STRATEGY GUARDS (AI SURVIVAL BREAKERS ONLY): Maximize risk-adjusted net NAV (after fees). Deterministic order_guard gates "
             "(G_PROF, GO1, GT_*, G_QLIMIT*, GI_*, GLLM*) are BYPASSED on BUY & SELL \u2014 zero artificial cooldowns or dedup locks; parallel bots are advisory only. "
-            "Active AI breakers: "
-            f"flip cooldown ({flip_cd_min:g}m `by=AI` / {bot_flip_cd_min:g}m `by=BOT`, unless `target_px`, net edge>=`flip_min_edge`, or emergency `invalidation_px` drop), "
-            + ev_rr_clause
+            "Active AI breakers (deterministic, enforced in code): flip cooldown (reclaim/edge bypass), whipsaw, replace-churn, daily BUY budget, EV/RR target floors. "
             + f"loss SELL @ `Pos52w<={ann_pos52w:g}%` (`spot>=low_52w`) -> `conf>={ann_min_conf:g}` & `urgency:\"HIGH\"`, "
             + (
                 "48h `AI Decision Scorecard` BUY cooldown (ADVISORY: you MAY override on a confirmed reclaim = `bottom_6h(reclaim>0%)` "
@@ -1004,12 +992,8 @@ def build_supervisor_prompt(
             else crypto_compact_spec
         )
         surv_bits: List[str] = []
-        if ev_fee_mult > 0:
-            surv_bits.append(f"EV>={ev_fee_mult:g}xRT")
-        if min_tgt_rr > 0:
-            surv_bits.append(f"RR>={min_tgt_rr:g}x")
-        surv_bits.append(f"flip-cd({flip_cd_min:g}m/{bot_flip_cd_min:g}m-BOT)")
         surv_bits.extend((
+            "flip(reclaim)/whipsaw/churn/EV-RR",
             f"Pos52w<={ann_pos52w:g}%-loss-SELL(conf>={ann_min_conf:g}+HIGH)",
             "scorecard",
         ))

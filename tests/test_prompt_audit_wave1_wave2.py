@@ -283,7 +283,7 @@ def test_p1_1_p1_2_p1_3_p1_5_prompt_gateway_and_guard_alignment() -> None:
         warm = build_supervisor_prompt(snap, _LOGS, spec=topic_spec(topic), compact_rules=True)
         assert "Pos52w<=20%" in cold and "conf>=0.92" in cold and 'urgency:"HIGH"' in cold
         assert "Pos52w<=20%-loss-SELL(conf>=0.92+HIGH)" in warm
-        assert "30m `by=BOT`" in cold and "30m-BOT" in warm
+        assert "30m `by=BOT`" not in cold and "30m-BOT" not in warm  # flip cooldown minutes are deterministic, out of the prompt
         assert exp_lim in cold and exp_lim in warm
         assert "concise English" in cold and "concise English rationale" in cold
         assert "concise English in `summary`/`thesis`" in warm
