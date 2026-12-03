@@ -1056,6 +1056,23 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             )
             self.assertIn("math_reference", guard.call_args.kwargs["bypass_guards"])
 
+    def test_panic_exit_bypasses_weight_limit_but_keeps_profit_cap(self):
+        """G_QLIMIT1 bypass skips the 24h weight limit while the negative profit_margin cap stays enforced."""
+        self._clear_state()
+        provider = _FakeProvider(name="FakeVenue")
+        inst = self._inst(provider)
+        with patch("order_guard.profit_guard", return_value=True) as guard:
+            inst.place(
+                "SELL", 100.0, 1.0, smart=False, wait_for_trend=False,
+                profit_margin=-5.0, bypass_guards=["G_QLIMIT1"],
+            )
+            # Loss cap still enforced: profit_guard receives the negative margin (G_PROF not bypassed).
+            self.assertEqual(guard.call_args[0][4], -5.0)
+            bg = guard.call_args.kwargs.get("bypass_guards", set())
+            self.assertIn("g_qlimit1", bg)
+            self.assertNotIn("math_reference", bg)
+            self.assertNotIn("profit_margin", bg)
+
     def test_composite_profit_guard_bypass_does_not_bypass_intelligence(self):
         """Verify bypass_guards={'profit_guard'} bypasses only G_PROF & G_QLIMIT1, not intelligence."""
         bypassed = normalize_bypassed_guards("profit_guard")

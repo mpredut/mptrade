@@ -697,8 +697,12 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
         ):
             cap_pct = _resolve_accel_loss_cap_pct(symbol)
             fire_kwargs["profit_margin"] = -cap_pct
+            # A risk-reducing panic SELL must not be neutered by an exhausted 24h notional
+            # budget: bypass G_QLIMIT1 (weight limit) only, never the composite profit_guard,
+            # so the G_PROF loss cap above still applies. Balance/fee/survival guards stay.
+            fire_kwargs["bypass_guards"] = ["G_QLIMIT1"]
             print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
-                  f"loss cap -{cap_pct:.2f}% vs BUY reference ({reason})")
+                  f"loss cap -{cap_pct:.2f}% vs BUY reference, weight-limit bypassed ({reason})")
         return _fire_trend_order(
             enable, symbol, trend_state, direction, action, current_price,
             reason, regime_ctx=regime_ctx, panic_exit=bool(fire_kwargs), **fire_kwargs,
