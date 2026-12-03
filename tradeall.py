@@ -94,6 +94,7 @@ ACCEL_LOSS_SELL_MIN_LOSS_PCT = required_float_env("TRADEALL_ACCEL_LOSS_SELL_MIN_
 ACCEL_LOSS_SELL_MAX_LOSS_PCT = required_float_env("TRADEALL_ACCEL_LOSS_SELL_MAX_LOSS_PCT")
 ACCEL_LOSS_SELL_MIN_TICKS = required_int_env("TRADEALL_ACCEL_LOSS_SELL_MIN_TICKS")
 ACCEL_LOSS_SELL_COOLDOWN_SEC = required_float_env("TRADEALL_ACCEL_LOSS_SELL_COOLDOWN_SEC")
+ACCEL_LOSS_SELL_RETRY_TTL_SEC = required_float_env("TRADEALL_ACCEL_LOSS_SELL_RETRY_TTL_SEC")
 
 
 
@@ -139,6 +140,7 @@ def _validate_tradeall_config():
         "ACCEL_LOSS_SELL_MIN_LOSS_PCT": ACCEL_LOSS_SELL_MIN_LOSS_PCT,
         "ACCEL_LOSS_SELL_MAX_LOSS_PCT": ACCEL_LOSS_SELL_MAX_LOSS_PCT,
         "ACCEL_LOSS_SELL_COOLDOWN_SEC": ACCEL_LOSS_SELL_COOLDOWN_SEC,
+        "ACCEL_LOSS_SELL_RETRY_TTL_SEC": ACCEL_LOSS_SELL_RETRY_TTL_SEC,
     }
     for name, value in positive.items():
         if safe_pos_float(value, default=None) is None:
@@ -701,6 +703,9 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
             # budget: bypass G_QLIMIT1 (weight limit) only, never the composite profit_guard,
             # so the G_PROF loss cap above still applies. Balance/fee/survival guards stay.
             fire_kwargs["bypass_guards"] = ["G_QLIMIT1"]
+            # A panic exit only makes sense during the crash: bound its lifetime so a deferred
+            # order cannot rest/retry for days (default RETRY_TTL_SEC) and fill after recovery.
+            fire_kwargs["ttl_sec"] = ACCEL_LOSS_SELL_RETRY_TTL_SEC
             print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
                   f"loss cap -{cap_pct:.2f}% vs BUY reference, weight-limit bypassed ({reason})")
         return _fire_trend_order(

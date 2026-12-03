@@ -1194,9 +1194,12 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
                         )
             end_ts = current_ts if explicit_now else resolve_now_ts(None)
             last_imp_chk = safe_nonneg_ts(getattr(self, "_last_ai_impulse_check_ts", 0.0), 0.0)
+            # The dedicated 10s impulse thread owns the cadence when active; skip the redundant
+            # end-of-cycle check (and its race on _last_ai_impulse_ts) while that thread runs.
             if (
                 not self.skip_external
                 and _parse_bool_flag(getattr(self, "_live_impulse_wakeup_enabled", False), False)
+                and not (getattr(self, "_impulse_thread", None) is not None and self._impulse_thread.is_alive())
                 and (last_imp_chk <= 0.0 or not (0.0 < (end_ts - last_imp_chk) < 5.0))
             ):
                 self._last_ai_impulse_check_ts = end_ts

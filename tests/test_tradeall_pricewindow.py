@@ -1204,12 +1204,15 @@ class TestLogicSmall(unittest.TestCase):
             self.assertEqual(mock_order.call_count, 2)
             self.assertNotIn("profit_margin", mock_order.call_args_list[0].kwargs)
             self.assertNotIn("bypass_guards", mock_order.call_args_list[0].kwargs)
+            self.assertNotIn("ttl_sec", mock_order.call_args_list[0].kwargs)
             kwargs = mock_order.call_args.kwargs
             self.assertEqual(kwargs.get("reason"), "accel_plunge_down")
             # X_sym = clamp(8 x (1.48 x 0.5), 3, 8) = 5.92
             self.assertAlmostEqual(kwargs.get("profit_margin"), -5.92, places=6)
             # Risk-reducing panic SELL bypasses the exhausted 24h weight limit (G_QLIMIT1 only).
             self.assertEqual(kwargs.get("bypass_guards"), ["G_QLIMIT1"])
+            # Panic exit expires quickly so a deferred order cannot fill days after the crash.
+            self.assertEqual(kwargs.get("ttl_sec"), ta.ACCEL_LOSS_SELL_RETRY_TTL_SEC)
         ta._ACCEL_LOSS_SELL_LAST_TS.clear()
         ta._ACCEL_LOSS_SELL_STREAK.clear()
 
@@ -1258,6 +1261,7 @@ class TestLogicSmall(unittest.TestCase):
             self.assertEqual(kwargs.get("reason"), "small_window_plunge_down")
             self.assertAlmostEqual(kwargs.get("profit_margin"), -5.92, places=6)
             self.assertEqual(kwargs.get("bypass_guards"), ["G_QLIMIT1"])
+            self.assertEqual(kwargs.get("ttl_sec"), ta.ACCEL_LOSS_SELL_RETRY_TTL_SEC)
         ta._ACCEL_LOSS_SELL_LAST_TS.clear()
         ta._ACCEL_LOSS_SELL_STREAK.clear()
 

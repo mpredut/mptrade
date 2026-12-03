@@ -5788,6 +5788,16 @@ def test_wave31_kinematic_ssot_and_impulse_border_cases(tmp_path, monkeypatch):
     gtc.run_cycle(force=False, now=eval_now)
     assert wakeup_check_ts == [eval_now]
 
+    # While the dedicated 10s thread is alive, run_cycle skips the redundant end-of-cycle check.
+    gtc._impulse_thread = SimpleNamespace(is_alive=lambda: True)
+    gtc._last_ai_impulse_check_ts = eval_now + 3600.0
+    gtc.run_cycle(force=False, now=eval_now)
+    assert wakeup_check_ts == [eval_now]
+    # Thread gone -> the end-of-cycle fallback resumes.
+    gtc._impulse_thread = SimpleNamespace(is_alive=lambda: False)
+    gtc.run_cycle(force=False, now=eval_now)
+    assert wakeup_check_ts == [eval_now, eval_now]
+
 
 def test_impulse_wakeup_loop_dedicated_cadence_and_start_thread(monkeypatch):
     """The dedicated impulse thread checks kinematic shocks independently of the ~60s telemetry cycle."""
