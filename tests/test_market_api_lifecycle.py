@@ -1081,8 +1081,9 @@ def test_repo_wide_ssot_primitives_and_ast_purity(tmp_path, monkeypatch):
     forbidden_tokens = ("is_primary_stream_venue", "PRIMARY_STREAM_VENUES", "non_binance_")
     for py_path in root.rglob("*.py"):
         rel = py_path.relative_to(root).as_posix()
-        # .qwen/ holds nested git worktrees (other sessions' working checkouts), not this repo's prod code.
-        if rel.startswith(("tests/", "offline/", "archive/", ".venv/", "myenv/", ".qwen/")):
+        # Dot-prefixed top-level dirs (.venv/, .qwen/, .claude/) hold virtualenvs and other sessions' nested git
+        # worktrees, not this repo's prod code (no tracked .py lives under one); same rule as the import scan above.
+        if rel.startswith(("tests/", "offline/", "archive/", "myenv/", ".")):
             continue
         text = py_path.read_text(encoding="utf-8", errors="ignore")
         for tok in forbidden_tokens:
