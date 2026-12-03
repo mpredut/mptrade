@@ -938,7 +938,8 @@ def build_supervisor_prompt(
             + f"loss SELL @ `Pos52w<={ann_pos52w:g}%` (`spot>=low_52w`) -> `conf>={ann_min_conf:g}` & `urgency:\"HIGH\"`, "
             + (
                 "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY cooldown (ADVISORY: you MAY override on a confirmed reclaim = `bottom_6h(reclaim>0%)` "
-                "or swept 52w low reclaimed + `rvol`/`spot_cvd_15m`>0; re-enter near-BBO with reduced ATR-aware size, justify in `thesis`).\n"
+                + ("or swept 52w low reclaimed + `rvol`>0" if is_equities else "or swept 52w low reclaimed + `rvol`/`spot_cvd_15m`>0")
+                + "; re-enter near-BBO with reduced ATR-aware size, justify in `thesis`).\n"
                 if sc_cd_mode == "advisory"
                 else "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY shadow cooldown.\n"
             )
