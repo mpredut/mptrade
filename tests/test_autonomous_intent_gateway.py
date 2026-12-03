@@ -3331,10 +3331,11 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     # 1. Versioned order_guard.conf exposes the calibrated circuit-breaker and survival knobs
     root_cfg = load_key_value_conf(GW_ROOT_DIR, GW_ROOT_DIR)
     cb_cfg = parse_intent_circuit_breaker_config(root_cfg)
-    assert cb_cfg["max_daily_buys_per_symbol"] == 12
+    assert cb_cfg["max_daily_buys_per_symbol"] == 20
     assert cb_cfg["max_hourly_replaces_per_symbol"] == 6
     assert cb_cfg["replace_min_price_delta_pct"] == pytest.approx(0.25)
-    assert cb_cfg["max_daily_buy_notional_usd"] == pytest.approx(20000.0)
+    assert cb_cfg["max_daily_buy_notional_usd"] == pytest.approx(30000.0)
+    assert cb_cfg["daily_buy_cap_mode"] == "advisory"
     assert cb_cfg["flip_cooldown_min"] == pytest.approx(120.0)
     assert cb_cfg["flip_min_edge_pct"] == pytest.approx(0.60)
     assert cb_cfg["target_ev_fee_mult"] == pytest.approx(2.0)
@@ -3481,6 +3482,40 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
         max_daily_buy_notional_usd=6000.0,
     )
     assert ok_full is False and "ai_daily_buy_notional_cap" in rsn_full
+
+    # Advisory daily BUY cap: an over-budget BUY is ALLOWED at full notional with an observational
+    # marker (AI owns re-entry; balance / per-order notional / NAV-dd breakers still apply downstream).
+    ok_adv, usd_adv, rsn_adv, m_adv = evaluate_ai_intent_circuit_breaker(
+        {"intent_id": "adv_buy", "decision": "BUY", "urgency": "NORMAL"},
+        prior_6000,
+        decision="BUY",
+        symbol="ARBUSDC",
+        venue="binance",
+        price=1.0,
+        effective_usd=200.0,
+        min_notional_usd=10.0,
+        now_ts=now_s,
+        max_daily_buy_notional_usd=6000.0,
+        daily_buy_cap_mode="advisory",
+    )
+    assert ok_adv is True and usd_adv == pytest.approx(200.0)
+    assert "ai_daily_buy_notional_advisory" in rsn_adv and "advisory mode, order allowed" in rsn_adv
+    assert m_adv.get("daily_buy_cap_advisory") is True
+    # enforce mode keeps the clamp behavior unchanged (advisory is opt-in, default stays enforce)
+    ok_enf, usd_enf, rsn_enf, _ = evaluate_ai_intent_circuit_breaker(
+        {"intent_id": "enf_buy", "decision": "BUY", "urgency": "NORMAL"},
+        prior_5400,
+        decision="BUY",
+        symbol="TAOUSDC",
+        venue="binance",
+        price=300.0,
+        effective_usd=1000.0,
+        min_notional_usd=10.0,
+        now_ts=now_s,
+        max_daily_buy_notional_usd=6000.0,
+        daily_buy_cap_mode="enforce",
+    )
+    assert ok_enf is True and usd_enf == pytest.approx(600.0) and "ai_daily_buy_notional_clamped" in rsn_enf
 
     # 3. End-to-end gateway test for 1h micro-replace churn cap (MUST NOT cancel resting order when blocked!)
     (tmp_path / "order_guard.conf").write_text(

@@ -97,6 +97,10 @@ def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
             cfg.get("autonomous_trading_max_daily_buy_notional_usd"),
             default=DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD,
         ),
+        "daily_buy_cap_mode": normalize_advisory_mode(
+            cfg.get("autonomous_trading_daily_buy_cap_mode"),
+            default=DEFAULT_ADVISORY_MODE,
+        ),
         "flip_cooldown_min": safe_nonneg_float(
             cfg.get("autonomous_trading_flip_cooldown_min"),
             default=DEFAULT_FLIP_COOLDOWN_MIN,
@@ -187,6 +191,7 @@ def evaluate_ai_intent_circuit_breaker(
     max_hourly_replaces_per_symbol: int = DEFAULT_MAX_HOURLY_REPLACES_PER_SYMBOL,
     replace_min_price_delta_pct: float = DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
     max_daily_buy_notional_usd: float = DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD,
+    daily_buy_cap_mode: str = DEFAULT_ADVISORY_MODE,
 ) -> tuple[bool, float, str, dict[str, Any]]:
     """Asymmetric safety circuit-breaker strictly on ``by=AI`` intents.
 
@@ -313,6 +318,16 @@ def evaluate_ai_intent_circuit_breaker(
         )
 
     if cap_daily_notional > 0.0 and (daily_buy_notional + eff_usd) > cap_daily_notional + 1e-6:
+        if daily_buy_cap_mode == "advisory":
+            # Advisory: surface the 24h BUY budget as a signal but let the AI engine own the
+            # re-entry decision; balance, per-order notional and NAV-dd breakers still apply.
+            metrics["daily_buy_cap_advisory"] = True
+            return (
+                True,
+                eff_usd,
+                f"ai_daily_buy_notional_advisory(${daily_buy_notional:.0f}+${eff_usd:.0f}/${cap_daily_notional:.0f}, advisory mode, order allowed)",
+                metrics,
+            )
         remaining = max(0.0, cap_daily_notional - daily_buy_notional)
         if remaining >= eff_min_usd:
             clamped_usd = round(remaining, 2)
