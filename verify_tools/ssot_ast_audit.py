@@ -133,7 +133,6 @@ FORBIDDEN_STATE_STORE_IMPORTS = frozenset({
     "strategies",
     "trailing_core",
     "intelligence",
-    "shadow_signals",
     "orchestratorTrade",
     "orchestratorOS",
     "binance_api",
@@ -154,7 +153,6 @@ FORBIDDEN_LAYER2_IMPORTS = frozenset({
     "order_guard",
     "strategies",
     "intelligence",
-    "shadow_signals",
     "binance_api",
     "kraken",
     "hyperliquid",
@@ -178,7 +176,6 @@ FORBIDDEN_CACHE_UPWARD = frozenset({
     "strategies",
     "trailing_core",
     "intelligence",
-    "shadow_signals",
     "orchestratorOS",
     "orchestratorTrade",
     "binance_api",
@@ -1168,9 +1165,9 @@ def audit_persistence_and_cache_dag_ast(
     *,
     _parsed_cache: ParsedCache | None = None,
 ) -> list[str]:
-    """Audit Layer 2 persistence, shadow_signals, and Layer 3 cache DAG, sibling purity, and WS delegation."""
+    """Audit Layer 2 persistence and Layer 3 cache DAG, sibling purity, and WS delegation."""
     root = Path(root)
-    watched = LAYER2_MODULES | {"account_cache_health.py", "shadow_signals.py"} | CACHE_MODULES
+    watched = LAYER2_MODULES | {"account_cache_health.py"} | CACHE_MODULES
     if rel_paths is None:
         state_store_rels = [
             r for r in _iter_repo_python_rels(root) if r.startswith("state_stores/")
@@ -1200,9 +1197,6 @@ def audit_persistence_and_cache_dag_ast(
         elif rel == "account_cache_health.py":
             if leak := sorted(roots & (FORBIDDEN_LAYER2_IMPORTS - {"account_cache_health"})):
                 violations.append(f"{rel}: upward layer leak {leak}")
-        elif rel == "shadow_signals.py":
-            if "intelligence" in roots:
-                violations.append("shadow_signals.py: upward leak into intelligence")
         elif rel in CACHE_MODULES:
             if "wss://" in src:
                 violations.append(f"{rel}: hardcoded venue wss:// URL (delegate to providers/)")

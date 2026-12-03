@@ -16,7 +16,6 @@ import numpy as np
 import os
 import pricewindow as pw
 import rtrade
-import shadow_signals as ss
 import time
 import unittest
 from binance_api.trailing_stop import TrailingStop
@@ -31,7 +30,7 @@ from offline.research.monitortrades_backtest.replay_trend_source import (
     ReplayTrendSource,
 )
 from providers.market_api import MarketApi, _runtime_market_regime_snapshot
-from shadow_signals import KalmanStateTracker
+from cachetrend import KalmanStateTracker
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from visuals.drawprices import forecast_linear
@@ -601,9 +600,9 @@ class TestStepWolsGeneralization(unittest.TestCase):
 
         fed = [100.0, 101.2, 100.8, 102.5, 103.1, 102.9, 104.0]
         ref_std = float(np.std(np.gradient(np.asarray(fed, dtype=float))))
-        self.assertAlmostEqual(ss.KalmanStateTracker._grad_std(fed), ref_std, places=11)
+        self.assertAlmostEqual(cachetrend.KalmanStateTracker._grad_std(fed), ref_std, places=11)
 
-        tracker = ss.KalmanStateTracker(journal=ss.KalmanJournal(fixed_path=os.devnull), state_path=None)
+        tracker = cachetrend.KalmanStateTracker(journal=cachetrend.KalmanJournal(fixed_path=os.devnull), state_path=None)
         big_prices = [100.0 + 0.05 * math.sin(i * 0.2) for i in range(60)]
         res = tracker.update("TAOUSDC", 1000.0, 100.5, 0.01, big_prices, 1.0)
         self.assertIsNotNone(res.get("vol_1h_pct"))

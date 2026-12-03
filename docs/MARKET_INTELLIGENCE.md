@@ -8,7 +8,7 @@ This document describes the design, architecture, and empirical verification of 
 
 ### What Ran Live Before This Refactoring
 Prior to October 2026, market intelligence components were fragmented across exploratory scripts and loose utilities:
-- **`shadow_signals.py`**: Computed a 1D constant-velocity Kalman trend and 1-hour volatility (`vol_1h_pct`). This was piped into `tradeall.py` as `[KALMAN-GATE]` (gating orders by trend direction) and `[KALMAN-PRIMARY]` (initiating BUY on UP transitions, SELL on DOWN transitions).
+- **Kalman shadow signal** (`pricewindow.KalmanTrend` + `cachetrend.KalmanStateTracker`; formerly `shadow_signals.py`): Computed a 1D constant-velocity Kalman trend and 1-hour volatility (`vol_1h_pct`). This was piped into `tradeall.py` as `[KALMAN-GATE]` (gating orders by trend direction) and `[KALMAN-PRIMARY]` (initiating BUY on UP transitions, SELL on DOWN transitions).
 - **`forecast/trend_survival.py`**: Computed empirical trend duration distributions and Lindy continuation plateaus, consumed by `priceAnalysis.py` via `get_trade_weight`.
 - **`forecast/` orphaned models**: Contained exploratory Keras LSTM models (`priceprediction.py`) that could not run in production because TensorFlow was not in the environment, along with Chronos volatility research.
 - **Missing Protection**: Crucially, there were **no automated anti-FOMO guards, no trend exhaustion guards, no whale flow monitors, and no macro news guards** protecting live execution. Position sizing entered at full scale even into dying, multi-week bull trends.

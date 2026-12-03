@@ -46,7 +46,7 @@ quantity reconciliation, exchange filters and the shared rapid-fire cooldown sti
 
 - coordinator dictionaries are bounded by the configured symbol set;
 - trend state contains fixed-size counters/timestamps;
-- Kalman fed-price history is capped in `shadow_signals`;
+- Kalman fed-price history is capped in `cachetrend.KalmanStateTracker`;
 - decision and shadow logs rotate daily and are covered by logger compression/deletion;
 - `stop()` wakes the event loop for deterministic test/process shutdown.
 

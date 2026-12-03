@@ -69,7 +69,7 @@ def resolve_cached_volatility_1h(
 ) -> Optional[float]:
     """Retrieve 1h realized volatility for symbol from shared Kalman or trend cache as a decimal ratio.
 
-    Producers (e.g. shadow_signals / cacheManager / calculate_volatility_1h) output percentages
+    Producers (e.g. cachetrend Kalman state / cacheManager / calculate_volatility_1h) output percentages
     (e.g. 2.5 for 2.5%, 0.05 for 0.05%). This function acts as the Single Source of Truth (SSOT)
     to explicitly convert the percentage to a decimal ratio by dividing by 100.0.
     Returns None if cache is missing, symbol is not found, or value is non-positive/non-finite.

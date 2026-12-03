@@ -1,5 +1,5 @@
 """
-Tests for shadow_signals.py -- in particular the behaviour on a data GAP
+Tests for the Kalman shadow signal (cachetrend + pricewindow) -- in particular the behaviour on a data GAP
 in KalmanTrend.update(), fixed 21 Jul: a long gap (network down, process
 stopped) no longer propagates the old velocity (capped at DT_MAX) but resets
 the filter (as at warm-up) -- the trend comes out FLAT after a gap, not "confident" in a
@@ -36,8 +36,8 @@ from intelligence.sentiment.evaluators.price_series_evaluator import (
 )
 import pricewindow as pw
 from pricewindow import PriceWindow
-import shadow_signals as ss
-from shadow_signals import KalmanStateTracker
+import cachetrend as ct
+from cachetrend import KalmanStateTracker
 from tests.conftest import TempDirTestCase, load_venue_modules, make_spot_live_test_params
 import tradeall as ta
 
@@ -50,7 +50,7 @@ class TestKalmanTrendContinuous(unittest.TestCase):
     def test_continuous_series_direction(self):
         for label, delta, expected in (("up", 0.05, 1), ("flat", 0.0, 0)):
             with self.subTest(case=label):
-                kf = ss.KalmanTrend()
+                kf = pw.KalmanTrend()
                 ts = 1_000_000.0
                 price = 100.0
                 out = None
@@ -72,7 +72,7 @@ class TestKalmanTrendGapReset(unittest.TestCase):
         return ts, price, out
 
     def test_long_gap_resets_velocity_to_zero(self):
-        kf = ss.KalmanTrend()
+        kf = pw.KalmanTrend()
         ts, price, out = self._warm_up_uptrend(kf, 1_000_000.0, 100.0)
         self.assertEqual(out["trend"], 1, "precondition: an UP trend established before the gap")
 
@@ -85,7 +85,7 @@ class TestKalmanTrendGapReset(unittest.TestCase):
 
     def test_short_gap_under_threshold_is_not_reset(self):
         """A 30s gap (under GAP_RESET_SEC) must be handled normally (real dt), not as a reset."""
-        kf = ss.KalmanTrend()
+        kf = pw.KalmanTrend()
         ts, price, out = self._warm_up_uptrend(kf, 1_000_000.0, 100.0)
         self.assertEqual(out["trend"], 1)
 
@@ -98,22 +98,22 @@ class TestKalmanTrendGapReset(unittest.TestCase):
 
     def test_gap_reset_does_not_crash_on_first_ever_update(self):
         """The first observation (self.x is None) must stay unaffected by the new gap branch."""
-        kf = ss.KalmanTrend()
+        kf = pw.KalmanTrend()
         out = kf.update(1_000_000.0, 100.0, epsilon=0.01)
         self.assertEqual(out["trend"], 0)
         self.assertEqual(out["vel"], 0.0)
 
     def test_gap_boundary_exactly_at_threshold_not_reset(self):
         """At exactly GAP_RESET_SEC the reset branch (strict >) must not fire."""
-        kf = ss.KalmanTrend()
+        kf = pw.KalmanTrend()
         ts, price, _ = self._warm_up_uptrend(kf, 1_000_000.0, 100.0)
-        out_after = kf.update(ts + ss.GAP_RESET_SEC, price + 0.05, epsilon=0.01)
+        out_after = kf.update(ts + pw.GAP_RESET_SEC, price + 0.05, epsilon=0.01)
         # real dt = exactly GAP_RESET_SEC => not strictly greater => normal path (no reset to 0)
         self.assertNotEqual(out_after["vel"], 0.0)
 
     def test_long_gap_resets_trend_even_when_conf_exit_is_zero(self):
         """Even if CONF_EXIT is 0.0, a gap > GAP_RESET_SEC must reset trend to 0."""
-        kf = ss.KalmanTrend()
+        kf = pw.KalmanTrend()
         ts, price, out = self._warm_up_uptrend(kf, 1_000_000.0, 100.0)
         self.assertEqual(out["trend"], 1)
         with patch.object(pw, "CONF_EXIT", 0.0):
@@ -126,8 +126,8 @@ class TestVolAndThresholds(unittest.TestCase):
     """Minimal sanity check on the rest of the module -- unchanged by the gap fix."""
 
     def test_warmup_outputs_are_unavailable(self):
-        self.assertIsNone(ss.calculate_volatility_1h([100.0] * 5, sample_rate_sec=1.0))
-        reentry, dca = ss.adaptive_thresholds(None)
+        self.assertIsNone(pw.calculate_volatility_1h([100.0] * 5, sample_rate_sec=1.0))
+        reentry, dca = pw.adaptive_thresholds(None)
         self.assertIsNone(reentry)
         self.assertIsNone(dca)
 
@@ -138,12 +138,12 @@ class TestCurrentTrendClock(unittest.TestCase):
     """current_trend() ages the state on the injected clock (live: wall time)."""
 
     def test_age_uses_injected_clock_and_defaults_to_wall_time(self):
-        journal = ss.KalmanJournal(fixed_path=os.devnull)
-        simulated = ss.KalmanStateTracker(journal=journal, now_fn=lambda: 1_000_060.0)
+        journal = ct.KalmanJournal(fixed_path=os.devnull)
+        simulated = ct.KalmanStateTracker(journal=journal, now_fn=lambda: 1_000_060.0)
         simulated._state["BTCUSDC"] = {"kalman_trend": -1, "ts": 1_000_000.0}
         self.assertEqual(simulated.current_trend("BTCUSDC"), (-1, 60.0))
 
-        wall = ss.KalmanStateTracker(journal=journal)
+        wall = ct.KalmanStateTracker(journal=journal)
         wall._state["BTCUSDC"] = {"kalman_trend": 1, "ts": 1_000_000.0}
         trend, age = wall.current_trend("BTCUSDC")
         self.assertEqual(trend, 1)
@@ -177,7 +177,7 @@ class TestShadowRuntime(TempDirTestCase):
 
     def test_kalman_60s_step_noise_transitions_after_60_samples(self):
         """At 60s sampling with adaptive step-noise epsilon, KalmanTrend must not lock at 0 after 60 samples."""
-        kf = ss.KalmanTrend()
+        kf = pw.KalmanTrend()
         fed = []
         ts = 1_000_000.0
         price = 74000.0
@@ -253,8 +253,8 @@ class TestShadowRuntime(TempDirTestCase):
         payload = {"TAOUSDC": {"kalman_trend": -1, "vol_1h_pct": 1.45, "ts": 1000.0, "price": 275.0}}
         with open(legacy_path, "w", encoding="utf-8") as f:
             json.dump(payload, f)
-        journal = ss.KalmanJournal(fixed_path=os.devnull)
-        tracker = ss.KalmanStateTracker(journal=journal, state_path=new_path, now_fn=lambda: 1010.0)
+        journal = ct.KalmanJournal(fixed_path=os.devnull)
+        tracker = ct.KalmanStateTracker(journal=journal, state_path=new_path, now_fn=lambda: 1010.0)
         self.assertFalse(os.path.exists(legacy_path))
         self.assertTrue(os.path.exists(new_path))
         self.assertEqual(tracker.current_trend("TAOUSDC"), (-1, 10.0))

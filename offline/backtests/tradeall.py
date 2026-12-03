@@ -37,13 +37,13 @@ from botcore import lru_dict_put, normalize_side, resolve_now_ts, safe_int, safe
 from providers.replay_provider import SimClock, backtest_isolation_context  # noqa: F401
 from state_io import append_text_line, atomic_write_json, iter_jsonl_dicts, read_json_dict
 from cachepaths import cache_path, cache_symbol_variants, legacy_filenames_for, migrate_legacy_filename_if_needed
-from pricewindow import filter_isolated_price_points
+from pricewindow import adaptive_thresholds, calculate_volatility_1h, filter_isolated_price_points
 from instrument_registry import casefold_get
 from offline.backtests.evaluation import parse_cli_float
 from offline.research.monitortrades_backtest.replay_trend_source import (  # noqa: E402
     DynamicReplayTrendSource,
 )
-import shadow_signals
+import cachetrend
 
 
 FEE_PCT = 0.1   # Binance spot fee ~0.1% per leg (taker)
@@ -457,8 +457,8 @@ def run_backtest(symbol, start_ts, end_ts, speed, run_id, source, cache24_file=N
             trend_state_big = ta.TrendState(expiration_trend_time=2.7 * 60,
                                              fresh_trend_time=3.7 * 60, now_fn=clock)
 
-            shadow = shadow_signals.KalmanStateTracker(
-                journal=shadow_signals.KalmanJournal(fixed_path=os.path.join(out_dir, "tradeall_shadow.log")),
+            shadow = cachetrend.KalmanStateTracker(
+                journal=cachetrend.KalmanJournal(fixed_path=os.path.join(out_dir, "tradeall_shadow.log")),
                 now_fn=clock,
                 compute_vol=(speed != "fast"))
             ta._kalman_ref = shadow
@@ -548,7 +548,7 @@ def run_backtest(symbol, start_ts, end_ts, speed, run_id, source, cache24_file=N
                         ta.logic("BIG", not bool(small_placed), symbol, gradient, slope_big, trend_state_big, price)
 
                     need_eps = (
-                        ts - shadow._last_fed.get(symbol, -1e18) >= shadow_signals.KALMAN_SAMPLE_SEC
+                        ts - shadow._last_fed.get(symbol, -1e18) >= cachetrend.KALMAN_SAMPLE_SEC
                         and len(shadow._fed_prices.get(symbol, ())) < 4
                     )
                     shadow_fields = shadow.update(
@@ -603,8 +603,8 @@ def run_backtest(symbol, start_ts, end_ts, speed, run_id, source, cache24_file=N
                         gradient, _gc, _sf, _gr = window_small.get_short_trend()
                         slope_big, _ = analyzer_big.check_price_change(ta.PRICE_CHANGE_THRESHOLD_BIG_EUR)
                     if not shadow.compute_vol and shadow_fields:
-                        v1h = shadow_signals.calculate_volatility_1h(window_big.prices, window_big.sample_rate_sec)
-                        adapt_re, adapt_dca = shadow_signals.adaptive_thresholds(v1h)
+                        v1h = calculate_volatility_1h(window_big.prices, window_big.sample_rate_sec)
+                        adapt_re, adapt_dca = adaptive_thresholds(v1h)
                         shadow_fields = {
                             **shadow_fields,
                             "vol_1h_pct": v1h,

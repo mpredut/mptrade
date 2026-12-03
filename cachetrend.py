@@ -2269,7 +2269,7 @@ class KalmanJournal:
             cols = (ts, symbol, signal, "trend_start", state, old_state, price, vel, vel_std)
             append_text_line(self._path(), "|".join(sanitize_pipe_field(c) for c in cols))
         except Exception as e:  # noqa: BLE001 -- Logging must not stop the host.
-            print(f"[shadow_signals] error writing kalman journal: {e}")
+            print(f"[kalman_state] error writing kalman journal: {e}")
 
 
 class KalmanStateTracker:
@@ -2331,7 +2331,7 @@ class KalmanStateTracker:
                     )
                     self._state = self._coalesce_state_map(raw_loaded)
             except Exception as e:  # noqa: BLE001
-                print(f"[shadow_signals] error loading initial kalman state: {e}")
+                print(f"[kalman_state] error loading initial kalman state: {e}")
         self._last_state_write = 0.0
         self._kalman: dict = {}
         self._last_fed: dict = {}      # Last Kalman feed timestamp per symbol.
@@ -2410,7 +2410,7 @@ class KalmanStateTracker:
                     self._last_state_write = now
                     self._last_written_count = len(merged)
             except Exception as e:  # noqa: BLE001
-                print(f"[shadow_signals] error writing shadow state: {e}")
+                print(f"[kalman_state] error writing shadow state: {e}")
 
     def current_trend(self, symbol: str) -> tuple:
         """Return Kalman trend and state age for tradeall's live order gate."""

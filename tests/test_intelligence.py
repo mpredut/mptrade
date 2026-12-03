@@ -37,7 +37,6 @@ import providers.market_api as market_api
 import pytest
 import qlimit_order_guard
 import rtrade
-import shadow_signals
 import subprocess
 import symbols
 import sys
@@ -313,7 +312,7 @@ from providers.strategy_executor import OrderStatus, ProviderError
 from providers.t212_provider import T212Provider
 from qlimit_order_guard import resolve_cached_gaussian_horizon
 from rtrade_pair_store import RTradePairStore
-from shadow_signals import KalmanStateTracker
+from cachetrend import KalmanStateTracker
 from state_io import (
     atomic_snapshot_file,
     read_json_dict_recovering as read_json_cached,
@@ -2659,8 +2658,8 @@ def test_iter60_kalman_ms_timestamps_bybit_lookup_and_whale_percent_scales(tmp_p
     assert fired_ev is not None and fired_ev.ts < 1e11
 
     # 2. KalmanStateTracker supports (ts, price) pairs in big_prices and millisecond timestamps
-    journal = shadow_signals.KalmanJournal(fixed_path=os.devnull)
-    tracker = shadow_signals.KalmanStateTracker(journal=journal, now_fn=lambda: 1700000060.0, compute_vol=False)
+    journal = cachetrend.KalmanJournal(fixed_path=os.devnull)
+    tracker = cachetrend.KalmanStateTracker(journal=journal, now_fn=lambda: 1700000060.0, compute_vol=False)
     pair_hist = [(1700000000000.0 - (20 - i) * 60_000.0, 100.0 + i * 0.1) for i in range(20)]
     tracker.update("BTCUSDC", 1700000000000.0, 102.5, 0.05, pair_hist, 60.0)
     tr_val, age_sec = tracker.current_trend("btcusdc")
@@ -3562,8 +3561,8 @@ def test_iter70_t212_state_ms_shadow_vol_tradeall_and_rtrade_recovery():
     assert ts.is_trend_fresh() is True
     assert ts.check_trend_expiration() is False
 
-    # 3. shadow_signals.KalmanStateTracker.update normalizes symbol case and migrates existing _state entry
-    tracker = shadow_signals.KalmanStateTracker(state_path=None, compute_vol=False)
+    # 3. cachetrend.KalmanStateTracker.update normalizes symbol case and migrates existing _state entry
+    tracker = cachetrend.KalmanStateTracker(state_path=None, compute_vol=False)
     tracker._state["btcusdc"] = {"kalman_trend": 1, "ts": 1700000000.0}
     tracker.update("btcusdc", 1700000060.0, 100.0, 0.1, [100.0, 100.5], 1.0)
     assert "BTCUSDC" in tracker._state

@@ -100,7 +100,6 @@ from providers.strategy_executor import PairPrecision
 import qlimit_order_guard as qog
 import rtrade as rt
 from rtrade_pair_store import RTradePairStore
-import shadow_signals
 from state_io import stage_previous_generation
 from strategies import spot_engine as se, spot_rules as sr
 from strategies.position_exit_manager import (
@@ -246,11 +245,11 @@ def test_botcore_env_helpers_handle_zero_booleans_and_non_finite_values():
 
 def test_shadow_and_outcome_log_hardening(tmp_path, monkeypatch):
     monkeypatch.setenv("TEST_SHADOW_FLOAT", "nan")
-    assert shadow_signals.pos_float_env("TEST_SHADOW_FLOAT", 15.0) == 15.0
+    assert botcore.pos_float_env("TEST_SHADOW_FLOAT", 15.0) == 15.0
     monkeypatch.setenv("TEST_SHADOW_FLOAT", "-1")
-    assert shadow_signals.pos_float_env("TEST_SHADOW_FLOAT", 15.0) == 15.0
+    assert botcore.pos_float_env("TEST_SHADOW_FLOAT", 15.0) == 15.0
 
-    tracker = shadow_signals.KalmanStateTracker(state_path=str(tmp_path / "kalman.json"))
+    tracker = ct.KalmanStateTracker(state_path=str(tmp_path / "kalman.json"))
     tracker._last_state_write = 9999999999.0
     tracker._last_fed["BTCUSDC"] = 9999999999.0
     tracker._last_vol_time["BTCUSDC"] = 9999999999.0
@@ -745,9 +744,9 @@ def test_spot_engine_trailing_core_and_pricewindow_hardening():
     assert w.calculate_acceleration(window_sec=True) != (float("nan"), float("nan"))
 
 
-def test_shadow_signals_utils_and_volatility_hardening():
-    # 1. shadow_signals.KalmanStateTracker.current_trend and update handle None/NaN/bool safely
-    tracker = shadow_signals.KalmanStateTracker(state_path=None, compute_vol=False)
+def test_kalman_state_utils_and_volatility_hardening():
+    # 1. ct.KalmanStateTracker.current_trend and update handle None/NaN/bool safely
+    tracker = ct.KalmanStateTracker(state_path=None, compute_vol=False)
     tracker._state["BTCUSDC"] = {"kalman_trend": 1, "ts": None}
     assert tracker.current_trend("BTCUSDC") == (None, 1e18)
     out = tracker.update("BTCUSDC", 100.0, 85000.0, float("nan"), [], float("nan"))

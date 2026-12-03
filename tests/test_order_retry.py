@@ -24,7 +24,7 @@ from providers.strategy_executor import (
     ProviderError,
     SubmissionOutcome,
 )
-from shadow_signals import KalmanStateTracker
+from cachetrend import KalmanStateTracker
 from tests.conftest import DummySpotExecutionProvider, TempDirTestCase
 from types import SimpleNamespace
 from unittest.mock import patch

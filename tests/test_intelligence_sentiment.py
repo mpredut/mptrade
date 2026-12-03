@@ -12,7 +12,7 @@ import order_retry
 import os
 import pathlib
 import pytest
-import shadow_signals as ss
+import cachetrend as ct
 import sqlite3
 import subprocess
 import time
@@ -2621,7 +2621,7 @@ def test_open_order_live_dist_recompute_bimodal_vah_and_range_ob_sync(tmp_path):
 
     # 12. Short-series Kalman warm-seed alignment and prompt fallback RESTING_IN_BOOK normalization
 
-    tracker = ss.KalmanStateTracker(journal=ss.KalmanJournal(fixed_path=os.devnull), compute_vol=False)
+    tracker = ct.KalmanStateTracker(journal=ct.KalmanJournal(fixed_path=os.devnull), compute_vol=False)
     # 122 samples at 1s with KALMAN_SAMPLE_SEC=60: last sample is at ts=1000, prior 60s steps at idx 61 and idx 1
     big_p = [100.0 + i * 0.1 for i in range(121)] + [100.0 + 120 * 0.1]  # zero 1s tick between idx 120 and 121
     k_fields = tracker.update("TESTUSDC", 1000.0, big_p[-1], 0.05, big_p, 1.0)
@@ -4699,7 +4699,7 @@ def test_sentiment_advisor_subdomain_cache_dir_pretrade_walls_fills_and_tracebac
     assert any("FOMC Rate Decision" in w for w in cal_av["upcoming_windows"])
 
     # AW: KalmanStateTracker.update warm-starts from a collections.deque big_prices (PriceWindow.prices)
-    tracker_aw = ss.KalmanStateTracker(state_path=None, compute_vol=False)
+    tracker_aw = ct.KalmanStateTracker(state_path=None, compute_vol=False)
     deque_prices_aw = deque(220.0 + i * 0.005 for i in range(3600))
     k_aw = tracker_aw.update("TAOUSDC", 1_793_830_000.0, 238.0, epsilon=0.05, big_prices=deque_prices_aw, big_sample_rate=1.0)
     assert k_aw["kalman_vel"] > 0.0

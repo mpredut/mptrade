@@ -28,7 +28,7 @@ from providers.market_api import (
     resolve_runtime_market_regime_snapshot,
 )
 api = mkt
-import shadow_signals
+from cachetrend import KalmanStateTracker
 from state_io import append_text_line
 
 from pricewindow import (  # noqa: F401 (re-export: test compat)
@@ -905,13 +905,13 @@ class TrendCoordinator:
         self._dirty = {s: True for s in self.symbols}      # Force an initial evaluation.
         self._last_eval = {s: 0.0 for s in self.symbols}
 
-        # shadow_signals originally combined a Kalman trend and adaptive volatility.
+        # The Kalman shadow signal originally combined a trend and adaptive volatility.
         # Only adaptive values remain observational because tradeall has no
         # reentry/DCA consumer. The Kalman trend moved to real trading on July 19:
         # KALMAN_MODES gates every order and primary Kalman starts orders for
         # KALMAN_PRIMARY_SYMBOLS. Guard setup and calls so a failure cannot stop trading.
         try:
-            self._kalman_state = shadow_signals.KalmanStateTracker(
+            self._kalman_state = KalmanStateTracker(
                 state_path=get_kalman_state_path(),
                 read_only=True,
             )
@@ -919,7 +919,7 @@ class TrendCoordinator:
             _kalman_ref = self._kalman_state   # _fire_order's gate reads this signal.
             print(f"[KALMAN-GATE] active, modes={KALMAN_MODES}")
         except Exception as _e:  # noqa: BLE001
-            print(f"[TrendCoordinator] shadow_signals unavailable (continuing without it): {_e}")
+            print(f"[TrendCoordinator] Kalman state unavailable (continuing without it): {_e}")
             self._kalman_state = None
 
         self._regime_ctx_memo = {}

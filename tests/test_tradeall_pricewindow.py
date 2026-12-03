@@ -20,7 +20,7 @@ import os
 import pricewindow as pw_mod
 import pytest
 import random
-import shadow_signals
+import cachetrend
 import sys
 import tempfile
 import threading
@@ -175,8 +175,8 @@ class TestTradeallOrderBoundary(unittest.TestCase):
 
         with self.subTest("ages signal on replay clock"):
             sim_now = [1_780_000_000.0]
-            shadow = shadow_signals.KalmanStateTracker(
-                journal=shadow_signals.KalmanJournal(fixed_path=os.devnull),
+            shadow = cachetrend.KalmanStateTracker(
+                journal=cachetrend.KalmanJournal(fixed_path=os.devnull),
                 now_fn=lambda: sim_now[0])
             shadow._state["TAOUSDC"] = {"kalman_trend": 1, "ts": sim_now[0] - 10.0}
             with (patch.object(ta, "_kalman_ref", shadow),
