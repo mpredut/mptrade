@@ -43,6 +43,7 @@ from intelligence.sentiment.openai_compat_rest import (
 )
 from intelligence.sentiment.qwen_cli_runner import (
     QWEN_CLI_MODEL_PREFIX,
+    classify_qwen_cli_failure,
     format_qwen_cli_model_id,
     resolve_qwen_cli_config,
     strip_qwen_cli_prefix,
@@ -246,10 +247,14 @@ def _is_external_transport_ready(
         return False, ""
     if explicit_slug:
         formatted = str(spec.format_fn(explicit_slug) or "")
-        return bool(formatted), formatted
-    models = getattr(cfg, "models", ()) or ()
-    model_id = _first_eligible_transport_model(models, spec.format_fn, allow_degraded=allow_degraded)
-    return bool(model_id), model_id
+        ready, model_id = bool(formatted), formatted
+    else:
+        models = getattr(cfg, "models", ()) or ()
+        model_id = _first_eligible_transport_model(models, spec.format_fn, allow_degraded=allow_degraded)
+        ready = bool(model_id)
+    if ready and GeminiQuotaRouterMixin.external_transport_failure_active(spec.name):
+        return False, ""
+    return ready, model_id
 
 
 def resolve_configured_openai_compat_model(
@@ -547,6 +552,13 @@ def resolve_latency_demotion_ttl_sec(default: float = 14400.0) -> float:
     return max(300.0, val if val is not None else default)
 
 
+def resolve_transport_failure_cooldown_sec(default: float = 900.0) -> float:
+    """Return bounded ``LLM_TRANSPORT_FAILURE_COOLDOWN_SEC`` in ``[60, 86400]`` (default 900s = 15 min)."""
+    raw = float_env("LLM_TRANSPORT_FAILURE_COOLDOWN_SEC", default=default)
+    val = safe_pos_float(raw, default)
+    return max(60.0, min(86400.0, val if val is not None else default))
+
+
 def _normalize_expiry_ts(raw_val: Any) -> Optional[float]:
     """Normalize an expiry epoch timestamp (seconds or milliseconds) to finite positive epoch seconds."""
     return normalize_epoch_sec(raw_val, default=None)
@@ -591,6 +603,21 @@ def _is_model_runtime_exhausted(rt_exhausted: Mapping[str, Any], model_name: str
     exp_raw = _lookup_bucket_remaining(rt_exhausted, model_name)
     exp = _normalize_expiry_ts(exp_raw)
     return exp is not None and exp > now_ts
+
+
+def _active_transport_failure(
+    health_map: Any,
+    transport_name: str,
+    now_ts: float,
+) -> Optional[Dict[str, Any]]:
+    """Return the active failure-cooldown entry for ``transport_name`` from a persisted health map, or None."""
+    if not isinstance(health_map, Mapping) or not transport_name:
+        return None
+    info = health_map.get(transport_name)
+    if not isinstance(info, Mapping):
+        return None
+    until = _normalize_expiry_ts(info.get("cooldown_until_ts")) or 0.0
+    return dict(info) if until > now_ts else None
 
 
 def resolve_primary_agy_models(
@@ -684,17 +711,20 @@ def summarize_llm_providers_status(
             "missing_configured_models": missing_models,
         }
     }
+    health_map = quota_snapshot.get("external_transport_health") if isinstance(quota_snapshot, Mapping) else None
     for ext_spec in EXTERNAL_TRANSPORT_SPECS:
         cfg = ext_spec.config_resolver()
         models = list(getattr(cfg, "models", ()) or ()) if cfg is not None else []
         p_topics = list(getattr(cfg, "primary_topics", ()) or ()) if cfg is not None else []
         ready, first_model = _is_external_transport_ready(ext_spec, cfg=cfg) if cfg is not None else (False, "")
+        failure = _active_transport_failure(health_map, ext_spec.name, time.time())
         transports[ext_spec.name] = {
             "configured": cfg is not None,
             "ready": ready,
             "primary_model": first_model,
             "models": models,
             "primary_topics": p_topics,
+            "failure_reason": str(failure.get("reason") or "") if failure else "",
         }
 
     trading_topics = resolve_primary_trading_topics()
@@ -1299,6 +1329,16 @@ class GeminiQuotaRouterMixin:
                     if exp_ts > now:
                         runtime_exhausted[str(m_name)] = exp_ts
 
+            # External transport health is independent of the agy OAuth account: preserve active cooldowns.
+            transport_health: Dict[str, Dict[str, Any]] = {}
+            prev_health = prev.get("external_transport_health")
+            if isinstance(prev_health, dict):
+                for t_name, info in prev_health.items():
+                    if not isinstance(t_name, str) or not t_name.strip() or not isinstance(info, dict):
+                        continue
+                    if (_normalize_expiry_ts(info.get("cooldown_until_ts")) or 0.0) > now:
+                        transport_health[t_name.strip().lower()] = dict(info)
+
             latency_demoted: Dict[str, Dict[str, Any]] = {}
             expired_demoted: list[tuple[str, Dict[str, Any]]] = []
             prev_demoted = prev.get("latency_demoted_models")
@@ -1338,6 +1378,8 @@ class GeminiQuotaRouterMixin:
             }
             if latency_demoted:
                 snapshot["latency_demoted_models"] = latency_demoted
+            if transport_health:
+                snapshot["external_transport_health"] = transport_health
             cls._cache_and_save_quota_state_locked(state_path, snapshot, _save_json_state)
 
         if expired_demoted:
@@ -1554,6 +1596,177 @@ class GeminiQuotaRouterMixin:
                 f"The 4-hour model/quota monitor will verify tokens, credits, and availability to restore {clean_slow}."
             )
             cls._send_llm_routing_ntfy(title, msg, topic_env_key="NTFY_TOPIC_ERROR")
+        return True
+
+    @classmethod
+    def external_transport_failure_active(
+        cls,
+        transport_name: str,
+        *,
+        now_ts: Optional[float] = None,
+    ) -> bool:
+        """Return True when ``transport_name`` is inside a persistent (auth/model-unavailable) failure cooldown.
+
+        Transient failures (429/timeout) are recorded for observability but never gate routing, so a
+        last-resort external fallback can still rescue a cycle after a brief rate-limit blip.
+        """
+        t_name = transport_name.strip().lower() if isinstance(transport_name, str) else ""
+        if t_name not in EXTERNAL_TRANSPORT_BY_NAME:
+            return False
+        now = safe_pos_float(now_ts, default=None) or time.time()
+        cand = cls._QUOTA_MEM_CACHE
+        if not isinstance(cand, dict) or not cand:
+            state_path = cls._get_quota_state_path()
+            _read_json_dict = _gc_attr("read_json_dict", read_json_dict)
+            cand = cls._read_quota_state_path(state_path, _read_json_dict, default={})
+        health = cand.get("external_transport_health") if isinstance(cand, dict) else None
+        entry = _active_transport_failure(health, t_name, now)
+        return entry is not None and str(entry.get("reason") or "") in ("auth_expired", "model_unavailable")
+
+    @classmethod
+    def record_external_transport_failure(
+        cls,
+        transport_name: str,
+        model_name: str,
+        detail: str,
+        *,
+        now_ts: Optional[float] = None,
+    ) -> bool:
+        """Persist an external transport failure cooldown and alert the operator on auth/model-unavailable failures.
+
+        Auth and model-unavailable failures cool down for ``LLM_TRANSPORT_FAILURE_COOLDOWN_SEC``;
+        transient/unclassified failures cool down for 1/10 of that value (min 60s). While a cooldown
+        is active the transport reports ``transport_ready=False``, so primary routing skips it and
+        agy low-quota alert suppression is lifted automatically.
+        """
+        t_name = transport_name.strip().lower() if isinstance(transport_name, str) else ""
+        if t_name not in EXTERNAL_TRANSPORT_BY_NAME:
+            return False
+        cleaned_model = model_name.strip() if isinstance(model_name, str) else ""
+        clean_detail = (detail.strip() if isinstance(detail, str) else "")[:200]
+        reason = classify_qwen_cli_failure(clean_detail) if t_name == "qwen_cli" else ""
+        cooldown_sec = resolve_transport_failure_cooldown_sec()
+        persistent = reason in ("auth_expired", "model_unavailable")
+        eff_ttl = cooldown_sec if persistent else max(60.0, cooldown_sec / 10.0)
+        now = safe_pos_float(now_ts, default=None) or time.time()
+        state_path, _read_json_dict, _save_json_state = (
+            cls._get_quota_state_path(),
+            _gc_attr("read_json_dict", read_json_dict),
+            _gc_attr("save_json_state", save_json_state),
+        )
+        already_active = False
+        failures = 1
+        send_alert = False
+        alert_default_cd = resolve_latency_demotion_ttl_sec()
+        alert_cooldown = max(
+            300.0, safe_float(float_env("LLM_QUOTA_ALERT_COOLDOWN_SEC", default=alert_default_cd), alert_default_cd)
+        )
+        with cls._quota_state_rmw_lock(state_path, _save_json_state):
+            data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
+            if not isinstance(data, dict):
+                data = {}
+            health = (
+                data.get("external_transport_health")
+                if isinstance(data.get("external_transport_health"), dict)
+                else {}
+            )
+            existing = health.get(t_name)
+            prev_alert_ts = 0.0
+            if isinstance(existing, dict):
+                prev_until = _normalize_expiry_ts(existing.get("cooldown_until_ts")) or 0.0
+                already_active = prev_until > now
+                prev_alert_ts = normalize_epoch_sec(existing.get("last_alert_ts"), default=0.0) or 0.0
+                if prev_until > now - eff_ttl:
+                    failures = safe_nonneg_int(existing.get("consecutive_failures"), 0) + 1
+            entry: Dict[str, Any] = {
+                "reason": reason or "transient",
+                "detail": clean_detail,
+                "model": cleaned_model,
+                "failed_ts": now,
+                "cooldown_until_ts": now + eff_ttl,
+                "consecutive_failures": failures,
+            }
+            send_alert = (
+                persistent
+                and not already_active
+                and (prev_alert_ts <= 0.0 or now - prev_alert_ts >= alert_cooldown)
+            )
+            if send_alert:
+                entry["last_alert_ts"] = now
+            elif prev_alert_ts > 0.0:
+                entry["last_alert_ts"] = prev_alert_ts
+            health[t_name] = entry
+            data["external_transport_health"] = health
+            data.setdefault("checked_ts", now)
+            cls._cache_and_save_quota_state_locked(state_path, data, _save_json_state)
+
+        logger.warning(
+            "External LLM transport '%s' failure recorded (model=%s, reason=%s, consecutive=%d); cooldown %.0fs.",
+            t_name, cleaned_model, reason or "transient", failures, eff_ttl,
+        )
+        if send_alert:
+            if reason == "auth_expired":
+                title = f"\U0001f6d1 AI LLM {t_name} Subscription Session Expired"
+                fix = (
+                    "Re-authenticate the headless Qwen CLI on the trading host "
+                    "(run `qwen`, then `/auth`, choose qwen-subscription)."
+                )
+            else:
+                title = f"\u26a0\ufe0f AI LLM {t_name} Model Unavailable"
+                fix = (
+                    "Model slug missing from the subscription catalog (or the session expired and the catalog "
+                    "could not load). Verify `QWEN_CLI_MODELS` via `qwen` `/model` and sign-in via `/auth`."
+                )
+            msg = (
+                f"Primary transport '{t_name}' model '{cleaned_model}' failed ({failures} consecutive): "
+                f"{clean_detail or 'unknown error'}. {fix} "
+                f"Routing falls back to agy CLI during a {eff_ttl / 60.0:.0f} min cooldown; "
+                f"agy low-quota alerts are re-enabled while the external primary is down."
+            )
+            cls._send_llm_routing_ntfy(title, msg, topic_env_key="NTFY_TOPIC_ERROR")
+        return True
+
+    @classmethod
+    def record_external_transport_success(cls, transport_name: str) -> bool:
+        """Clear a persisted external transport failure cooldown after a successful call and notify recovery."""
+        t_name = transport_name.strip().lower() if isinstance(transport_name, str) else ""
+        if t_name not in EXTERNAL_TRANSPORT_BY_NAME:
+            return False
+        cand = cls._QUOTA_MEM_CACHE
+        if isinstance(cand, dict) and cand:
+            health = cand.get("external_transport_health")
+            if not isinstance(health, dict) or t_name not in health:
+                return False
+        state_path, _read_json_dict, _save_json_state = (
+            cls._get_quota_state_path(),
+            _gc_attr("read_json_dict", read_json_dict),
+            _gc_attr("save_json_state", save_json_state),
+        )
+        removed: Optional[Dict[str, Any]] = None
+        with cls._quota_state_rmw_lock(state_path, _save_json_state):
+            data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
+            if not isinstance(data, dict):
+                return False
+            health = data.get("external_transport_health")
+            if not isinstance(health, dict) or t_name not in health:
+                return False
+            entry = health.pop(t_name)
+            removed = dict(entry) if isinstance(entry, dict) else {}
+            if health:
+                data["external_transport_health"] = health
+            else:
+                data.pop("external_transport_health", None)
+            cls._cache_and_save_quota_state_locked(state_path, data, _save_json_state)
+
+        logger.info("External LLM transport '%s' recovered; failure cooldown cleared.", t_name)
+        if str((removed or {}).get("reason") or "") in ("auth_expired", "model_unavailable"):
+            cls._send_llm_routing_ntfy(
+                f"\u2705 AI LLM {t_name} Primary Restored",
+                f"Transport '{t_name}' answered successfully after "
+                f"{safe_nonneg_int((removed or {}).get('consecutive_failures'), 1)} recorded failure(s); "
+                f"primary routing and agy alert suppression resume.",
+                topic_env_key="NTFY_TOPIC_SERVER",
+            )
         return True
 
     @classmethod

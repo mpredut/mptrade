@@ -1229,6 +1229,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
         allow_readonly_tools: bool = False,
     ) -> Optional[str]:
         """Query Qwen Code CLI across configured subscription models (headless by default, or read-only workspace mode for SRE)."""
+        if self.external_transport_failure_active("qwen_cli"):
+            logger.info("Qwen CLI transport in failure cooldown; skipping external route.")
+            return None
         _, exp_slug = strip_qwen_cli_prefix(explicit_model)
         cfg = resolve_qwen_cli_config(
             bin_path=self._qwen_cli_bin,
@@ -1267,9 +1270,11 @@ class GeminiClient(GeminiQuotaRouterMixin):
             exec_cwd=exec_cwd,
             allow_readonly_tools=allow_readonly_tools,
             run_fn=subprocess.run,
+            failure_sink=lambda slug, detail: self.record_external_transport_failure("qwen_cli", slug, detail),
         )
         if not text:
             return None
+        self.record_external_transport_success("qwen_cli")
         self.last_model_used = model_id
         self._cache_put(
             selected_model or model_id or "",

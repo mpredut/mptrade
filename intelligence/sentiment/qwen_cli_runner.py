@@ -99,6 +99,48 @@ QWEN_CLI_READONLY_EXCLUDED_TOOLS: tuple[str, ...] = tuple(
     t for t in QWEN_CLI_EXCLUDED_TOOLS if t not in QWEN_CLI_READONLY_TOOLS
 )
 
+QWEN_CLI_AUTH_FAILURE_TOKENS: tuple[str, ...] = (
+    "session_changed",
+    "credentials are no longer valid",
+    "sign in again",
+    "invalid_grant",
+    "invalid_token",
+    "subscription_sign_in_required",
+)
+QWEN_CLI_MODEL_UNAVAILABLE_TOKENS: tuple[str, ...] = (
+    "no longer available",
+    "unknown model",
+    "model not found",
+    "not recognized as a known model",
+    "invalid model selection",
+)
+QWEN_CLI_TRANSIENT_FAILURE_TOKENS: tuple[str, ...] = (
+    "429",
+    "too many requests",
+    "rate limit",
+    "resource_exhausted",
+    "timeout",
+    "timed out",
+    "overloaded",
+    "502",
+    "503",
+    "could not load qwen subscription models",
+)
+
+
+def classify_qwen_cli_failure(detail: Any) -> str:
+    """Classify a Qwen CLI failure detail as ``auth_expired``, ``model_unavailable``, ``transient``, or ``""``."""
+    txt = (clean_scalar_str(detail) or "").lower()
+    if not txt:
+        return ""
+    if any(tok in txt for tok in QWEN_CLI_AUTH_FAILURE_TOKENS):
+        return "auth_expired"
+    if any(tok in txt for tok in QWEN_CLI_MODEL_UNAVAILABLE_TOKENS):
+        return "model_unavailable"
+    if any(tok in txt for tok in QWEN_CLI_TRANSIENT_FAILURE_TOKENS):
+        return "transient"
+    return ""
+
 
 @dataclass(frozen=True)
 class QwenCliConfig:
@@ -309,10 +351,13 @@ def query_qwen_cli_chat(
     exec_cwd: Optional[str] = None,
     allow_readonly_tools: bool = False,
     run_fn: Optional[Callable[..., Any]] = None,
+    failure_sink: Optional[Callable[[str, str], None]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """Query Qwen Code CLI across candidate models via stdin (headless by default, or read-only SRE mode).
 
     Returns ``(response_text, canonical_model_used)`` on success or ``(None, None)`` on failure.
+    ``failure_sink(model_slug, detail)`` is invoked for each failed transport attempt (not for
+    non-JSON/hallucinated content rejections) so callers can persist transport health cooldowns.
     """
     if config is None or not config.bin_path or not isinstance(prompt, str) or not prompt.strip():
         return None, None
@@ -359,6 +404,8 @@ def query_qwen_cli_chat(
                 stderr_snippet = (clean_scalar_str(getattr(proc, "stderr", "")) or "")[:200]
                 detail = err_msg or stderr_snippet or f"rc={rc}"
                 logger.warning("Qwen CLI attempt with model '%s' failed (%s); trying next.", model_slug, detail)
+                if callable(failure_sink):
+                    failure_sink(model_slug, detail)
                 continue
             if require_json:
                 parsed_obj = extract_json_object(text)
@@ -375,6 +422,8 @@ def query_qwen_cli_chat(
             return text, format_qwen_cli_model_id(model_slug)
         except Exception as exc:
             logger.warning("Qwen CLI attempt with model '%s' failed: %s", model_slug, exc)
+            if callable(failure_sink):
+                failure_sink(model_slug, str(exc))
     return None, None
 
 
@@ -389,6 +438,7 @@ __all__ = [
     "QWEN_CLI_READONLY_TOOLS",
     "QwenCliConfig",
     "build_qwen_cli_command",
+    "classify_qwen_cli_failure",
     "extract_qwen_cli_text",
     "format_qwen_cli_model_id",
     "is_hallucinated_tool_call_payload",
