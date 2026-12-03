@@ -18849,7 +18849,7 @@ def test_cycle9_10_static_precision_hl_buy_buf_gw_min_survival_rules_and_gold_mi
     crypto_comp = build_supervisor_prompt(snap, logs=None, spec=topic_spec("auto_cryptotrade_executor"), compact_rules=True)
     share_full = build_supervisor_prompt(snap, logs=None, spec=topic_spec("auto_sharetrade_executor"), compact_rules=False)
     assert "positive-EV `target_px` >= max(0.10%, 2x venue RT fee)" in crypto_full
-    assert "hourly replace churn cap (6/h if move < 0.25%)" in crypto_full
+    assert "hourly replace churn cap" not in crypto_full  # mechanical churn cap stays in code, out of the AI prompt
     assert "48h cooldown" in crypto_full
     assert "48h cooldown" in crypto_comp
     assert "| 0.01 | 0.01 | 0.01 |" in share_full

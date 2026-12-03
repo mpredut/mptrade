@@ -924,26 +924,23 @@ def build_supervisor_prompt(
                 "`statedb/orders/`, `logs/`, `providers.market_api`, and multi-year zoom via `verify_tools/chart_view.py`.\n"
             )
         )
+        # AGENTS.md "AI Prompt = Judgment Only": mechanical guards the AI cannot override (replace-churn,
+        # whipsaw count, daily BUY budget) live in code and stay out of the prompt; only judgment signals remain.
         tasks.append(
             f"{len(tasks) + 1}. Formulate symmetric autonomous trading decisions across {target_desc}:\n"
             + read_access_clause
             + "   - ZERO PROFIT OR STRATEGY GUARDS (AI SURVIVAL BREAKERS ONLY): Maximize risk-adjusted net NAV (after fees). Deterministic order_guard gates "
             "(G_PROF, GO1, GT_*, G_QLIMIT*, GI_*, GLLM*) are BYPASSED on BUY & SELL \u2014 zero artificial cooldowns or dedup locks; parallel bots are advisory only. "
             "Active AI breakers: "
-            f"flip cooldown ({flip_cd_min:g}m `by=AI` / {bot_flip_cd_min:g}m `by=BOT`, unless `target_px`, net edge>=`flip_min_edge`, or emergency `invalidation_px` drop), 6h whipsaw cap, "
+            f"flip cooldown ({flip_cd_min:g}m `by=AI` / {bot_flip_cd_min:g}m `by=BOT`, unless `target_px`, net edge>=`flip_min_edge`, or emergency `invalidation_px` drop), "
             + ev_rr_clause
-            + (
-                f"hourly replace churn cap ({max_hr_rep}/h if move < {rep_min_delta_pct:g}%), "
-                if max_hr_rep > 0
-                else ""
-            )
             + f"loss SELL @ `Pos52w<={ann_pos52w:g}%` (`spot>=low_52w`) -> `conf>={ann_min_conf:g}` & `urgency:\"HIGH\"`, "
             + (
-                "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY cooldown (ADVISORY: you MAY override on a confirmed reclaim = `bottom_6h(reclaim>0%)` "
+                "48h `AI Decision Scorecard` BUY cooldown (ADVISORY: you MAY override on a confirmed reclaim = `bottom_6h(reclaim>0%)` "
                 + ("or swept 52w low reclaimed + `rvol`>0" if is_equities else "or swept 52w low reclaimed + `rvol`/`spot_cvd_15m`>0")
                 + "; re-enter near-BBO with reduced ATR-aware size, justify in `thesis`).\n"
                 if sc_cd_mode == "advisory"
-                else "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY shadow cooldown.\n"
+                else "48h `AI Decision Scorecard` BUY shadow cooldown.\n"
             )
             + "   - SUPERVISORY AUTHORITY TO AUDIT & REPAIR / REVERSE UNWANTED BOT OR FLEET TRADES (`by=BOT`/`by=MANUAL` vs `by=AI`): "
             "Audit interim bot/manual fills/orders independently. Pre-fill `CANCEL` is immediate via `\"decision\":\"CANCEL\"`+`cancel_order_ids:[...]` "
@@ -1012,11 +1009,8 @@ def build_supervisor_prompt(
         if min_tgt_rr > 0:
             surv_bits.append(f"RR>={min_tgt_rr:g}x")
         surv_bits.append(f"flip-cd({flip_cd_min:g}m/{bot_flip_cd_min:g}m-BOT)")
-        if max_hr_rep > 0:
-            surv_bits.append(f"{max_hr_rep}/h-replace")
         surv_bits.extend((
             f"Pos52w<={ann_pos52w:g}%-loss-SELL(conf>={ann_min_conf:g}+HIGH)",
-            "daily-buy-cap",
             "scorecard",
         ))
         compact_surv = ", ".join(surv_bits)
