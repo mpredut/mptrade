@@ -1170,6 +1170,15 @@ class TestTrackAndPlaceOrder(unittest.TestCase):
 
 
 class TestLogicSmall(unittest.TestCase):
+    def setUp(self):
+        # Panic-exit logic is tested in isolation; production disables it (deterministic
+        # bots are profit-only), so the flag is patch-enabled here independent of config.env.
+        self._panic_flag = patch.object(ta, "ACCEL_LOSS_SELL_ENABLED", True)
+        self._panic_flag.start()
+
+    def tearDown(self):
+        self._panic_flag.stop()
+
     def test_logic_small_fires_buy_on_positive_surge(self):
         trend_state = ta.TrendState(300, 300)
         with patch.object(ta, "track_and_place_order", return_value=[123]) as mock_order:

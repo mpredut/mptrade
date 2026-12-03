@@ -34,6 +34,11 @@ class MonitorOrderPreflightTest(TempDirTestCase):
         self._native_replace_patcher = patch.object(
             monitororder, "_native_replace_enabled_for", return_value=False)
         self._native_replace_patcher.start()
+        # This class exercises preflight/cancel/dispatch mechanics; the SELL reprice profit
+        # gate is covered separately below, so stub it open here.
+        self._profit_gate_patcher = patch.object(
+            monitororder, "_sell_reprice_clears_profit_reference", return_value=True)
+        self._profit_gate_patcher.start()
 
     def tearDown(self):
         monitororder.reset_monitororder_state_for_test()
@@ -41,6 +46,7 @@ class MonitorOrderPreflightTest(TempDirTestCase):
         monitororder.order_retry.LOCK_FILE = self._old_queue_lock
         monitororder.order_retry.RETRY_ENABLED = self._old_retry_enabled
         monitororder.order_retry.RETRY_DEDUP = self._old_retry_dedup
+        self._profit_gate_patcher.stop()
         self._native_replace_patcher.stop()
         self._filter_patcher.stop()
         super().tearDown()
@@ -680,3 +686,86 @@ class MonitorOrderPreflightTest(TempDirTestCase):
         cancel_mock.assert_not_called()
         place_mock.assert_not_called()
         self.assertEqual(monitororder.order_retry.load_all(), [])
+
+    def test_sell_reprice_outside_profit_range_keeps_original_order(self):
+        monitororder.initial_sell_prices[101] = 95.0
+        orders = {101: {"price": 100.0, "quantity": 2.0}}
+        with (
+            patch.object(monitororder.api, "get_open_orders", return_value=orders),
+            patch.object(monitororder.api, "get_current_price", return_value=100.0),
+            patch.object(monitororder, "are_close", return_value=True),
+            patch.object(
+                monitororder, "_sell_reprice_clears_profit_reference", return_value=False
+            ) as prof_mock,
+            patch.object(monitororder.mkt, "preflight_order") as preflight,
+            patch.object(monitororder.api, "cancel_order") as cancel,
+            patch.object(monitororder.mkt, "place") as place,
+            patch("builtins.print"),
+        ):
+            monitororder.monitor_open_orders_by_type("BTCUSDC", "SELL")
+
+        prof_mock.assert_called_once()
+        preflight.assert_not_called()
+        cancel.assert_not_called()
+        place.assert_not_called()
+        self.assertEqual(list(monitororder.initial_sell_prices.items()), [(101, 95.0)])
+        self.assertEqual(monitororder.order_retry.load_all(), [])
+
+    def test_sell_reprice_inside_profit_range_proceeds(self):
+        monitororder.initial_sell_prices[101] = 95.0
+        orders = {101: {"price": 100.0, "quantity": 2.0}}
+        with (
+            patch.object(monitororder.api, "get_open_orders", return_value=orders),
+            patch.object(monitororder.api, "get_current_price", return_value=100.0),
+            patch.object(monitororder, "are_close", return_value=True),
+            patch.object(
+                monitororder, "_sell_reprice_clears_profit_reference", return_value=True
+            ) as prof_mock,
+            patch.object(monitororder.mkt, "preflight_order") as preflight,
+            patch.object(monitororder.api, "cancel_order") as cancel,
+            patch.object(monitororder.mkt, "place") as place,
+            patch("builtins.print"),
+        ):
+            monitororder.monitor_open_orders_by_type("BTCUSDC", "SELL")
+
+        prof_mock.assert_called_once()
+        preflight.assert_called_once()
+
+
+class SellRepriceProfitHelperTest(TempDirTestCase):
+    def test_uses_venue_profit_margin(self):
+        prov = SimpleNamespace(name="binance")
+        with (
+            patch.object(monitororder, "_resolve_provider", return_value=prov),
+            patch.object(monitororder.order_guard, "get_margin_cfg", return_value=0.15) as margin,
+            patch.object(
+                monitororder.order_guard, "check_math_profit_reference", return_value=False
+            ) as chk,
+        ):
+            ok = monitororder._sell_reprice_clears_profit_reference(
+                "BTCUSDC", 99.0, "Binance", "tradeall")
+        self.assertFalse(ok)
+        margin.assert_called_once_with("binance")
+        chk.assert_called_once_with(prov, "BTCUSDC", "SELL", 99.0, 0.15, module="tradeall")
+
+    def test_unconfigured_module_falls_back_to_venue_default(self):
+        prov = SimpleNamespace(name="binance")
+        with (
+            patch.object(monitororder, "_resolve_provider", return_value=prov),
+            patch.object(monitororder.order_guard, "get_margin_cfg", return_value=0.15),
+            patch.object(
+                monitororder.order_guard, "check_math_profit_reference",
+                side_effect=[KeyError("unspecified_sell_reference"), True],
+            ) as chk,
+        ):
+            ok = monitororder._sell_reprice_clears_profit_reference(
+                "BTCUSDC", 99.0, "Binance", "unspecified")
+        self.assertTrue(ok)
+        self.assertEqual(chk.call_count, 2)
+        self.assertIsNone(chk.call_args_list[1].kwargs["module"])
+
+    def test_without_provider_allows(self):
+        with patch.object(monitororder, "_resolve_provider", return_value=None):
+            self.assertTrue(
+                monitororder._sell_reprice_clears_profit_reference(
+                    "BTCUSDC", 99.0, "Binance", "tradeall"))

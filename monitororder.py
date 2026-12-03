@@ -19,6 +19,7 @@ api = mkt
 from providers.ohlc_utils import ProviderError
 from providers.order_status_ssot import is_confirmed_cancel_order_status
 from providers.strategy_executor import SubmissionRefused
+import order_guard
 import order_retry
 import order_lifecycle
 from botcore import (
@@ -255,6 +256,28 @@ def _resolve_provider(symbol: str, provider_name: str):
 
 def _native_replace_enabled_for(symbol: str, provider_name: str) -> bool:
     return order_lifecycle.native_replace_enabled(_resolve_provider(symbol, provider_name))
+
+
+def _sell_reprice_clears_profit_reference(
+    symbol: str, new_price: float, provider_name: str, owner: str
+) -> bool:
+    # The replace path bypasses G_PROF downstream so a post-cancel fallback submit cannot strand
+    # the position; re-apply the venue profit reference here, before any cancel. Deterministic
+    # bots are profit-only: a SELL reprice below the profit reference is skipped so the order
+    # rests until TTL cancels it, instead of chasing the market down and realizing a loss.
+    provider = _resolve_provider(symbol, provider_name)
+    if provider is None:
+        return True
+    margin = order_guard.get_margin_cfg(provider.name)
+    mod = order_guard.resolve_caller_module(owner)
+    try:
+        return order_guard.check_math_profit_reference(
+            provider, symbol, "SELL", new_price, margin, module=mod
+        )
+    except KeyError:
+        return order_guard.check_math_profit_reference(
+            provider, symbol, "SELL", new_price, margin, module=None
+        )
 
 
 def _record_replacement_success(
@@ -1108,6 +1131,15 @@ def monitor_open_orders_by_type(
             print(
                 f"Order {order_id} has an invalid or unfilled remaining quantity; "
                 "it is not canceled or replaced."
+            )
+            continue
+
+        if order_type == "SELL" and not _sell_reprice_clears_profit_reference(
+            symbol, new_price, provider_name, owner
+        ):
+            print(
+                f"[MONITORORDER] SELL {symbol} reprice to {format_price_log(new_price)} "
+                f"is below the profit reference; keeping order {order_id} resting until TTL."
             )
             continue
 

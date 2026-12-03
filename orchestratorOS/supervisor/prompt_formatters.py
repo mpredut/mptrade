@@ -170,10 +170,12 @@ _EQUITY_SWING_RUNNER_COMPACT_CLAUSE: str = (
 _ANTI_PANIC_POS52W_FULL_CLAUSE: str = (
     "before any loss SELL, check `Pos52w`/12m chart -- when `Pos52w<=25%` (near 1y low), "
     "do NOT panic-sell normal dips/annual-support retests; exit only on confirmed HTF support break + unabsorbed selling; "
-    f"hard breaker: loss SELL @ `Pos52w<={DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT:g}%` (`spot>=low_52w`) requires `conf>={DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE:g}` & `urgency:\"HIGH\"`"
+    f"hard breaker: loss SELL @ `Pos52w<={DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT:g}%` (`spot>=low_52w`) requires `conf>={DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE:g}` & `urgency:\"HIGH\"`; "
+    "bots are profit-only; YOU own crash loss-exits -- act on an extreme-accel cascade, don't HOLD a genuine breakdown"
 )
 _ANTI_PANIC_POS52W_COMPACT_CLAUSE: str = (
-    f"check `Pos52w`/12m chart (no panic <=25%; <=20% loss SELL needs `conf>={DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE:g}`+HIGH)"
+    f"check `Pos52w`/12m chart (no panic <=25%; <=20% loss SELL needs `conf>={DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE:g}`+HIGH); "
+    "bots profit-only, you own crash loss-exits"
 )
 
 _EQUITY_DIP_ACCUM_CONDITIONS: str = (
