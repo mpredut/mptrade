@@ -27,6 +27,7 @@ from botcore import (
     _parse_bool_flag,
     clean_scalar_str,
     load_dotenv,
+    resolve_health_label,
     safe_nonneg_float,
     single_instance,
     touch_module_heartbeat,
@@ -733,12 +734,7 @@ def _build_cache_manager_heartbeat_state(threads: list[Any]) -> tuple[dict[str, 
         else:
             dead_names.append(str(getattr(th, "name", "") or f"thread_{idx}"))
     total_count = len(threads or ())
-    if total_count > 0 and alive_count == 0:
-        state_str = "error"
-    elif dead_names:
-        state_str = "degraded"
-    else:
-        state_str = "ok"
+    state_str = resolve_health_label(len(dead_names), total_count)
     hb_status: dict[str, Any] = {
         "status": state_str,
         "alive_threads": alive_count,

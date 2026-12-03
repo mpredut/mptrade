@@ -63,6 +63,7 @@ from botcore import (
     require_pos_float,
     required_float_env,
     required_int_env,
+    resolve_health_label,
     safe_nonneg_float,
     safe_pos_float,
     safe_pos_int,
@@ -2446,7 +2447,7 @@ def _build_assetguardian_hb_status(
     if cycle_err:
         return {"status": "error", "error": cycle_err}
     if sym_errors:
-        hb_state = "error" if (sym_total > 0 and len(sym_errors) >= sym_total) else "degraded"
+        hb_state = resolve_health_label(len(sym_errors), sym_total)
         err_summary = "; ".join(f"{sym_k}: {msg}" for sym_k, msg in sym_errors[:5])[:200]
         return {
             "status": hb_state,

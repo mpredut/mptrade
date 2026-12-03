@@ -122,6 +122,16 @@ def _health_label(status: object) -> object:
     return status.get("status") if isinstance(status, dict) else None
 
 
+def resolve_health_label(failed_count: int, total_count: int) -> str:
+    """Shared ok/degraded/error health label for a cycle's failed units (symbols, pairs, threads).
+
+    ``error`` when every unit failed, ``degraded`` when only some failed, ``ok`` when none failed.
+    """
+    if failed_count <= 0:
+        return "ok"
+    return "error" if (total_count > 0 and failed_count >= total_count) else "degraded"
+
+
 def touch_module_heartbeat(
     module_name: str,
     *,

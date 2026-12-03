@@ -385,6 +385,7 @@ from core.heartbeat_runtime import (  # noqa: E402
     parse_procs_manifest,
     prepare_shadow_runtime,
     register_module_aliases,
+    resolve_health_label,
     resolve_heartbeat_paths,
     resolve_mem_bounded_worker_cap,
     resolve_patched_attr,

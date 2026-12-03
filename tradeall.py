@@ -47,7 +47,7 @@ from pricewindow import (  # noqa: F401 (re-export: test compat)
 from botcore import (PRICE_FRESHNESS_MAX_AGE_MS, PRICE_STREAM_POLL_INTERVAL_SEC,
                      _parse_bool_flag, bind_attr_call, check_cooldown_gate, exact_nonneg_int, exact_pos_int, extract_order_id,
                      format_price_log, load_dotenv, normalize_epoch_sec, normalize_side,
-                     required_bool_env, required_float_env, required_int_env, resolve_now_ts,
+                     required_bool_env, required_float_env, required_int_env, resolve_health_label, resolve_now_ts,
                      safe_float, safe_nonneg_float, safe_pos_float, sanitize_pipe_field,
                      timeToHMS, touch_module_heartbeat)
 load_dotenv()
@@ -1181,7 +1181,7 @@ class TrendCoordinator:
         def _hb_status() -> dict:
             if not failed_symbols:
                 return {"status": "ok"}
-            state = "error" if (self.symbols and len(failed_symbols) >= len(self.symbols)) else "degraded"
+            state = resolve_health_label(len(failed_symbols), len(self.symbols))
             return {
                 "status": state,
                 "errors": len(failed_symbols),

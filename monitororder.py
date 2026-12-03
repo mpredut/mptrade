@@ -40,6 +40,7 @@ from botcore import (
     normalize_side,
     required_float_env,
     required_int_env,
+    resolve_health_label,
     safe_pos_float,
     touch_module_heartbeat,
 )
@@ -1227,7 +1228,7 @@ def monitor_orders():
                     monitor_open_orders_lasttime = currenttime
 
             if cycle_errors:
-                hb_state = "error" if (total_pairs > 0 and len(cycle_errors) >= total_pairs) else "degraded"
+                hb_state = resolve_health_label(len(cycle_errors), total_pairs)
                 touch_module_heartbeat(
                     "monitororder",
                     symbols=monitored,

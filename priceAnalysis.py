@@ -19,6 +19,7 @@ from botcore import (
     require_int,  # noqa: F401
     required_bool_env,
     required_int_env,
+    resolve_health_label,
     safe_float,
     safe_int,
     safe_pos_float,
@@ -643,7 +644,7 @@ def _run_price_analysis_daemon_step(
         }
     elif failed_symbols:
         hb_status = {
-            "status": "error" if (sym_list and len(failed_symbols) >= len(sym_list)) else "degraded",
+            "status": resolve_health_label(len(failed_symbols), len(sym_list)),
             "failed_symbols": failed_symbols,
             "trends": all_trends,
         }

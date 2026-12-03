@@ -1923,6 +1923,17 @@ def test_touch_module_heartbeat_seeds_label_and_status_since_from_disk_after_res
     assert doc2["last_run"] == {"status": "degraded"} and doc2["status_since"] == 500.0
 
 
+def test_resolve_health_label_shared_ok_degraded_error_rule():
+    """resolve_health_label is the shared cycle health rule used by tradeall/monitororder/assetguardian/priceAnalysis/cacheManager/t212:
+    error when every unit failed, degraded when only some failed, ok when none failed."""
+    assert botcore.resolve_health_label(0, 0) == "ok"
+    assert botcore.resolve_health_label(0, 5) == "ok"
+    assert botcore.resolve_health_label(2, 5) == "degraded"
+    assert botcore.resolve_health_label(5, 5) == "error"
+    assert botcore.resolve_health_label(6, 5) == "error"
+    assert botcore.resolve_health_label(1, 0) == "degraded"
+
+
 
 
 

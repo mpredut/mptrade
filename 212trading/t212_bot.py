@@ -41,6 +41,7 @@ from botcore import (  # noqa: E402
     required_bool_env,
     required_env,
     required_float_env,
+    resolve_health_label,
     single_instance,
     touch_module_heartbeat,
 )
@@ -138,12 +139,9 @@ def _build_t212_heartbeat_state(threads: list[threading.Thread]) -> tuple[list[s
     """Return ``(alive_names, dead_names, status_dict)`` without masking dead asset threads behind alive siblings."""
     alive_names = [t.name for t in threads if t.is_alive()]
     dead_names = [t.name for t in threads if not t.is_alive()]
-    if dead_names and not alive_names:
-        status: dict = {"status": "error", "dead_assets": dead_names}
-    elif dead_names:
-        status = {"status": "degraded", "dead_assets": dead_names}
-    else:
-        status = {"status": "ok"}
+    status: dict = {"status": resolve_health_label(len(dead_names), len(threads))}
+    if dead_names:
+        status["dead_assets"] = dead_names
     return alive_names, dead_names, status
 
 
