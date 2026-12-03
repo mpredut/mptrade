@@ -3332,12 +3332,12 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     root_cfg = load_key_value_conf(GW_ROOT_DIR, GW_ROOT_DIR)
     cb_cfg = parse_intent_circuit_breaker_config(root_cfg)
     assert cb_cfg["max_daily_buys_per_symbol"] == 20
-    assert cb_cfg["max_hourly_replaces_per_symbol"] == 6
+    assert cb_cfg["max_hourly_replaces_per_symbol"] == 10
     assert cb_cfg["replace_min_price_delta_pct"] == pytest.approx(0.25)
     assert cb_cfg["max_daily_buy_notional_usd"] == pytest.approx(30000.0)
-    assert cb_cfg["flip_cooldown_min"] == pytest.approx(120.0)
-    assert cb_cfg["flip_min_edge_pct"] == pytest.approx(0.60)
-    assert cb_cfg["target_ev_fee_mult"] == pytest.approx(2.0)
+    assert cb_cfg["flip_cooldown_min"] == pytest.approx(45.0)
+    assert cb_cfg["flip_min_edge_pct"] == pytest.approx(0.40)
+    assert cb_cfg["target_ev_fee_mult"] == pytest.approx(1.5)
 
     # 2. Pure unit tests on evaluate_ai_intent_circuit_breaker
     now_s = 1_795_000_000.0
@@ -5761,11 +5761,11 @@ def test_min_target_rr_guard_explicit_cancel_decision_horizon_and_prompt_parity(
     empty_logs = LogEventSummary(0, 0, 0)
     full_p = build_supervisor_prompt(TelemetrySensorSnapshot(), empty_logs, topic_spec("auto_cryptotrade_executor"), compact_rules=False)
     comp_p = build_supervisor_prompt(TelemetrySensorSnapshot(), empty_logs, topic_spec("auto_cryptotrade_executor"), compact_rules=True)
-    assert "min R:R >= 0.5x" in full_p
+    assert "min R:R >= 0.3x" in full_p
     assert "always re-evaluate R:R from the new `limit_price`" in full_p
     assert '"horizon_h": null' in full_p and '"horizon_h": null' in comp_p
     assert "AI survival breakers active:" in comp_p
-    assert "RR>=0.5x" in comp_p
+    assert "RR>=0.3x" in comp_p
     assert "re-evaluate R:R from new `limit_price` on replace" in comp_p
     assert "zero deterministic guards," not in comp_p
     assert "only on poor R:R" not in full_p and "only on poor R:R" not in comp_p
