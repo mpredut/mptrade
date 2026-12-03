@@ -35,8 +35,8 @@ from cachepaths import (
 )
 from instrument_registry import canonical_display_symbol, casefold_get, resolve_symbol_identity
 from .ai_circuit_breaker import (
+    DEFAULT_ADVISORY_MODE,
     DEFAULT_FLIP_COOLDOWN_MIN,
-    DEFAULT_FLIP_COOLDOWN_MODE,
     DEFAULT_FLIP_MIN_EDGE_PCT,
     DEFAULT_MAX_FLIPS_6H,
     DEFAULT_MIN_TARGET_RR,
@@ -1142,7 +1142,7 @@ def evaluate_ai_ping_pong_guard(
     recent_bot_fill: Optional[Mapping[str, Any]] = None,
     round_trip_fee_bps: Optional[float] = None,
     reclaim_confirmed: bool = False,
-    flip_cooldown_mode: str = DEFAULT_FLIP_COOLDOWN_MODE,
+    flip_cooldown_mode: str = DEFAULT_ADVISORY_MODE,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Deterministic fee-aware anti-ping-pong guard protecting against rapid unprofitable opposite-side flips.
 

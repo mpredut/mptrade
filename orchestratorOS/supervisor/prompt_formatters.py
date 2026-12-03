@@ -53,12 +53,12 @@ from orchestratorOS.supervisor.prompt_sections import (
     _format_unified_markets_and_bellwethers_sections,
 )
 from providers.ai_circuit_breaker import (
+    DEFAULT_ADVISORY_MODE,
     DEFAULT_FLIP_COOLDOWN_MIN,
     DEFAULT_MARKET_MIN_CONFIDENCE,
     DEFAULT_MAX_HOURLY_REPLACES_PER_SYMBOL,
     DEFAULT_MIN_TARGET_RR,
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
-    DEFAULT_SCORECARD_COOLDOWN_MODE,
     DEFAULT_TARGET_EV_FEE_MULT,
     DEFAULT_XSTOCK_SELL_COOLDOWN_HOURS,
     DEFAULT_XSTOCK_SELL_CRASH_MIN_CONFIDENCE,
@@ -490,7 +490,7 @@ def _resolve_gateway_survival_prompt_thresholds(
         ),
         "annual_low_sell_pos52w_pct": DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT,
         "annual_low_sell_min_confidence": DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE,
-        "scorecard_cooldown_mode": cb_cfg.get("scorecard_cooldown_mode") or DEFAULT_SCORECARD_COOLDOWN_MODE,
+        "scorecard_cooldown_mode": cb_cfg.get("scorecard_cooldown_mode") or DEFAULT_ADVISORY_MODE,
     }
 
 

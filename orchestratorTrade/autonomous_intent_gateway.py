@@ -83,8 +83,8 @@ from intelligence.sentiment.collectors.guard_probe_collector import (
 import notify_engine.ntfyapi as _ntfyapi
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
 from providers.ai_circuit_breaker import (
+    DEFAULT_ADVISORY_MODE,
     DEFAULT_FLIP_COOLDOWN_MIN,
-    DEFAULT_FLIP_COOLDOWN_MODE,
     DEFAULT_FLIP_MIN_EDGE_PCT,
     DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD,
     DEFAULT_MAX_DAILY_BUYS_PER_SYMBOL,
@@ -93,7 +93,6 @@ from providers.ai_circuit_breaker import (
     DEFAULT_MIN_TARGET_RR,
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
     DEFAULT_SCORECARD_COOLDOWN_HOURS,
-    DEFAULT_SCORECARD_COOLDOWN_MODE,
     DEFAULT_SCORECARD_MAX_LOSS_STREAK,
     DEFAULT_SCORECARD_WINDOW_TRADES,
     DEFAULT_TARGET_EV_FEE_MULT,
@@ -1081,7 +1080,7 @@ class AutonomousIntentGateway:
             recent_bot_fill=recent_bot_fill,
             round_trip_fee_bps=live_rt_fee_bps,
             reclaim_confirmed=reclaim_confirmed,
-            flip_cooldown_mode=getattr(self, "flip_cooldown_mode", DEFAULT_FLIP_COOLDOWN_MODE),
+            flip_cooldown_mode=getattr(self, "flip_cooldown_mode", DEFAULT_ADVISORY_MODE),
         )
         if not pp_allowed:
             return (
@@ -1143,7 +1142,7 @@ class AutonomousIntentGateway:
             if scorecard.get("buy_shadow_active"):
                 sc_reason = str(scorecard.get("reason") or "ai_scorecard_buy_shadow_cooldown")
                 intent["ai_decision_scorecard"] = scorecard
-                sc_cd_mode = getattr(self, "scorecard_cooldown_mode", DEFAULT_SCORECARD_COOLDOWN_MODE)
+                sc_cd_mode = getattr(self, "scorecard_cooldown_mode", DEFAULT_ADVISORY_MODE)
                 if sc_cd_mode == "advisory":
                     # Advisory: surface the loss-streak cooldown as a signal but let the AI engine own the
                     # re-entry decision; remaining survival breakers (NAV dd, balance, circuit breaker) still apply.
