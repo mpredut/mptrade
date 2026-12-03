@@ -1189,6 +1189,63 @@ class TestLogicSmall(unittest.TestCase):
             self.assertEqual(trend_state.state, "DOWN")
             self.assertEqual(trend_state._confirmed_count_down, 1)
 
+    def test_logic_small_extreme_accel_plunge_passes_loss_cap(self):
+        trend_state = ta.TrendState(300, 300)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        pw = MagicMock()
+        pw.calculate_acceleration.side_effect = [(-1.0, -0.8), (-0.5, -0.2)]
+        with patch.object(ta, "track_and_place_order", return_value=[789]) as mock_order:
+            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            kwargs = mock_order.call_args.kwargs
+            self.assertEqual(kwargs.get("reason"), "accel_plunge_down")
+            self.assertEqual(kwargs.get("profit_margin"), -ta.ACCEL_LOSS_SELL_MAX_LOSS_PCT)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+
+    def test_logic_small_extreme_accel_cooldown_blocks_repeat_cap(self):
+        clock = [1000.0]
+        trend_state = ta.TrendState(300, 300, now_fn=lambda: clock[0])
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        pw = MagicMock()
+        pw.calculate_acceleration.return_value = (-1.0, -0.8)
+        with patch.object(ta, "track_and_place_order", return_value=[789]) as mock_order:
+            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            self.assertIn("profit_margin", mock_order.call_args.kwargs)
+            # Past FIRE_MIN_RETRY_INTERVAL (360s) and trend expiration (300s): fires again,
+            # but the panic cooldown (1800s) keeps the normal G_PROF margin.
+            clock[0] = 1360.0
+            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 274.0, price_window=pw)
+            self.assertEqual(mock_order.call_count, 2)
+            self.assertNotIn("profit_margin", mock_order.call_args.kwargs)
+            # Panic cooldown elapsed: the cap applies again.
+            clock[0] = 2800.0
+            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 273.0, price_window=pw)
+            self.assertEqual(mock_order.call_count, 3)
+            self.assertIn("profit_margin", mock_order.call_args.kwargs)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+
+    def test_logic_small_extreme_surge_buy_never_gets_loss_cap(self):
+        trend_state = ta.TrendState(300, 300)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        pw = MagicMock()
+        pw.calculate_acceleration.side_effect = [(1.0, 0.8), (0.5, 0.2)]
+        with patch.object(ta, "track_and_place_order", return_value=[789]) as mock_order:
+            ta.logic_small("SMALL", True, "TAOUSDC", 1, 1.25, trend_state, 275.0, price_window=pw)
+            kwargs = mock_order.call_args.kwargs
+            self.assertEqual(kwargs.get("reason"), "accel_surge_up")
+            self.assertNotIn("profit_margin", kwargs)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+
+    def test_logic_small_loss_sell_disabled_keeps_normal_margin(self):
+        trend_state = ta.TrendState(300, 300)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        pw = MagicMock()
+        pw.calculate_acceleration.side_effect = [(-1.0, -0.8), (-0.5, -0.2)]
+        with patch.object(ta, "ACCEL_LOSS_SELL_ENABLED", False), \
+             patch.object(ta, "track_and_place_order", return_value=[789]) as mock_order:
+            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            self.assertNotIn("profit_margin", mock_order.call_args.kwargs)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+
     def test_logic_small_resets_fire_limit_after_trend_expiration_or_direction_flip(self):
         clock = [1000.0]
         trend_state = ta.TrendState(21.0, 222.0, now_fn=lambda: clock[0])

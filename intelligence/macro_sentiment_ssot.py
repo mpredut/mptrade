@@ -751,7 +751,9 @@ def resolve_derived_telemetry_intervals(
         "dynamic_lexicon_ttl_sec": _sec("dynamic_lexicon_ttl_mult", 720.0, "dynamic_lexicon_ttl_sec"),
         "ai_impulse_cooldown_sec": _sec("ai_impulse_cooldown_mult", 5.0 / 12.0),
         "ai_impulse_post_cron_guard_sec": _sec("ai_impulse_post_cron_guard_mult", 1.0 / 18.0),
-        "ai_impulse_pre_cron_guard_sec": _sec("ai_impulse_pre_cron_guard_mult", 1.0 / 8.0),
+        # Short pre-cron guard (15s at 360s cadence) so the dedicated impulse-check thread can
+        # still wake the LLM on peak kinematic bursts right before a scheduled cron cycle.
+        "ai_impulse_pre_cron_guard_sec": _sec("ai_impulse_pre_cron_guard_mult", 1.0 / 24.0),
         "ai_impulse_min_eval_gap_sec": _sec(
             "ai_impulse_min_eval_gap_mult",
             _parse_cfg_ratio(_raw_interval("ai_impulse_cooldown_mult"), 5.0 / 12.0),

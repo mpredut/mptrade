@@ -146,6 +146,36 @@ def _has_unacknowledged_acute_geo_headline(
     return note != str(prev_meta.get("geo_unassessed_note") or "").strip()
 
 
+def _has_new_price_watcher_drop(
+    pw_alerts: Any,
+    prev_eval: Optional[Mapping[str, Any]],
+) -> bool:
+    """Return True when a fresh pricewatcher DROP breach arrived after the previous eval baseline.
+
+    Severity is already encoded by the per-coin pricewatcher thresholds; any new DROP
+    breach escalates the executor to high effort (a RISE never does -- no-chase playbook).
+    """
+    if not isinstance(pw_alerts, Mapping):
+        return False
+    alerts = pw_alerts.get("alerts")
+    if not isinstance(alerts, list):
+        return False
+    prev_map = prev_eval if isinstance(prev_eval, Mapping) else {}
+    prev_meta = prev_map.get("delta_gate_meta") if isinstance(prev_map.get("delta_gate_meta"), Mapping) else {}
+    boundary = max(
+        _bounded_past_epoch_s(prev_map.get("ts")),
+        _bounded_past_epoch_s(prev_meta.get("price_watcher_latest_ts")),
+    )
+    for al in alerts:
+        if not isinstance(al, Mapping):
+            continue
+        if str(al.get("direction") or "").strip().upper() != "DROP":
+            continue
+        if _bounded_past_epoch_s(al.get("ts")) > boundary:
+            return True
+    return False
+
+
 def _has_new_fill_since_prev(
     ps_map: Mapping[str, Any],
     prev_eval: Optional[Mapping[str, Any]],
@@ -868,7 +898,8 @@ def evaluate_crypto_executor_delta_gate(
         return False, ("operator_note_updated" if op_note_sig else "operator_note_cleared"), escalate_high_effort, snapshot_meta
     prev_pw_latest_ts = safe_pos_float(prev_meta.get("price_watcher_latest_ts"), default=0.0) or 0.0
     if pw_latest_ts > 0.0 and pw_latest_ts > prev_ts and pw_latest_ts > prev_pw_latest_ts:
-        return False, "price_watcher_alert", escalate_high_effort, snapshot_meta
+        pw_drop_escalation = _has_new_price_watcher_drop(pw_alerts_obj, prev_eval)
+        return False, "price_watcher_alert", escalate_high_effort or pw_drop_escalation, snapshot_meta
     if not prev_map or prev_ts <= 0.0 or prev_ts > eff_now + 5.0:
         return False, "no_prev_eval", escalate_high_effort, snapshot_meta
     if is_degraded_trading_model(prev_map.get("model_used")):

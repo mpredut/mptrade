@@ -2037,6 +2037,28 @@ def test_check_math_profit_reference_rejects_nan_bool_price_or_profit_percentage
         dummy_prov, "BTCUSDC", "SELL", 105.0, float("nan"), reference_mode="strict"
     ) is False
 
+def test_check_math_profit_reference_negative_margin_caps_panic_loss_sell():
+    """Extreme-accel panic exit: a negative profit_margin allows a capped loss SELL vs the BUY reference."""
+    prov = SimpleNamespace(
+        name="binance",
+        get_orders=lambda sym, side, win: (
+            [{"timestamp": 1796270000000, "price": 66.2, "qty": 10.0}] if side == "BUY" else []
+        ),
+    )
+    # Incident shape (2026-12-03 07:00:58): BUY reference 66.2, SELL at 63.313 -> diff -4.36%.
+    assert order_guard.check_math_profit_reference(
+        prov, "HYPEUSDC", "SELL", 63.313, -5.0, window_ref=66.2, reference_mode="hybrid"
+    ) is True
+    # Loss deeper than the cap stays blocked.
+    assert order_guard.check_math_profit_reference(
+        prov, "HYPEUSDC", "SELL", 63.313, -3.0, window_ref=66.2, reference_mode="hybrid"
+    ) is False
+    # Normal positive margin still blocks the loss sell.
+    assert order_guard.check_math_profit_reference(
+        prov, "HYPEUSDC", "SELL", 63.313, 1.15, window_ref=66.2, reference_mode="hybrid"
+    ) is False
+
+
 def test_compute_weight_capped_qty_with_nan_bool_iter34_s4():
     """[ITER34 #4] compute_weight_capped_qty with NaN/bool."""
     # 4. compute_weight_capped_qty with NaN/bool

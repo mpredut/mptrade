@@ -5785,6 +5785,54 @@ def test_wave31_kinematic_ssot_and_impulse_border_cases(tmp_path, monkeypatch):
     assert wakeup_check_ts == [eval_now]
 
 
+def test_impulse_wakeup_loop_dedicated_cadence_and_start_thread(monkeypatch):
+    """The dedicated impulse thread checks kinematic shocks independently of the ~60s telemetry cycle."""
+    gtc = gtc_mod.GlobalTelemetryCollector.__new__(gtc_mod.GlobalTelemetryCollector)
+    calls = []
+    gtc.maybe_trigger_kinematic_ai_wakeup = lambda now=None: calls.append(now)
+
+    # 1. The loop checks repeatedly at its own cadence and stops cleanly on the event.
+    stop = threading.Event()
+    t = threading.Thread(target=gtc._impulse_wakeup_loop, args=(0.01, stop), daemon=True)
+    t.start()
+    deadline = time.time() + 2.0
+    while len(calls) < 3 and time.time() < deadline:
+        time.sleep(0.005)
+    stop.set()
+    t.join(timeout=2.0)
+    assert not t.is_alive()
+    assert len(calls) >= 3
+    n = len(calls)
+    time.sleep(0.05)
+    assert len(calls) == n
+
+    # 2. start() wires the thread only on authorized live hosts and joins it on shutdown.
+    gtc.skip_external = False
+    gtc.symbols = []
+    gtc.telemetry_ws_hub = SimpleNamespace(stop=lambda timeout=3.0: None)
+    gtc._realized_liquidation_perp_symbols = lambda: []
+    gtc._active_liquidation_collectors = lambda: []
+    gtc.prune_disabled_symbol_telemetry_files = lambda: 0
+    gtc._impulse_stop_event = threading.Event()
+    gtc._impulse_thread = None
+    monkeypatch.setattr(gtc_mod, "run_daemon_loop", lambda *a, **kw: None)
+    monkeypatch.setattr(gtc_mod, "_is_host_authorized_for_ai_impulse_wakeup", lambda: (True, ""))
+    with temporary_environ({"AI_IMPULSE_CHECK_INTERVAL_SEC": "0.01"}):
+        gtc.start()
+    assert gtc._impulse_thread is not None
+    assert gtc._impulse_stop_event.is_set()
+    assert not gtc._impulse_thread.is_alive()
+
+    # 3. Fail-closed host (DEV/WSL): no impulse thread is started.
+    gtc._impulse_thread = None
+    gtc._impulse_stop_event = threading.Event()
+    monkeypatch.setattr(
+        gtc_mod, "_is_host_authorized_for_ai_impulse_wakeup", lambda: (False, "no_active_executor_cron_on_host")
+    )
+    gtc.start()
+    assert gtc._impulse_thread is None
+
+
 def test_wave32_side_ssot_deferred_ticks_and_ws_protocol_border_cases(tmp_path, monkeypatch):
     """Verify Wave 32 side SSOT primitives, deferred tick drain before persist, and WS/OHLC/quote border cases."""
     # 1. Canonical botcore.require_buy_sell_side & opposite_side SSOT.

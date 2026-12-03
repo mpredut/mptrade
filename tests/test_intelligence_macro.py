@@ -1057,6 +1057,8 @@ class TestMacroSentimentSSOTAndDynamicIntervals:
         assert base_itvs["fear_greed_interval_sec"] == 1800.0
         assert base_itvs["sensor_stale_age_min"] == 5.5
         assert base_itvs["unfilled_order_cancel_grace_sec"] == 600.0
+        assert base_itvs["ai_impulse_pre_cron_guard_sec"] == 15.0
+        assert base_itvs["ai_impulse_post_cron_guard_sec"] == 20.0
         assert base_itvs["peak_overlap_sentiment_interval_sec"] == 1080.0
         assert base_itvs["default_sentiment_interval_sec"] == 10800.0
         assert base_itvs["default_geopolitical_interval_sec"] == 16200.0

@@ -45,7 +45,7 @@ from pricewindow import (  # noqa: F401 (re-export: test compat)
 # botcore.load_dotenv does not overwrite variables already set by the real
 # environment (for example, a systemd EnvironmentFile); it only fills gaps.
 from botcore import (PRICE_FRESHNESS_MAX_AGE_MS, PRICE_STREAM_POLL_INTERVAL_SEC,
-                     _parse_bool_flag, bind_attr_call, exact_nonneg_int, exact_pos_int, extract_order_id,
+                     _parse_bool_flag, bind_attr_call, check_cooldown_gate, exact_nonneg_int, exact_pos_int, extract_order_id,
                      format_price_log, load_dotenv, normalize_epoch_sec, normalize_side,
                      required_bool_env, required_float_env, required_int_env, resolve_now_ts,
                      safe_float, safe_nonneg_float, safe_pos_float, sanitize_pipe_field,
@@ -87,6 +87,10 @@ ACCEL_WINDOW_SEC = required_float_env("TRADEALL_ACCEL_WINDOW_SEC")
 ACCEL_MIN_VEL_SHORT = required_float_env("TRADEALL_ACCEL_MIN_VEL_SHORT")
 ACCEL_MIN_ACC_SHORT = required_float_env("TRADEALL_ACCEL_MIN_ACC_SHORT")
 ACCEL_MIN_VEL_MED = required_float_env("TRADEALL_ACCEL_MIN_VEL_MED")
+ACCEL_LOSS_SELL_ENABLED = required_bool_env("TRADEALL_ACCEL_LOSS_SELL_ENABLED")
+ACCEL_EXTREME_MULT = required_float_env("TRADEALL_ACCEL_EXTREME_MULT")
+ACCEL_LOSS_SELL_MAX_LOSS_PCT = required_float_env("TRADEALL_ACCEL_LOSS_SELL_MAX_LOSS_PCT")
+ACCEL_LOSS_SELL_COOLDOWN_SEC = required_float_env("TRADEALL_ACCEL_LOSS_SELL_COOLDOWN_SEC")
 
 
 
@@ -127,6 +131,9 @@ def _validate_tradeall_config():
         "MIN_EVAL_INTERVAL_SEC": MIN_EVAL_INTERVAL_SEC,
         "SMALL_SLOPE_THRESHOLD": SMALL_SLOPE_THRESHOLD,
         "ACCEL_WINDOW_SEC": ACCEL_WINDOW_SEC,
+        "ACCEL_EXTREME_MULT": ACCEL_EXTREME_MULT,
+        "ACCEL_LOSS_SELL_MAX_LOSS_PCT": ACCEL_LOSS_SELL_MAX_LOSS_PCT,
+        "ACCEL_LOSS_SELL_COOLDOWN_SEC": ACCEL_LOSS_SELL_COOLDOWN_SEC,
     }
     for name, value in positive.items():
         if safe_pos_float(value, default=None) is None:
@@ -293,6 +300,7 @@ def _fire_order(symbol, action, price, reason, **kwargs):
 
 _symbol_order_ids = {}
 _SYMBOL_TICK_SIZE_CACHE: dict[str, float] = {}
+_ACCEL_LOSS_SELL_LAST_TS: dict[str, float] = {}
 
 
 def track_and_place_order(action, symbol, count, proposed_price, current_price, order_ids=None,
@@ -584,7 +592,7 @@ class TrendState:
 
 
 
-def _fire_trend_order(enable, symbol, trend_state, direction, action, price, reason, regime_ctx=None):
+def _fire_trend_order(enable, symbol, trend_state, direction, action, price, reason, regime_ctx=None, **kwargs):
     """Enforce the per-trend cooldown and accepted-submission limit.
 
     A non-None result means the provider accepted the submission; it is not a
@@ -602,7 +610,7 @@ def _fire_trend_order(enable, symbol, trend_state, direction, action, price, rea
     result = track_and_place_order(
         action, symbol, trend_state.confirm_count, price, price,
         reason=reason, safeback_seconds=FIRE_SAFEBACK_SEC, force=False,
-        cancelorders=True, hours=0.3, regime_context=regime_ctx)
+        cancelorders=True, hours=0.3, regime_context=regime_ctx, **kwargs)
     if result:
         # The provider accepted a submission. This is intentionally a throttle
         # count, not a claim that the order filled.
@@ -618,7 +626,7 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
     """Evaluate fast-momentum and short-term acceleration impulses on the small price window."""
     trend_state.check_trend_expiration()
 
-    def _advance_and_fire_small_window(is_up: bool, reason: str, log_prefix: str, log_detail: str):
+    def _advance_and_fire_small_window(is_up: bool, reason: str, log_prefix: str, log_detail: str, **fire_kwargs):
         direction, action = _dir_action(is_up)
         print(f"[SMALL-WINDOW] {log_prefix} {action} {'surge' if is_up else 'plunge'}: {log_detail}")
         if trend_state.is_trend_up() if direction == "UP" else trend_state.is_trend_down():
@@ -627,7 +635,7 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
             trend_state.start_trend(direction)
         return _fire_trend_order(
             enable, symbol, trend_state, direction, action, current_price,
-            reason, regime_ctx=regime_ctx,
+            reason, regime_ctx=regime_ctx, **fire_kwargs,
         )
 
     if (gradient > 0 and slope > SMALL_SLOPE_THRESHOLD) or (gradient < 0 and slope < -SMALL_SLOPE_THRESHOLD):
@@ -653,6 +661,23 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
                 and sign * vel_med >= ACCEL_MIN_VEL_MED
             ):
                 reason = "accel_surge_up" if is_up else "accel_plunge_down"
+                fire_kwargs = {}
+                # Extreme-tier panic exit: a violent fresh plunge may realize a capped loss
+                # vs the G_PROF BUY reference (profit_margin override); all other guards stay.
+                if (
+                    not is_up
+                    and ACCEL_LOSS_SELL_ENABLED
+                    and sign * vel_short >= ACCEL_MIN_VEL_SHORT * ACCEL_EXTREME_MULT
+                    and sign * acc_short >= ACCEL_MIN_ACC_SHORT * ACCEL_EXTREME_MULT
+                    and check_cooldown_gate(
+                        _ACCEL_LOSS_SELL_LAST_TS, symbol, trend_state._now_sec(),
+                        cooldown_sec=ACCEL_LOSS_SELL_COOLDOWN_SEC,
+                    )
+                ):
+                    fire_kwargs["profit_margin"] = -ACCEL_LOSS_SELL_MAX_LOSS_PCT
+                    print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
+                          f"vel_90s={vel_short:.3f}%/m, acc_90s={acc_short:.3f}%/m^2, "
+                          f"loss cap -{ACCEL_LOSS_SELL_MAX_LOSS_PCT:.2f}% vs BUY reference")
                 return _advance_and_fire_small_window(
                     is_up,
                     reason,
@@ -661,6 +686,7 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
                         f"gradient={gradient}, slope={slope:.3f}, "
                         f"vel_90s={vel_short:.3f}%/m, acc_90s={acc_short:.3f}%/m^2, vel_180s={vel_med:.3f}%/m"
                     ),
+                    **fire_kwargs,
                 )
         except Exception as e:
             print(f"[SMALL-WINDOW] Acceleration calculation error for {symbol}: {e}")

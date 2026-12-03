@@ -16,6 +16,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -514,6 +515,8 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
         self._last_ai_impulse_ts: float = 0.0
         self._last_ai_impulse_check_ts: float = 0.0
         self._live_impulse_wakeup_enabled: bool = False
+        self._impulse_stop_event = threading.Event()
+        self._impulse_thread: Optional[threading.Thread] = None
         self._active_cycle_ts: Optional[float] = None
 
         self.heartbeat_path = os.path.join(self.cache_dir, "globaltelemetry_collector.heartbeat")
@@ -1273,6 +1276,15 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
             logger.info("Pruned %d stale telemetry file(s) for disabled registry symbols.", removed)
         return removed
 
+    def _impulse_wakeup_loop(self, interval_sec: float, stop_event: threading.Event) -> None:
+        """Dedicated kinematic impulse cadence, independent of the ~60s telemetry cycle."""
+        while not stop_event.is_set():
+            try:
+                self.maybe_trigger_kinematic_ai_wakeup(now=resolve_now_ts(None))
+            except Exception as exc:
+                logger.debug("Impulse wakeup loop check failed: %s", exc)
+            stop_event.wait(interval_sec)
+
     def start(self, poll_interval_sec: float = 1.0) -> None:
         """Run the main telemetry collection loop continuously."""
         auth_ok, auth_reason = _is_host_authorized_for_ai_impulse_wakeup()
@@ -1282,6 +1294,16 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
             logger.info(
                 "[IMPULSE WAKEUP] Disabled on this host at startup: active user crontab does not schedule auto_cryptotrade_executor"
             )
+        if self._live_impulse_wakeup_enabled and not self.skip_external:
+            impulse_check_sec = pos_float_env("AI_IMPULSE_CHECK_INTERVAL_SEC", 10.0)
+            self._impulse_stop_event = threading.Event()
+            self._impulse_thread = threading.Thread(
+                target=self._impulse_wakeup_loop,
+                args=(impulse_check_sec, self._impulse_stop_event),
+                name="ai-impulse-wakeup",
+                daemon=True,
+            )
+            self._impulse_thread.start()
         if not self.skip_external:
             self.prune_disabled_symbol_telemetry_files()
         if not self.skip_external and bool_env("TELEMETRY_WS_ENABLED", True) and self.telemetry_ws_hub is None:
@@ -1320,6 +1342,9 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
                 reraise_initial_exit=True,
             )
         finally:
+            self._impulse_stop_event.set()
+            if self._impulse_thread is not None:
+                self._impulse_thread.join(timeout=3.0)
             if self.telemetry_ws_hub is not None:
                 try:
                     self.telemetry_ws_hub.stop(timeout=3.0)

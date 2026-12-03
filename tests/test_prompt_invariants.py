@@ -4146,9 +4146,31 @@ def test_price_watcher_alerts_prompt_integration_delta_and_gate(tmp_path) -> Non
         prices_and_trends={"BTCUSDC": {"price": 60010.0}},
         price_watcher_alerts=evaluate_price_watcher_alerts(raw_escalated, now_ts=now_s + 360.0),
     )
-    skip_new, wake_rsn, _, meta_new = evaluate_crypto_executor_delta_gate(snap_fresh_alert, prev_eval, now_ts=now_s + 360.0)
+    skip_new, wake_rsn, high_eff_new, meta_new = evaluate_crypto_executor_delta_gate(snap_fresh_alert, prev_eval, now_ts=now_s + 360.0)
     assert skip_new is False and wake_rsn == "price_watcher_alert"
     assert meta_new["price_watcher_latest_ts"] == pytest.approx(now_s + 300.0)
+    # 5. A fresh severe DROP breach escalates to high effort; a fresh RISE alone does not.
+    assert high_eff_new is True
+    raw_rise_only = {"BTC_up": {"ts": now_s + 300.0, "tier": 1, "last_pct": 6.5}}
+    snap_rise = TelemetrySensorSnapshot(
+        evaluated_at_ts=now_s + 360.0,
+        prices_and_trends={"BTCUSDC": {"price": 60010.0}},
+        price_watcher_alerts=evaluate_price_watcher_alerts(raw_rise_only, now_ts=now_s + 360.0),
+    )
+    skip_rise, rsn_rise, high_eff_rise, _ = evaluate_crypto_executor_delta_gate(snap_rise, prev_eval, now_ts=now_s + 360.0)
+    assert skip_rise is False and rsn_rise == "price_watcher_alert" and high_eff_rise is False
+    # A fresh RISE wake with an already-acknowledged old DROP in the 24h window does not escalate.
+    raw_mixed = {
+        "BTC_up": {"ts": now_s + 300.0, "tier": 1, "last_pct": 6.5},
+        "HYPE_down": {"ts": now_s - 1800.0, "tier": 2, "last_pct": 9.85},
+    }
+    snap_mixed = TelemetrySensorSnapshot(
+        evaluated_at_ts=now_s + 360.0,
+        prices_and_trends={"BTCUSDC": {"price": 60010.0}},
+        price_watcher_alerts=evaluate_price_watcher_alerts(raw_mixed, now_ts=now_s + 360.0),
+    )
+    skip_mixed, rsn_mixed, high_eff_mixed, _ = evaluate_crypto_executor_delta_gate(snap_mixed, prev_eval, now_ts=now_s + 360.0)
+    assert skip_mixed is False and rsn_mixed == "price_watcher_alert" and high_eff_mixed is False
 
 
 
