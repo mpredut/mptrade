@@ -311,7 +311,7 @@ def test_long_horizon_collector_prompt_rendering_warm_elision_and_chart_cli(tmp_
     assert "=== BTCUSDC (1d, 2025-07-01 .. 2025-09-30" in cap_1d
 
 
-def test_cycle2_unactionable_wall_trapped_suppression_equities_live_lh_and_cycle_anchors_g1() -> None:
+def test_cycle2_unactionable_wall_trapped_suppression_equities_live_lh_and_cycle_anchors_g1(monkeypatch) -> None:
     """Verify Cycle 2 audit fixes:
     1. Delta-Gate and Section 0 Trigger ignore unactionable wall_trapped front-runs whose RR < min_target_rr,
        while still waking/promoting actionable front-runs (RR >= min_target_rr) and unlinked orders.
@@ -319,6 +319,17 @@ def test_cycle2_unactionable_wall_trapped_suppression_equities_live_lh_and_cycle
     3. Active Cycle Cost & Drawdown Anchors (venue_cycles) elide cleanly under G1 on WARM turns and wake on fill changes,
        while WARM turns explicitly retain verify_tools/chart_view.py read access.
     """
+    # Pin the prompt's min_target_rr to the 0.5 this test exercises (the delta-gate calls below use 0.5),
+    # so the wall_trapped suppression scenario stays independent of the live order_guard.conf value.
+    import orchestratorOS.supervisor.prompt_formatters as _pf
+    _orig_th = _pf._resolve_gateway_survival_prompt_thresholds
+
+    def _th_rr05(*a, **k):
+        d = _orig_th(*a, **k)
+        d["min_target_rr"] = 0.5
+        return d
+
+    monkeypatch.setattr(_pf, "_resolve_gateway_survival_prompt_thresholds", _th_rr05)
     t0 = datetime(2026, 11, 26, 12, 0, 0, tzinfo=ZoneInfo("Europe/Bucharest")).timestamp()
     # 1. Delta-Gate suppresses unactionable BTCUSDC front_run (RR=0.41x < 0.5x)
     base_ps: Dict[str, Any] = {
