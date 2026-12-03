@@ -18,6 +18,8 @@ import botcore
 from providers.quantity import format_fixed_decimal
 from providers.ws_stream import mount_connect_retry
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 def test_cycle4_kraken_trailing_submits_marketable_limits_with_post_only_false():
     from kraken import trailing_stop as kts
@@ -223,24 +225,24 @@ def test_cycle4_hold_cancel_directives_obey_scope_and_readonly_xstocks():
 
 
 def test_cycle4_os_notify_urgent_bypasses_buffer_and_keeps_pending_bulk():
-    src = Path("/home/predut/mptrade/orchestratorOS/lib/os_notify.sh").read_text(encoding="utf-8")
+    src = (ROOT / "orchestratorOS/lib/os_notify.sh").read_text(encoding="utf-8")
     assert "urgent|5|max)" in src
     assert "should_buffer=0" in src
     assert ".pending_bulk_*" not in src.split("-mmin +60 -delete")[0].splitlines()[-1]
-    res = subprocess.run(["bash", "-n", "/home/predut/mptrade/orchestratorOS/lib/os_notify.sh"], check=False)
+    res = subprocess.run(["bash", "-n", str(ROOT / "orchestratorOS/lib/os_notify.sh")], check=False)
     assert res.returncode == 0
 
 
 def test_cycle4_vpn_watchdog_checks_creds_before_logout():
-    src = Path("/home/predut/mptrade/orchestratorOS/livecheck/vpn_watchdog.sh").read_text(encoding="utf-8")
+    src = (ROOT / "orchestratorOS/livecheck/vpn_watchdog.sh").read_text(encoding="utf-8")
     body = src.split("rung_relogin() {", 1)[1].split("rung_reinstall()", 1)[0]
     assert body.index("PIA_DIP_TOKEN_FRANKFURT") < body.index("pia logout")
-    res = subprocess.run(["bash", "-n", "/home/predut/mptrade/orchestratorOS/livecheck/vpn_watchdog.sh"], check=False)
+    res = subprocess.run(["bash", "-n", str(ROOT / "orchestratorOS/livecheck/vpn_watchdog.sh")], check=False)
     assert res.returncode == 0
 
 
 def test_cycle4_orchestrator_dotenv_overrides_config_env():
-    src = Path("/home/predut/mptrade/orchestratorTrade/orchestrator.py").read_text(encoding="utf-8")
+    src = (ROOT / "orchestratorTrade/orchestrator.py").read_text(encoding="utf-8")
     assert 'for env_fname in ("config.env", ".env"):' in src
 
 
@@ -463,7 +465,7 @@ def test_cycle4_mount_connect_retry_excludes_delete_when_read_only_allowed_metho
 
 def test_cycle4_hl_strategy_does_not_cancel_or_leak_filled_close_order():
     hl_strat_mod = botcore.load_local_module(
-        "/home/predut/mptrade/hyperliquid", "strategy", module_key="hl_strategy_cycle4_test"
+        str(ROOT / "hyperliquid"), "strategy", module_key="hl_strategy_cycle4_test"
     )
     Strategy = hl_strat_mod.Strategy
 
