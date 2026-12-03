@@ -396,6 +396,7 @@ def run_backtest(symbol, start_ts, end_ts, speed, run_id, source, cache24_file=N
     orig_kalman_ref = getattr(ta, "_kalman_ref", _MISSING)
     orig_gate_log = getattr(ta, "GATE_OUTCOME_LOG", _MISSING)
     orig_fire_symbols = getattr(ta, "TRADEALL_FIRE_SYMBOLS", _MISSING)
+    orig_accel_loss_sell_enabled = getattr(ta, "ACCEL_LOSS_SELL_ENABLED", _MISSING)
     orig_symbol_oids = (
         {k: list(v) for k, v in ta._symbol_order_ids.items()}
         if isinstance(getattr(ta, "_symbol_order_ids", None), dict)
@@ -461,6 +462,12 @@ def run_backtest(symbol, start_ts, end_ts, speed, run_id, source, cache24_file=N
                 now_fn=clock,
                 compute_vol=(speed != "fast"))
             ta._kalman_ref = shadow
+            # The extreme-accel panic exit is a LIVE-only risk path: its ATR loss cap
+            # (profit_margin/G_PROF), bounded ttl_sec and per-symbol cooldown globals are
+            # not modeled by this stub broker, which would fill panic SELLs unconditionally
+            # and hold deferred ones forever -- fabricating P&L on deep cascades. Disable it
+            # explicitly in replay rather than half-model it (normal exits still simulate).
+            ta.ACCEL_LOSS_SELL_ENABLED = False
             ta.GATE_OUTCOME_LOG = lambda symbol_, side, price_, qty, outcome, reason, motivation: (
                 broker.write_outcome_row([clock(), symbol_, side, price_, qty, outcome, reason, "backtest", motivation])
             )
@@ -655,6 +662,7 @@ def run_backtest(symbol, start_ts, end_ts, speed, run_id, source, cache24_file=N
             _restore_attr(ta, "log_decision", orig_log_decision)
             _restore_attr(ta, "_kalman_ref", orig_kalman_ref)
             _restore_attr(ta, "GATE_OUTCOME_LOG", orig_gate_log)
+            _restore_attr(ta, "ACCEL_LOSS_SELL_ENABLED", orig_accel_loss_sell_enabled)
 
 
 def main():

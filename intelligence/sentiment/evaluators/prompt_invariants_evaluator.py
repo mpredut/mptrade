@@ -843,6 +843,33 @@ def _audit_snapshot_positions_and_cycles(
                         )
                     )
 
+    # Recent-Fills vs position anchor drift: Wave 3-4 dedup suppresses the RO cost anchors in
+    # the rendered text when the symbol has a tradable avg, so the text RecentFillsParity check
+    # can be skipped. Cross-check the snapshot anchors directly so genuine drift is still caught.
+    pos_avg_by_sym: dict[str, float] = {}
+    for pos in (ps.get("tradable_positions") or ()):
+        if isinstance(pos, Mapping):
+            p_sym = str(pos.get("symbol") or "").strip().upper()
+            p_avg_v = safe_pos_float(pos.get("active_avg_buy_px"), default=None)
+            if p_sym and p_avg_v is not None:
+                pos_avg_by_sym[p_sym] = p_avg_v
+    rec_orders_map = ps.get("recent_orders")
+    if isinstance(rec_orders_map, Mapping):
+        for r_sym, r_info in rec_orders_map.items():
+            if not isinstance(r_info, Mapping):
+                continue
+            r_sym_u = str(r_sym).strip().upper()
+            r_avg = safe_pos_float(r_info.get("active_avg_buy_px"), default=None)
+            p_avg_v = pos_avg_by_sym.get(r_sym_u)
+            if r_avg is not None and p_avg_v is not None and abs(r_avg - p_avg_v) > max(1e-4, p_avg_v * 1e-4):
+                violations.append(
+                    InvariantViolation(
+                        "POSITION_VALUE_AND_ANCHOR_MATH",
+                        f"{r_sym_u}:recent_fills_avg_drift",
+                        f"recent_orders active_avg_buy_px={r_avg:g} != position active_avg_buy_px={p_avg_v:g}",
+                    )
+                )
+
     raw_oo = ps.get("open_limit_orders")
     if not isinstance(raw_oo, Sequence) or isinstance(raw_oo, (str, bytes)):
         raw_oo = ps.get("open_orders") if isinstance(ps.get("open_orders"), Sequence) else ()

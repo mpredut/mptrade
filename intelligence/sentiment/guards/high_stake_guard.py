@@ -10,6 +10,8 @@ from botcore import (
     _parse_bool_flag,
     clean_scale,
     first_pos_float,
+    format_notify_price,
+    format_notify_qty,
     is_cache_fresh,
     is_gemini_llm_disabled,
     normalize_side,
@@ -79,6 +81,9 @@ def _format_guard_snapshot_value(val: Any) -> str:
         return ", ".join(parts)
     if isinstance(val, (list, tuple)):
         return f"[{', '.join(_format_guard_snapshot_value(x) for x in val if x is not None)}]"
+    if isinstance(val, float) and val != 0.0 and abs(val) < 1e-4:
+        # Avoid scientific notation for sub-1e-4 telemetry values (plain fixed-point).
+        return f"{val:.10f}".rstrip("0").rstrip(".") or "0"
     return str(val)
 
 
@@ -711,8 +716,8 @@ class HighStakeGuard(PreTradeLLMGuardBase):
         header_lines = (
             f"- Symbol: {symbol}",
             f"- Side: {side_norm}",
-            f"- Requested Price: {price}",
-            f"- Requested Quantity: {qty}",
+            f"- Requested Price: {format_notify_price(price, comma=False)}",
+            f"- Requested Quantity: {format_notify_qty(qty)}",
             f"- Total Notional Value: {ccy_sym}{notional:,.2f} {ccy_code}",
         )
         return self._execute_pretrade_guard_eval(

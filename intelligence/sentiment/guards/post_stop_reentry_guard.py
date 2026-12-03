@@ -174,7 +174,12 @@ class PostStopReentryGuard(PreTradeLLMGuardBase):
             if safe_sell_px > 0 and safe_trough > 0
             else 0.0
         )
-        bounce_from_trough_pct = safe_bounce * 100.0
+        # Recompute the displayed bounce from the emitted trough/recovery prices so the header
+        # is self-consistent (like drop_after_sl_pct); a caller-supplied bounce_pct can be stale.
+        if safe_trough > 0 and safe_curr_px > 0:
+            bounce_from_trough_pct = (safe_curr_px - safe_trough) / safe_trough * 100.0
+        else:
+            bounce_from_trough_pct = safe_bounce * 100.0
         notional = resolve_order_notional(notional_eur, safe_curr_px, safe_qty, default=0.0) or 0.0
 
         ccy_sym, ccy_code = self._resolve_currency_for_symbol(symbol)

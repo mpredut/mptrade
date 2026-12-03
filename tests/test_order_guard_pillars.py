@@ -2414,3 +2414,37 @@ def test_pass35_external_bypass_and_geopolitical_future_ts_invariants_and_crossc
     assert ok_c is False
     assert "veto_critical_geopolitical_shock" in reason_c
     assert scale_c == 0.0
+
+
+def test_post_stop_reentry_bounce_recomputed_from_emitted_prices(monkeypatch):
+    """The displayed bounce must be recomputed from the emitted trough/recovery prices, not a
+    stale caller-supplied bounce_pct (Wave 3-4 secondary-prompt consistency)."""
+    from intelligence.sentiment.guards.post_stop_reentry_guard import PostStopReentryGuard
+    from intelligence.internal.guards.guard_decision import GuardDecision
+
+    captured = {}
+
+    def fake_eval(self, **kwargs):
+        captured["header"] = kwargs.get("header_lines") or []
+        return GuardDecision.allow("PostStopReentryGuard", "test_capture")
+
+    monkeypatch.setattr(PostStopReentryGuard, "_execute_pretrade_guard_eval", fake_eval)
+    monkeypatch.setattr(PostStopReentryGuard, "_resolve_currency_for_symbol", lambda self, s: ("$", "USD"))
+    g = object.__new__(PostStopReentryGuard)
+    g.mode = "enforce"
+    g._explicit_client = False
+    # current 132 > sell 120 (recovered), trough 110 -> bounce = (132-110)/110 = 20.00%;
+    # the caller bounce_pct=0.02 is stale and must NOT be what is displayed.
+    g.check("BTCUSDC", current_price=132.0, last_sell_price=120.0, trough=110.0, bounce_pct=0.02, qty=1.0)
+    line = next(l for l in captured["header"] if "bounce from trough" in l)
+    assert "+20.00%" in line
+
+
+def test_high_stake_guard_snapshot_value_avoids_sci_notation():
+    """Sub-1e-4 telemetry values must render plain fixed-point, not scientific notation."""
+    from intelligence.sentiment.guards.high_stake_guard import _format_guard_snapshot_value
+
+    assert _format_guard_snapshot_value(0.00001234) == "0.00001234"
+    assert "e" not in _format_guard_snapshot_value(0.0000001).lower()
+    assert _format_guard_snapshot_value(1234.5) == "1234.5"
+    assert _format_guard_snapshot_value(-0.00005) == "-0.00005"

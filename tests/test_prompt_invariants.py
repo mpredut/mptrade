@@ -1315,6 +1315,24 @@ def test_snapshot_cycle_cost_conservation_and_fresh_fill_promotion() -> None:
     assert "ETHUSDC" not in _extract_active_portfolio_symbols(stale)
 
 
+def test_snapshot_recent_fills_avg_drift_detected_despite_text_dedup() -> None:
+    """Wave 3-4 dedup hides RO cost anchors in text; the snapshot cross-check must still catch
+    recent_orders vs position active_avg_buy_px drift."""
+    bad = {"portfolio_summary": {
+        "tradable_positions": [{"symbol": "BTCUSDC", "active_avg_buy_px": 59000.0}],
+        "recent_orders": {"BTCUSDC": {"active_avg_buy_px": 59500.0}},
+    }}
+    assert any(
+        v.code == "POSITION_VALUE_AND_ANCHOR_MATH" and v.subject.endswith(":recent_fills_avg_drift")
+        for v in audit_snapshot_invariants(bad)
+    )
+    ok = {"portfolio_summary": {
+        "tradable_positions": [{"symbol": "BTCUSDC", "active_avg_buy_px": 59000.0}],
+        "recent_orders": {"BTCUSDC": {"active_avg_buy_px": 59000.0}},
+    }}
+    assert not any(v.subject.endswith(":recent_fills_avg_drift") for v in audit_snapshot_invariants(ok))
+
+
 def test_full_mathematical_audit_snapshot_and_rendered_prompt_invariants() -> None:
     """Verify full mathematical audit suite across snapshot and rendered prompt text (clean passes, every corruption caught)."""
     clean_snap = {

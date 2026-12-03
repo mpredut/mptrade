@@ -402,6 +402,38 @@ def test_batch_b_tradeall_backtest_positive_order_ids_and_state_isolation(tmp_pa
         shutil.rmtree(ROOT / "logger" / "backtest" / run_id, ignore_errors=True)
 
 
+def test_tradeall_backtest_disables_live_panic_exit(tmp_path):
+    """The stub broker cannot model the panic ATR loss cap / ttl_sec / cooldown globals, so the
+    live extreme-accel panic exit is disabled during replay and the flag restored afterwards."""
+    seen = []
+    orig_logic_small = bt_ta.ta.logic_small
+
+    def spy_logic_small(*a, **k):
+        seen.append(bt_ta.ta.ACCEL_LOSS_SELL_ENABLED)
+        return orig_logic_small(*a, **k)
+
+    jsonl = tmp_path / "ticks.jsonl"
+    jsonl.write_text(
+        '{"s": "TESTPAIRUSDC", "i": [1700000000000, 100.0]}\n'
+        '{"s": "TESTPAIRUSDC", "i": [1700000005000, 100.5]}\n',
+        encoding="utf-8",
+    )
+    run_id = "delta_pytest_panic_disable"
+    orig_flag = bt_ta.ta.ACCEL_LOSS_SELL_ENABLED
+    bt_ta.ta.ACCEL_LOSS_SELL_ENABLED = True
+    try:
+        with patch.object(bt_ta.ta, "logic_small", spy_logic_small):
+            bt_ta.run_backtest(
+                "TESTPAIRUSDC", 1700000000.0, 1700000010.0, "fast", run_id, "cache24",
+                cache24_file=str(jsonl), quiet=True,
+            )
+        assert seen and all(v is False for v in seen), "panic exit must be disabled during replay"
+        assert bt_ta.ta.ACCEL_LOSS_SELL_ENABLED is True, "flag restored after the run"
+    finally:
+        bt_ta.ta.ACCEL_LOSS_SELL_ENABLED = orig_flag
+        shutil.rmtree(ROOT / "logger" / "backtest" / run_id, ignore_errors=True)
+
+
 def test_batch_c_classic_tp_disables_mdhtp_and_pilot_missing_key_guard(tmp_path, monkeypatch):
 
     raw_ov = {"takeprofit_pct": 4.0}
