@@ -1405,7 +1405,11 @@ def advance_claimed_status(claimed: dict, status: OrderStatus, now=None) -> Outb
 
     current_qty = safe_pos_float(getattr(status, "orig_qty", None), default=None) or safe_nonneg_float(claimed.get("qty"), default=0.0)
     remaining_qty = max(0.0, current_qty - status.filled_qty)
-    if str(status.venue_status or "").upper() in {"REJECTED", "EXPIRED"} or status.status == "expired":
+    # DAY-validity venues (T212) expire unfilled orders at the session close: that is final, not a
+    # retryable rejection (a resubmit would resurrect a stale price next session with its guard bypasses).
+    if (
+        str(status.venue_status or "").upper() in {"REJECTED", "EXPIRED"} or status.status == "expired"
+    ) and not MarketDataProvider.uses_day_order_validity(claimed.get("provider_name")):
         complete_claim(claimed, "retry_terminal", now, status=status)
         return OutboxStatusTransition("retry_terminal", status_changed=True, remaining_qty=remaining_qty)
 

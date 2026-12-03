@@ -828,13 +828,13 @@ class Instrument:
         return self._provider.open_orders(self.symbol)
 
     def cancel_order(self, order_id: str) -> Any:
-        cancel_fn = getattr(self._provider, "cancel_order", None)
-        if not callable(cancel_fn):
+        if not callable(getattr(self._provider, "cancel_order", None)):
             return False
         clean_oid = clean_order_id(order_id)
         if not clean_oid:
             return None
-        return cancel_fn(self.symbol, clean_oid)
+        # Route through the market API SSOT so every cancel is ledgered (CANCEL_REQ -> ACK / FAILED).
+        return self._api.cancel_order(self.symbol, clean_oid, provider_name=self.provider_name)
 
     # -- Order placement: dry or real after provider gates. --------------------
     def _acquire_fresh_cache_permit(self, ctx: Any) -> Any:

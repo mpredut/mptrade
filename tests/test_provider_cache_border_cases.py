@@ -6983,7 +6983,10 @@ def test_wave38_intent_execution_audit_lifecycle_and_instrument_border_cases(tmp
         cancel_order=lambda sym, oid: prov_cancels.append((sym, oid)) or True,
         get_current_price=lambda _s: 123.45,
     )
-    stub_api = SimpleNamespace(provider_by_name=lambda _p: stub_prov)
+    stub_api = SimpleNamespace(
+        provider_by_name=lambda _p: stub_prov,
+        cancel_order=lambda sym, oid, provider_name=None: stub_prov.cancel_order(sym, oid),
+    )
     inst_obj = Instrument("btc", "BTCUSDC", "binance", params=["not-a-mapping"], api=stub_api)  # type: ignore[arg-type]
     assert inst_obj.params == {}
     assert inst_obj.cancel_order(None) is None  # type: ignore[arg-type]

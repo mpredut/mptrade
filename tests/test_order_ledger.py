@@ -392,6 +392,37 @@ def test_execution_audit_market_api_cancel_and_active_intents_trace_integration(
     assert OrderEventType.CANCEL_ACK.value in ev_types
 
 
+def test_instrument_cancel_order_is_ledgered_via_market_api(tmp_path, monkeypatch):
+    """Bug regression: intent-gateway replacement cancels (Instrument.cancel_order) bypassed the
+    ledger, leaving canceled AI orders (e.g. T212 SPCX) with no CANCEL_REQ/ACK trail."""
+    from instrument import Instrument
+    from providers.order_ledger import ledger_events_tail_for_testing
+
+    cdb = tmp_path / "cachedb"
+    (cdb / "orders").mkdir(parents=True)
+    monkeypatch.setenv("MPTRADE_CACHEDB_DIR", str(cdb))
+    fake_prov = MagicMock()
+    fake_prov.name = "t212"
+    fake_prov.supports_symbol.return_value = True
+    fake_prov.reconciliation_capabilities.return_value = OrderReconciliationCapabilities(
+        lookup_by_client_order_id=True,
+        status_by_order_id=True,
+        cancel_by_order_id=True,
+        list_open_orders=True,
+    )
+    fake_prov.cancel_order.return_value = None
+    inst = Instrument("spcx", "SPCX_US_EQ", "t212", api=MarketApi([fake_prov]))
+
+    inst.cancel_order("61304396015")
+
+    fake_prov.cancel_order.assert_called_once_with("SPCX_US_EQ", "61304396015")
+    rows = [
+        e for e in ledger_events_tail_for_testing(str(cdb))
+        if e.get("vid") == "61304396015"
+    ]
+    assert [e["ev"] for e in rows] == [OrderEventType.CANCEL_REQ.value, OrderEventType.CANCEL_ACK.value]
+
+
 def test_formulaic_reconcile_grace_and_day_rollover_cursor(tmp_path):
     assert derive_reconcile_grace_sec(15.0) == pytest.approx(45.0)
     assert derive_intent_stale_sec(15.0) == pytest.approx(150.0)

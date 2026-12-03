@@ -44,6 +44,7 @@ APPROVED_BOUNDARIES = {
         "order_limit_buy", "order_limit_sell",
         "order_market_buy", "order_market_sell",
     },
+    "instrument.py": {"cancel_order"},
     "monitororder.py": {"cancel_order"},
     "orchestratorOS/lib/technical_repair_ssot.py": {"cancel_order"},
     "providers/binance_provider.py": {"cancel_order"},

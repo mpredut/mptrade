@@ -527,6 +527,9 @@ class SingleProviderApi:
             return self.provider
         return None
 
+    def cancel_order(self, symbol, order_id, *, provider_name=None):
+        return self.provider.cancel_order(symbol, order_id)
+
 
 from providers.base import MarketDataProvider
 

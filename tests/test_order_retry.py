@@ -835,9 +835,9 @@ class OrderRetryStoreTest(TempDirTestCase):
             self.assertEqual(oq.claim([]), [])
             self.assertEqual(len(oq.load_all()), 1)
 
-    def _accepted_claim(self, *, qty=1.0, now=1000.0):
+    def _accepted_claim(self, *, qty=1.0, now=1000.0, symbol="BTCUSDC", provider_name=None):
         rid = oq.enqueue(
-            "BTCUSDC", "BUY", qty, {}, requested_price=100.0, now=now)
+            symbol, "BUY", qty, {}, requested_price=100.0, now=now, provider_name=provider_name)
         oq.complete_claim(
             oq.claim([rid], now=now + 100.0)[0],
             "accepted",
@@ -885,6 +885,18 @@ class OrderRetryStoreTest(TempDirTestCase):
             self.assertEqual(record["lifecycle"], "submit_pending")
             self.assertEqual(record["qty"], 1.5)
             self.assertEqual(record["revision"], 1)
+
+        with self.subTest(msg="day_validity_session_expiry_is_terminal_not_resubmitted"):
+            oq.rewrite([])
+            claimed = self._accepted_claim(qty=1.48, symbol="SPCX_US_EQ", provider_name="t212")
+            transition = oq.advance_claimed_status(
+                claimed,
+                OrderStatus("expired", 0.0, 0.0, 0.0, venue_status="REJECTED"),
+                now=1401.0,
+            )
+            self.assertEqual(transition.action, "terminal")
+            self.assertEqual(transition.remaining_qty, 1.48)
+            self.assertEqual(oq.load_all(), [])
 
         with self.subTest(msg="cancel_is_terminal_without_revision"):
             oq.rewrite([])
