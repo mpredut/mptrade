@@ -1399,7 +1399,7 @@ def test_positionsnapshot_reentrysnapshot_reject_bool_none_prices_positionexitma
     d_enter = mgr.evaluate_reentry(re_snap)
     assert d_enter.action == ReentryAction.ENTER and d_enter.should_enter is True
 
-def test_positionexitmanager_preserves_started_at_across_subsequent_ticks_without_calling_iter33_s2(monkeypatch):
+def test_positionexitmanager_preserves_started_at_across_subsequent_ticks_without_calling_iter33_s2():
     """[ITER33 #2] PositionExitManager preserves started_at=0.0 across subsequent ticks without calling time.time()."""
     # 2. PositionExitManager preserves started_at=0.0 across subsequent ticks without calling time.time()
     cfg = PositionExitConfig(
@@ -1438,9 +1438,6 @@ def test_positionexitmanager_preserves_started_at_across_subsequent_ticks_withou
     )
     d65 = mgr.evaluate_stop_loss(snap_t65)
     assert d65.should_exit is True and "mhdsl_bounce_timeout" in d65.reason
-
-    # Restore time.time for subsequent checks
-    monkeypatch.undo()
 
 def test_monitortrades__apply_post_stop_ai_guard_sanitizes_post_sell_trough_nan_iter33_s3(monkeypatch):
     """[ITER33 #3] monitortrades._apply_post_stop_ai_guard sanitizes post_sell_trough=NaN."""

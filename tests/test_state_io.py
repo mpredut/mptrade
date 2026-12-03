@@ -1862,9 +1862,9 @@ def test_harvest_hotpath_optimizations_parity(tmp_path, monkeypatch):
     pts_big[161][1] = 101.0
     pts_big[-1][1] = 10.0          # tail outlier
     res_np = pw.filter_isolated_price_points(pts_big)
-    monkeypatch.setattr(pw, "np", None)
-    res_py = pw.filter_isolated_price_points(pts_big)
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(pw, "np", None)
+        res_py = pw.filter_isolated_price_points(pts_big)
     assert res_np == res_py
     kept_ts = {p[0] for p in res_np}
     for bad_idx in (0, 20, 40, 80, 81, 160, 319):

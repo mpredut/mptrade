@@ -3413,43 +3413,44 @@ def test_equity_rth_cadence_and_future_tick_hygiene(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     (coh_dir / "cache_current_price.json").write_text(json.dumps(cp_payload), encoding="utf-8")
-    monkeypatch.setattr(ccc, "CACHEDB", str(coh_dir))
-    monkeypatch.setattr(ccc, "expected_symbols", lambda: ["BTCUSDC", "NVDA_US_EQ"])
-    monkeypatch.setattr(ccc.time, "time", lambda: now_s)
-    monkeypatch.setattr(ccc, "is_symbol_market_open", lambda _s, _n=None: True)
-    assert ccc.main() == 0
+    # The frozen clock and coherence-tool patches stay scoped: the AF_UNIX section below needs real time.
+    with monkeypatch.context() as mp:
+        mp.setattr(ccc, "CACHEDB", str(coh_dir))
+        mp.setattr(ccc, "expected_symbols", lambda: ["BTCUSDC", "NVDA_US_EQ"])
+        mp.setattr(ccc.time, "time", lambda: now_s)
+        mp.setattr(ccc, "is_symbol_market_open", lambda _s, _n=None: True)
+        assert ccc.main() == 0
 
-    # CacheCurrentPriceManager does not trigger forced HTTP fetches at 5.6s for NVDA_US_EQ,
-    # and _ws_is_healthy stays True below 10.0s then flips False at 10.5s for failover.
-    api_mock = MagicMock()
-    api_mock.get_current_price.return_value = 179.0
-    monkeypatch.setattr(cacheprice, "_now_time", lambda: now_s)
-    cpm = cacheprice.CacheCurrentPriceManager(
-        sync_ts=botcore.PRICE_STREAM_POLL_INTERVAL_SEC,
-        symbols=["BTCUSDC", "NVDA_US_EQ"],
-        filename=str(tmp_path / "cp_rth.json"),
-        ws_manager=None,
-        api_client=api_mock,
-        market_api=api_mock,
-        data_sync_mode=cm.CacheManagerInterface.MODE_LIVE_READER,
-    )
-    cpm.on_items_update("BTCUSDC", [[int((now_s - 0.5) * 1000), 95100.0]])
-    cpm.on_items_update("NVDA_US_EQ", [[int((now_s - 5.6) * 1000), 178.5]])
-    cpm._ws_last_event_ts_per_symbol["BTCUSDC"] = now_s - 0.5
-    cpm._ws_last_event_ts_per_symbol["NVDA_US_EQ"] = now_s - 5.6
-    api_mock.get_current_price.reset_mock()
+        # CacheCurrentPriceManager does not trigger forced HTTP fetches at 5.6s for NVDA_US_EQ,
+        # and _ws_is_healthy stays True below 10.0s then flips False at 10.5s for failover.
+        api_mock = MagicMock()
+        api_mock.get_current_price.return_value = 179.0
+        mp.setattr(cacheprice, "_now_time", lambda: now_s)
+        cpm = cacheprice.CacheCurrentPriceManager(
+            sync_ts=botcore.PRICE_STREAM_POLL_INTERVAL_SEC,
+            symbols=["BTCUSDC", "NVDA_US_EQ"],
+            filename=str(tmp_path / "cp_rth.json"),
+            ws_manager=None,
+            api_client=api_mock,
+            market_api=api_mock,
+            data_sync_mode=cm.CacheManagerInterface.MODE_LIVE_READER,
+        )
+        cpm.on_items_update("BTCUSDC", [[int((now_s - 0.5) * 1000), 95100.0]])
+        cpm.on_items_update("NVDA_US_EQ", [[int((now_s - 5.6) * 1000), 178.5]])
+        cpm._ws_last_event_ts_per_symbol["BTCUSDC"] = now_s - 0.5
+        cpm._ws_last_event_ts_per_symbol["NVDA_US_EQ"] = now_s - 5.6
+        api_mock.get_current_price.reset_mock()
 
-    assert cpm._ws_is_healthy("NVDA_US_EQ") is True
-    assert cpm._should_poll() is False
-    assert cpm.get_price_value("NVDA_US_EQ") == pytest.approx(178.5)
-    api_mock.get_current_price.assert_not_called()
+        assert cpm._ws_is_healthy("NVDA_US_EQ") is True
+        assert cpm._should_poll() is False
+        assert cpm.get_price_value("NVDA_US_EQ") == pytest.approx(178.5)
+        api_mock.get_current_price.assert_not_called()
 
-    cpm._ws_last_event_ts_per_symbol["NVDA_US_EQ"] = now_s - 10.5
-    assert cpm._ws_is_healthy("NVDA_US_EQ") is False
-    assert cpm._should_poll() is True
+        cpm._ws_last_event_ts_per_symbol["NVDA_US_EQ"] = now_s - 10.5
+        assert cpm._ws_is_healthy("NVDA_US_EQ") is False
+        assert cpm._should_poll() is True
 
     # Future-timestamp tick over AF_UNIX is rejected so it cannot poison real ticks.
-    monkeypatch.undo()
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="mptr_fut_") as sock_dir:
         sock_path = os.path.join(sock_dir, "current_price_ticks.sock")
         prod = cacheprice.CacheCurrentPriceManager(

@@ -171,20 +171,30 @@ import order_retry as _order_retry_init  # noqa: E402
 from notify_engine import ntfymailer as _mailer_init  # noqa: E402
 
 
+@pytest.fixture
+def _isolation_patch():
+    """Private MonkeyPatch for the autouse isolation fixtures below.
+
+    A test calling ``monkeypatch.undo()`` only drops its own patches; the cachedb, notification,
+    credential and journal isolation stays in force until the test has fully torn down."""
+    with pytest.MonkeyPatch.context() as isolation_patch:
+        yield isolation_patch
+
+
 @pytest.fixture(autouse=True)
-def _isolate_cachedb_dir(tmp_path, monkeypatch):
+def _isolate_cachedb_dir(tmp_path, _isolation_patch):
     """Keep every test isolated from live/rsynced cachedb, statedb, and notification state files and reset runtime services."""
-    monkeypatch.setenv("MPTRADE_CACHEDB_DIR", str(tmp_path / "cachedb"))
-    monkeypatch.setenv("MPTRADE_STATEDB_DIR", str(tmp_path / "statedb"))
-    monkeypatch.setenv("NOTIFICATION_STATE_FILE", str(tmp_path / "notification_delivery_state.json"))
-    monkeypatch.setenv("NOTIFICATION_QUEUE_FILE", str(tmp_path / "notify_queue_state.json"))
-    monkeypatch.delenv("OPENAI_COMPAT_FALLBACK_API_KEY", raising=False)
-    monkeypatch.setenv("QWEN_CLI_BIN", "")
+    _isolation_patch.setenv("MPTRADE_CACHEDB_DIR", str(tmp_path / "cachedb"))
+    _isolation_patch.setenv("MPTRADE_STATEDB_DIR", str(tmp_path / "statedb"))
+    _isolation_patch.setenv("NOTIFICATION_STATE_FILE", str(tmp_path / "notification_delivery_state.json"))
+    _isolation_patch.setenv("NOTIFICATION_QUEUE_FILE", str(tmp_path / "notify_queue_state.json"))
+    _isolation_patch.delenv("OPENAI_COMPAT_FALLBACK_API_KEY", raising=False)
+    _isolation_patch.setenv("QWEN_CLI_BIN", "")
     for _qwen_env_var in ("QWEN_CLI_AUTH_TYPE", "QWEN_CLI_MODELS", "QWEN_CLI_PRIMARY_TOPICS", "LLM_TRACE_DIR"):
-        monkeypatch.delenv(_qwen_env_var, raising=False)
-    monkeypatch.setenv("CLAUDE_CODE_BIN", "")
+        _isolation_patch.delenv(_qwen_env_var, raising=False)
+    _isolation_patch.setenv("CLAUDE_CODE_BIN", "")
     for _claude_env_var in ("CLAUDE_CODE_MODELS", "CLAUDE_CODE_PRIMARY_TOPICS"):
-        monkeypatch.delenv(_claude_env_var, raising=False)
+        _isolation_patch.delenv(_claude_env_var, raising=False)
     _botcore_init.configure_runtime_services(
         clock_fn=None,
         sleep_fn=None,
@@ -198,24 +208,24 @@ def _isolate_cachedb_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _sink_smtp(monkeypatch):
+def _sink_smtp(_isolation_patch):
     """Never reach a real SMTP server, even in tests that re-enable notifications."""
     sent = []
-    monkeypatch.setattr(_mailer_init, "_smtp_send", lambda msg, cfg: sent.append(msg))
+    _isolation_patch.setattr(_mailer_init, "_smtp_send", lambda msg, cfg: sent.append(msg))
     return sent
 
 
 @pytest.fixture(autouse=True)
-def _isolate_order_retry_queue(tmp_path, monkeypatch):
+def _isolate_order_retry_queue(tmp_path, _isolation_patch):
     """Keep every test away from the ignored operational retry outbox."""
-    monkeypatch.setattr(
+    _isolation_patch.setattr(
         _order_retry_init, "QUEUE_FILE", str(tmp_path / "order_retry_queue.jsonl"))
-    monkeypatch.setattr(
+    _isolation_patch.setattr(
         _order_retry_init, "LOCK_FILE", str(tmp_path / "order_retry_queue.lock"))
 
 
 @pytest.fixture(autouse=True)
-def _isolate_order_outcomes_journal(tmp_path, monkeypatch):
+def _isolate_order_outcomes_journal(tmp_path, _isolation_patch):
     """Keep every test away from the live order journal (logger/order_outcomes_*.log).
 
     Several tests drive the real placement pipeline; without this their synthetic
@@ -223,30 +233,26 @@ def _isolate_order_outcomes_journal(tmp_path, monkeypatch):
     tradeall_observe.py reads for the production fleet.
     """
 
-    monkeypatch.setattr(
+    _isolation_patch.setattr(
         _order_lifecycle_init, "ORDER_OUTCOMES_LOG_DIR", str(tmp_path / "order_outcomes"))
 
 
 @pytest.fixture(autouse=True)
-def _isolate_t212_provider_credentials(monkeypatch):
+def _isolate_t212_provider_credentials(_isolation_patch):
     """Prevent global T212Provider from reading gitignored 212trading/.env live credentials in tests."""
-    monkeypatch.setattr(_t212_prov_mod, "_T212_DIR", _t212_cfg_tmp.name)
+    _isolation_patch.setattr(_t212_prov_mod, "_T212_DIR", _t212_cfg_tmp.name)
     for env_key in ("T212_API_KEY", "T212_API_SECRET"):
-        monkeypatch.delenv(env_key, raising=False)
+        _isolation_patch.delenv(env_key, raising=False)
     global_t212 = _mkt_mod.api.provider_by_name("t212")
     if global_t212 is not None:
-        monkeypatch.setattr(global_t212, "_cli", None, raising=False)
+        _isolation_patch.setattr(global_t212, "_cli", None, raising=False)
 
 
 @pytest.fixture(autouse=True)
-def _isolate_binance_rest_credentials():
-    """Keep the Binance REST client keyless so gitignored binance_api/.env keys never build a live client in tests.
-
-    A private MonkeyPatch keeps the keys blank even when a test calls ``monkeypatch.undo()`` mid-way."""
-    with pytest.MonkeyPatch.context() as creds_patch:
-        creds_patch.setattr(_credentials_init, "api_key", "")
-        creds_patch.setattr(_credentials_init, "api_secret", "")
-        yield
+def _isolate_binance_rest_credentials(_isolation_patch):
+    """Keep the Binance REST client keyless so gitignored binance_api/.env keys never build a live client in tests."""
+    _isolation_patch.setattr(_credentials_init, "api_key", "")
+    _isolation_patch.setattr(_credentials_init, "api_secret", "")
 
 
 @pytest.fixture
@@ -856,9 +862,9 @@ def restore_strategy_step():
 
 
 @pytest.fixture(autouse=True)
-def _isolate_monitortrades_state(tmp_path, monkeypatch):
+def _isolate_monitortrades_state(tmp_path, _isolation_patch):
     """Keep every test away from the shared monitortrades state file (cachedb/mt_state.json)."""
-    monkeypatch.setattr(
+    _isolation_patch.setattr(
         _mt_init, "_MT_STATE_FILE", str(tmp_path / "mt_state.json"))
 
 

@@ -12,6 +12,7 @@ from cacheaccount import CacheOrderFilledManager
 from tests.conftest import load_venue_modules
 
 order_manager = load_venue_modules("212trading", "order_manager")
+_REAL_MARKER_PATH = order_manager._marker_path  # marker_env replaces it in every test
 
 
 TICKER = "NVDA_US_EQ"
@@ -258,10 +259,8 @@ class TestT212OrderManager(unittest.TestCase):
 
         with self.subTest(msg="marker_namespace_separates_profiles_and_symbols"):
             self._reset_env()
-            
-            # This test requires the unmocked _marker_path
-            self.monkeypatch.undo() # this undoes ALL mocks from the monkeypatch fixture for this subtest!
-            
+            # Only this subtest needs the real _marker_path; restore that one marker_env patch.
+            self.monkeypatch.setattr(order_manager, "_marker_path", _REAL_MARKER_PATH)
             self.monkeypatch.setenv("IPO_PROFILE", "account one")
             first = order_manager._marker_path("NVDA_US_EQ")
             self.monkeypatch.setenv("IPO_PROFILE", "account two")
