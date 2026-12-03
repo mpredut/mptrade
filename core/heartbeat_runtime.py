@@ -140,6 +140,8 @@ def touch_module_heartbeat(
     the ``status["status"]`` health label versus the previous call forces the write and restamps the
     payload's ``status_since``, so ok/degraded/error transitions reach disk at once while steady states
     (healthy or not) stay throttled to ``interval_sec``; callers never track transitions themselves.
+    The first call per path seeds the label and ``status_since`` from the existing disk payload, so a
+    process restart preserves the duration of an unchanged health label instead of restamping it.
     """
     clean_name = str(module_name or "").strip() if not isinstance(module_name, bool) else ""
     if not clean_name and path is None:
@@ -155,7 +157,16 @@ def touch_module_heartbeat(
         except Exception:
             hb_path = os.path.join(_REPO_ROOT, "cachedb", "system", "heartbeat", fname)
     with _MODULE_HEARTBEAT_LOCK:
-        meta = _MODULE_HEARTBEAT_META.setdefault(hb_path, {})
+        meta = _MODULE_HEARTBEAT_META.get(hb_path)
+        if meta is None:
+            meta = {}
+            disk = _state_io.read_json_dict(hb_path, default={})
+            if isinstance(disk.get("last_run"), dict):
+                meta["status"] = disk["last_run"]
+            since = safe_pos_float(disk.get("status_since"), default=None)
+            if since is not None:
+                meta["status_since"] = since
+            _MODULE_HEARTBEAT_META[hb_path] = meta
         if status is not None:
             if _health_label(status) != _health_label(meta.get("status")):
                 force, meta["status_since"] = True, _time.time()

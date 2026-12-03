@@ -1885,6 +1885,44 @@ def test_touch_module_heartbeat_forces_health_label_transitions_and_throttles_st
     assert read_json_dict(str(hb))["last_run"] == {"status": "ok"}
 
 
+def test_touch_module_heartbeat_seeds_label_and_status_since_from_disk_after_restart(tmp_path, monkeypatch):
+    """A fresh process (empty in-memory meta) seeds the health label and status_since from the existing disk
+    payload, so an unchanged label keeps its original duration across restarts while a real transition restamps;
+    a status-less first call republishes the seeded last_run without restamping."""
+    import core.heartbeat_runtime as heartbeat_runtime
+    from state_io import atomic_write_json, read_json_dict
+
+    hb = tmp_path / "restart_seed.heartbeat"
+    atomic_write_json(
+        str(hb),
+        {"status": "alive", "ts": 1000.0, "last_run": {"status": "error", "error": "net"}, "status_since": 1000.0},
+    )
+    wall = [0.0]
+    monkeypatch.setattr(heartbeat_runtime, "_time", SimpleNamespace(time=lambda: wall[0], monotonic=lambda: wall[0]))
+
+    def _touch(now: float, status=None) -> float:
+        wall[0] = now
+        return botcore.touch_module_heartbeat("restart_seed", path=hb, interval_sec=30.0, now=now, status=status)
+
+    assert _touch(2000.0, {"status": "error", "error": "net2"}) == 2000.0   # first call writes (no in-memory ts)
+    assert read_json_dict(str(hb))["status_since"] == 1000.0                # unchanged label keeps original since
+    assert read_json_dict(str(hb))["last_run"]["error"] == "net2"
+    assert _touch(2005.0, {"status": "error"}) == 2000.0                    # steady error: throttled
+    assert _touch(2010.0, {"status": "ok"}) == 2010.0                       # real transition: forced + restamped
+    assert read_json_dict(str(hb))["status_since"] == 2010.0
+
+    hb2 = tmp_path / "restart_seed_statusless.heartbeat"
+    atomic_write_json(
+        str(hb2), {"status": "alive", "ts": 500.0, "last_run": {"status": "degraded"}, "status_since": 500.0}
+    )
+    wall[0] = 3000.0
+    assert botcore.touch_module_heartbeat(
+        "restart_seed_statusless", path=hb2, interval_sec=30.0, now=3000.0
+    ) == 3000.0
+    doc2 = read_json_dict(str(hb2))
+    assert doc2["last_run"] == {"status": "degraded"} and doc2["status_since"] == 500.0
+
+
 
 
 
