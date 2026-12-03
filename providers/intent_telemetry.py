@@ -352,7 +352,7 @@ def _resolve_intent_fill_ts_and_reason(
             None,
         )
         if raw_fail_reason:
-            fail_reason = " ".join(raw_fail_reason.split())[:200] or None
+            fail_reason = " ".join(raw_fail_reason.split("{", 1)[0].split()).rstrip(": ")[:200] or None
     return fill_ts_val, fail_reason
 
 
