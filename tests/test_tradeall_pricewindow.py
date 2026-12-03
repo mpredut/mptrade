@@ -209,6 +209,23 @@ class TestTradeallOrderBoundary(unittest.TestCase):
                 shadow.update("TAOUSDC", sim_now[0], price, epsilon=0.01)
                 self.assertTrue(ta._kalman_gate_blocks("TAOUSDC", "BUY")[0])
 
+        with self.subTest("shortest reset gap already ages the kept signal past the gate"):
+            sim_now = [1_780_000_000.0]
+            shadow = cachetrend.KalmanStateTracker(
+                journal=cachetrend.KalmanJournal(fixed_path=os.devnull),
+                now_fn=lambda: sim_now[0], compute_vol=False)
+            price = 100.0
+            for _ in range(30):
+                sim_now[0] += pw_mod.KALMAN_SAMPLE_SEC
+                price *= 1.003
+                shadow.update("TAOUSDC", sim_now[0], price, epsilon=0.01)
+            with (patch.object(ta, "_kalman_ref", shadow),
+                  patch.dict(ta.KALMAN_MODES, {"TAOUSDC": "strict"})):
+                sim_now[0] += pw_mod.GAP_RESET_SEC + 1.0
+                shadow.update("TAOUSDC", sim_now[0], price, epsilon=0.01)
+                self.assertTrue(ta._kalman_gate_blocks("TAOUSDC", "BUY")[0])
+                self.assertFalse(ta._kalman_gate_blocks("TAOUSDC", "SELL")[0])
+
 
 # ===========================================================================
 # Helpers

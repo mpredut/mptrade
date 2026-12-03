@@ -32,6 +32,7 @@ from cachetrend import KalmanStateTracker
 from state_io import append_text_line
 
 from pricewindow import (  # noqa: F401 (re-export: test compat)
+    GAP_RESET_SEC,
     PriceTrendAnalyzer,
     PriceWindow,
     RECENT_GRADIENT_SECONDS,
@@ -196,10 +197,13 @@ def log_decision(symbol, event, **fields):
 # The registry mode controls each order. ``strict`` allows BUY only on Kalman UP
 # and SELL only on DOWN; ``permissive`` blocks only countertrend orders; ``off``
 # restores the previous behavior. Fail open when the Kalman signal is missing or
-# older than five minutes so a signal failure cannot stop trading.
+# older than the tracker's gap-reset horizon so a signal failure cannot stop trading.
 _kalman_ref = None                      # Set by TrendCoordinator.__init__.
 GATE_OUTCOME_LOG = None                 # Backtests redirect this away from the live log.
-GATE_STALE_SEC = 300
+# Equal to the tracker's gap-reset horizon on purpose: a reset needs a feed gap longer
+# than GAP_RESET_SEC, so the prior signal it keeps is always older than this bound and a
+# BUY stays blocked instead of trading a trend the filter has just invalidated.
+GATE_STALE_SEC = GAP_RESET_SEC
 
 
 # All per-instrument execution choices come from instruments.conf across all
