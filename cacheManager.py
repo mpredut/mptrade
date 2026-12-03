@@ -885,13 +885,7 @@ if __name__ == "__main__":
     _unexpected_exit_code = 0
     try:
         hb_status, dead_names, alive_count = _build_cache_manager_heartbeat_state(threads)
-        touch_module_heartbeat(
-            "cacheManager",
-            interval_sec=30.0,
-            force=True,
-            symbols=list(_trend_syms or ()),
-            status=hb_status,
-        )
+        touch_module_heartbeat("cacheManager", force=True, symbols=list(_trend_syms or ()), status=hb_status)
         last_dead_names = list(dead_names)
         while not _stop_requested.is_set() and any(t.is_alive() for t in threads):
             hb_status, dead_names, alive_count = _build_cache_manager_heartbeat_state(threads)
@@ -901,13 +895,7 @@ if __name__ == "__main__":
                     f"[cacheManager] WARNING: sync thread(s) exited unexpectedly: "
                     f"{', '.join(dead_names)} ({alive_count}/{len(threads)} alive)"
                 )
-            touch_module_heartbeat(
-                "cacheManager",
-                interval_sec=30.0,
-                force=dead_changed,
-                symbols=list(_trend_syms or ()),
-                status=hb_status,
-            )
+            touch_module_heartbeat("cacheManager", force=dead_changed, status=hb_status)
             last_dead_names = list(dead_names)
             if _stop_requested.wait(timeout=5.0):
                 break
@@ -918,13 +906,7 @@ if __name__ == "__main__":
                     f"[cacheManager] ERROR: all {len(threads)} sync threads exited unexpectedly: "
                     f"{', '.join(dead_names)}"
                 )
-                touch_module_heartbeat(
-                    "cacheManager",
-                    interval_sec=30.0,
-                    force=True,
-                    symbols=list(_trend_syms or ()),
-                    status=hb_status,
-                )
+                touch_module_heartbeat("cacheManager", force=True, status=hb_status)
                 _unexpected_exit_code = 1
     except KeyboardInterrupt:
         print("Stopped manually.")

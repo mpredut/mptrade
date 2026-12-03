@@ -1001,6 +1001,26 @@ def _format_macro_and_news_section(
     return lines
 
 
+_HEARTBEAT_FAILURE_LABELS = ("degraded", "error", "corrupted")
+
+
+def _format_heartbeat_failures(heartbeats: Dict[str, Any], names: List[str], now_ts: Any) -> List[str]:
+    """List heartbeats whose own ``last_run.status`` reports a failure, with how long it has lasted."""
+    ref_now = safe_pos_float(now_ts, default=None)
+    out: List[str] = []
+    for name in names:
+        hb = heartbeats.get(name)
+        last_run = hb.get("last_run") if isinstance(hb, dict) else None
+        label = last_run.get("status") if isinstance(last_run, dict) else None
+        if label not in _HEARTBEAT_FAILURE_LABELS:
+            continue
+        since = normalize_epoch_sec(hb.get("status_since"), default=None)
+        dur = f" for {format_age_sec_compact(ref_now - since)}" if ref_now and since and ref_now >= since else ""
+        detail = last_run.get("error") or last_run.get("last_error")
+        out.append(f"{name}={label}{dur}" + (f" ({detail})" if detail else ""))
+    return out
+
+
 def _format_sre_and_fleet_section(
     sensors: Any,
     logs: Any,
@@ -1020,9 +1040,11 @@ def _format_sre_and_fleet_section(
             hb_keys = [k for k in hb_keys if k not in stopped_names]
             stopped_hb_note = f" (disk heartbeats for stopped processes: {stopped_hbs})"
     state_files_s = _format_compact_kv_value(sensors.state_files) if sensors.state_files else "none"
+    hb_failures = _format_heartbeat_failures(sensors.active_heartbeats, hb_keys, getattr(sensors, "evaluated_at_ts", None))
     lines = [
         "### 1. FUNCTIONAL SYSTEM TELEMETRY, HEARTBEATS & WATCHDOG STATES:",
         f"- Active Heartbeats: {hb_keys}{stopped_hb_note}",
+        *([f"- Self-Reported Heartbeat Failures: {hb_failures}"] if hb_failures else []),
         f"- Watchdog & Runtime State Files: {state_files_s}",
         f"\n### 2. LOG ANOMALIES & GUARD VETOES / PERSISTENT UNRESOLVED ERRORS (PAST {lookback_hours:g}H):",
         f"- Scanned Logs: {logs.total_scanned_files}",

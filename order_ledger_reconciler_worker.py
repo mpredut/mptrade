@@ -743,7 +743,7 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
 
 
 def _touch_ledger_hb(status: dict, *, poll_sec: float, force: bool = False) -> None:
-    touch_module_heartbeat("order_ledger", interval_sec=30.0, force=force, status=status, intervals={"poll": poll_sec})
+    touch_module_heartbeat("order_ledger", force=force, status=status, intervals={"poll": poll_sec})
 
 
 def main() -> int:

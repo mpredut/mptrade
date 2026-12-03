@@ -1649,19 +1649,14 @@ def main():
 
     d = MT_GUARD_WINDOW_DAYS
     touch_module_heartbeat(
-        "monitortrades", interval_sec=30.0, force=True,
+        "monitortrades", force=True,
         status={"status": "ok"},
         symbols=[_inst.symbol for _inst in instruments.values()],
         intervals={"loop_sleep": MT_MAIN_LOOP_SLEEP_SEC},
     )
     while True:
         hb_status, hb_symbols = _run_monitortrades_cycle(maxage_trade_s, d)
-        touch_module_heartbeat(
-            "monitortrades", interval_sec=30.0,
-            status=hb_status,
-            symbols=hb_symbols,
-            intervals={"loop_sleep": MT_MAIN_LOOP_SLEEP_SEC},
-        )
+        touch_module_heartbeat("monitortrades", status=hb_status, symbols=hb_symbols)
         time.sleep(MT_MAIN_LOOP_SLEEP_SEC)
 
 

@@ -214,25 +214,19 @@ def main() -> int:
     exit_code = 0
     try:
         alive_names, prev_dead_names, hb_status = _build_t212_heartbeat_state(threads)
-        touch_module_heartbeat("T212-bot", interval_sec=30.0, force=True, symbols=alive_names, status=hb_status)
+        touch_module_heartbeat("T212-bot", force=True, symbols=alive_names, status=hb_status)
         while not STOP.is_set() and any(t.is_alive() for t in threads):
             alive_names, dead_names, hb_status = _build_t212_heartbeat_state(threads)
             dead_changed = dead_names != prev_dead_names
             if dead_changed and dead_names:
                 log(f"  ! [t212_bot] asset thread(s) exited unexpectedly: {', '.join(dead_names)}")
-            touch_module_heartbeat(
-                "T212-bot",
-                interval_sec=30.0,
-                force=dead_changed,
-                symbols=alive_names,
-                status=hb_status,
-            )
+            touch_module_heartbeat("T212-bot", force=dead_changed, symbols=alive_names, status=hb_status)
             prev_dead_names = dead_names
             STOP.wait(1.0)
         if not STOP.is_set() and threads and not any(t.is_alive() for t in threads):
             alive_names, dead_names, hb_status = _build_t212_heartbeat_state(threads)
             log(f"  ! [t212_bot] all asset threads exited unexpectedly: {', '.join(dead_names)}")
-            touch_module_heartbeat("T212-bot", interval_sec=30.0, force=True, symbols=alive_names, status=hb_status)
+            touch_module_heartbeat("T212-bot", force=True, symbols=alive_names, status=hb_status)
             exit_code = 1
     except KeyboardInterrupt:
         log("Shutdown requested (Ctrl+C)...")

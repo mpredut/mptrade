@@ -1165,7 +1165,6 @@ class TrendCoordinator:
 
     # Main event-driven loop and heartbeat.
     def run(self):
-        hb_intervals = {"min_interval": self.min_interval, "max_interval": self.max_interval}
         failed_symbols: dict[str, str] = {}
         last_err = ""
 
@@ -1182,11 +1181,10 @@ class TrendCoordinator:
 
         touch_module_heartbeat(
             "tradeall",
-            interval_sec=30.0,
             force=True,
             symbols=list(self.symbols),
-            status={"status": "ok"},
-            intervals=hb_intervals,
+            status=_hb_status(),
+            intervals={"min_interval": self.min_interval, "max_interval": self.max_interval},
         )
         while not self._stop.is_set():
             self._event.clear()
@@ -1206,38 +1204,24 @@ class TrendCoordinator:
                         last_err = f"{symbol}: {type(e).__name__}: {e}"
                         failed_symbols[symbol] = last_err
                         print(f"[TrendCoordinator] Error while evaluating {symbol}: {e}")
-                if not self._stop.is_set():
-                    touch_module_heartbeat(
-                        "tradeall",
-                        interval_sec=30.0,
-                        symbols=list(self.symbols),
-                        status=_hb_status(),
-                        intervals=hb_intervals,
-                    )
-                continue
-            now_wait = time.time()
-            wait_timeout = self.max_interval
-            with self._lock:
-                dirty_state = [(s, self._dirty.get(s, False)) for s in self.symbols]
-            for sym, is_dirty in dirty_state:
-                last_ev = self._last_eval.get(sym, 0.0)
-                if last_ev > now_wait:
-                    self._last_eval[sym] = 0.0
-                    wait_timeout = 0.0
-                    break
-                elapsed = now_wait - last_ev
-                wait_timeout = min(wait_timeout, max(0.0, self.max_interval - elapsed))
-                if is_dirty:
-                    wait_timeout = min(wait_timeout, max(0.0, self.min_interval - elapsed))
-            self._event.wait(timeout=wait_timeout)
+            else:
+                now_wait = time.time()
+                wait_timeout = self.max_interval
+                with self._lock:
+                    dirty_state = [(s, self._dirty.get(s, False)) for s in self.symbols]
+                for sym, is_dirty in dirty_state:
+                    last_ev = self._last_eval.get(sym, 0.0)
+                    if last_ev > now_wait:
+                        self._last_eval[sym] = 0.0
+                        wait_timeout = 0.0
+                        break
+                    elapsed = now_wait - last_ev
+                    wait_timeout = min(wait_timeout, max(0.0, self.max_interval - elapsed))
+                    if is_dirty:
+                        wait_timeout = min(wait_timeout, max(0.0, self.min_interval - elapsed))
+                self._event.wait(timeout=wait_timeout)
             if not self._stop.is_set():
-                touch_module_heartbeat(
-                    "tradeall",
-                    interval_sec=30.0,
-                    symbols=list(self.symbols),
-                    status=_hb_status(),
-                    intervals=hb_intervals,
-                )
+                touch_module_heartbeat("tradeall", status=_hb_status())
 
     def stop(self):
         """Wake and stop the coordinator loop deterministically."""

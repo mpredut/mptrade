@@ -328,13 +328,15 @@ def main():
     cleanup_thread.start()
 
     try:
-        hb_syms = list(cfg.get("watch") or ())
-        hb_itv = {"price_scan": cfg["price_scan_seconds"]}
         init_hb_status, _ = _build_pricewatcher_heartbeat_state(
             price_checker, cachePriceAll, new_coins_checker=new_coins_checker, cleanup_thread=cleanup_thread
         )
         touch_module_heartbeat(
-            "pricewatcher", interval_sec=30.0, force=True, status=init_hb_status, symbols=hb_syms, intervals=hb_itv
+            "pricewatcher",
+            force=True,
+            status=init_hb_status,
+            symbols=list(cfg.get("watch") or ()),
+            intervals={"price_scan": cfg["price_scan_seconds"]},
         )
         _cleanup_legacy_heartbeat()
         print("\nWaiting for alerts... (Ctrl+C to stop)\n", flush=True)
@@ -343,9 +345,7 @@ def main():
             hb_status, core_dead = _build_pricewatcher_heartbeat_state(
                 price_checker, cachePriceAll, new_coins_checker=new_coins_checker, cleanup_thread=cleanup_thread
             )
-            touch_module_heartbeat(
-                "pricewatcher", interval_sec=30.0, status=hb_status, symbols=hb_syms, intervals=hb_itv
-            )
+            touch_module_heartbeat("pricewatcher", status=hb_status)
             if core_dead:
                 print(f"[pricewatcher] FATAL: core worker thread(s) exited: {hb_status['dead_threads']}", flush=True)
                 if new_coins_checker is not None:

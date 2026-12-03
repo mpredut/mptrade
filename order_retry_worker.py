@@ -1086,7 +1086,7 @@ def _alert_giveups(records, now):
 
 
 def _touch_worker_hb(status, *, poll: float = WORKER_POLL_SEC, force: bool = False) -> None:
-    touch_module_heartbeat("order_retry", interval_sec=30.0, force=force, status=status, intervals={"poll": poll})
+    touch_module_heartbeat("order_retry", force=force, status=status, intervals={"poll": poll})
 
 
 def main():

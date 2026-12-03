@@ -136,8 +136,9 @@ def touch_module_heartbeat(
 ) -> float:
     """Thread-safe shared heartbeat writer for any bot or fleet daemon.
 
-    A change of the ``status["status"]`` health label versus the previous call for the same path
-    forces the write, so ok/degraded/error transitions reach disk at once while steady states
+    ``symbols``/``intervals``/``extra`` persist per path, so loops pass only what changes. A change of
+    the ``status["status"]`` health label versus the previous call forces the write and restamps the
+    payload's ``status_since``, so ok/degraded/error transitions reach disk at once while steady states
     (healthy or not) stay throttled to ``interval_sec``; callers never track transitions themselves.
     """
     clean_name = str(module_name or "").strip() if not isinstance(module_name, bool) else ""
@@ -156,7 +157,8 @@ def touch_module_heartbeat(
     with _MODULE_HEARTBEAT_LOCK:
         meta = _MODULE_HEARTBEAT_META.setdefault(hb_path, {})
         if status is not None:
-            force = _parse_bool_flag(force, default=False) or _health_label(status) != _health_label(meta.get("status"))
+            if _health_label(status) != _health_label(meta.get("status")):
+                force, meta["status_since"] = True, _time.time()
             meta["status"] = status
         if symbols is not None:
             prev_syms = meta.get("symbols")
@@ -173,10 +175,10 @@ def touch_module_heartbeat(
             interval_sec=interval_sec,
             force=force,
             now=now,
-            status=status if status is not None else meta.get("status"),
-            symbols=meta.get("symbols") if symbols is not None or "symbols" in meta else None,  # type: ignore[arg-type]
-            intervals=intervals if intervals is not None else meta.get("intervals"),  # type: ignore[arg-type]
-            extra=extra if extra is not None else meta.get("extra"),  # type: ignore[arg-type]
+            status=meta.get("status"),
+            symbols=meta.get("symbols"),  # type: ignore[arg-type]
+            intervals=meta.get("intervals"),  # type: ignore[arg-type]
+            extra={**(meta.get("extra") or {}), "status_since": meta["status_since"]} if "status_since" in meta else meta.get("extra"),  # type: ignore[arg-type]
         )
         _MODULE_HEARTBEAT_LAST_TS[hb_path] = updated_ts
         return updated_ts

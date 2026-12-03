@@ -649,13 +649,7 @@ def _run_price_analysis_daemon_step(
         }
     else:
         hb_status = {"status": "ok", "trends": all_trends}
-    heartbeat_fn(
-        "priceAnalysis",
-        interval_sec=30.0,
-        status=hb_status,
-        symbols=sym_list,
-        intervals={"refresh_trend": UPDATE_AND_REFRESH_TREND},
-    )
+    heartbeat_fn("priceAnalysis", status=hb_status)
     return all_trends, write_ok, failed_symbols
 
 
@@ -665,11 +659,7 @@ if __name__ == "__main__":
     symbols, _providers = tracked_price_instruments()
     build_price_cache_manager(symbols=symbols, provider_names=_providers or None)
     touch_module_heartbeat(
-        "priceAnalysis",
-        interval_sec=30.0,
-        force=True,
-        symbols=list(symbols),
-        intervals={"refresh_trend": UPDATE_AND_REFRESH_TREND},
+        "priceAnalysis", force=True, symbols=list(symbols), intervals={"refresh_trend": UPDATE_AND_REFRESH_TREND}
     )
     cycle_state: dict = {}
     try:

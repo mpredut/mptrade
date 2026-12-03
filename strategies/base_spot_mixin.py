@@ -1268,12 +1268,7 @@ class BaseSpotMixin:
         if error:
             hb_status["error"] = error
         touch_module_heartbeat(
-            hb_name,
-            interval_sec=30.0,
-            force=force,
-            status=hb_status,
-            symbols=[sym] if sym else None,
-            intervals={"check_sec": sleep_sec},
+            hb_name, force=force, status=hb_status, symbols=[sym] if sym else None, intervals={"check_sec": sleep_sec}
         )
 
     def _resolve_stop_loss_avg_and_loss_pct(

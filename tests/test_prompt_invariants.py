@@ -4175,29 +4175,40 @@ def test_price_watcher_alerts_prompt_integration_delta_and_gate(tmp_path) -> Non
     assert skip_mixed is False and rsn_mixed == "price_watcher_alert" and high_eff_mixed is False
 
 
+def test_sre_section_surfaces_self_reported_heartbeat_failures_with_duration() -> None:
+    """Section 1 lists running heartbeats whose own last_run.status is degraded/error/corrupted, with the
+    duration anchored on evaluated_at_ts (never the wall clock), skipping healthy, stopped, and mtime-only
+    entries, and omits the line entirely when the fleet reports no failure."""
+    from types import SimpleNamespace
+    from orchestratorOS.lib.technical_repair_ssot import LogEventSummary
+    from orchestratorOS.supervisor.prompt_sections import _format_sre_and_fleet_section
 
+    now = 1_800_000_000.0
+    heartbeats = {
+        "order_retry.heartbeat": {"last_run": {"status": "error", "error": "TimeoutError: venue"}, "status_since": now - 420.0},
+        "cacheManager.heartbeat": {"last_run": {"status": "degraded"}, "status_since": now - 90.0},
+        "monitororder.heartbeat": {"last_run": {"status": "corrupted"}},
+        "tradeall.heartbeat": {"last_run": {"status": "ok"}, "status_since": now - 9000.0},
+        "xStock-watch.heartbeat": {"last_run": {"status": "error"}, "status_since": now - 60.0},
+        "rtrade.heartbeat": 12.0,
+    }
 
+    def _sre_lines(hbs: dict) -> list:
+        sensors = SimpleNamespace(
+            evaluated_at_ts=now,
+            active_heartbeats=hbs,
+            state_files={},
+            fleet_processes=[{"name": "xStock-watch", "is_running": False, "heartbeat_fresh": True}],
+            system_and_vpn={},
+        )
+        return _format_sre_and_fleet_section(sensors, LogEventSummary(), 1.0)
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    lines = _sre_lines(heartbeats)
+    hb_idx = next(i for i, l in enumerate(lines) if l.startswith("- Active Heartbeats:"))
+    assert lines[hb_idx + 1] == (
+        "- Self-Reported Heartbeat Failures: ['order_retry.heartbeat=error for 7.0m (TimeoutError: venue)', "
+        "'cacheManager.heartbeat=degraded for 90.0s', 'monitororder.heartbeat=corrupted']"
+    )
+    assert _sre_lines(heartbeats) == lines
+    healthy = _sre_lines({k: v for k, v in heartbeats.items() if k in ("tradeall.heartbeat", "rtrade.heartbeat")})
+    assert not any("Self-Reported Heartbeat Failures" in l for l in healthy)

@@ -867,7 +867,7 @@ def main() -> int:
         except Exception:
             pass
     if not args.once:
-        touch_module_heartbeat("xStock-watch", interval_sec=30.0, force=True, intervals={"check_sec": sleep_sec})
+        touch_module_heartbeat("xStock-watch", force=True, intervals={"check_sec": sleep_sec})
     while not shutdown_flag["stop"]:
         cycle_error: str | None = None
         try:
@@ -887,20 +887,10 @@ def main() -> int:
         if args.once:
             return 1 if cycle_error else 0
         if cycle_error:
-            touch_module_heartbeat(
-                "xStock-watch",
-                interval_sec=30.0,
-                status={"status": "error", "beats": beats, "error": cycle_error},
-                intervals={"check_sec": sleep_sec},
-            )
+            touch_module_heartbeat("xStock-watch", status={"status": "error", "beats": beats, "error": cycle_error})
         else:
             beats += 1                       # keep-alive pulse: one tail-visible dot per cycle
-            touch_module_heartbeat(
-                "xStock-watch",
-                interval_sec=30.0,
-                status={"status": "ok", "beats": beats},
-                intervals={"check_sec": sleep_sec},
-            )
+            touch_module_heartbeat("xStock-watch", status={"status": "ok", "beats": beats})
             sys.stdout.write("." if beats % 60 else ".\n")
             sys.stdout.flush()
         try:

@@ -2501,7 +2501,6 @@ def run_forever():
     )
     touch_module_heartbeat(
         "assetguardian",
-        interval_sec=30.0,
         force=True,
         status={"status": "ok"},
         symbols=list(TRACKED_SYMBOLS),
@@ -2514,13 +2513,7 @@ def run_forever():
             )
             if _STOP_EVENT.is_set():
                 break
-            touch_module_heartbeat(
-                "assetguardian",
-                interval_sec=30.0,
-                status=hb_status,
-                symbols=list(TRACKED_SYMBOLS),
-                intervals={"check_interval": sleep_seconds},
-            )
+            touch_module_heartbeat("assetguardian", status=hb_status, intervals={"check_interval": sleep_seconds})
             # Flushing at the cycle boundary publishes all preceding lines when stdout
             # is redirected by flota_start.sh, preventing a quiet bot from appearing stale.
             print(f"[DEBUG] sleep {sleep_seconds}s before next cycle", flush=True)

@@ -1199,11 +1199,10 @@ def monitor_orders():
     warmup_open_orders()
 
     monitor_open_orders_lasttime = time.time() - MONITOR_OPEN_ORDER_INTERVAL - TIME_SLEEP_ERROR
-    hb_intervals = {
-        "open_order": MONITOR_OPEN_ORDER_INTERVAL,
-    }
     monitored = sym.monitored_order_symbols()
-    touch_module_heartbeat("monitororder", interval_sec=30.0, force=True, symbols=monitored, intervals=hb_intervals)
+    touch_module_heartbeat(
+        "monitororder", force=True, symbols=monitored, intervals={"open_order": MONITOR_OPEN_ORDER_INTERVAL}
+    )
 
     while not _parse_bool_flag(getattr(api, "stop", False), False):
         try:
@@ -1231,32 +1230,18 @@ def monitor_orders():
                 hb_state = "error" if (total_pairs > 0 and len(cycle_errors) >= total_pairs) else "degraded"
                 touch_module_heartbeat(
                     "monitororder",
-                    interval_sec=30.0,
                     symbols=monitored,
                     status={"status": hb_state, "errors": len(cycle_errors), "last_error": cycle_errors[-1]},
-                    intervals=hb_intervals,
                 )
                 time.sleep(TIME_SLEEP_ERROR)
             else:
-                touch_module_heartbeat(
-                    "monitororder",
-                    interval_sec=30.0,
-                    symbols=monitored,
-                    status={"status": "ok"},
-                    intervals=hb_intervals,
-                )
+                touch_module_heartbeat("monitororder", symbols=monitored, status={"status": "ok"})
                 time.sleep(MONITOR_OPEN_ORDER_INTERVAL)
 
         except Exception as e:
             err_prefix = "Provider API error" if isinstance(e, ProviderError) else "Error"
             print(f"{err_prefix}: {e}")
-            touch_module_heartbeat(
-                "monitororder",
-                interval_sec=30.0,
-                symbols=sym.monitored_order_symbols(),
-                status={"status": "error", "error": f"{type(e).__name__}: {e}"},
-                intervals=hb_intervals,
-            )
+            touch_module_heartbeat("monitororder", status={"status": "error", "error": f"{type(e).__name__}: {e}"})
             time.sleep(TIME_SLEEP_ERROR)
 
 

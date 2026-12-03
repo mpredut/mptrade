@@ -1235,7 +1235,7 @@ class TrailingAdapterBase:
         for line in banner_lines:
             self.log(line)
         hb_name = self._HEARTBEAT_NAME or f"{self._VENUE_LABEL or 'Trailing'}-trailing"
-        touch_module_heartbeat(hb_name, interval_sec=30.0, force=True, intervals={"check_seconds": check_seconds})
+        touch_module_heartbeat(hb_name, force=True, intervals={"check_seconds": check_seconds})
         while True:
             hb_status: dict[str, Any]
             try:
@@ -1247,12 +1247,7 @@ class TrailingAdapterBase:
             except Exception as e:  # noqa: BLE001
                 hb_status = {"status": "error", "error": f"{e.__class__.__name__}: {e}"}
                 self.log_tick_error(e)
-            touch_module_heartbeat(
-                hb_name,
-                interval_sec=30.0,
-                status=hb_status,
-                intervals={"check_seconds": check_seconds},
-            )
+            touch_module_heartbeat(hb_name, status=hb_status)
             time.sleep(check_seconds)
 
 
