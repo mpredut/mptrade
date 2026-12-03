@@ -5066,7 +5066,11 @@ def test_wave29_ssot_price_candidates_t212_peek_lexicon_and_border_cases(tmp_pat
     router._custom_fallbacks = "false"  # type: ignore[assignment]
     cands_hi = router.get_model_candidates("gemini-4-neon-high")
     assert "gemini-3.8-flash-high" in cands_hi
-    assert router.get_compact_model_candidates(cands_hi, attempt_idx=None)[0] == "gemini-3.8-flash-low"  # type: ignore[arg-type]
+    # The live config retired gemini-3.8-flash slugs (AI-SUPERVISOR self-heal 318cfbae); pin the
+    # compact preference so the configured-first ordering mechanics stay covered.
+    with monkeypatch.context() as mp:
+        mp.setenv("LLM_COMPACT_MODEL", "gemini-3.8-flash-low")
+        assert router.get_compact_model_candidates(cands_hi, attempt_idx=None)[0] == "gemini-3.8-flash-low"  # type: ignore[arg-type]
 
     q_path = tmp_path / "llm_quota_status.json"
     with monkeypatch.context() as mp:
@@ -6820,7 +6824,8 @@ def test_wave38_intent_execution_audit_lifecycle_and_instrument_border_cases(tmp
         dispatch_notify_fn=lambda **kw: shadow_notifs.append(kw),
     )
     assert sh_intent["history"][-1]["guard_allowed"] is False
-    assert "order_type" not in sh_intent["history"][-1]
+    # MARKET execution support (167eb91d): shadow observations record the would-be order type.
+    assert sh_intent["history"][-1]["order_type"] == "MARKET"
     assert "(MARKET)" in shadow_notifs[0]["body"] and "spread_wide" in shadow_notifs[0]["body"]
 
     canceled_oids = []

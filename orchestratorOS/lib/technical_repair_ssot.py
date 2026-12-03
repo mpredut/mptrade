@@ -1637,7 +1637,7 @@ def apply_code_patch_safely(
                         match_count, target_file,
                     )
             return False
-        if replace_block in content:
+        if replace_block and replace_block in content:
             if log:
                 log.info("Replace block already present in %s. Skipping already-applied patch.", target_file)
             return False

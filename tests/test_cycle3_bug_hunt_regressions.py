@@ -837,10 +837,13 @@ def test_portfolio_positions_prunes_disabled_and_observe_only_symbols(tmp_path):
 
 def test_survival_and_microstructure_refresh_expired_t_trend_entries(monkeypatch):
     """Expired cache_T_trend entries (>7d TTL) trigger estimate_T refresh when allow_network=True; synthetic entries without ts stay untouched."""
+    import time as _time
     from intelligence.internal.state import survival as surv
     from intelligence.sentiment.evaluators.microstructure_evaluator import enrich_cross_venue_trends
 
-    now_s = 1_795_645_000.0
+    # Dynamic anchor: the internal freshness gate compares against real time.time(), so a fixed
+    # historical now_s ages past the 7d TTL and turns the "fresh" entry stale (time-bomb).
+    now_s = _time.time()
     stale_ent = {"T": 7, "n": 180, "median_d": 3.0, "p90_d": 6.5, "ts": now_s - 10.0 * 86400.0}
     fresh_ent = {"T": 9, "n": 200, "median_d": 3.4, "p90_d": 7.2, "ts": now_s - 60.0}
     assert surv.is_t_cache_entry_fresh(stale_ent, now_ts=now_s) is False

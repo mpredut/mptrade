@@ -19070,10 +19070,12 @@ def test_yahoo_overnight_fullday_price_and_sre_cli_log_prefix_filter(tmp_path):
     )
     assert (st_closed_bar, px_closed_bar, ext_closed_bar) == ("CLOSED", 720.43, None)
 
-    # 3. SRE log harvester ignores read-only verify_tools CLI logs while keeping real fleet bot errors
+    # 3. SRE log harvester ignores read-only verify_tools CLI logs while keeping real fleet bot errors.
+    # The harvester filters events against real time.time(), so anchor ts_str to the live clock
+    # (the fixed historical now_s above ages out of the 24h lookback window).
     log_dir = tmp_path / "logger"
     log_dir.mkdir(parents=True, exist_ok=True)
-    ts_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now_s - 60.0))
+    ts_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 60.0))
     (log_dir / "audit_prompt_invariants_2026-11-27.log").write_text(
         f"{ts_str} [STDERR] audit_prompt_invariants.py: error: unrecognized arguments: --summary\n"
         f"{ts_str} [STDERR] audit_prompt_invariants.py: error: unrecognized arguments: --summary\n",

@@ -325,7 +325,14 @@ def test_wave8_2_monitortrades_regime_pilot_and_ml_fixes(
     res_gap, _, _ = bwr.evaluate_regime_900s(gap_ts, gap_px, sig_gap, horizon_sec=900.0, stride=1)
     assert res_gap == []
 
-    # 2. run_replay_backtest resolves Kraken USD/0.26% vs Binance USDC/0.10%
+    # 2. run_replay_backtest resolves Kraken USD/0.26% vs Binance USDC/0.10%.
+    # KRAKEN_HYPE is retired from instruments.conf; inject synthetic mt specs so the venue
+    # quote/fee SSOT mapping stays covered regardless of the live registry.
+    _synthetic_specs = {
+        "HYPEUSD": SimpleNamespace(provider="kraken", quote="USD"),
+        "BTCUSDC": SimpleNamespace(provider="binance", quote="USDC"),
+    }
+    monkeypatch.setattr(rrb, "_resolve_symbol_spec", lambda sym: _synthetic_specs.get(sym))
     assert rrb._resolve_symbol_meta("HYPEUSD") == ("USD", 0.26)
     assert rrb._resolve_symbol_meta("BTCUSDC") == ("USDC", 0.1)
 

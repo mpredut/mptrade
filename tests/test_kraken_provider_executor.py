@@ -667,7 +667,8 @@ class PublicCacheTest(unittest.TestCase):
     def test_kraken_cachemanager_loads_mandatory_env_stack(self):
         cfg = KrakenProvider.resolve_cache_daemon_config()
         self.assertTrue(len(cfg["pairs"]) > 0)
-        self.assertIn("HYPEUSD", cfg["pairs"])
+        # KRAKEN_HYPE retired; SPCXxUSD is the currently enabled kraken pair.
+        self.assertIn("SPCXxUSD", cfg["pairs"])
         self.assertGreater(cfg["poll_interval"], 0.0)
         self.assertGreater(cfg["lookback_sec"], 0.0)
 

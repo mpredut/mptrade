@@ -1330,10 +1330,24 @@ def test_hyperliquid_dependent_crosscheck_alo_resting_perp_fill_backoff_recovery
     assert viols == [], [v.format_line() for v in viols]
 
 
-def test_kraken_multi_symbol_ws_fill_preserves_invalidation_and_cli_cross_cache_catches_drift(tmp_path, capsys):
+def test_kraken_multi_symbol_ws_fill_preserves_invalidation_and_cli_cross_cache_catches_drift(tmp_path, capsys, monkeypatch):
     """Dependent cross-check: Kraken WS fill on SPCXxUSD must report missing HYPEUSD via missing_out and --check-cross-cache catches false health."""
+    from types import SimpleNamespace
     from botcore import resolve_now_ts
     from verify_tools import audit_prompt_invariants as audit_cli
+    import verify_tools.account_cache_coherence as acc
+
+    # KRAKEN_HYPE is retired from the live instruments.conf; inject it as a configured symbol so the
+    # per-symbol fetchtime drift mechanics stay covered regardless of the live registry.
+    _orig_select = acc.select_instruments
+
+    def _select_with_retired_hype(venue, *a, **k):
+        specs = dict(_orig_select(venue, *a, **k))
+        if venue == "kraken":
+            specs["KRAKEN_HYPE"] = SimpleNamespace(symbol="HYPEUSD", base="HYPE", quote="USD")
+        return specs
+
+    monkeypatch.setattr(acc, "select_instruments", _select_with_retired_hype)
 
     acct_dir = tmp_path / "account"
     acct_dir.mkdir(parents=True)

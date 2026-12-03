@@ -1150,6 +1150,11 @@ def _extract_active_portfolio_symbols(
     for oo in (ps.get("open_limit_orders") or ()):
         if isinstance(oo, dict):
             _add_sym(oo.get("symbol") or oo.get("pair") or oo.get("ticker"))
+    # Fresh fills promote the symbol to full Section 3 detail even when observe-only/disabled.
+    for ex in (ps.get("last_cycle_execution_status") or ()):
+        if isinstance(ex, dict) and str(ex.get("status") or "").strip().upper() in ("FILLED", "PARTIALLY_FILLED"):
+            if (safe_nonneg_float(ex.get("age_min"), default=99.0) or 99.0) <= 5.0:
+                _add_sym(ex.get("symbol"))
     for cyc_key in ("binance_cycles", "kraken_cycles", "hyperliquid_cycles", "t212_cycles"):
         cyc_map = ps.get(cyc_key)
         if isinstance(cyc_map, dict):
@@ -1509,7 +1514,7 @@ def _format_market_prices_section(
     """Format standalone Section 3 (Live Market Prices, Multi-Horizon Trends & 24h/7d Evolution)."""
     view = evaluate_market_prices_prompt_view(prices_and_trends)
     btc_entry = view["btc_entry"]
-    obs_syms = observe_only_registry_symbols()
+    obs_syms = observe_only_registry_symbols() | disabled_registry_symbols()
     scope_spec = resolve_scope_presentation(asset_scope)
     lines = [f"\n### 3. MARKET PRICES & TRENDS ({scope_spec.market_prices_hdr}):"]
     for sym, pinfo, sib_specs in view["rows"]:
@@ -1972,7 +1977,7 @@ def _format_microstructure_section(
     scope_spec = resolve_scope_presentation(asset_scope)
     lines = [scope_spec.microstructure_hdr]
     derived_3b_itvs = resolve_derived_telemetry_intervals()
-    obs_syms_3b = observe_only_registry_symbols() if compact_observe_only else set()
+    obs_syms_3b = (observe_only_registry_symbols() | disabled_registry_symbols()) if compact_observe_only else set()
     rendered_agg_spot: set[tuple[str, str]] = set()
     for row in evaluate_microstructure_prompt_view(microstructure, prices_and_trends, now_ts=now_ts):
         rec = _build_microstructure_symbol_record(
@@ -2004,7 +2009,8 @@ def _format_unified_markets_and_bellwethers_sections(
 ) -> List[str]:
     """Format Section 3 (Per-Symbol Unified Price/Book/Flow Cards) and Section 4 (Observe-Only Bellwether Table)."""
     scope_spec = resolve_scope_presentation(asset_scope)
-    obs_syms = observe_only_registry_symbols()
+    # Disabled instruments are observe-only context too: never render them as full tradable cards.
+    obs_syms = observe_only_registry_symbols() | disabled_registry_symbols()
     obs_syms_3b = obs_syms if compact_observe_only else set()
     prio_u: set[str] = set()
     for s in (priority_symbols or ()):

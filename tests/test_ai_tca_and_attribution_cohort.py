@@ -263,12 +263,13 @@ def test_equity_bellwethers_strip_synthetic_perp_funding_and_whale_placeholders(
     assert "funding_annualized_pct" not in spcx_bw
     assert spcx_bw["whale_long_pct"] == pytest.approx(0.62)
 
-    # Prompt instructions reference unfilled_off_bps and fill_by_offset objectively alongside arr_bps/slip_bps
+    # Prompt instructions reference the objective TCA calibration fields (wave1-2 compressed layout:
+    # crypto dropped slip_bps/fill_by_offset from the execution rule; equities keep arr_bps/slip_bps).
     for tk in ("auto_cryptotrade_executor", "auto_sharetrade_executor"):
         p_txt = build_supervisor_prompt(SimpleNamespace(), {}, topic_key=tk, max_usd=1000.0)
-        assert "`arr_bps`/`slip_bps`" in p_txt
-        assert "`unfilled_off_bps`" in p_txt and "`fill_by_offset`" in p_txt
+        assert "`arr_bps`" in p_txt
+        assert "`unfilled_off_bps`" in p_txt
         assert "`unf_off`" not in p_txt and "`lim_off`" not in p_txt
         if tk == "auto_sharetrade_executor":
-            assert "negative = favorable price improvement" in p_txt
+            assert "`arr_bps`/`slip_bps`" in p_txt
 

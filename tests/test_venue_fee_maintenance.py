@@ -187,6 +187,14 @@ def test_binance_cancels_stale_fee_order_and_reanchors_at_new_bid(tmp_path, monk
 
 def test_4h_schedule_gate_and_tca_evaluator_cache_dir_override(tmp_path, monkeypatch):
     monkeypatch.setattr(botcore, "is_trade_enabled", lambda: True)
+    # Synthetic kraken spot symbols: KRAKEN_HYPE/TAO are retired from instruments.conf, but the
+    # PRO_LIVE TradeVolume fee mechanics under test are registry-independent.
+    import providers.venue_fee_maintenance as vfm
+    _orig_symbols_for = vfm.symbols_for
+    monkeypatch.setattr(
+        vfm, "symbols_for",
+        lambda venue, *a, **k: ["HYPEUSD", "TAOUSD", "SPCXxUSD"] if venue == "kraken" else _orig_symbols_for(venue, *a, **k),
+    )
     now_ts = 1_770_020_000.0
 
     # Fake maintainers for deterministic full-cycle orchestration

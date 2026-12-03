@@ -1871,7 +1871,7 @@ def test_crypto_prompt_var_24_7_xstock_at_spot_arrival_shortfall_section_clock_a
     assert "Macro Sentiment Advisor: conf=0.74, age=22.5m | live_btc_flow_delta=(taker_ratio=1.01, cvd_15m=+0.59M vs 22.5m-old summary)" in sec1_txt
     assert "Geopolitical Threat Shield: risk_score=0.15, age=36.8m" in sec1_txt
     assert "SPY=$716.70 (+0.23% 24h) (age=2.4m)" in sec1_txt
-    assert "BTC_ETF: -$453.00M (age=12.5m)" in sec1_txt
+    assert "BTC_ETF: -$453.00M (fetched=12.5m)" in sec1_txt
 
     # 4. Section 3B liq_clusters distances share ob_mid anchor with bid_wall/ask_wall on the same line
     ms_3b = {

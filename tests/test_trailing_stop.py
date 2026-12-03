@@ -1221,6 +1221,9 @@ def test_trailing_corrupt_balance_preserves_peak_and_loop_reports_non_ok_heartbe
     assert st_bin.get("is_flat") is False
 
     # 2. KrakenTrailing: corrupt hold_trade keeps free_qty==0.0 (fail-closed) AND preserves peak / is_flat=False
+    # Synthetic HYPE registry: KRAKEN_HYPE is retired from instruments.conf, but the fail-closed
+    # balance mechanics under test are venue-generic.
+    import kraken.trailing_stop as kr_ts_mod
     sf_kr = str(tmp_path / "kr_state.json")
     kr_bal = {"HYPE": {"balance": "20.0", "hold_trade": "0.0"}}
     kr_px = {"val": 50.0}
@@ -1228,19 +1231,22 @@ def test_trailing_corrupt_balance_preserves_peak_and_loop_reports_non_ok_heartbe
         _private=lambda method, data=None: dict(kr_bal) if method == "BalanceEx" else {},
         last_price=lambda _p: kr_px["val"],
     )
-    ts_kr = KrakenTrailing(fake_k, log=lambda _m: None, enabled=False, state_file=sf_kr)
-    ts_kr.check_once()
-    assert ts_kr.core.load()["HYPE"]["peak"] == 50.0
-    assert ts_kr.core.load()["HYPE"].get("is_flat") is False
+    with patch.dict(kr_ts_mod.PAIR_FOR, {"HYPE": "HYPEUSD"}), \
+            patch.dict(kr_ts_mod.TRAIL_PCT, {"HYPE": 18.0}), \
+            patch.dict(kr_ts_mod.REBUY_MODE_BY_ASSET, {"HYPE": "on"}):
+        ts_kr = KrakenTrailing(fake_k, log=lambda _m: None, enabled=False, state_file=sf_kr)
+        ts_kr.check_once()
+        assert ts_kr.core.load()["HYPE"]["peak"] == 50.0
+        assert ts_kr.core.load()["HYPE"].get("is_flat") is False
 
-    kr_bal["HYPE"] = {"balance": "20.0", "hold_trade": "corrupt"}
-    kr_px["val"] = 45.0
-    ts_kr.check_once()
-    assert ts_kr.free_qty("HYPE") == 0.0
-    assert ts_kr.has_valid_balance("HYPE") is False
-    st_kr = ts_kr.core.load()["HYPE"]
-    assert st_kr["peak"] == 50.0
-    assert st_kr.get("is_flat") is False
+        kr_bal["HYPE"] = {"balance": "20.0", "hold_trade": "corrupt"}
+        kr_px["val"] = 45.0
+        ts_kr.check_once()
+        assert ts_kr.free_qty("HYPE") == 0.0
+        assert ts_kr.has_valid_balance("HYPE") is False
+        st_kr = ts_kr.core.load()["HYPE"]
+        assert st_kr["peak"] == 50.0
+        assert st_kr.get("is_flat") is False
 
     # 2b. HyperliquidTrailing (StrategyExecutorTrailingAdapter): corrupt balance tuple preserves peak & is_flat=False
     from tests.conftest import load_venue_modules

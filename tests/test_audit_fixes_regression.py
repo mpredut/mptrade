@@ -7999,7 +7999,8 @@ def test_kraken_xstock_balance_cache_canonical_key_and_nav_dedup(tmp_path):
     # 1. _VenueBalancesBridge requests canonical mixed-case xStock bases from instruments.conf
     req_assets = _VenueBalancesBridge._venue_requested_assets("kraken")
     assert "SPCXx" in req_assets
-    assert "ANTx" in req_assets
+    # KRAKEN_ANT retired (enabled=no): disabled instruments are no longer requested.
+    assert "ANTx" not in req_assets
     assert "SPCX" not in req_assets
     assert "ANT" not in req_assets
 
@@ -8881,7 +8882,9 @@ def test_variant_a_storage_domains_dual_layout_migration_and_fee_schedule_split(
     for sub in ("prices", "orders", "state", "system", "telemetry"):
         (cdb / sub).mkdir(parents=True)
 
-    now_s = 1_796_000_000.0
+    # Dynamic anchor: build_active_intent_index prunes PENDING intents older than 1h against real
+    # time, so a fixed historical now_s ages the ai_va_1 intent out of the index (time-bomb).
+    now_s = time.time()
     (cdb / "orders" / CACHE_BINANCE_BALANCE_FILENAME).write_text(
         json.dumps({"ts": now_s, "items": {"USDC": {"free": 2500.0, "locked": 0.0}, "BNB": {"free": 0.3, "locked": 0.0}}}),
         encoding="utf-8",
@@ -10619,7 +10622,33 @@ def test_crypto_prompt_medium_audit_fixes_12_to_15():
         compact_observe_only=False,
         active_symbols=None,
     )
-    assert "kalman_vel=+0.05200%/m" in rec_sig["legacy_line"]
+    # Section 3 noise diet: with 90s kinematics present, kinematics(...) carries the units and
+    # kalman_z, and the standalone kalman_vel segment is omitted.
+    assert "kinematics(vel_90s=+0.0400%/m, acc_90s=+0.0050%/m^2, kalman_z=+1.45)" in rec_sig["legacy_line"]
+    assert "kalman_vel=" not in rec_sig["legacy_line"]
+
+    # #12 standalone path (no 90s kinematics): >=1sigma kalman_vel keeps the explicit %/m unit,
+    # sub-1sigma stays suppressed.
+    rec_standalone_sig = _build_market_price_symbol_record(
+        "HYPEUSDC",
+        {"price": 63.89, "kalman_vel": 0.052, "kalman_vel_z": 1.45, "chg_24h_pct": 1.2},
+        [],
+        btc_entry=None,
+        obs_syms=set(),
+        compact_observe_only=False,
+        active_symbols=None,
+    )
+    assert "kalman_vel=+0.05200%/m" in rec_standalone_sig["legacy_line"]
+    rec_standalone_noise = _build_market_price_symbol_record(
+        "HYPEUSDC",
+        {"price": 63.89, "kalman_vel": -0.01877, "kalman_vel_z": -0.32, "chg_24h_pct": 1.2},
+        [],
+        btc_entry=None,
+        obs_syms=set(),
+        compact_observe_only=False,
+        active_symbols=None,
+    )
+    assert "kalman_vel=" not in rec_standalone_noise["legacy_line"]
 
     # #13: Deribit 7-35 DTE preferred tenor prevents 180-DTE LEAPS dilution; summary renders RV15d & [7-35d]
     now_ts = datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc).timestamp()

@@ -130,6 +130,26 @@ class _KrakenTrailingBase(TrailingTestBase):
     ENV_OVERRIDES = {"KRAKEN_LIVE_ORDERS": "true"}
     SUPPRESS_MODULE_NOTIFY = True
 
+    def setUp(self):
+        super().setUp()
+        # Synthetic registry: these unit tests exercise the trailing mechanics for HYPE/TAO/ADA
+        # regardless of which assets instruments.conf currently enables for kraken trailing.
+        self._orig_pair_for = dict(ts_mod.PAIR_FOR)
+        self._orig_quote_for = dict(ts_mod.QUOTE_FOR)
+        self._orig_rebuy_mode = dict(ts_mod.REBUY_MODE_BY_ASSET)
+        ts_mod.PAIR_FOR.update({"HYPE": "HYPEUSD", "TAO": "TAOUSD", "ADA": "ADAUSD"})
+        ts_mod.QUOTE_FOR.update({"HYPE": "USD", "TAO": "USD", "ADA": "USD"})
+        ts_mod.REBUY_MODE_BY_ASSET.update({"HYPE": "on", "TAO": "on", "ADA": "on"})
+
+    def tearDown(self):
+        ts_mod.PAIR_FOR.clear()
+        ts_mod.PAIR_FOR.update(self._orig_pair_for)
+        ts_mod.QUOTE_FOR.clear()
+        ts_mod.QUOTE_FOR.update(self._orig_quote_for)
+        ts_mod.REBUY_MODE_BY_ASSET.clear()
+        ts_mod.REBUY_MODE_BY_ASSET.update(self._orig_rebuy_mode)
+        super().tearDown()
+
     def ts(self, client, enabled=True, min_profit_pct=0.0):
         return KrakenTrailing(client, log=lambda *a: None, enabled=enabled, state_file=self.sf,
                               min_profit_pct=min_profit_pct)
@@ -623,8 +643,10 @@ class TestRebuyGuardsKraken(_KrakenTrailingBase):
         _, s_ms, e_ms, to_f = resolve_ohlc_time_window_ms(end_ms=100_000_000, lookback_hours=1, timeout=15)
         self.assertEqual(e_ms - s_ms, 3600 * 1000)
         self.assertEqual(to_f, 15.0)
-        self.assertIsNotNone(MarketDataProvider.resolve_venue_instrument_spec("kraken", "HYPEUSD"))
-        self.assertIsNotNone(MarketDataProvider.resolve_venue_instrument_spec("binance", "ADAUSDC"))
+        # KRAKEN_HYPE/BINANCE_ADA retired from instruments.conf; resolve against currently enabled symbols.
+        self.assertIsNotNone(MarketDataProvider.resolve_venue_instrument_spec("kraken", "SPCXxUSD"))
+        self.assertIsNotNone(MarketDataProvider.resolve_venue_instrument_spec("binance", "TAOUSDC"))
+        self.assertIsNone(MarketDataProvider.resolve_venue_instrument_spec("kraken", "HYPEUSD"))
         self.assertIsNone(MarketDataProvider.resolve_venue_instrument_spec("kraken", "TAOUSD"))
         oo_rec = build_open_order_entry(
             {"cl_ord_id": "abc123", "status": "open", "time": 1700000000},
@@ -1386,7 +1408,8 @@ def test_declarative_xstock_role_gating_uppercase_resolution_and_archive_ohlc(tm
     assert is_xstock_trading_enabled("SPCXxUSD") is True
     assert is_xstock_trading_enabled("ANTxUSD") is False
     assert is_xstock_trading_enabled("AAPLxUSD") is False
-    assert symbols_for("kraken", "mt") == ["HYPEUSD"]
+    # KRAKEN_HYPE retired (HYPE trades strictly on Hyperliquid); no kraken mt symbols remain.
+    assert symbols_for("kraken", "mt") == []
     live_reg = load_registry()
     assert resolve_instrument_spec("SPCXxUSD", "kraken", live_reg) is not None
     assert resolve_instrument_spec("ANTxUSD", "kraken", live_reg) is None
@@ -1936,33 +1959,37 @@ def test_subiect2_kraken_bots_retired_and_trade_cache_ssot_cost_basis(tmp_path, 
 def test_kraken_trailing_begin_tick_refreshes_balance_ex_across_ticks(tmp_path):
     """begin_tick() must clear previous tick's _tick_balances so fresh BalanceEx changes are seen on tick 2+."""
     k = FakeK(price=60.0, total=0.0, held=0.0)
-    tr = KrakenTrailing(
-        k,
-        log=lambda _msg: None,
-        enabled=True,
-        state_file=str(tmp_path / "trailing_state.json"),
-    )
-    # Tick 1: starts flat (balance = 0)
-    assert tr.begin_tick() is True
-    assert k.balance_calls == 1
-    assert tr.free_qty("HYPE") == 0.0
-    assert tr.total_qty("HYPE") == 0.0
-    # Within same tick, _tick_balances is cached (no extra BalanceEx call)
-    assert k.balance_calls == 1
+    # Synthetic HYPE registry (KRAKEN_HYPE retired from instruments.conf); the tick-cache mechanics are venue-generic.
+    with patch.dict(ts_mod.PAIR_FOR, {"HYPE": "HYPEUSD"}), \
+            patch.dict(ts_mod.TRAIL_PCT, {"HYPE": 18.0}), \
+            patch.dict(ts_mod.REBUY_MODE_BY_ASSET, {"HYPE": "on"}):
+        tr = KrakenTrailing(
+            k,
+            log=lambda _msg: None,
+            enabled=True,
+            state_file=str(tmp_path / "trailing_state.json"),
+        )
+        # Tick 1: starts flat (balance = 0)
+        assert tr.begin_tick() is True
+        assert k.balance_calls == 1
+        assert tr.free_qty("HYPE") == 0.0
+        assert tr.total_qty("HYPE") == 0.0
+        # Within same tick, _tick_balances is cached (no extra BalanceEx call)
+        assert k.balance_calls == 1
 
-    # Tick 2: user buys 15.0 HYPE -> begin_tick() MUST fetch fresh BalanceEx
-    k.total = 15.0
-    assert tr.begin_tick() is True
-    assert k.balance_calls == 2
-    assert tr.free_qty("HYPE") == pytest.approx(15.0)
-    assert tr.total_qty("HYPE") == pytest.approx(15.0)
+        # Tick 2: user buys 15.0 HYPE -> begin_tick() MUST fetch fresh BalanceEx
+        k.total = 15.0
+        assert tr.begin_tick() is True
+        assert k.balance_calls == 2
+        assert tr.free_qty("HYPE") == pytest.approx(15.0)
+        assert tr.total_qty("HYPE") == pytest.approx(15.0)
 
-    # Tick 3: user sells back to 0 -> begin_tick() MUST observe zero balance
-    k.total = 0.0
-    assert tr.begin_tick() is True
-    assert k.balance_calls == 3
-    assert tr.free_qty("HYPE") == 0.0
-    assert tr.total_qty("HYPE") == 0.0
+        # Tick 3: user sells back to 0 -> begin_tick() MUST observe zero balance
+        k.total = 0.0
+        assert tr.begin_tick() is True
+        assert k.balance_calls == 3
+        assert tr.free_qty("HYPE") == 0.0
+        assert tr.total_qty("HYPE") == 0.0
 
 
 

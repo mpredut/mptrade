@@ -6318,9 +6318,10 @@ def test_iter17_post_rth_equity_cache_preservation_horizon_deltas_and_guard_patt
     )
     pre_nvda = collect_pretrade_telemetry("NVDA_US_EQ", str(cdir))
     s24_str = pre_nvda["24h Multi-Horizon Price Evolution"]
-    assert f"15m={nvda_info['chg_15m_pct']:+.2f}%" in s24_str
-    assert f"1h={nvda_info['chg_1h_pct']:+.2f}%" in s24_str
+    # Equities horizon policy (7c5dc8e0): micro-horizons (15m/1h) render only when present in the
+    # cached m24; post-RTH daily-archive fallback supplies the longer 3h/6h/12h/24h deltas.
     assert f"24h={nvda_info['chg_24h_pct']:+.2f}%" in s24_str
+    assert "12h=" in s24_str and "6h=" in s24_str
 
     # Guard regex does not match across line from [WARNING] to 'risk guards.']'
     ldir = tmp_path / "logs"
@@ -6784,7 +6785,8 @@ def test_iter94_live_flow_contradictory_posture_guard_multi_venue_spot_isolation
     )
     ptc.collect_pretrade_telemetry("HYPEUSDC", cachedb_dir=str(ms_dir))
     assert "HYPEUSDC" in refreshed_syms
-    assert "HYPEUSD" in refreshed_syms
+    # KRAKEN_HYPE retired: disabled registry symbols must be skipped by cross-venue refresh.
+    assert "HYPEUSD" not in refreshed_syms
 
 
 def test_iter96_known_t_b_bases_fdusd_venue_fees_retry_queue_venue_and_crypto_scope_microstructure(tmp_path):
@@ -7593,7 +7595,8 @@ def test_iter101_macro_benchmarks_24h_ext_px_cached_bals_ro_and_prompt_asset_sco
             },
         )
     )
-    assert "(+$12.0K)" in sec_3b
+    # Section 3 noise diet: cvd_15m renders in USD with its own label (no bare parenthesized duplicate).
+    assert "cvd_15m=+$12.0K" in sec_3b
     assert "liq_clusters(" not in sec_3b
 
     sec_3c = "\n".join(

@@ -2072,7 +2072,9 @@ def test_kraken_tradable_pairs_xstocks_and_hyperliquid_long_state_symmetry(tmp_p
     assert "* HYPEUSDC (sibling venue: HYPEUSD=$62.00 [-0.10%]): Price=$62.06" in u_prompt
     assert "\n  * HYPEUSD: Price=" not in u_prompt
     assert "    - Book: ob_imbalance=0.61" in u_prompt
-    assert "  * ADAUSD:\n    - Book: ob_imbalance=0.44" in u_prompt
+    # KRAKEN_ADA disabled: renders as a compact observe-only bellwether row, not a full tradable card.
+    assert "| ADAUSD |" in u_prompt
+    assert "  * ADAUSD:\n    - Book:" not in u_prompt
     assert "realized_pnl=+$18.45, tp_sold=[1, 2]" in u_prompt
     assert "API-TRADABLE 24/7 on 'kraken' at 0bps maker/taker fee" in u_prompt
     assert "Cross-Market US Equities Telemetry" not in u_prompt
@@ -2610,8 +2612,8 @@ def test_swing_wave_metrics_fast_trends_execution_audit_and_unbiased_autonomy(tm
     assert "vol_1h=0.85%" in prompt_out
     assert "FULL READ ACCESS TO `cachedb/` & `statedb/`" in prompt_out
     assert "UNBIASED QUANTITATIVE FREEDOM & DYNAMIC POSITION SIZING" in prompt_out
-    assert "50%–100%` of `value_usd`" in prompt_out
-    assert "Deterministic bots/configs run in parallel as optional advisory references only" in prompt_out
+    assert "up to 100%/2000 USD on swing extension or breakdown" in prompt_out
+    assert "parallel bots are advisory only" in prompt_out
     assert "providers.market_api" in prompt_out
     assert "cachedb_catalog" not in prompt_out
     assert "STRONG_SELL_HARVEST_ZONE" not in prompt_out
@@ -6002,7 +6004,10 @@ def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quo
     assert rest_bodies and rest_bodies[0][1]["generationConfig"]["maxOutputTokens"] == 4096
     assert rest_client.last_model_used == "gemini-2.5-flash"
 
-    # 4. Bug 5B: Paid Neon vs Flash quota pool isolation (probe & runtime exhaustion)
+    # 4. Bug 5B: Paid Neon vs Flash quota pool isolation (probe & runtime exhaustion).
+    # The live config retired gemini-3.8-flash slugs (AI-SUPERVISOR self-heal 318cfbae); inject a
+    # flash family explicitly so the pool-isolation mechanics stay covered regardless of config naming.
+    monkeypatch.setenv("LLM_COMPACT_MODEL", "gemini-2.5-flash")
     q_dir = tmp_path / "quota_iso"
     q_dir.mkdir(parents=True, exist_ok=True)
     (q_dir / "antigravity-oauth-token").write_text(
@@ -6020,7 +6025,7 @@ def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quo
         return {
             "buckets": [
                 {"modelId": "gemini-4-neon", "remainingFraction": 0.0},
-                {"modelId": "gemini-3.8-flash-tiered", "remainingFraction": 1.0},
+                {"modelId": "gemini-2.5-flash-tiered", "remainingFraction": 1.0},
             ]
         }
 
@@ -6030,15 +6035,15 @@ def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quo
     # Paid Neon bucket is 0.0 (must NOT falsely inherit 1.0 from Flash!) while Flash stays 1.0
     assert snap_iso["buckets"]["gemini-4-neon-medium"] == 0.0
     assert snap_iso["buckets"]["gemini-4-neon-high"] == 0.0
-    assert snap_iso["buckets"]["gemini-3.8-flash-low"] == 1.0
+    assert snap_iso["buckets"]["gemini-2.5-flash-low"] == 1.0
 
-    # Runtime exhaustion on paid Neon must NOT poison gemini-3.8-flash-low used for /compact
+    # Runtime exhaustion on paid Neon must NOT poison gemini-2.5-flash-low used for /compact
     GeminiClient._record_model_quota_exhausted("gemini-4-neon-medium", ttl_sec=120.0)
     saved_iso = json.loads(q_state.read_text(encoding="utf-8"))
     assert saved_iso["buckets"]["gemini-4-neon-high"] == 0.0
     assert saved_iso["runtime_exhausted"].get("gemini-4-neon-medium", 0.0) > time.time()
-    assert "gemini-3.8-flash-low" not in saved_iso["runtime_exhausted"]
-    assert saved_iso["buckets"]["gemini-3.8-flash-low"] == 1.0
+    assert "gemini-2.5-flash-low" not in saved_iso["runtime_exhausted"]
+    assert saved_iso["buckets"]["gemini-2.5-flash-low"] == 1.0
 
 
 def test_six_prompt_telemetry_and_news_lexicon_refinements(tmp_path):

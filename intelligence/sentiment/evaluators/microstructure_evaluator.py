@@ -381,7 +381,13 @@ def enrich_microstructure_cvd(
     if eff_v15 is not None and base_v1h is not None:
         if p_v1h is not None and p_v15 is not None:
             reconciled_v1h = max(0.0, p_v1h - p_v15) + eff_v15
-            eff_v1h = max(reconciled_v1h, eff_v15)
+            if cur_v1h is not None:
+                # Live feed carries its own 1h total: roll the 15m slice (may move down, no ratchet).
+                eff_v1h = max(reconciled_v1h, eff_v15)
+            else:
+                # Lagged-only estimate: the earlier 15m bar is still inside the 1h window, so a
+                # cooler live 15m must never shrink it; only lift it (and keep vol_1h >= vol_15m).
+                eff_v1h = max(base_v1h, reconciled_v1h, eff_v15)
         else:
             eff_v1h = max(base_v1h, eff_v15)
     if eff_v1h is not None:

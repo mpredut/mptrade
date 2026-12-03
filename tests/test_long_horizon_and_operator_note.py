@@ -1729,7 +1729,9 @@ def test_pass5_midyear_listing_ytd_suppression_and_closed_extended_macro_benchma
     1. Mid-year listings (e.g. SPCXxUSD launched June 2026) must emit ytd_pct=None ('-') instead of misreporting
        a partial-year since-listing return as full-year YTD, both at evaluate time and live recalculation.
     2. Extended-hours US benchmarks stuck in market_state='POST'/'PRE' with bar_age_min > 30m (e.g. NYSE early-close
-       post-market ended at 17:00 ET) coerce cleanly to 'closed, bar_age=...' without stale 1h deltas.
+       post-market ended at 17:00 ET) coerce cleanly to 'closed, bar_age=...' without stale 1h deltas;
+       the closed-state SSOT (d153ca99) also coerces fresher >=10m POST bars once the US equity session
+       itself resolves to CLOSED.
     """
     from intelligence.sentiment.evaluators.macro_telemetry_evaluator import format_macro_benchmarks_summary_line
 
@@ -1794,7 +1796,10 @@ def test_pass5_midyear_listing_ytd_suppression_and_closed_extended_macro_benchma
     line = format_macro_benchmarks_summary_line(mb_payload)
     assert "SPY=$731.30 (+2.04% 24h, closed, bar_age=41m)" in line
     assert "SPY=$731.30 (+2.04% 24h, +0.04% 1h" not in line
-    assert "QQQ=$650.62 (+2.63% 24h, +0.00% 1h, post, delayed=12m)" in line
+    # Session SSOT: at 17:34 ET on the early-close day the US equity session is CLOSED, so even the
+    # fresher 12m POST bar renders closed without a 1h delta.
+    assert "QQQ=$650.62 (+2.63% 24h, closed, bar_age=12m)" in line
+    assert "QQQ=$650.62 (+2.63% 24h, +0.00% 1h" not in line
 
 
 def test_pass6_day1_listing_spike_sanitization() -> None:

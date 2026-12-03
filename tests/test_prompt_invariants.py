@@ -4050,7 +4050,7 @@ def test_dynamic_swing_runner_playbook_and_tightened_xstock_thresholds() -> None
     note = load_active_operator_regime_note(root_dir)
     assert note is not None
     assert not note["text"].endswith("...")
-    assert "HYPE:" in note["text"] and "SPCX" in note["text"] and "$56,000" in note["text"]
+    assert "HYPE:" in note["text"] and "SPCX" in note["text"] and "$54,000" in note["text"]
 
 
 def test_price_watcher_alerts_prompt_integration_delta_and_gate(tmp_path) -> None:
