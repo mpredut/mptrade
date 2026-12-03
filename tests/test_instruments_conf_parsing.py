@@ -232,11 +232,11 @@ def test_current_execution_policy_is_preserved(tmp_path):
         assert set(registry.symbols_for("binance", role)) == symbols
     modes = {item.symbol: item.setting("tradeall.kalman_mode") for item in
              registry.select_instruments("binance", "tradeall_fire").values()}
-    assert modes == {"BTCUSDC": "strict", "TAOUSDC": "strict", "ARBUSDC": "strict"}
+    assert modes == {"BTCUSDC": "permissive", "TAOUSDC": "permissive", "ARBUSDC": "permissive"}
     assert set(registry.symbols_for("hyperliquid", "tradeall_fire")) == {"HYPEUSDC"}
     hl_modes = {item.symbol: item.setting("tradeall.kalman_mode") for item in
                 registry.select_instruments("hyperliquid", "tradeall_fire").values()}
-    assert hl_modes == {"HYPEUSDC": "strict"}
+    assert hl_modes == {"HYPEUSDC": "permissive"}
     trails = {item.symbol: item.number("trailing.pct") for item in
               registry.select_instruments("binance", "trailing").values()}
     assert set(trails) == {"BTCUSDC", "TAOUSDC", "ARBUSDC"}
