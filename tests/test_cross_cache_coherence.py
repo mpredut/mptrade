@@ -743,12 +743,16 @@ def test_check_cache_coherence_cli_fails_on_cross_cache_drift_and_passes_when_co
 
     # Now inject the exact ADAUSDC-class stale-balance bug: health says age=55s (< 600s -> health OK!),
     # open_orders is empty at now-20s, filled has a fill at now-25s, balance is stuck at now-55s with locked=966!
-    cacheaccount.CacheBalanceManager.replace_venue_balances_snapshot(
+    # Seed the stuck-producer document directly: the chronological writer no longer lets an older full
+    # snapshot regress a newer one, so this stale disk state cannot be constructed via replace().
+    atomic_write_json(
         str(acct_dir / "cache_balance_binance.json"),
-        {"USDC": (100.0, 966.0)},
-        venue="binance",
-        now_s=now_s - 55.0,
-        verified_ts=now_s - 55.0,
+        {
+            "venue": "binance",
+            "ts": now_s - 55.0,
+            "verified_ts": now_s - 55.0,
+            "items": {"USDC": {"free": 100.0, "locked": 966.0, "ts": now_s - 55.0}},
+        },
     )
     cacheaccount.CacheOrderOpenManager.replace_venue_open_orders_snapshot(
         str(acct_dir / "cache_order_open_binance.json"),

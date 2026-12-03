@@ -4433,9 +4433,11 @@ class CacheBalanceManager(CacheAccountManagerBase):
     ) -> dict[str, Any]:
         """Atomically persist one venue's raw account balances into ``cache_balance_<venue>.json`` under ``.generation.lock``.
 
-        When ``verified_ts`` is provided (full-venue snapshot from ``all_free_and_locked_balances``), ``items`` is
-        replaced wholesale so sold-out assets cannot linger as stale ghosts. When ``verified_ts`` is ``None``
-        (partial per-asset refresh), provided assets merge cleanly into existing ``items``.
+        Per asset the newer observation wins in both write modes: a full-venue snapshot (``verified_ts`` provided,
+        from ``all_free_and_locked_balances``) never clobbers a newer per-asset observation (e.g. a WS delta that
+        landed during a slow REST fetch), and a partial refresh (``verified_ts`` is ``None``) merges cleanly into
+        existing ``items``. A full snapshot drops assets it omits (sold-out ghosts) only when its observation time
+        is at least as new as their last cached observation; ``verified_ts`` never regresses.
         """
         target_path = str(cache_file)
         eff_now_s = resolve_now_ts(now_s)
@@ -4453,23 +4455,31 @@ class CacheBalanceManager(CacheAccountManagerBase):
             prev_bd = loaded.get("breakdown") if isinstance(loaded.get("breakdown"), dict) else {}
 
             items_out: dict[str, dict[str, Any]] = {}
-            if eff_ver_ts is None:
-                for pk, pv in prev_items.items():
-                    if (pk_c := canonical_balance_asset_key(pk, venue=v_norm)) and (norm_p := cls.normalize_balance_entry(pv)) is not None:
-                        items_out[pk_c] = norm_p
+            for pk, pv in prev_items.items():
+                if (pk_c := canonical_balance_asset_key(pk, venue=v_norm)) and (norm_p := cls.normalize_balance_entry(pv)) is not None:
+                    items_out[pk_c] = norm_p
+            seen_assets: set[str] = set()
             for asset_k, raw_entry in (balances_by_asset or {}).items():
                 if not (ak_c := canonical_balance_asset_key(asset_k, venue=v_norm)):
                     continue
                 if (norm := cls.normalize_balance_entry(raw_entry, default_ts=eff_now_s)) is not None:
+                    seen_assets.add(ak_c)
                     new_a_ts = normalize_epoch_sec(norm.get("ts"), default=eff_now_s) or eff_now_s
                     if new_a_ts > eff_now_s + 60.0:
                         new_a_ts = eff_now_s
                         norm["ts"] = round(eff_now_s, 3)
-                    if eff_ver_ts is None and ak_c in items_out:
+                    if ak_c in items_out:
                         prev_a_ts = normalize_epoch_sec(items_out[ak_c].get("ts"), default=0.0) or 0.0
                         if prev_a_ts <= eff_now_s + 60.0 and prev_a_ts > new_a_ts + 1e-6:
                             continue
                     items_out[ak_c] = norm
+            if eff_ver_ts is not None:
+                for ak_c in list(items_out):
+                    if ak_c in seen_assets:
+                        continue
+                    prev_a_ts = normalize_epoch_sec(items_out[ak_c].get("ts"), default=0.0) or 0.0
+                    if prev_a_ts <= eff_ver_ts + 1e-6 or prev_a_ts > eff_now_s + 60.0:
+                        del items_out[ak_c]
 
             bd_out: dict[str, dict[str, float]] = {}
             bd_src = breakdown if isinstance(breakdown, Mapping) else prev_bd
@@ -4487,7 +4497,7 @@ class CacheBalanceManager(CacheAccountManagerBase):
 
             next_ver_ts: Optional[float]
             if eff_ver_ts is not None:
-                next_ver_ts = round(eff_ver_ts, 3)
+                next_ver_ts = round(max(prev_ver, eff_ver_ts), 3)
             elif prev_ver > 0.0:
                 next_ver_ts = round(max(prev_ver, eff_now_s) if advance_verified_ts else prev_ver, 3)
             else:

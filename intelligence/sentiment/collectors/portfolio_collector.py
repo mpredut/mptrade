@@ -147,6 +147,7 @@ from providers.portfolio_valuation import (
     build_cached_balance_observations,
     extract_balance_observations_from_caches,
     extract_position_held_qty,
+    filter_fresh_balance_observations,
     merge_balance_observation,
 )
 from state_stores.venue_balances_state import (
@@ -2604,9 +2605,11 @@ class TradablePositionsAndOrdersCollector(PortfolioCacheCollectorBase):
                         continue
                     fresh_bal_cache_venues.add(_v_n)
             if fresh_bal_cache_venues:
-                fresh_bal_cache_obs = {
-                    k: obs for k, obs in _all_c_obs.items() if k[0] in fresh_bal_cache_venues
-                }
+                fresh_bal_cache_obs = filter_fresh_balance_observations(
+                    {k: obs for k, obs in _all_c_obs.items() if k[0] in fresh_bal_cache_venues},
+                    now_ts=now_ts_oo,
+                    max_age_sec=eff_bal_max_age,
+                )
                 fresh_bal_cache_bd = {
                     k: bd for k, bd in _all_c_bd.items() if k[0] in fresh_bal_cache_venues
                 }

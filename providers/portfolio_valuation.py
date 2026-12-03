@@ -274,6 +274,24 @@ def extract_balance_observations_from_caches(
     return obs_by_va, breakdowns
 
 
+def filter_fresh_balance_observations(
+    obs_by_va: Mapping[tuple[str, str], BalanceObservation],
+    *,
+    now_ts: float,
+    max_age_sec: float,
+) -> dict[tuple[str, str], BalanceObservation]:
+    """Keep only observations whose own per-asset timestamp is within ``max_age_sec`` of ``now_ts``.
+
+    Fail-closed on missing or future timestamps so callers fall back to a live refresh instead of
+    trusting a venue-level freshness stamp advanced by an unrelated asset's update.
+    """
+    return {
+        va_k: obs
+        for va_k, obs in obs_by_va.items()
+        if obs.ts is not None and 0.0 <= (now_ts - obs.ts) <= max_age_sec
+    }
+
+
 def compose_unified_portfolio_state(
     balance_caches: Optional[Mapping[str, Mapping[str, Any]]] = None,
     positions_state: Optional[Mapping[str, Any]] = None,
