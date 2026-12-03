@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 from botcore import (
     _parse_bool_flag,
+    clean_scalar_str,
     clean_upper_scalar,
     normalize_side,
     safe_nonneg_float,
@@ -53,12 +54,22 @@ DEFAULT_MAX_FLIPS_6H: int = 2
 DEFAULT_SCORECARD_WINDOW_TRADES: int = 5
 DEFAULT_SCORECARD_MAX_LOSS_STREAK: int = 3
 DEFAULT_SCORECARD_COOLDOWN_HOURS: float = 4.0
+DEFAULT_SCORECARD_COOLDOWN_MODE: str = "enforce"
 DEFAULT_XSTOCK_SELL_MIN_PROFIT_PCT: float = 6.0
 DEFAULT_XSTOCK_SELL_MIN_TARGET_DROP_PCT: float = 4.0
 DEFAULT_XSTOCK_SELL_MIN_CONFIDENCE: float = 0.90
 DEFAULT_XSTOCK_SELL_COOLDOWN_HOURS: float = 24.0
 DEFAULT_XSTOCK_SELL_CRASH_MIN_TARGET_DROP_PCT: float = 8.0
 DEFAULT_XSTOCK_SELL_CRASH_MIN_CONFIDENCE: float = 0.92
+
+_VALID_SCORECARD_COOLDOWN_MODES: frozenset[str] = frozenset({"enforce", "advisory"})
+
+
+def normalize_scorecard_cooldown_mode(raw: Any, default: str = DEFAULT_SCORECARD_COOLDOWN_MODE) -> str:
+    txt = (clean_scalar_str(raw) or "").lower()
+    if txt in _VALID_SCORECARD_COOLDOWN_MODES:
+        return txt
+    return default if default in _VALID_SCORECARD_COOLDOWN_MODES else DEFAULT_SCORECARD_COOLDOWN_MODE
 
 
 def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
@@ -116,6 +127,10 @@ def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
         "scorecard_cooldown_hours": safe_nonneg_float(
             cfg.get("autonomous_trading_scorecard_cooldown_hours"),
             default=DEFAULT_SCORECARD_COOLDOWN_HOURS,
+        ),
+        "scorecard_cooldown_mode": normalize_scorecard_cooldown_mode(
+            cfg.get("autonomous_trading_scorecard_cooldown_mode"),
+            default=DEFAULT_SCORECARD_COOLDOWN_MODE,
         ),
         "daily_nav_dd_mode": normalize_nav_dd_mode(
             cfg.get("autonomous_trading_daily_nav_dd_mode"),
@@ -324,6 +339,7 @@ __all__ = [
     "DEFAULT_MIN_TARGET_RR",
     "DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT",
     "DEFAULT_SCORECARD_COOLDOWN_HOURS",
+    "DEFAULT_SCORECARD_COOLDOWN_MODE",
     "DEFAULT_SCORECARD_MAX_LOSS_STREAK",
     "DEFAULT_SCORECARD_WINDOW_TRADES",
     "DEFAULT_TARGET_EV_FEE_MULT",
@@ -332,5 +348,6 @@ __all__ = [
     "DEFAULT_XSTOCK_SELL_MIN_PROFIT_PCT",
     "DEFAULT_XSTOCK_SELL_MIN_TARGET_DROP_PCT",
     "evaluate_ai_intent_circuit_breaker",
+    "normalize_scorecard_cooldown_mode",
     "parse_intent_circuit_breaker_config",
 ]

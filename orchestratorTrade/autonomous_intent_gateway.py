@@ -92,6 +92,7 @@ from providers.ai_circuit_breaker import (
     DEFAULT_MIN_TARGET_RR,
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
     DEFAULT_SCORECARD_COOLDOWN_HOURS,
+    DEFAULT_SCORECARD_COOLDOWN_MODE,
     DEFAULT_SCORECARD_MAX_LOSS_STREAK,
     DEFAULT_SCORECARD_WINDOW_TRADES,
     DEFAULT_TARGET_EV_FEE_MULT,
@@ -233,6 +234,7 @@ class AutonomousIntentGateway:
         self.scorecard_window_trades: int = cb_cfg["scorecard_window_trades"]
         self.scorecard_max_loss_streak: int = cb_cfg["scorecard_max_loss_streak"]
         self.scorecard_cooldown_hours: float = cb_cfg["scorecard_cooldown_hours"]
+        self.scorecard_cooldown_mode: str = cb_cfg["scorecard_cooldown_mode"]
         self.daily_nav_dd_mode: str = cb_cfg["daily_nav_dd_mode"]
         self.daily_nav_dd_limit_pct: float = cb_cfg["daily_nav_dd_limit_pct"]
         self.xstock_sell_min_profit_pct: float = cb_cfg["xstock_sell_min_profit_pct"]
@@ -1135,33 +1137,43 @@ class AutonomousIntentGateway:
             )
             if scorecard.get("buy_shadow_active"):
                 sc_reason = str(scorecard.get("reason") or "ai_scorecard_buy_shadow_cooldown")
-                intent["scorecard_downgraded_to_shadow"] = sc_reason
                 intent["ai_decision_scorecard"] = scorecard
-                sc_qty = effective_usd / price if (effective_usd > 0.0 and price > 0.0) else 0.0
-                logger.warning(
-                    "[LLM TRADER] Downgrading BUY %s to shadow via AI decision scorecard: %s",
-                    inst.symbol, sc_reason,
-                )
-                return (
-                    record_shadow_intent_observation(
-                        inst,
-                        intent,
-                        decision=decision,
-                        target_qty=sc_qty,
-                        price=price,
-                        effective_usd=effective_usd,
-                        confidence=confidence,
-                        guard_allowed=False,
-                        guard_reason=sc_reason,
-                        thesis=thesis,
-                        trade_tag=trade_tag,
-                        now_ts=now_ts,
-                        is_limit=is_limit,
-                        dispatch_notify_fn=self._dispatch_notify,
-                        log=logger,
-                    ),
-                    effective_usd,
-                )
+                sc_cd_mode = getattr(self, "scorecard_cooldown_mode", DEFAULT_SCORECARD_COOLDOWN_MODE)
+                if sc_cd_mode == "advisory":
+                    # Advisory: surface the loss-streak cooldown as a signal but let the AI engine own the
+                    # re-entry decision; remaining survival breakers (NAV dd, balance, circuit breaker) still apply.
+                    intent["scorecard_cooldown_advisory"] = sc_reason
+                    logger.warning(
+                        "[LLM TRADER] Observational scorecard cooldown warning on BUY %s (advisory mode, order allowed): %s",
+                        inst.symbol, sc_reason,
+                    )
+                else:
+                    intent["scorecard_downgraded_to_shadow"] = sc_reason
+                    sc_qty = effective_usd / price if (effective_usd > 0.0 and price > 0.0) else 0.0
+                    logger.warning(
+                        "[LLM TRADER] Downgrading BUY %s to shadow via AI decision scorecard: %s",
+                        inst.symbol, sc_reason,
+                    )
+                    return (
+                        record_shadow_intent_observation(
+                            inst,
+                            intent,
+                            decision=decision,
+                            target_qty=sc_qty,
+                            price=price,
+                            effective_usd=effective_usd,
+                            confidence=confidence,
+                            guard_allowed=False,
+                            guard_reason=sc_reason,
+                            thesis=thesis,
+                            trade_tag=trade_tag,
+                            now_ts=now_ts,
+                            is_limit=is_limit,
+                            dispatch_notify_fn=self._dispatch_notify,
+                            log=logger,
+                        ),
+                        effective_usd,
+                    )
 
         nav_dd_mode = getattr(self, "daily_nav_dd_mode", DEFAULT_DAILY_NAV_DD_MODE)
         nav_dd_limit = getattr(self, "daily_nav_dd_limit_pct", DEFAULT_DAILY_NAV_DD_LIMIT_PCT)

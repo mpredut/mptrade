@@ -3521,6 +3521,63 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     btc_inst.place.assert_not_called()
 
 
+def test_scorecard_cooldown_advisory_mode_allows_ai_override(tmp_path):
+    """Advisory scorecard cooldown surfaces the loss-streak signal but lets the AI engine re-enter; survival guards still run."""
+    import json
+    import time
+    from unittest.mock import MagicMock
+
+    from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
+
+    now_s = 1_795_100_000.0
+    losing_history = [
+        {"intent_id": "l1_b", "timestamp": now_s - 10800.0, "decision": "BUY", "symbol": "TAOUSDC", "venue": "binance", "status": "EXECUTED", "clamped_notional_usd": 1000.0, "execution_payload": {"orderId": "ol1b", "status": "FILLED", "executedQty": "4.76", "avg_fill_price": 210.0}},
+        {"intent_id": "l1_s", "timestamp": now_s - 9000.0, "decision": "SELL", "symbol": "TAOUSDC", "venue": "binance", "status": "EXECUTED", "clamped_notional_usd": 1000.0, "execution_payload": {"orderId": "ol1s", "status": "FILLED", "executedQty": "4.76", "avg_fill_price": 205.0}},
+        {"intent_id": "l2_b", "timestamp": now_s - 7200.0, "decision": "BUY", "symbol": "ARBUSDC", "venue": "binance", "status": "EXECUTED", "clamped_notional_usd": 500.0, "execution_payload": {"orderId": "ol2b", "status": "FILLED", "executedQty": "3205", "avg_fill_price": 0.156}},
+        {"intent_id": "l2_s", "timestamp": now_s - 5400.0, "decision": "SELL", "symbol": "ARBUSDC", "venue": "binance", "status": "EXECUTED", "clamped_notional_usd": 480.75, "execution_payload": {"orderId": "ol2s", "status": "FILLED", "executedQty": "3205", "avg_fill_price": 0.15}},
+        {"intent_id": "l3_b", "timestamp": now_s - 3600.0, "decision": "BUY", "symbol": "HYPEUSDC", "venue": "hyperliquid", "status": "EXECUTED", "clamped_notional_usd": 800.0, "execution_payload": {"orderId": "ol3b", "status": "FILLED", "executedQty": "10.0", "avg_fill_price": 80.0}},
+    ]
+    (tmp_path / "order_guard.conf").write_text(
+        "autonomous_trading_mode = enforce\n"
+        "autonomous_trading_min_notional_usd = 10.0\n"
+        "autonomous_trading_max_notional_usd = 2000.0\n"
+        "autonomous_trading_min_confidence = 0.85\n"
+        "autonomous_trading_notify = 0\n"
+        "autonomous_trading_flip_cooldown_min = 45\n"
+        "autonomous_trading_flip_min_edge_pct = 0.90\n"
+        "autonomous_trading_max_flips_6h = 2\n"
+        "autonomous_trading_scorecard_window_trades = 5\n"
+        "autonomous_trading_scorecard_max_loss_streak = 3\n"
+        "autonomous_trading_scorecard_cooldown_hours = 4.0\n"
+        "autonomous_trading_scorecard_cooldown_mode = advisory\n",
+        encoding="utf-8",
+    )
+    gw = AutonomousIntentGateway(workspace_dir=str(tmp_path))
+    live_now = time.time()
+    shifted = [{**it, "timestamp": live_now - (now_s - it["timestamp"])} for it in losing_history]
+    gw.save_all_intents(shifted)
+    (tmp_path / "cachedb" / "prices").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "cachedb" / "prices" / "cache_current_price.json").write_text(
+        json.dumps({"items": {"HYPEUSDC": 77.5, "BTCUSDC": 70000.0}}), encoding="utf-8",
+    )
+    btc_inst = MagicMock(symbol="BTCUSDC", provider_name="binance", base="BTC", quote="USDC", params={})
+    btc_inst._provider.name = "binance"
+    btc_inst._provider.get_current_price.return_value = 70000.0
+    btc_inst._provider.free_balance.side_effect = lambda a: 3000.0 if a == "USDC" else 0.1
+    btc_inst.open_orders.return_value = []
+    btc_inst.place.return_value = {"orderId": "buy_advisory_1", "status": "NEW", "executedQty": "0.0"}
+
+    rec = gw.submit(
+        {"decision": "BUY", "symbol": "BTCUSDC", "venue": "binance", "order_type": "LIMIT", "limit_price": 69800.0, "confidence": 0.95, "suggested_notional_usd": 500.0, "urgency": "HIGH"},
+        source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"BTCUSDC": btc_inst},
+    )
+    # Advisory: cooldown surfaced as a signal, NOT a veto -> AI re-entry allowed; no shadow downgrade.
+    assert "ai_scorecard_buy_shadow_cooldown" in rec.get("scorecard_cooldown_advisory", "")
+    assert "scorecard_downgraded_to_shadow" not in rec
+    assert rec["status"] == "EXECUTED"
+    btc_inst.place.assert_called_once()
+
+
 def test_ai_ping_pong_guard_and_scorecard_circuit_breaker(tmp_path):
     """Verify deterministic anti-ping-pong flip protection, 6h whipsaw cap, and 48h AI decision scorecard BUY shadow cooldown."""
     from providers.ai_survival_guard import (
@@ -3936,7 +3993,8 @@ def test_ai_ping_pong_guard_and_scorecard_circuit_breaker(tmp_path):
         "autonomous_trading_max_flips_6h = 2\n"
         "autonomous_trading_scorecard_window_trades = 5\n"
         "autonomous_trading_scorecard_max_loss_streak = 3\n"
-        "autonomous_trading_scorecard_cooldown_hours = 4.0\n",
+        "autonomous_trading_scorecard_cooldown_hours = 4.0\n"
+        "autonomous_trading_scorecard_cooldown_mode = enforce\n",
         encoding="utf-8",
     )
     gw = AutonomousIntentGateway(workspace_dir=str(tmp_path))

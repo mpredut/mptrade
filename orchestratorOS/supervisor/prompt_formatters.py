@@ -58,6 +58,7 @@ from providers.ai_circuit_breaker import (
     DEFAULT_MAX_HOURLY_REPLACES_PER_SYMBOL,
     DEFAULT_MIN_TARGET_RR,
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
+    DEFAULT_SCORECARD_COOLDOWN_MODE,
     DEFAULT_TARGET_EV_FEE_MULT,
     DEFAULT_XSTOCK_SELL_COOLDOWN_HOURS,
     DEFAULT_XSTOCK_SELL_CRASH_MIN_CONFIDENCE,
@@ -489,6 +490,7 @@ def _resolve_gateway_survival_prompt_thresholds(
         ),
         "annual_low_sell_pos52w_pct": DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT,
         "annual_low_sell_min_confidence": DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE,
+        "scorecard_cooldown_mode": cb_cfg.get("scorecard_cooldown_mode") or DEFAULT_SCORECARD_COOLDOWN_MODE,
     }
 
 
@@ -828,6 +830,7 @@ def build_supervisor_prompt(
     bot_flip_cd_min = gw_th["bot_flip_cooldown_min"]
     ann_pos52w = gw_th["annual_low_sell_pos52w_pct"]
     ann_min_conf = gw_th["annual_low_sell_min_confidence"]
+    sc_cd_mode = gw_th["scorecard_cooldown_mode"]
     near_ttl_m, deep_ttl_m = _default_crypto_ttl_mins()
     crypto_exec_spec, crypto_compact_spec = _format_crypto_exec_clauses(
         market_min_conf=mkt_min_conf,
@@ -933,8 +936,13 @@ def build_supervisor_prompt(
                 else ""
             )
             + f"loss SELL @ `Pos52w<={ann_pos52w:g}%` (`spot>=low_52w`) -> `conf>={ann_min_conf:g}` & `urgency:\"HIGH\"`, "
-            + "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY shadow cooldown.\n"
-            "   - SUPERVISORY AUTHORITY TO AUDIT & REPAIR / REVERSE UNWANTED BOT OR FLEET TRADES (`by=BOT`/`by=MANUAL` vs `by=AI`): "
+            + (
+                "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY cooldown (ADVISORY \u2014 not a ban: you MAY override "
+                "and re-enter when a confirmed sweep/reclaim offers a good price; justify in `thesis`; survival breakers still enforce).\n"
+                if sc_cd_mode == "advisory"
+                else "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY shadow cooldown.\n"
+            )
+            + "   - SUPERVISORY AUTHORITY TO AUDIT & REPAIR / REVERSE UNWANTED BOT OR FLEET TRADES (`by=BOT`/`by=MANUAL` vs `by=AI`): "
             "Audit interim bot/manual fills/orders independently. Pre-fill `CANCEL` is immediate via `\"decision\":\"CANCEL\"`+`cancel_order_ids:[...]` "
             f"(or `cancel_bot_open_orders:true`); do NOT sell minutes after a bot fill unless structure genuinely breaks down "
             f"(post-fill reversal `<{bot_flip_cd_min:g}m` after `by=BOT` requires net edge>=`flip_min_edge` or emergency SELL drop). When repair is warranted, submit "
