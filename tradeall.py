@@ -89,7 +89,10 @@ ACCEL_MIN_ACC_SHORT = required_float_env("TRADEALL_ACCEL_MIN_ACC_SHORT")
 ACCEL_MIN_VEL_MED = required_float_env("TRADEALL_ACCEL_MIN_VEL_MED")
 ACCEL_LOSS_SELL_ENABLED = required_bool_env("TRADEALL_ACCEL_LOSS_SELL_ENABLED")
 ACCEL_EXTREME_MULT = required_float_env("TRADEALL_ACCEL_EXTREME_MULT")
+ACCEL_LOSS_SELL_ATR_MULT = required_float_env("TRADEALL_ACCEL_LOSS_SELL_ATR_MULT")
+ACCEL_LOSS_SELL_MIN_LOSS_PCT = required_float_env("TRADEALL_ACCEL_LOSS_SELL_MIN_LOSS_PCT")
 ACCEL_LOSS_SELL_MAX_LOSS_PCT = required_float_env("TRADEALL_ACCEL_LOSS_SELL_MAX_LOSS_PCT")
+ACCEL_LOSS_SELL_MIN_TICKS = required_int_env("TRADEALL_ACCEL_LOSS_SELL_MIN_TICKS")
 ACCEL_LOSS_SELL_COOLDOWN_SEC = required_float_env("TRADEALL_ACCEL_LOSS_SELL_COOLDOWN_SEC")
 
 
@@ -132,6 +135,8 @@ def _validate_tradeall_config():
         "SMALL_SLOPE_THRESHOLD": SMALL_SLOPE_THRESHOLD,
         "ACCEL_WINDOW_SEC": ACCEL_WINDOW_SEC,
         "ACCEL_EXTREME_MULT": ACCEL_EXTREME_MULT,
+        "ACCEL_LOSS_SELL_ATR_MULT": ACCEL_LOSS_SELL_ATR_MULT,
+        "ACCEL_LOSS_SELL_MIN_LOSS_PCT": ACCEL_LOSS_SELL_MIN_LOSS_PCT,
         "ACCEL_LOSS_SELL_MAX_LOSS_PCT": ACCEL_LOSS_SELL_MAX_LOSS_PCT,
         "ACCEL_LOSS_SELL_COOLDOWN_SEC": ACCEL_LOSS_SELL_COOLDOWN_SEC,
     }
@@ -155,6 +160,13 @@ def _validate_tradeall_config():
     if exact_pos_int(FIRE_MAX_PER_TREND, default=None) is None:
         raise ValueError(
             f"tradeall config invalid: FIRE_MAX_PER_TREND={FIRE_MAX_PER_TREND!r}")
+    if exact_pos_int(ACCEL_LOSS_SELL_MIN_TICKS, default=None) is None:
+        raise ValueError(
+            f"tradeall config invalid: ACCEL_LOSS_SELL_MIN_TICKS={ACCEL_LOSS_SELL_MIN_TICKS!r}")
+    if ACCEL_LOSS_SELL_MIN_LOSS_PCT > ACCEL_LOSS_SELL_MAX_LOSS_PCT:
+        raise ValueError(
+            f"tradeall config invalid: ACCEL_LOSS_SELL_MIN_LOSS_PCT={ACCEL_LOSS_SELL_MIN_LOSS_PCT!r} > "
+            f"ACCEL_LOSS_SELL_MAX_LOSS_PCT={ACCEL_LOSS_SELL_MAX_LOSS_PCT!r}")
 
 
 _validate_tradeall_config()
@@ -301,6 +313,20 @@ def _fire_order(symbol, action, price, reason, **kwargs):
 _symbol_order_ids = {}
 _SYMBOL_TICK_SIZE_CACHE: dict[str, float] = {}
 _ACCEL_LOSS_SELL_LAST_TS: dict[str, float] = {}
+_ACCEL_LOSS_SELL_STREAK: dict[str, int] = {}
+
+
+def _resolve_accel_loss_cap_pct(symbol) -> float:
+    """ATR-scaled panic-exit loss cap: clamp(ATR_MULT x atr_15m_proxy, MIN, MAX).
+
+    atr_15m_proxy = vol_1h_pct x 0.5, mirroring the delta-gate/impulse convention;
+    without live volatility the conservative floor applies (fail-safe direction).
+    """
+    vol_1h = safe_pos_float(resolve_cached_volatility_1h_pct(symbol), default=None)
+    if vol_1h is None:
+        return ACCEL_LOSS_SELL_MIN_LOSS_PCT
+    raw_cap = ACCEL_LOSS_SELL_ATR_MULT * (vol_1h * 0.5)
+    return max(ACCEL_LOSS_SELL_MIN_LOSS_PCT, min(ACCEL_LOSS_SELL_MAX_LOSS_PCT, raw_cap))
 
 
 def track_and_place_order(action, symbol, count, proposed_price, current_price, order_ids=None,
@@ -625,6 +651,10 @@ def _dir_action(is_up: bool) -> tuple[str, str]:
 def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price, regime_ctx=None, price_window=None):
     """Evaluate fast-momentum and short-term acceleration impulses on the small price window."""
     trend_state.check_trend_expiration()
+    # The extreme-accel streak survives only through consecutive extreme observations;
+    # any evaluation that does not re-confirm it below resets to zero (wick filter).
+    prev_accel_streak = _ACCEL_LOSS_SELL_STREAK.get(symbol, 0)
+    _ACCEL_LOSS_SELL_STREAK[symbol] = 0
 
     def _advance_and_fire_small_window(is_up: bool, reason: str, log_prefix: str, log_detail: str, **fire_kwargs):
         direction, action = _dir_action(is_up)
@@ -662,22 +692,29 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
             ):
                 reason = "accel_surge_up" if is_up else "accel_plunge_down"
                 fire_kwargs = {}
-                # Extreme-tier panic exit: a violent fresh plunge may realize a capped loss
-                # vs the G_PROF BUY reference (profit_margin override); all other guards stay.
-                if (
-                    not is_up
-                    and ACCEL_LOSS_SELL_ENABLED
-                    and sign * vel_short >= ACCEL_MIN_VEL_SHORT * ACCEL_EXTREME_MULT
-                    and sign * acc_short >= ACCEL_MIN_ACC_SHORT * ACCEL_EXTREME_MULT
-                    and check_cooldown_gate(
-                        _ACCEL_LOSS_SELL_LAST_TS, symbol, trend_state._now_sec(),
-                        cooldown_sec=ACCEL_LOSS_SELL_COOLDOWN_SEC,
+                # Extreme-tier panic exit: a violent fresh plunge may realize an ATR-scaled
+                # capped loss vs the G_PROF BUY reference (profit_margin override); all other
+                # guards stay. Acceleration must still be negative (selling into an accelerating
+                # drop, never into a decelerating V-bottom) and persist MIN_TICKS evaluations.
+                if not is_up and ACCEL_LOSS_SELL_ENABLED:
+                    extreme = (
+                        sign * vel_short >= ACCEL_MIN_VEL_SHORT * ACCEL_EXTREME_MULT
+                        and sign * acc_short >= ACCEL_MIN_ACC_SHORT * ACCEL_EXTREME_MULT
                     )
-                ):
-                    fire_kwargs["profit_margin"] = -ACCEL_LOSS_SELL_MAX_LOSS_PCT
-                    print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
-                          f"vel_90s={vel_short:.3f}%/m, acc_90s={acc_short:.3f}%/m^2, "
-                          f"loss cap -{ACCEL_LOSS_SELL_MAX_LOSS_PCT:.2f}% vs BUY reference")
+                    streak = prev_accel_streak + 1 if extreme else 0
+                    _ACCEL_LOSS_SELL_STREAK[symbol] = streak
+                    if extreme:
+                        if streak < ACCEL_LOSS_SELL_MIN_TICKS:
+                            return None
+                        if check_cooldown_gate(
+                            _ACCEL_LOSS_SELL_LAST_TS, symbol, trend_state._now_sec(),
+                            cooldown_sec=ACCEL_LOSS_SELL_COOLDOWN_SEC,
+                        ):
+                            cap_pct = _resolve_accel_loss_cap_pct(symbol)
+                            fire_kwargs["profit_margin"] = -cap_pct
+                            print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
+                                  f"vel_90s={vel_short:.3f}%/m, acc_90s={acc_short:.3f}%/m^2, "
+                                  f"loss cap -{cap_pct:.2f}% vs BUY reference (streak={streak})")
                 return _advance_and_fire_small_window(
                     is_up,
                     reason,
