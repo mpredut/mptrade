@@ -1654,18 +1654,14 @@ def main():
         symbols=[_inst.symbol for _inst in instruments.values()],
         intervals={"loop_sleep": MT_MAIN_LOOP_SLEEP_SEC},
     )
-    prev_unhealthy = False
     while True:
         hb_status, hb_symbols = _run_monitortrades_cycle(maxage_trade_s, d)
-        is_unhealthy = hb_status.get("status") != "ok"
         touch_module_heartbeat(
             "monitortrades", interval_sec=30.0,
-            force=is_unhealthy or prev_unhealthy,
             status=hb_status,
             symbols=hb_symbols,
             intervals={"loop_sleep": MT_MAIN_LOOP_SLEEP_SEC},
         )
-        prev_unhealthy = is_unhealthy
         time.sleep(MT_MAIN_LOOP_SLEEP_SEC)
 
 

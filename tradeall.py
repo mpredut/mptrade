@@ -1168,7 +1168,6 @@ class TrendCoordinator:
         hb_intervals = {"min_interval": self.min_interval, "max_interval": self.max_interval}
         failed_symbols: dict[str, str] = {}
         last_err = ""
-        last_hb_state = "ok"
 
         def _hb_status() -> dict:
             if not failed_symbols:
@@ -1208,15 +1207,11 @@ class TrendCoordinator:
                         failed_symbols[symbol] = last_err
                         print(f"[TrendCoordinator] Error while evaluating {symbol}: {e}")
                 if not self._stop.is_set():
-                    hb_status = _hb_status()
-                    state_changed = hb_status["status"] != last_hb_state
-                    last_hb_state = hb_status["status"]
                     touch_module_heartbeat(
                         "tradeall",
                         interval_sec=30.0,
-                        force=state_changed,
                         symbols=list(self.symbols),
-                        status=hb_status,
+                        status=_hb_status(),
                         intervals=hb_intervals,
                     )
                 continue
@@ -1236,15 +1231,11 @@ class TrendCoordinator:
                     wait_timeout = min(wait_timeout, max(0.0, self.min_interval - elapsed))
             self._event.wait(timeout=wait_timeout)
             if not self._stop.is_set():
-                hb_status = _hb_status()
-                state_changed = hb_status["status"] != last_hb_state
-                last_hb_state = hb_status["status"]
                 touch_module_heartbeat(
                     "tradeall",
                     interval_sec=30.0,
-                    force=state_changed,
                     symbols=list(self.symbols),
-                    status=hb_status,
+                    status=_hb_status(),
                     intervals=hb_intervals,
                 )
 

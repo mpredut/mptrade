@@ -667,8 +667,8 @@ class TestPriceAnalysisPass13IsolationAndHealth(TempDirTestCase):
         """Pass 13 invariants & multi-cycle cross-check for priceAnalysis:
         1. Exception in one symbol's signature or trend compute isolates to that symbol, preserves prev_trend,
            does not advance sigs/last_compute_ts, and continues sibling symbols.
-        2. _run_price_analysis_daemon_step emits forced error/degraded heartbeats on write or symbol failures
-           and forces an immediate ok heartbeat upon recovery transition.
+        2. _run_price_analysis_daemon_step reports error/degraded heartbeat labels on write or symbol failures
+           and an ok label upon recovery; touch_module_heartbeat forces each label change itself.
         """
         out_file = os.path.join(self.tmp, "priceanalysis.json")
         cycle_state = {}
@@ -681,7 +681,7 @@ class TestPriceAnalysisPass13IsolationAndHealth(TempDirTestCase):
         good_btc = {"direction": "up", "start_timestamp": t_base - 7200, "duration_seconds": 7200, "estimated_future_hours": 24, "timestamp": int(t_base)}
         good_eth = {"direction": "down", "start_timestamp": t_base - 3600, "duration_seconds": 3600, "estimated_future_hours": 12, "timestamp": int(t_base)}
 
-        # Cycle 1: healthy baseline -> write succeeds, heartbeat state="ok", force=False
+        # Cycle 1: healthy baseline -> write succeeds, heartbeat status="ok"
         with (
             patch.object(pa, "_series_signature_for", side_effect=lambda s: (100, int(t_base), 1.0)),
             patch.object(pa, "getTrendLongTerm_fixed", side_effect=lambda s, **_kw: dict(good_btc if s == "BTCUSDC" else good_eth)),
@@ -693,11 +693,10 @@ class TestPriceAnalysisPass13IsolationAndHealth(TempDirTestCase):
         self.assertEqual(fail1, [])
         self.assertEqual(trends1["BTCUSDC"]["direction"], "up")
         self.assertEqual(trends1["ETHUSDC"]["direction"], "down")
-        self.assertEqual(hb_events[-1][1]["status"]["state"], "ok")
-        self.assertFalse(hb_events[-1][1]["force"])
+        self.assertEqual(hb_events[-1][1]["status"]["status"], "ok")
 
         # Cycle 2: BTCUSDC raises during trend compute -> ETHUSDC still updates, BTCUSDC keeps prev_trend & retries next cycle,
-        # heartbeat forced with state="degraded" and failed_symbols=["BTCUSDC"].
+        # heartbeat status="degraded" and failed_symbols=["BTCUSDC"].
         t2 = t_base + 1200.0
         eth_v2 = {**good_eth, "direction": "up", "timestamp": int(t2)}
 
@@ -719,15 +718,14 @@ class TestPriceAnalysisPass13IsolationAndHealth(TempDirTestCase):
         self.assertEqual(trends2["ETHUSDC"]["direction"], "up")
         self.assertEqual(cycle_state["last_compute_ts"]["BTCUSDC"], t_base)
         self.assertEqual(cycle_state["last_compute_ts"]["ETHUSDC"], t2)
-        self.assertEqual(hb_events[-1][1]["status"]["state"], "degraded")
+        self.assertEqual(hb_events[-1][1]["status"]["status"], "degraded")
         self.assertEqual(hb_events[-1][1]["status"]["failed_symbols"], ["BTCUSDC"])
-        self.assertTrue(hb_events[-1][1]["force"])
         with open(out_file, encoding="utf-8") as fh:
             persisted2 = json.load(fh)
         self.assertEqual(persisted2["ETHUSDC"]["direction"], "up")
         self.assertEqual(persisted2["BTCUSDC"]["direction"], "up")
 
-        # Cycle 3: disk write failure -> heartbeat forced with state="error", error="write_failed"
+        # Cycle 3: disk write failure -> heartbeat status="error", error="write_failed"
         t3 = t2 + 60.0
         with (
             patch.object(pa, "_series_signature_for", side_effect=lambda s: (102, int(t3), 3.0)),
@@ -739,11 +737,10 @@ class TestPriceAnalysisPass13IsolationAndHealth(TempDirTestCase):
             )
         self.assertFalse(ok3)
         self.assertEqual(fail3, [])
-        self.assertEqual(hb_events[-1][1]["status"]["state"], "error")
+        self.assertEqual(hb_events[-1][1]["status"]["status"], "error")
         self.assertEqual(hb_events[-1][1]["status"]["error"], "write_failed")
-        self.assertTrue(hb_events[-1][1]["force"])
 
-        # Cycle 4: full recovery -> heartbeat forced with state="ok" on transition, then steady-state force=False
+        # Cycle 4: full recovery -> heartbeat status="ok" on the recovery cycle and on the next steady cycle
         t4 = t3 + 60.0
         with (
             patch.object(pa, "_series_signature_for", side_effect=lambda s: (103, int(t4), 4.0)),
@@ -758,12 +755,10 @@ class TestPriceAnalysisPass13IsolationAndHealth(TempDirTestCase):
         self.assertTrue(ok4 and ok5)
         self.assertEqual(fail4, [])
         self.assertEqual(fail5, [])
-        self.assertEqual(hb_events[-2][1]["status"]["state"], "ok")
-        self.assertTrue(hb_events[-2][1]["force"])
-        self.assertEqual(hb_events[-1][1]["status"]["state"], "ok")
-        self.assertFalse(hb_events[-1][1]["force"])
+        self.assertEqual(hb_events[-2][1]["status"]["status"], "ok")
+        self.assertEqual(hb_events[-1][1]["status"]["status"], "ok")
 
-        # Signature read exception on all symbols -> state="error", does not crash
+        # Signature read exception on all symbols -> status="error", does not crash
         t6 = t4 + 120.0
         with patch.object(pa, "_series_signature_for", side_effect=RuntimeError("sig lock error")):
             _, ok6, fail6 = pa._run_price_analysis_daemon_step(
@@ -771,8 +766,9 @@ class TestPriceAnalysisPass13IsolationAndHealth(TempDirTestCase):
             )
         self.assertTrue(ok6)
         self.assertEqual(fail6, ["BTCUSDC", "ETHUSDC"])
-        self.assertEqual(hb_events[-1][1]["status"]["state"], "error")
-        self.assertTrue(hb_events[-1][1]["force"])
+        self.assertEqual(hb_events[-1][1]["status"]["status"], "error")
+        # touch_module_heartbeat forces each label change itself; the daemon step never passes force.
+        self.assertFalse(any("force" in kw for _name, kw in hb_events))
 
 
 

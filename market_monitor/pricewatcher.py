@@ -338,22 +338,14 @@ def main():
         )
         _cleanup_legacy_heartbeat()
         print("\nWaiting for alerts... (Ctrl+C to stop)\n", flush=True)
-        prev_unhealthy = init_hb_status.get("status") != "ok"
         while True:
             time.sleep(30)
             hb_status, core_dead = _build_pricewatcher_heartbeat_state(
                 price_checker, cachePriceAll, new_coins_checker=new_coins_checker, cleanup_thread=cleanup_thread
             )
-            is_unhealthy = hb_status.get("status") != "ok"
             touch_module_heartbeat(
-                "pricewatcher",
-                interval_sec=30.0,
-                force=is_unhealthy or prev_unhealthy,
-                status=hb_status,
-                symbols=hb_syms,
-                intervals=hb_itv,
+                "pricewatcher", interval_sec=30.0, status=hb_status, symbols=hb_syms, intervals=hb_itv
             )
-            prev_unhealthy = is_unhealthy
             if core_dead:
                 print(f"[pricewatcher] FATAL: core worker thread(s) exited: {hb_status['dead_threads']}", flush=True)
                 if new_coins_checker is not None:

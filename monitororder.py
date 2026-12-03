@@ -1204,7 +1204,6 @@ def monitor_orders():
     }
     monitored = sym.monitored_order_symbols()
     touch_module_heartbeat("monitororder", interval_sec=30.0, force=True, symbols=monitored, intervals=hb_intervals)
-    prev_had_error = False
 
     while not _parse_bool_flag(getattr(api, "stop", False), False):
         try:
@@ -1233,23 +1232,19 @@ def monitor_orders():
                 touch_module_heartbeat(
                     "monitororder",
                     interval_sec=30.0,
-                    force=True,
                     symbols=monitored,
                     status={"status": hb_state, "errors": len(cycle_errors), "last_error": cycle_errors[-1]},
                     intervals=hb_intervals,
                 )
-                prev_had_error = True
                 time.sleep(TIME_SLEEP_ERROR)
             else:
                 touch_module_heartbeat(
                     "monitororder",
                     interval_sec=30.0,
-                    force=prev_had_error,
                     symbols=monitored,
                     status={"status": "ok"},
                     intervals=hb_intervals,
                 )
-                prev_had_error = False
                 time.sleep(MONITOR_OPEN_ORDER_INTERVAL)
 
         except Exception as e:
@@ -1258,12 +1253,10 @@ def monitor_orders():
             touch_module_heartbeat(
                 "monitororder",
                 interval_sec=30.0,
-                force=True,
                 symbols=sym.monitored_order_symbols(),
                 status={"status": "error", "error": f"{type(e).__name__}: {e}"},
                 intervals=hb_intervals,
             )
-            prev_had_error = True
             time.sleep(TIME_SLEEP_ERROR)
 
 

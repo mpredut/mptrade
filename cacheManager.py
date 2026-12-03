@@ -892,12 +892,11 @@ if __name__ == "__main__":
             symbols=list(_trend_syms or ()),
             status=hb_status,
         )
-        last_state_str = hb_status["status"]
         last_dead_names = list(dead_names)
         while not _stop_requested.is_set() and any(t.is_alive() for t in threads):
             hb_status, dead_names, alive_count = _build_cache_manager_heartbeat_state(threads)
-            changed = hb_status["status"] != last_state_str or dead_names != last_dead_names
-            if changed and dead_names:
+            dead_changed = dead_names != last_dead_names
+            if dead_changed and dead_names:
                 print(
                     f"[cacheManager] WARNING: sync thread(s) exited unexpectedly: "
                     f"{', '.join(dead_names)} ({alive_count}/{len(threads)} alive)"
@@ -905,11 +904,10 @@ if __name__ == "__main__":
             touch_module_heartbeat(
                 "cacheManager",
                 interval_sec=30.0,
-                force=changed,
+                force=dead_changed,
                 symbols=list(_trend_syms or ()),
                 status=hb_status,
             )
-            last_state_str = hb_status["status"]
             last_dead_names = list(dead_names)
             if _stop_requested.wait(timeout=5.0):
                 break

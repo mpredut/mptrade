@@ -761,28 +761,15 @@ def main() -> int:
     single_instance("order_ledger_reconciler_worker")
     print(f"[order_ledger] start (poll={poll_sec:g}s, grace={reconciler.reconcile_grace_sec:g}s, intent_stale={reconciler.intent_stale_sec:g}s)")
     _touch_ledger_hb({"active_count": 0}, poll_sec=poll_sec, force=True)
-    prev_hb_state = "ok"
     while True:
-        last_stats = None
-        last_error = None
         try:
-            stats = reconciler.reconcile_once()
-            last_stats = stats
-            if any(stats[k] for k in ("events_applied", "reconciled_open", "reconciled_filled", "reconciled_closed", "orphans_adopted")):
-                print(f"[order_ledger] {stats}")
+            hb_status = reconciler.reconcile_once()
+            if any(hb_status[k] for k in ("events_applied", "reconciled_open", "reconciled_filled", "reconciled_closed", "orphans_adopted")):
+                print(f"[order_ledger] {hb_status}")
         except Exception as exc:  # noqa: BLE001
-            last_error = f"{exc.__class__.__name__}: {exc}"
+            hb_status = {"status": "error", "error": f"{exc.__class__.__name__}: {exc}"}
             print(f"[order_ledger] pass error (continuing): {exc}")
-        cur_state = "error" if last_error is not None else "ok"
-        if isinstance(last_stats, dict):
-            hb_status = last_stats
-        elif last_error is not None:
-            hb_status = {"status": "error", "error": last_error}
-        else:
-            hb_status = {"status": "ok"}
-        force_hb = cur_state != prev_hb_state
-        prev_hb_state = cur_state
-        _touch_ledger_hb(hb_status, poll_sec=poll_sec, force=force_hb)
+        _touch_ledger_hb(hb_status, poll_sec=poll_sec)
         time.sleep(poll_sec)
     return 0
 

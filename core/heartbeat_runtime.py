@@ -117,6 +117,11 @@ _MODULE_HEARTBEAT_LAST_TS: dict[str, float] = globals().get("_MODULE_HEARTBEAT_L
 _MODULE_HEARTBEAT_META: dict[str, dict[str, object]] = globals().get("_MODULE_HEARTBEAT_META") or {}
 
 
+def _health_label(status: object) -> object:
+    """Return the ``status`` health label (ok/degraded/error/...) of a heartbeat cycle-status dict."""
+    return status.get("status") if isinstance(status, dict) else None
+
+
 def touch_module_heartbeat(
     module_name: str,
     *,
@@ -129,7 +134,12 @@ def touch_module_heartbeat(
     extra: dict | None = None,
     path: str | os.PathLike | None = None,
 ) -> float:
-    """Thread-safe shared heartbeat writer for any bot or fleet daemon."""
+    """Thread-safe shared heartbeat writer for any bot or fleet daemon.
+
+    A change of the ``status["status"]`` health label versus the previous call for the same path
+    forces the write, so ok/degraded/error transitions reach disk at once while steady states
+    (healthy or not) stay throttled to ``interval_sec``; callers never track transitions themselves.
+    """
     clean_name = str(module_name or "").strip() if not isinstance(module_name, bool) else ""
     if not clean_name and path is None:
         return -math.inf
@@ -146,6 +156,7 @@ def touch_module_heartbeat(
     with _MODULE_HEARTBEAT_LOCK:
         meta = _MODULE_HEARTBEAT_META.setdefault(hb_path, {})
         if status is not None:
+            force = _parse_bool_flag(force, default=False) or _health_label(status) != _health_label(meta.get("status"))
             meta["status"] = status
         if symbols is not None:
             prev_syms = meta.get("symbols")

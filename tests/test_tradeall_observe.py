@@ -737,13 +737,14 @@ def test_trend_coordinator_run_reports_degraded_error_and_recovery_heartbeats(mo
 
     # Heartbeat sequence: startup ok -> cycle 0 degraded (BTCUSDC failed) -> idle wait still degraded
     # -> cycle 1 error (all failed) -> idle wait still error -> cycle 2 ok (recovered).
+    # Only the startup call forces; touch_module_heartbeat forces each later label change itself.
     statuses = [(h.get("status", {}).get("status"), h.get("force", False), h.get("status", {}).get("failed_symbols")) for h in heartbeats]
     assert statuses[0] == ("ok", True, None)
-    assert statuses[1] == ("degraded", True, ["BTCUSDC"])
-    assert statuses[2][0] == "degraded" and statuses[2][2] == ["BTCUSDC"]
-    assert statuses[3] == ("error", True, ["BTCUSDC", "ETHUSDC"])
-    assert statuses[4][0] == "error" and statuses[4][2] == ["BTCUSDC", "ETHUSDC"]
-    assert statuses[5] == ("ok", True, None)
+    assert statuses[1] == ("degraded", False, ["BTCUSDC"])
+    assert statuses[2] == ("degraded", False, ["BTCUSDC"])
+    assert statuses[3] == ("error", False, ["BTCUSDC", "ETHUSDC"])
+    assert statuses[4] == ("error", False, ["BTCUSDC", "ETHUSDC"])
+    assert statuses[5] == ("ok", False, None)
 
 
 def test_pass22_entry_latest_ts_and_sampling_reject_future_poison_invariant_and_crosscheck(tmp_path, monkeypatch):

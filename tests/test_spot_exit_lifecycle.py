@@ -1650,19 +1650,18 @@ def test_base_spot_mixin_loop_survives_price_fn_exception_and_reports_honest_hea
 
     assert bot.stepped_prices == [101.5]
     # Heartbeats: startup ok -> tick 1 price_fetch error -> tick 2 price_unavailable degraded
-    # -> tick 3 reconcile_failed degraded -> tick 4 recovered ok.
+    # -> tick 3 reconcile_failed degraded -> tick 4 recovered ok. touch_module_heartbeat forces each label
+    # change itself, so the loop never passes force.
     loop_hbs = heartbeats[1:]
+    assert not any(hb["force"] for hb in loop_hbs)
     assert loop_hbs[0]["status"]["status"] == "error"
     assert "rpc down" in loop_hbs[0]["status"]["error"]
-    assert loop_hbs[0]["force"] is True
     assert loop_hbs[1]["status"]["status"] == "degraded"
     assert loop_hbs[1]["status"]["error"] == "price_unavailable"
-    assert loop_hbs[1]["force"] is True
     assert loop_hbs[2]["status"]["status"] == "degraded"
     assert loop_hbs[2]["status"]["error"] == "reconcile_failed"
     assert loop_hbs[3]["status"]["status"] == "ok"
     assert loop_hbs[3]["status"]["price"] == 101.5
-    assert loop_hbs[3]["force"] is True
 
 
 def test_pass11_spot_ledger_reconcile_open_orders_none_and_exit_manager_epoch0_invariants(tmp_path):

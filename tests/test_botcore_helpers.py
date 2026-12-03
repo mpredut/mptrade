@@ -1849,6 +1849,33 @@ def test_clock_sync_policy_parsers_and_health_evaluator():
         botcore.clamp_event_timestamp_ms("not-a-timestamp", now_ms=now_ms, strict_invalid=True)
 
 
+def test_touch_module_heartbeat_forces_health_label_transitions_and_throttles_steady_states(tmp_path):
+    """touch_module_heartbeat forces a write on every status["status"] label change (ok/degraded/error) and keeps
+    steady states, healthy or not, throttled to interval_sec; explicit force and status-less calls still work."""
+    from state_io import read_json_dict
+
+    hb = tmp_path / "label_transitions.heartbeat"
+
+    def _touch(now: float, status=None, force: bool = False) -> float:
+        return botcore.touch_module_heartbeat(
+            "label_transitions", path=hb, interval_sec=30.0, now=now, status=status, force=force
+        )
+
+    assert _touch(1000.0, {"status": "ok"}) == 1000.0                      # first write
+    assert _touch(1005.0, {"status": "ok"}) == 1000.0                      # steady ok: throttled
+    assert _touch(1010.0, {"status": "error", "error": "net"}) == 1010.0   # ok -> error: forced
+    assert _touch(1015.0, {"status": "error", "error": "net2"}) == 1010.0  # steady error: throttled
+    assert read_json_dict(str(hb))["last_run"]["error"] == "net"
+    assert _touch(1020.0, {"status": "degraded"}) == 1020.0                # error -> degraded: forced
+    assert _touch(1025.0, {"attempted": 0}) == 1025.0                      # label dropped (stats dict): forced
+    assert _touch(1027.0, {"attempted": 1}) == 1025.0                      # steady label-less: throttled
+    assert _touch(1028.0) == 1025.0                                        # status=None keeps the last label
+    assert _touch(1029.0, {"attempted": 2}) == 1025.0                      # ... so no spurious transition
+    assert _touch(1030.0, {"attempted": 3}, force=True) == 1030.0          # explicit force still wins
+    assert _touch(1031.0, {"status": "ok"}) == 1031.0                      # no label -> ok: forced
+    assert read_json_dict(str(hb))["last_run"] == {"status": "ok"}
+
+
 
 
 

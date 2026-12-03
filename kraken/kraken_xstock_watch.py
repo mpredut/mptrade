@@ -868,7 +868,6 @@ def main() -> int:
             pass
     if not args.once:
         touch_module_heartbeat("xStock-watch", interval_sec=30.0, force=True, intervals={"check_sec": sleep_sec})
-    prev_failed = False
     while not shutdown_flag["stop"]:
         cycle_error: str | None = None
         try:
@@ -891,21 +890,17 @@ def main() -> int:
             touch_module_heartbeat(
                 "xStock-watch",
                 interval_sec=30.0,
-                force=True,
                 status={"status": "error", "beats": beats, "error": cycle_error},
                 intervals={"check_sec": sleep_sec},
             )
-            prev_failed = True
         else:
             beats += 1                       # keep-alive pulse: one tail-visible dot per cycle
             touch_module_heartbeat(
                 "xStock-watch",
                 interval_sec=30.0,
-                force=prev_failed,
                 status={"status": "ok", "beats": beats},
                 intervals={"check_sec": sleep_sec},
             )
-            prev_failed = False
             sys.stdout.write("." if beats % 60 else ".\n")
             sys.stdout.flush()
         try:

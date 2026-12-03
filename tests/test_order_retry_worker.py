@@ -1897,11 +1897,11 @@ def test_order_retry_worker_main_heartbeat_reports_error_and_corruption_status(m
 
 
 def test_pass24_worker_hb_forces_transitions_and_digest_heals_future_next_at(monkeypatch, tmp_path):
-    """[Pass 24] main() forces heartbeat writes on state transitions and IncidentDigest heals far-future next_at."""
+    """[Pass 24] main() reports heartbeat state transitions and IncidentDigest heals far-future next_at."""
     import pytest
     from state_io import save_json_state
 
-    # 1. Pure invariant: main() passes force=True on ok->error->corrupted->ok transitions, force=False on steady ticks
+    # 1. Pure invariant: main() reports ok->error->corrupted->ok labels; touch_module_heartbeat forces the changes
     monkeypatch.setattr(worker, "single_instance", lambda *_a, **_kw: None)
     monkeypatch.setattr(oq, "RETRY_ENABLED", True)
     monkeypatch.setattr(oq, "consolidate_deferred_streams", lambda: [])
@@ -1915,11 +1915,11 @@ def test_pass24_worker_hb_forces_transitions_and_digest_heals_future_next_at(mon
         lambda st, **kw: hb_calls.append((dict(st), bool(kw.get("force", False)))),
     )
     outcomes = iter([
-        {"attempted": 0, "expired": 0, "observed": 0},  # ok -> steady (force=False)
-        RuntimeError("net_down"),                       # ok -> error (force=True)
-        RuntimeError("net_still_down"),                 # error -> error (force=False)
-        oq.RetryQueueCorruptionError("q.jsonl", 1, "{", "json"),  # error -> corrupted (force=True)
-        {"attempted": 0, "expired": 0, "observed": 0},  # corrupted -> ok (force=True)
+        {"attempted": 0, "expired": 0, "observed": 0},  # ok (steady)
+        RuntimeError("net_down"),                       # ok -> error
+        RuntimeError("net_still_down"),                 # error (steady)
+        oq.RetryQueueCorruptionError("q.jsonl", 1, "{", "json"),  # error -> corrupted
+        {"attempted": 0, "expired": 0, "observed": 0},  # corrupted -> ok
     ])
 
     def _fake_process_once(_mkt):
@@ -1940,12 +1940,10 @@ def test_pass24_worker_hb_forces_transitions_and_digest_heals_future_next_at(mon
     with pytest.raises(SystemExit):
         worker.main()
 
-    # hb_calls[0] is startup force=True; hb_calls[1..5] correspond to the 5 loop ticks
+    # hb_calls[0] is startup force=True; hb_calls[1..5] correspond to the 5 loop ticks, which never pass force
     assert len(hb_calls) == 6
-    assert [force for _st, force in hb_calls] == [True, False, True, False, True, True]
-    assert hb_calls[2][0]["status"] == "error"
-    assert hb_calls[4][0]["status"] == "corrupted"
-    assert "status" not in hb_calls[5][0]
+    assert [force for _st, force in hb_calls] == [True, False, False, False, False, False]
+    assert [st.get("status") for st, _force in hb_calls[1:]] == [None, "error", "error", "corrupted", None]
 
     # 2. Dependent cross-check: IncidentDigest heals far-future next_at (both pending alert & empty stale prune)
     digest_path = tmp_path / "future_digest.json"

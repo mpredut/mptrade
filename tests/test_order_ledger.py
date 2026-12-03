@@ -2173,9 +2173,10 @@ def test_pass25_order_ledger_future_verified_ts_recently_closed_and_worker_hb(tm
     monkeypatch.setattr(olw.time, "sleep", _fake_sleep)
     with pytest.raises(SystemExit):
         olw.main()
-    # startup force=True, then ok(False), error(True), error(False), ok(True)
-    assert [force for _st, force in hb_calls] == [True, False, True, False, True]
-    assert hb_calls[2][0]["status"] == "error"
+    # Startup force=True, then labels ok -> error -> error -> ok; touch_module_heartbeat forces the label
+    # changes itself, so the loop never passes force.
+    assert [force for _st, force in hb_calls] == [True, False, False, False, False]
+    assert [st.get("status") for st, _force in hb_calls[1:]] == [None, "error", "error", None]
 
 
 def test_pass30_backfill_rejects_future_audit_rows_normalizes_ms_and_reads_venue_exec_qty(tmp_path):

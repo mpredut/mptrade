@@ -1358,13 +1358,12 @@ def test_kraken_xstock_watch_archive_isolation_and_honest_error_heartbeat(tmp_pa
     monkeypatch.setattr(kxw.sys, "argv", ["kraken_xstock_watch.py"])
     assert kxw.main() == 0
 
+    # touch_module_heartbeat forces the error -> ok label change itself; the loop only reports labels.
     loop_hbs = heartbeats[1:]
     assert loop_hbs[0]["status"]["status"] == "error"
     assert loop_hbs[0]["status"]["beats"] == 0
     assert "kraken 502" in loop_hbs[0]["status"]["error"]
-    assert loop_hbs[0]["force"] is True
     assert loop_hbs[1]["status"] == {"status": "ok", "beats": 1}
-    assert loop_hbs[1]["force"] is True
 
 def test_kraken_cachemanager_clean_order_id__normalize_and__load_initial_cache_iter147_s1(tmp_path):
     """[ITER147 #1] clean_order_id, KrakenProvider.normalize_ws_trade, and CacheTradeManager.load_sanitized_trade_snapshot."""

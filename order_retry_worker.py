@@ -1132,33 +1132,18 @@ def main():
 
     print(f"[order_retry] start (poll={WORKER_POLL_SEC:.0f}s, interval={oq.RETRY_INTERVAL_SEC:.0f}s, TTL={oq.RETRY_TTL_SEC:.0f}s)")
     _touch_worker_hb({"retry_enabled": True}, force=True)
-    prev_hb_state = "ok"
     while True:
-        last_stats = None
-        last_error = None
-        hb_state = "ok"
         try:
-            stats = process_once(mkt)
-            last_stats = stats
-            if stats["attempted"] or stats["expired"] or stats["observed"]:
-                print(f"[order_retry] {stats}")
+            hb_status = process_once(mkt)
+            if hb_status["attempted"] or hb_status["expired"] or hb_status["observed"]:
+                print(f"[order_retry] {hb_status}")
         except oq.RetryQueueCorruptionError as exc:
-            hb_state = "corrupted"
-            last_error = f"{exc.__class__.__name__}: {exc}"
+            hb_status = {"retry_enabled": True, "status": "corrupted", "error": f"{exc.__class__.__name__}: {exc}"}
             _log_queue_corruption(exc)
         except Exception as exc:
-            hb_state = "error"
-            last_error = f"{exc.__class__.__name__}: {exc}"
+            hb_status = {"retry_enabled": True, "status": "error", "error": f"{exc.__class__.__name__}: {exc}"}
             print(f"[order_retry] pass error (continuing): {exc}")
-        if isinstance(last_stats, dict):
-            hb_status = last_stats
-        elif last_error is not None:
-            hb_status = {"retry_enabled": True, "status": hb_state, "error": last_error}
-        else:
-            hb_status = {"retry_enabled": True}
-        force_hb = hb_state != prev_hb_state
-        prev_hb_state = hb_state
-        _touch_worker_hb(hb_status, force=force_hb)
+        _touch_worker_hb(hb_status)
         time.sleep(WORKER_POLL_SEC)
     return 0
 

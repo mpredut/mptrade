@@ -1353,18 +1353,8 @@ class BaseSpotMixin:
             except (ValueError, OSError):
                 prev_sigterm = None
 
-        prev_hb_state = ["ok"]
-
         def _delay(*, state: str = "ok", error: str | None = None) -> None:
-            force_hb = state != prev_hb_state[0]
-            prev_hb_state[0] = state
-            self._touch_strategy_heartbeat(
-                last_price[0],
-                sleep_sec,
-                force=force_hb,
-                status_state=state,
-                error=error,
-            )
+            self._touch_strategy_heartbeat(last_price[0], sleep_sec, status_state=state, error=error)
             if stop is not None:
                 stop.wait(sleep_sec)
             elif sleep_fn is time.sleep:

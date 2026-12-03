@@ -928,15 +928,13 @@ def test_monitor_orders_isolates_symbol_failure_and_reports_degraded_then_ok_hea
     assert c0_pairs == [("BTCUSDC", "SELL"), ("BTCUSDC", "BUY"), ("ETHUSDC", "SELL"), ("ETHUSDC", "BUY")]
 
     # Heartbeat sequence: startup, cycle 0 degraded, cycle 1 error (all 4 pairs failed), cycle 2 recovered ok.
+    # Each label change is forced by touch_module_heartbeat itself; the loop only reports labels.
     loop_hbs = heartbeats[1:]
     assert loop_hbs[0]["status"]["status"] == "degraded"
     assert loop_hbs[0]["status"]["errors"] == 1
-    assert loop_hbs[0]["force"] is True
     assert loop_hbs[1]["status"]["status"] == "error"
     assert loop_hbs[1]["status"]["errors"] == 4
-    assert loop_hbs[1]["force"] is True
     assert loop_hbs[2]["status"] == {"status": "ok"}
-    assert loop_hbs[2]["force"] is True
     assert sleeps == [
         monitororder.TIME_SLEEP_ERROR,
         monitororder.TIME_SLEEP_ERROR,

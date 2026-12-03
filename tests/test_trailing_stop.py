@@ -1304,7 +1304,7 @@ def test_trailing_corrupt_balance_preserves_peak_and_loop_reports_non_ok_heartbe
 
 
 def test_pass24_trailing_loop_forces_heartbeat_on_status_transitions(tmp_path):
-    """[Pass 24] _run_trailing_loop passes force=True whenever tick status transitions and force=False on steady ticks."""
+    """[Pass 24] _run_trailing_loop reports every tick status label and leaves transition forcing to touch_module_heartbeat."""
     import pytest
     import trailing_core as tc
     from binance_api.trailing_stop import TrailingStop
@@ -1317,11 +1317,11 @@ def test_pass24_trailing_loop_forces_heartbeat_on_status_transitions(tmp_path):
     ts = TrailingStop(api, MagicMock(), SimpleNamespace(symbols=["BTCUSDC"]), log=lambda _m: None, enabled=False, state_file=sf)
 
     tick_plan = iter([
-        {"status": "ok"},                                         # ok -> ok (force=False)
-        {"status": "skipped", "reason": "balance_unavailable"},   # ok -> skipped (force=True)
-        {"status": "skipped", "reason": "balance_unavailable"},   # skipped -> skipped (force=False)
-        RuntimeError("rpc_down"),                                 # skipped -> error (force=True)
-        {"status": "ok"},                                         # error -> ok (force=True)
+        {"status": "ok"},                                         # ok (steady)
+        {"status": "skipped", "reason": "balance_unavailable"},   # ok -> skipped
+        {"status": "skipped", "reason": "balance_unavailable"},   # skipped (steady)
+        RuntimeError("rpc_down"),                                 # skipped -> error
+        {"status": "ok"},                                         # error -> ok
     ])
 
     def _fake_check_once():
@@ -1344,9 +1344,9 @@ def test_pass24_trailing_loop_forces_heartbeat_on_status_transitions(tmp_path):
         with pytest.raises(SystemExit):
             ts._run_trailing_loop(5.0, [])
 
-    # hb_calls[0] is startup force=True; hb_calls[1..5] are the 5 loop ticks
+    # hb_calls[0] is startup force=True; hb_calls[1..5] are the 5 loop ticks, which never pass force
     assert len(hb_calls) == 6
-    assert [force for _st, force in hb_calls] == [True, False, True, False, True, True]
+    assert [force for _st, force in hb_calls] == [True, False, False, False, False, False]
     assert [st for st, _force in hb_calls[1:]] == ["ok", "skipped", "skipped", "error", "ok"]
 
 

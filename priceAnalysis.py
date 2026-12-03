@@ -634,31 +634,24 @@ def _run_price_analysis_daemon_step(
     all_trends = run_price_analysis_cycle(sym_list, cycle_state, now_ts=now_ts)
     failed_symbols = list(cycle_state.get("_failed_symbols") or ())
     _, write_ok = _write_all_trends_checked(all_trends, filename=filename)
-    prev_hb_state = cycle_state.get("_last_hb_state")
     if not write_ok:
-        hb_state = "error"
         hb_status = {
-            "state": "error",
+            "status": "error",
             "error": "write_failed",
             "failed_symbols": failed_symbols,
             "trends": all_trends,
         }
     elif failed_symbols:
-        hb_state = "error" if (sym_list and len(failed_symbols) >= len(sym_list)) else "degraded"
         hb_status = {
-            "state": hb_state,
+            "status": "error" if (sym_list and len(failed_symbols) >= len(sym_list)) else "degraded",
             "failed_symbols": failed_symbols,
             "trends": all_trends,
         }
     else:
-        hb_state = "ok"
-        hb_status = {"state": "ok", "trends": all_trends}
-    force_hb = (hb_state != "ok") or (prev_hb_state is not None and prev_hb_state != "ok")
-    cycle_state["_last_hb_state"] = hb_state
+        hb_status = {"status": "ok", "trends": all_trends}
     heartbeat_fn(
         "priceAnalysis",
         interval_sec=30.0,
-        force=force_hb,
         status=hb_status,
         symbols=sym_list,
         intervals={"refresh_trend": UPDATE_AND_REFRESH_TREND},

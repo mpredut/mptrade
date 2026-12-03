@@ -1877,7 +1877,7 @@ def test_assetguardian_cycle_and_run_forever_report_honest_error_heartbeats(monk
     assert "state corrupt" in hb_err["error"]
     assert sleep_s == pytest.approx(ag.CHECK_INTERVAL_SECONDS)
 
-    # 2. Dependent cross-check on run_forever: forces error heartbeat then forces recovery ok heartbeat
+    # 2. Dependent cross-check on run_forever: reports error heartbeat then recovery ok heartbeat
     hb_calls = []
     call_idx = {"n": 0}
 
@@ -1903,12 +1903,10 @@ def test_assetguardian_cycle_and_run_forever_report_honest_error_heartbeats(monk
     ag.run_forever()
     ag._STOP_EVENT.clear()
 
-    # Startup force + cycle 1 forced error + cycle 2 forced recovery ok
+    # Startup force + cycle 1 error + cycle 2 recovery ok; touch_module_heartbeat forces each label change itself
     assert len(hb_calls) == 3
-    assert hb_calls[1][1]["status"]["status"] == "error"
-    assert hb_calls[1][1]["force"] is True
-    assert hb_calls[2][1]["status"]["status"] == "ok"
-    assert hb_calls[2][1]["force"] is True
+    assert hb_calls[0][1]["force"] is True
+    assert [c[1]["status"]["status"] for c in hb_calls] == ["ok", "error", "ok"]
 
 
 def test_assetguardian_isolates_per_symbol_errors_and_reports_degraded_and_error_heartbeats(monkeypatch):
