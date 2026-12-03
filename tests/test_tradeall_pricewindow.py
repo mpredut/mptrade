@@ -1290,6 +1290,32 @@ class TestLogicSmall(unittest.TestCase):
         ta._ACCEL_LOSS_SELL_LAST_TS.clear()
         ta._ACCEL_LOSS_SELL_STREAK.clear()
 
+    def test_logic_small_panic_cooldown_refunded_on_guard_refusal(self):
+        """Bug regression: a refused panic SELL (loss cap / stale price) must not burn the
+        30-min cooldown with no exit order placed; a later accepted exit records it normally."""
+        clock = [1000.0]
+        trend_state = ta.TrendState(300, 300, now_fn=lambda: clock[0])
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        ta._ACCEL_LOSS_SELL_STREAK.clear()
+        pw = MagicMock()
+        pw.calculate_acceleration.return_value = (-1.0, -0.8)
+        with patch.object(ta, "resolve_cached_volatility_1h_pct", return_value=1.48), \
+             patch.object(ta, "track_and_place_order", return_value=None) as mock_order:
+            for t in (1000.0, 1001.0, 1002.0):
+                clock[0] = t
+                ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            # The matured panic SELL was attempted (cap kwargs) but the provider refused it.
+            self.assertTrue(any("profit_margin" in c.kwargs for c in mock_order.call_args_list))
+            # Cooldown refunded: no 30-min lockout recorded for the refused exit.
+            self.assertIsNone(ta._ACCEL_LOSS_SELL_LAST_TS.get("TAOUSDC"))
+        with patch.object(ta, "resolve_cached_volatility_1h_pct", return_value=1.48), \
+             patch.object(ta, "track_and_place_order", return_value=[789]):
+            clock[0] = 1003.0
+            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            self.assertEqual(ta._ACCEL_LOSS_SELL_LAST_TS.get("TAOUSDC"), 1003.0)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        ta._ACCEL_LOSS_SELL_STREAK.clear()
+
     def test_logic_small_extreme_accel_cooldown_blocks_repeat_cap(self):
         clock = [1000.0]
         trend_state = ta.TrendState(300, 300, now_fn=lambda: clock[0])

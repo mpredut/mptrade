@@ -690,13 +690,17 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
             trend_state.confirm_trend()
         else:
             trend_state.start_trend(direction)
-        # Consume the panic cooldown and resolve the cap only when a plunge actually fires,
-        # so an extreme observation that never reaches a fire branch cannot burn the cooldown.
+        # Consume the panic cooldown only when a plunge fires AND the order is accepted:
+        # a guard refusal (loss cap / stale price) must not burn the 30-min cooldown with
+        # no exit order placed, locking out a re-attempt once loss re-enters the cap band.
         fire_kwargs: dict = {}
+        panic_armed = False
+        prev_cooldown = _ACCEL_LOSS_SELL_LAST_TS.get(symbol)
         if enable and panic_ready and not is_up and check_cooldown_gate(
             _ACCEL_LOSS_SELL_LAST_TS, symbol, trend_state._now_sec(),
             cooldown_sec=ACCEL_LOSS_SELL_COOLDOWN_SEC,
         ):
+            panic_armed = True
             cap_pct = _resolve_accel_loss_cap_pct(symbol)
             fire_kwargs["profit_margin"] = -cap_pct
             # A risk-reducing panic SELL must not be neutered by an exhausted 24h notional
@@ -708,10 +712,16 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
             fire_kwargs["ttl_sec"] = ACCEL_LOSS_SELL_RETRY_TTL_SEC
             print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
                   f"loss cap -{cap_pct:.2f}% vs BUY reference, weight-limit bypassed ({reason})")
-        return _fire_trend_order(
+        result = _fire_trend_order(
             enable, symbol, trend_state, direction, action, current_price,
             reason, regime_ctx=regime_ctx, panic_exit=bool(fire_kwargs), **fire_kwargs,
         )
+        if panic_armed and not result:
+            if prev_cooldown is None:
+                _ACCEL_LOSS_SELL_LAST_TS.pop(symbol, None)
+            else:
+                _ACCEL_LOSS_SELL_LAST_TS[symbol] = prev_cooldown
+        return result
 
     if (gradient > 0 and slope > SMALL_SLOPE_THRESHOLD) or (gradient < 0 and slope < -SMALL_SLOPE_THRESHOLD):
         is_up = gradient > 0

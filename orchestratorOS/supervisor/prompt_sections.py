@@ -1175,7 +1175,7 @@ def _extract_active_portfolio_symbols(
     # Fresh fills promote the symbol to full Section 3 detail even when observe-only/disabled.
     for ex in (ps.get("last_cycle_execution_status") or ()):
         if isinstance(ex, dict) and str(ex.get("status") or "").strip().upper() in ("FILLED", "PARTIALLY_FILLED"):
-            if (safe_nonneg_float(ex.get("age_min"), default=99.0) or 99.0) <= 5.0:
+            if safe_nonneg_float(ex.get("age_min"), default=99.0) <= 5.0:
                 _add_sym(ex.get("symbol"))
     for cyc_key in ("binance_cycles", "kraken_cycles", "hyperliquid_cycles", "t212_cycles"):
         cyc_map = ps.get(cyc_key)

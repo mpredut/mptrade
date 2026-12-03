@@ -1296,6 +1296,25 @@ def test_prompt_text_contracts_match_real_formatter_output() -> None:
     )
 
 
+def test_snapshot_cycle_cost_conservation_and_fresh_fill_promotion() -> None:
+    """Wave 3-4: the compact venue-cycle text line omits qty/avg_cost, so cost conservation must
+    be checked at snapshot level; and a fill aged 0 min must promote (falsy-zero `or 99.0` bug)."""
+    from orchestratorOS.supervisor.prompt_sections import _extract_active_portfolio_symbols
+
+    bad = {"portfolio_summary": {"binance_cycles": {"BTCUSDC": {"qty": 7.75, "avg_cost_px": 140.0, "cost_usd": 2085.0}}}}
+    assert any(
+        v.code == "POSITION_VALUE_AND_ANCHOR_MATH" and v.subject.endswith(":cycle_cost")
+        for v in audit_snapshot_invariants(bad)
+    )
+    ok = {"portfolio_summary": {"binance_cycles": {"BTCUSDC": {"qty": 7.75, "avg_cost_px": 140.0, "cost_usd": 1085.0}}}}
+    assert not any(v.subject.endswith(":cycle_cost") for v in audit_snapshot_invariants(ok))
+
+    fresh = {"last_cycle_execution_status": [{"status": "FILLED", "age_min": 0.0, "symbol": "BTCUSDC"}]}
+    assert "BTCUSDC" in _extract_active_portfolio_symbols(fresh)
+    stale = {"last_cycle_execution_status": [{"status": "FILLED", "age_min": 30.0, "symbol": "ETHUSDC"}]}
+    assert "ETHUSDC" not in _extract_active_portfolio_symbols(stale)
+
+
 def test_full_mathematical_audit_snapshot_and_rendered_prompt_invariants() -> None:
     """Verify full mathematical audit suite across snapshot and rendered prompt text (clean passes, every corruption caught)."""
     clean_snap = {

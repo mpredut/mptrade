@@ -828,6 +828,20 @@ def _audit_snapshot_positions_and_cycles(
                         f"cycle avg_cost_px={c_avg:g} != position active_avg_buy_px={p_avg:g}",
                     )
                 )
+            # Cost conservation is checked here (snapshot) because the compact venue-cycle
+            # text line omits qty/avg_cost, so the rendered-text cycle check cannot parse it.
+            c_qty = safe_pos_float(cdata.get("qty"), default=None)
+            c_cost = safe_nonneg_float(cdata.get("cost_usd"), default=None)
+            if c_qty is not None and c_avg is not None and c_cost is not None:
+                exp_cost = c_qty * c_avg
+                if abs(exp_cost - c_cost) > max(0.05, exp_cost * 0.002):
+                    violations.append(
+                        InvariantViolation(
+                            "POSITION_VALUE_AND_ANCHOR_MATH",
+                            f"{ven_name}:{csym}:cycle_cost",
+                            f"cycle cost_usd={c_cost:.2f} != qty({c_qty:g})*avg_cost_px({c_avg:g})={exp_cost:.2f}",
+                        )
+                    )
 
     raw_oo = ps.get("open_limit_orders")
     if not isinstance(raw_oo, Sequence) or isinstance(raw_oo, (str, bytes)):
