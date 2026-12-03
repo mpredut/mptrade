@@ -226,7 +226,6 @@ class AutonomousIntentGateway:
         self.max_hourly_replaces_per_symbol: int = cb_cfg["max_hourly_replaces_per_symbol"]
         self.replace_min_price_delta_pct: float = cb_cfg["replace_min_price_delta_pct"]
         self.max_daily_buy_notional_usd: float = cb_cfg["max_daily_buy_notional_usd"]
-        self.daily_buy_cap_mode: str = cb_cfg["daily_buy_cap_mode"]
         self.flip_cooldown_min: float = cb_cfg["flip_cooldown_min"]
         self.flip_cooldown_mode: str = cb_cfg["flip_cooldown_mode"]
         self.flip_min_edge_pct: float = cb_cfg["flip_min_edge_pct"]
@@ -974,15 +973,8 @@ class AutonomousIntentGateway:
             max_hourly_replaces_per_symbol=getattr(self, "max_hourly_replaces_per_symbol", DEFAULT_MAX_HOURLY_REPLACES_PER_SYMBOL),
             replace_min_price_delta_pct=getattr(self, "replace_min_price_delta_pct", DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT),
             max_daily_buy_notional_usd=getattr(self, "max_daily_buy_notional_usd", DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD),
-            daily_buy_cap_mode=getattr(self, "daily_buy_cap_mode", DEFAULT_ADVISORY_MODE),
         )
-        if cb_allowed and cb_metrics.get("daily_buy_cap_advisory"):
-            intent["daily_buy_cap_advisory"] = cb_reason
-            logger.warning(
-                "[LLM TRADER] Observational daily BUY cap warning on BUY %s (advisory mode, order allowed): %s",
-                inst.symbol, cb_reason,
-            )
-        elif cb_allowed and cb_reason and cb_usd < effective_usd:
+        if cb_allowed and cb_reason and cb_usd < effective_usd:
             logger.info(
                 "[LLM TRADER] Clamped %s %s notional from $%.2f to $%.2f (%s).",
                 decision, inst.symbol, effective_usd, cb_usd, cb_reason,
