@@ -2160,6 +2160,7 @@ def submit_supervisor_trading_decisions(
     is_rth_open_fn: Any,
     model_used: str = "",
     log: Optional[Any] = None,
+    reclaim_symbols: Optional[set] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]], Optional[Dict[str, Any]], bool]:
     """Normalize and submit LLM trading decisions to AutonomousIntentGateway."""
     if not getattr(spec, "can_trade", False):
@@ -2203,7 +2204,11 @@ def submit_supervisor_trading_decisions(
     with (scope_fn() if callable(scope_fn) else contextlib.nullcontext()):
         for dec in exec_decs:
             dec_payload = {**dec, "model_used": clean_model_used} if clean_model_used else dec
-            if isinstance(emitted := intent_gateway.submit(dec_payload, source=topic_key, max_mode=effective_max_mode), dict):
+            dec_reclaim = bool(reclaim_symbols) and str(dec.get("symbol") or "") in reclaim_symbols
+            submit_kwargs = {"source": topic_key, "max_mode": effective_max_mode}
+            if dec_reclaim:
+                submit_kwargs["reclaim_confirmed"] = True
+            if isinstance(emitted := intent_gateway.submit(dec_payload, **submit_kwargs), dict):
                 intents_emitted.append(emitted)
                 if effective_max_mode == "enforce" and emitted.get("status") in ("EXECUTED", "CANCELED", "CANCEL_PARTIAL"):
                     any_executed = True

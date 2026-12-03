@@ -48,6 +48,7 @@ DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT: float = 0.25
 DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD: float = 20000.0
 DEFAULT_FLIP_COOLDOWN_MIN: float = 120.0
 DEFAULT_FLIP_MIN_EDGE_PCT: float = 0.60
+DEFAULT_FLIP_COOLDOWN_MODE: str = "enforce"
 DEFAULT_TARGET_EV_FEE_MULT: float = 2.0
 DEFAULT_MIN_TARGET_RR: float = 0.50
 DEFAULT_MAX_FLIPS_6H: int = 2
@@ -70,6 +71,16 @@ def normalize_scorecard_cooldown_mode(raw: Any, default: str = DEFAULT_SCORECARD
     if txt in _VALID_SCORECARD_COOLDOWN_MODES:
         return txt
     return default if default in _VALID_SCORECARD_COOLDOWN_MODES else DEFAULT_SCORECARD_COOLDOWN_MODE
+
+
+_VALID_FLIP_COOLDOWN_MODES: frozenset[str] = frozenset({"enforce", "advisory"})
+
+
+def normalize_flip_cooldown_mode(raw: Any, default: str = DEFAULT_FLIP_COOLDOWN_MODE) -> str:
+    txt = (clean_scalar_str(raw) or "").lower()
+    if txt in _VALID_FLIP_COOLDOWN_MODES:
+        return txt
+    return default if default in _VALID_FLIP_COOLDOWN_MODES else DEFAULT_FLIP_COOLDOWN_MODE
 
 
 def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
@@ -103,6 +114,10 @@ def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
         "flip_min_edge_pct": safe_nonneg_float(
             cfg.get("autonomous_trading_flip_min_edge_pct"),
             default=DEFAULT_FLIP_MIN_EDGE_PCT,
+        ),
+        "flip_cooldown_mode": normalize_flip_cooldown_mode(
+            cfg.get("autonomous_trading_flip_cooldown_mode"),
+            default=DEFAULT_FLIP_COOLDOWN_MODE,
         ),
         "target_ev_fee_mult": safe_nonneg_float(
             cfg.get("autonomous_trading_target_ev_fee_mult"),
@@ -331,6 +346,7 @@ __all__ = [
     "DEFAULT_DAILY_NAV_DD_LIMIT_PCT",
     "DEFAULT_DAILY_NAV_DD_MODE",
     "DEFAULT_FLIP_COOLDOWN_MIN",
+    "DEFAULT_FLIP_COOLDOWN_MODE",
     "DEFAULT_FLIP_MIN_EDGE_PCT",
     "DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD",
     "DEFAULT_MAX_DAILY_BUYS_PER_SYMBOL",
@@ -348,6 +364,7 @@ __all__ = [
     "DEFAULT_XSTOCK_SELL_MIN_PROFIT_PCT",
     "DEFAULT_XSTOCK_SELL_MIN_TARGET_DROP_PCT",
     "evaluate_ai_intent_circuit_breaker",
+    "normalize_flip_cooldown_mode",
     "normalize_scorecard_cooldown_mode",
     "parse_intent_circuit_breaker_config",
 ]

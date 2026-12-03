@@ -937,12 +937,8 @@ def build_supervisor_prompt(
             )
             + f"loss SELL @ `Pos52w<={ann_pos52w:g}%` (`spot>=low_52w`) -> `conf>={ann_min_conf:g}` & `urgency:\"HIGH\"`, "
             + (
-                "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY cooldown (ADVISORY \u2014 not a ban: you MAY override "
-                "and re-enter on a confirmed reclaim; justify in `thesis`; survival breakers still enforce). "
-                "CONFIRMED V-reclaim re-entry after an extreme plunge/panic-exit = Section 3 `bottom_6h(... reclaim>0%)` (prior 6h low swept then reclaimed) "
-                "or a swept 52w low reclaimed, corroborated by `rvol` + positive `spot_cvd_15m`: anchor the BUY `limit_price` near BBO/spot to seek the fill "
-                "(cross on Binance USDC `taker<=maker`; post-only at `best_bid` on HL/Kraken) with reduced ATR-aware size \u2014 a fast rebound misses deep passive bids; "
-                "keep deep maker bids for patient chop dips, not confirmed reclaims.\n"
+                "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY cooldown (ADVISORY: you MAY override on a confirmed reclaim = `bottom_6h(reclaim>0%)` "
+                "or swept 52w low reclaimed + `rvol`/`spot_cvd_15m`>0; re-enter near-BBO with reduced ATR-aware size, justify in `thesis`).\n"
                 if sc_cd_mode == "advisory"
                 else "daily `by=AI` BUY cap, 48h `AI Decision Scorecard` BUY shadow cooldown.\n"
             )

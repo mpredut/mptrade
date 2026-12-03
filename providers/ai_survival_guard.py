@@ -36,6 +36,7 @@ from cachepaths import (
 from instrument_registry import canonical_display_symbol, casefold_get, resolve_symbol_identity
 from .ai_circuit_breaker import (
     DEFAULT_FLIP_COOLDOWN_MIN,
+    DEFAULT_FLIP_COOLDOWN_MODE,
     DEFAULT_FLIP_MIN_EDGE_PCT,
     DEFAULT_MAX_FLIPS_6H,
     DEFAULT_MIN_TARGET_RR,
@@ -1139,6 +1140,8 @@ def evaluate_ai_ping_pong_guard(
     spot_price: Optional[float] = None,
     recent_bot_fill: Optional[Mapping[str, Any]] = None,
     round_trip_fee_bps: Optional[float] = None,
+    reclaim_confirmed: bool = False,
+    flip_cooldown_mode: str = DEFAULT_FLIP_COOLDOWN_MODE,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Deterministic fee-aware anti-ping-pong guard protecting against rapid unprofitable opposite-side flips.
 
@@ -1150,7 +1153,10 @@ def evaluate_ai_ping_pong_guard(
       allows flips when favorable edge >= effective edge or on emergency defensive ``SELL`` drops
       <= ``-max(2.0%, 4.0 * effective_edge)``.
     - Blocks narrow-band/adverse rapid flips within ``flip_cooldown_min`` (including fresh ``by=BOT`` fills
-      within 30m) and caps 6h opposite-side reversals per ``(venue, symbol)`` at ``max_flips_6h``.
+      within 30m), unless ``reclaim_confirmed`` (objective V-reclaim) or ``flip_cooldown_mode='advisory'``
+      lets the AI engine override. Caps 6h opposite-side reversals at ``max_flips_6h``, but edge-aware:
+      a profitable reversal (favorable edge >= effective min_edge) or a confirmed reclaim passes the cap;
+      only edge-less churn is capped (emergency crash SELL always passes).
     """
     side = normalize_side(decision) or extract_intent_side(intent)
     if side not in ("BUY", "SELL"):
@@ -1295,23 +1301,32 @@ def evaluate_ai_ping_pong_guard(
         metrics["flip_cooldown_min"] = round(eff_cd_min, 1)
         has_valid_edge = fav_pct is not None and fav_pct >= min_edge
         if not has_valid_edge and not is_emergency_sell:
-            fav_lbl = f"{fmt_signed(fav_pct, 2)}%" if fav_pct is not None else "n/a"
-            return (
-                False,
-                (
-                    f"ai_ping_pong_flip_cooldown({symbol}@{venue}:{opp_side}->{side} "
-                    f"by={ref_opp_actor}, dt={elapsed_min:.1f}m<{eff_cd_min:g}m, "
-                    f"fav={fav_lbl}<+{min_edge:.2f}%)"
-                ),
-                metrics,
-            )
+            if reclaim_confirmed:
+                metrics["flip_cooldown_bypassed_by_reclaim"] = True
+            elif flip_cooldown_mode == "advisory":
+                metrics["flip_cooldown_advisory"] = True
+            else:
+                fav_lbl = f"{fmt_signed(fav_pct, 2)}%" if fav_pct is not None else "n/a"
+                return (
+                    False,
+                    (
+                        f"ai_ping_pong_flip_cooldown({symbol}@{venue}:{opp_side}->{side} "
+                        f"by={ref_opp_actor}, dt={elapsed_min:.1f}m<{eff_cd_min:g}m, "
+                        f"fav={fav_lbl}<+{min_edge:.2f}%)"
+                    ),
+                    metrics,
+                )
 
-    # 3. 6-hour whipsaw reversal cap per symbol (always allow emergency crash SELL vs latest AI BUY fill)
+    # 3. 6-hour whipsaw reversal cap per symbol. Edge-aware: a profitable reversal (favorable edge
+    #    >= effective min_edge vs the latest opposite fill), a confirmed V-reclaim, or an emergency
+    #    crash SELL passes beyond the cap; only edge-less churn is capped.
     if cap_flips > 0 and prev_side_6h and side != prev_side_6h and flips_6h >= cap_flips:
-        ai_sell_fav_pct = fav_pct
-        if side == "SELL" and ai_sell_fav_pct is None and latest_opp_ai is not None:
-            ai_sell_fav_pct = _signed_flip_edge_pct("SELL", latest_opp_ai[1], eff_px)
-        if not (side == "SELL" and ai_sell_fav_pct is not None and ai_sell_fav_pct <= -emergency_drop_pct):
+        cap_edge = fav_pct
+        if cap_edge is None and latest_opp_ai is not None:
+            cap_edge = _signed_flip_edge_pct(side, latest_opp_ai[1], eff_px)
+        cap_has_edge = cap_edge is not None and cap_edge >= min_edge
+        cap_emergency_sell = side == "SELL" and cap_edge is not None and cap_edge <= -emergency_drop_pct
+        if not cap_has_edge and not cap_emergency_sell and not reclaim_confirmed:
             return (
                 False,
                 f"ai_ping_pong_whipsaw_cap({symbol}@{venue}:{flips_6h}/{cap_flips} flips in 6h)",

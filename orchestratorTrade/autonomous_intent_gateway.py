@@ -84,6 +84,7 @@ import notify_engine.ntfyapi as _ntfyapi
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
 from providers.ai_circuit_breaker import (
     DEFAULT_FLIP_COOLDOWN_MIN,
+    DEFAULT_FLIP_COOLDOWN_MODE,
     DEFAULT_FLIP_MIN_EDGE_PCT,
     DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD,
     DEFAULT_MAX_DAILY_BUYS_PER_SYMBOL,
@@ -227,6 +228,7 @@ class AutonomousIntentGateway:
         self.replace_min_price_delta_pct: float = cb_cfg["replace_min_price_delta_pct"]
         self.max_daily_buy_notional_usd: float = cb_cfg["max_daily_buy_notional_usd"]
         self.flip_cooldown_min: float = cb_cfg["flip_cooldown_min"]
+        self.flip_cooldown_mode: str = cb_cfg["flip_cooldown_mode"]
         self.flip_min_edge_pct: float = cb_cfg["flip_min_edge_pct"]
         self.target_ev_fee_mult: float = cb_cfg["target_ev_fee_mult"]
         self.min_target_rr: float = cb_cfg["min_target_rr"]
@@ -955,6 +957,7 @@ class AutonomousIntentGateway:
         trade_tag: str,
         now_ts: float,
         is_limit: bool,
+        reclaim_confirmed: bool = False,
     ) -> Tuple[Optional[Dict[str, Any]], float]:
         """Run AI circuit-breaker, anti-ping-pong guard, and 48h scorecard; return (short_circuit_intent, updated_usd)."""
         cb_allowed, cb_usd, cb_reason, cb_metrics = evaluate_ai_intent_circuit_breaker(
@@ -1077,6 +1080,8 @@ class AutonomousIntentGateway:
             spot_price=live_spot_px,
             recent_bot_fill=recent_bot_fill,
             round_trip_fee_bps=live_rt_fee_bps,
+            reclaim_confirmed=reclaim_confirmed,
+            flip_cooldown_mode=getattr(self, "flip_cooldown_mode", DEFAULT_FLIP_COOLDOWN_MODE),
         )
         if not pp_allowed:
             return (
@@ -1321,6 +1326,7 @@ class AutonomousIntentGateway:
         intent: Dict[str, Any],
         instruments_map: Optional[Dict[str, Any]] = None,
         mode: Optional[str] = None,
+        reclaim_confirmed: bool = False,
     ) -> Dict[str, Any]:
         """Validates and processes a single intent according to ``mode`` (default: the gateway mode)."""
         if not isinstance(intent, dict):
@@ -1413,6 +1419,7 @@ class AutonomousIntentGateway:
                 trade_tag=trade_tag,
                 now_ts=now,
                 is_limit=is_limit,
+                reclaim_confirmed=reclaim_confirmed,
             )
             if short_circuit is not None:
                 return short_circuit
@@ -1556,6 +1563,7 @@ class AutonomousIntentGateway:
         source: str,
         max_mode: str,
         instruments_map: Optional[Dict[str, Any]] = None,
+        reclaim_confirmed: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Single linear entry point for autonomous LLM trade decisions."""
         now = time.time()
@@ -1654,7 +1662,7 @@ class AutonomousIntentGateway:
         if not upsert_durable_intent(self.intents_file, intent, reconcile_fn=self.reconcile_intents, log=logger):
             return None
         mode = min(self.mode, norm_max_mode, key=lambda m: MODE_RANK.get(m, 0))
-        processed = self.process_intent(intent, instruments_map=instruments_map, mode=mode)
+        processed = self.process_intent(intent, instruments_map=instruments_map, mode=mode, **({"reclaim_confirmed": True} if reclaim_confirmed else {}))
         upsert_durable_intent(self.intents_file, processed, reconcile_fn=self.reconcile_intents, log=logger)
         return processed
 

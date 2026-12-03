@@ -3578,6 +3578,28 @@ def test_scorecard_cooldown_advisory_mode_allows_ai_override(tmp_path):
     btc_inst.place.assert_called_once()
 
 
+def test_ping_pong_reclaim_bypass_and_advisory_mode():
+    """Confirmed V-reclaim bypasses the flip cooldown; advisory mode lets the AI override edge-less flips."""
+    from providers.ai_survival_guard import evaluate_ai_ping_pong_guard
+
+    now_s = 1_795_100_000.0
+    # Opposite SELL fill 10m ago @ 50000; new BUY @ 52000 (buy-back higher => negative backward-looking edge).
+    hist = [
+        {"intent_id": "s1", "timestamp": now_s - 600.0, "decision": "SELL", "symbol": "BTCUSDC", "venue": "binance", "status": "EXECUTED", "execution_payload": {"orderId": "os1", "status": "FILLED", "executedQty": "0.01", "avg_fill_price": 50000.0}},
+    ]
+    buy_intent = {"intent_id": "b1", "decision": "BUY", "urgency": "NORMAL"}
+    common = dict(decision="BUY", symbol="BTCUSDC", venue="binance", price=52000.0, now_ts=now_s, flip_cooldown_min=120.0)
+
+    ok0, r0, _ = evaluate_ai_ping_pong_guard(buy_intent, hist, **common)
+    assert ok0 is False and "ai_ping_pong_flip_cooldown" in r0
+
+    ok1, _r1, m1 = evaluate_ai_ping_pong_guard(buy_intent, hist, reclaim_confirmed=True, **common)
+    assert ok1 is True and m1.get("flip_cooldown_bypassed_by_reclaim") is True
+
+    ok2, _r2, m2 = evaluate_ai_ping_pong_guard(buy_intent, hist, flip_cooldown_mode="advisory", **common)
+    assert ok2 is True and m2.get("flip_cooldown_advisory") is True
+
+
 def test_ai_ping_pong_guard_and_scorecard_circuit_breaker(tmp_path):
     """Verify deterministic anti-ping-pong flip protection, 6h whipsaw cap, and 48h AI decision scorecard BUY shadow cooldown."""
     from providers.ai_survival_guard import (
@@ -3878,10 +3900,24 @@ def test_ai_ping_pong_guard_and_scorecard_circuit_breaker(tmp_path):
         decision="SELL",
         symbol="TAOUSDC",
         venue="binance",
-        price=204.0,  # +1.49% favorable, >45m elapsed, but 3rd flip in 6h -> BLOCKED
+        price=201.5,  # +0.25% edge-less churn, cooldown expired (45m), 3rd flip in 6h -> BLOCKED by cap
         now_ts=now_s,
+        flip_cooldown_min=45.0,
     )
     assert ok_ws is False and "ai_ping_pong_whipsaw_cap" in rsn_ws
+
+    # Edge-aware cap: a PROFITABLE reversal (+1.49% >= min_edge) passes beyond the 6h cap.
+    ok_ws_profit, rsn_ws_profit, _ = evaluate_ai_ping_pong_guard(
+        {"intent_id": "w4p", "decision": "SELL", "urgency": "NORMAL"},
+        whipsaw_hist,
+        decision="SELL",
+        symbol="TAOUSDC",
+        venue="binance",
+        price=204.0,  # +1.49% favorable vs last BUY@201 -> edge-aware cap allows it
+        now_ts=now_s,
+        flip_cooldown_min=45.0,
+    )
+    assert ok_ws_profit is True and rsn_ws_profit == ""
 
     # 2. AI Decision Scorecard: standalone profit-taking SELL never penalized
     standalone_sell = [

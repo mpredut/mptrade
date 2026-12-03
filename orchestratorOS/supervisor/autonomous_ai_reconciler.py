@@ -71,6 +71,7 @@ from intelligence.sentiment.collectors.macro_telemetry_collector import (
     MarketAndPortfolioSnapshotOrchestrator,
 )
 from intelligence.sentiment.evaluators.prompt_delta_evaluator import evaluate_prompt_delta_plan
+from intelligence.sentiment.evaluators.prompt_view_evaluator import evaluate_market_prices_prompt_view
 from intelligence.sentiment.evaluators.prompt_invariants_evaluator import (
     evaluate_live_prompt_invariants,
     extract_temporal_invariant_anchor,
@@ -942,6 +943,12 @@ class AutonomousAIReconciler:
                 persist_llm_model_catalog_state(cat_path, cat_audit)
 
         model_used = str(getattr(self, "_last_model_used", "") or "").strip()
+        reclaim_symbols: set = set()
+        _pt = getattr(sensors, "prices_and_trends", None)
+        if _pt:
+            for _sym, _pinfo, _ in evaluate_market_prices_prompt_view(_pt).get("rows", []):
+                if isinstance(_pinfo, dict) and _pinfo.get("bottom_structure_6h") == "LIQUIDITY_SWEEP_RECLAIM":
+                    reclaim_symbols.add(str(_sym))
         (
             decisions_list,
             market_decision,
@@ -958,6 +965,7 @@ class AutonomousAIReconciler:
             is_rth_open_fn=is_us_rth_open,
             model_used=model_used,
             log=logger,
+            reclaim_symbols=reclaim_symbols,
         )
         if trade_executed:
             executed = True
