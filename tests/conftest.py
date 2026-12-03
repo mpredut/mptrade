@@ -899,6 +899,19 @@ def restore_strategy_step():
 
 
 @pytest.fixture(autouse=True)
+def _restore_tradeall_kalman_ref():
+    """Undo the Kalman tracker that TrendCoordinator.__init__ publishes in tradeall._kalman_ref.
+
+    The global gates every later track_and_place_order; left behind, its empty signal
+    fails closed for BUYs in unrelated tests. Resolved lazily so tests that import
+    tradeall mid-test are covered and conftest never imports it eagerly."""
+    saved = getattr(sys.modules.get("tradeall"), "_kalman_ref", None)
+    yield
+    if (tradeall_mod := sys.modules.get("tradeall")) is not None:
+        tradeall_mod._kalman_ref = saved
+
+
+@pytest.fixture(autouse=True)
 def _isolate_monitortrades_state(tmp_path, _isolation_patch):
     """Keep every test away from the shared monitortrades state file (cachedb/mt_state.json)."""
     _isolation_patch.setattr(

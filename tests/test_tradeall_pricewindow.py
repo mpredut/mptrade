@@ -899,13 +899,9 @@ class TestTrendCoordinator(TempDirTestCase):
         # The manager owns the windows + calc + cross-process cache
         self.mgr = cm.CacheShortTrendManager(["BTCUSDT"], os.path.join(self.tmp, "trend.json"))
         self.mgr.start_computation({"BTCUSDT": self.cache24}, self.cpm)
-        self._orig_kalman_ref = ta._kalman_ref
         self._regime_patcher = patch.object(ta.mkt, "market_regime_context", return_value=None)
         self._regime_patcher.start()
         self.addCleanup(self._regime_patcher.stop)
-
-    def tearDown(self):
-        ta._kalman_ref = self._orig_kalman_ref
 
     def _make_coord(self):
         return ta.TrendCoordinator(
@@ -1807,7 +1803,6 @@ def test_coordinator_sub_100ms_tick_wakeup_and_confirm_calibration(tmp_path, mon
     mgr.start_computation({"BTCUSDT": c24}, cpm)
 
     eval_times = []
-    orig_kalman_ref = ta._kalman_ref
     coord = ta.TrendCoordinator(
         symbols=["BTCUSDT"],
         instant_mgr=mgr,
@@ -1852,7 +1847,6 @@ def test_coordinator_sub_100ms_tick_wakeup_and_confirm_calibration(tmp_path, mon
         th.join(timeout=1.0)
         mgr.shutdown(timeout=0.5)
         cpm.shutdown(timeout=0.5)
-        ta._kalman_ref = orig_kalman_ref
 
     # Verify confirm_count calibration under 50ms tick bursts vs 0.8s cadence:
     clock = [1000.0]
@@ -1893,7 +1887,6 @@ def test_multivenue_provider_routing_and_closed_rth_skip(monkeypatch, tmp_path, 
     assert placed_calls[0][1].get("provider_name") == "kraken"
 
     # Closed RTH equity symbol skips evaluation cleanly without calling get_price or logging stale warnings.
-    monkeypatch.setattr(ta, "_kalman_ref", ta._kalman_ref)
     get_price_mock = MagicMock(side_effect=AssertionError("should not fetch price when RTH closed"))
     coord = ta.TrendCoordinator(
         symbols=["NVDA_US_EQ"],
