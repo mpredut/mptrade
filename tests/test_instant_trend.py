@@ -808,8 +808,11 @@ class TestIncrementalTrendBufferAnd24TrendPersistence(TempDirTestCase):
         with open(pf_file, "w", encoding="utf-8") as fh:
             fh.write("{corrupted")
 
+        # Price platforms load their symbol lists over HTTP when constructed; fail those fetches like an offline host.
         with patch.object(pf.PricePlatformFactory, "_discover_all_symbols", return_value=None), \
-             patch.object(pf.PricePlatformFactory, "check_symbol_support", return_value={"Binance": True}):
+             patch.object(pf.PricePlatformFactory, "check_symbol_support", return_value={"Binance": True}), \
+             patch("requests.get", side_effect=ConnectionError("offline")), \
+             patch("requests.post", side_effect=ConnectionError("offline")):
             mgr = pf.CacheAllPriceFetcherManager(
                 sync_ts=9999,
                 symbols=["BTCUSDT"],

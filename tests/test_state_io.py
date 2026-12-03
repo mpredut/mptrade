@@ -1969,6 +1969,7 @@ def test_assetguardian_p3b_subdomain_and_jsonl_generation_lock_ohlc_merge(tmp_pa
         api_client=None,
         read_only=False,
         append_persist=True,
+        current_price_getter=lambda: None,
     )
     mgr.cache["NVDA_US_EQ"] = [[now_ms - 600_000, 140.0]]
     mgr.fetchtime_per_symbol["NVDA_US_EQ"] = now_ms - 600_000

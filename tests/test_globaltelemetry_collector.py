@@ -297,6 +297,10 @@ def test_collector_run_cycle_mocked(temp_cache_dir):
          patch.object(collector.fear_greed_collector, "fetch", return_value=mock_fg), \
          patch.object(collector.breadth_collector, "fetch", return_value=mock_breadth), \
          patch.object(collector, "update_macro_benchmarks", return_value=True), \
+         patch.object(collector, "update_macro_calendar", return_value=True), \
+         patch.object(collector, "update_etf_flows", return_value=True), \
+         patch.object(collector, "update_long_horizon", return_value=True), \
+         patch.object(collector, "update_intraday_ohlc_archives", return_value=True), \
          patch.object(collector, "update_pretrade_caches", return_value=True):
 
         res = collector.run_cycle(force=True)
@@ -1701,6 +1705,10 @@ def test_update_pretrade_caches_checks_t212_portfolio_once_and_reports_effective
         patch.object(collector, "update_fear_greed", return_value=True),
         patch.object(collector, "update_market_breadth", return_value=True),
         patch.object(collector, "update_macro_benchmarks", return_value=True),
+        patch.object(collector, "update_macro_calendar", return_value=True),
+        patch.object(collector, "update_etf_flows", return_value=True),
+        patch.object(collector, "update_long_horizon", return_value=True),
+        patch.object(collector, "update_intraday_ohlc_archives", return_value=True),
         patch.object(collector, "update_venue_balances", return_value=True),
     ):
         res_noop = collector.run_cycle(force=True, now=now_s)
@@ -1723,6 +1731,10 @@ def test_update_pretrade_caches_checks_t212_portfolio_once_and_reports_effective
         patch.object(crypto_collector, "update_fear_greed", return_value=True),
         patch.object(crypto_collector, "update_market_breadth", return_value=True),
         patch.object(crypto_collector, "update_macro_benchmarks", return_value=True),
+        patch.object(crypto_collector, "update_macro_calendar", return_value=True),
+        patch.object(crypto_collector, "update_etf_flows", return_value=True),
+        patch.object(crypto_collector, "update_long_horizon", return_value=True),
+        patch.object(crypto_collector, "update_intraday_ohlc_archives", return_value=True),
         patch.object(crypto_collector, "update_venue_balances", return_value=True),
     ):
         res_pub = crypto_collector.run_cycle(force=True, now=now_s + 120.0)
@@ -1886,9 +1898,9 @@ def test_reverify_scheduled_step_noop_scope_isolation_and_sibling_ob_ts(temp_cac
     col.pretrade_caches_interval_sec = 60.0
     col.venue_balances_interval_sec = 60.0
     monkeypatch.setattr(col, "_step_external_symbols", lambda *_a, **_kw: None)
-    monkeypatch.setattr(col, "update_fear_greed", lambda *_a, **_kw: True)
-    monkeypatch.setattr(col, "update_market_breadth", lambda *_a, **_kw: True)
-    monkeypatch.setattr(col, "update_macro_benchmarks", lambda *_a, **_kw: True)
+    for net_step in ("update_fear_greed", "update_market_breadth", "update_macro_benchmarks", "update_macro_calendar",
+                     "update_etf_flows", "update_long_horizon", "update_intraday_ohlc_archives"):
+        monkeypatch.setattr(col, net_step, lambda *_a, **_kw: True)
 
     pretrade_calls = []
 
@@ -2690,8 +2702,9 @@ def test_live_cycle_avoids_start_ts_backdating_and_fast_microstructure_deltas(tm
     col._last_etf_flows_ts = t_now + 1000.0
     col._last_pretrade_caches_ts = t_now + 1000.0
     col._last_venue_balances_ts = t_now + 1000.0
-    monkeypatch.setattr(col, "update_macro_calendar", lambda *_a, **_kw: True)
-    monkeypatch.setattr(col, "update_etf_flows", lambda *_a, **_kw: True)
+    for net_step in ("update_fear_greed", "update_market_breadth", "update_macro_benchmarks", "update_macro_calendar",
+                     "update_etf_flows", "update_long_horizon", "update_intraday_ohlc_archives"):
+        monkeypatch.setattr(col, net_step, lambda *_a, **_kw: True)
     monkeypatch.setattr(col, "update_orderbook", _fake_ob)
     monkeypatch.setattr(col, "update_derivatives", lambda _s: True)
     monkeypatch.setattr(col, "update_whale", lambda _s: True)
@@ -2929,8 +2942,9 @@ def test_step_external_symbols_cadence_first_and_slow_task_interleave(tmp_path, 
     monkeypatch.setattr(col, "_step_external_symbols", lambda *a, **kw: step_calls.append(kw.get("tiers")))
     mono_vals = iter([100.0, 108.0] + [110.0] * 30)
     monkeypatch.setattr(gtc_mod.time, "monotonic", lambda: next(mono_vals, 110.0))
-    for attr in ("update_fear_greed", "update_market_breadth", "update_macro_benchmarks",
-                 "update_macro_calendar", "update_etf_flows", "update_pretrade_caches", "update_venue_balances"):
+    for attr in ("update_fear_greed", "update_market_breadth", "update_macro_benchmarks", "update_macro_calendar",
+                 "update_etf_flows", "update_long_horizon", "update_intraday_ohlc_archives", "update_pretrade_caches",
+                 "update_venue_balances"):
         monkeypatch.setattr(col, attr, lambda *_a, **_kw: True)
     col.run_cycle(force=False, now=None)
     assert step_calls[0] is None

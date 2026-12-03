@@ -13,6 +13,7 @@ import order_guard as og
 import order_lifecycle as accepted_order_persistence
 import monitororder
 import order_retry_worker
+from providers.kraken_provider import KrakenProvider
 from providers.strategy_executor import OrderStatus
 import order_retry as oq
 from tests.conftest import make_transient_complete_claim
@@ -824,6 +825,8 @@ def test_single_pass_ttl_and_owner_maps_reused_per_cycle_and_dynamic_provider_na
 
     with (
         patch.object(monitororder.mkt, "provider_name_for", return_value="Kraken"),
+        # Kraken pair metadata is fetched over HTTP; without it round_price keeps the raw reprice target.
+        patch.object(KrakenProvider, "pair_precision", return_value=None),
         patch.object(monitororder.mkt, "order_filter_refusal", return_value=None) as mock_filter,
         patch.object(oq, "_safe_load_all", wraps=oq._safe_load_all) as spy_cycle_load,
         _replacement_env(open_orders, 25.0, order_id="KRK-NEW-2", complete_claim=False, silence_notify=True),

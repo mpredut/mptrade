@@ -152,7 +152,7 @@ from kraken.kraken_client import KrakenClient
 from kraken.kraken_common import load_isolated_kraken_cfg
 from kraken.trailing_stop import KrakenTrailing
 import llm_order_guard
-from market_monitor.newcoinsdiscovery import NewCoinsFactory
+from market_monitor.newcoinsdiscovery import CoinGeckoSource, DexScreenerSource, NewCoinsFactory
 from market_monitor.pricechecker import PriceAlert, PriceChecker
 from market_monitor.pricefetcher import StockYahooPricePlatform
 from market_regime import (
@@ -1746,6 +1746,9 @@ def test_hoisted_patch_seams_symbol_csv_and_observe_cli_border_cases(
     assert botcore.parse_symbol_list(" nvda , tsla\nNVDA , ") == ["NVDA", "TSLA"]
     yahoo_pf = StockYahooPricePlatform(tickers=" nvda , aapl\nNVDA ")
     assert yahoo_pf._symbols == {"NVDA", "AAPL"}
+    # Source constructors refresh their listings over HTTP; only the source-name dedup is under test here.
+    for src_cls in (CoinGeckoSource, DexScreenerSource):
+        monkeypatch.setattr(src_cls, "refresh", lambda _self: None)
     factory = NewCoinsFactory(enabled_sources=" CoinGecko , DEXSCREENER\ncoingecko ", cmc_api_key="")
     assert list(factory._all_sources.keys()) == ["coingecko", "dexscreener"]
 

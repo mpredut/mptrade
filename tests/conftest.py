@@ -1,13 +1,16 @@
 """Global safety and cleanup for the test suite."""
 
 import importlib
+import ipaddress
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -15,6 +18,77 @@ from unittest.mock import MagicMock
 
 import pytest
 import cacheManager as cm
+
+
+class OutboundNetworkBlockedError(RuntimeError):
+    """Raised when code under test opens a connection or DNS lookup towards a non-loopback host."""
+
+
+# Unit tests must never reach the internet: live HTTP made the suite slow and flaky. Loopback
+# and AF_UNIX stay open for in-process servers and the AF_UNIX price fanout. The guard is
+# installed from pytest_configure (this module is imported twice, as conftest and tests.conftest)
+# and also fails the test at teardown, since most fetchers swallow the error.
+_REPO_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_REAL_SOCKET_CONNECT = socket.socket.connect
+_REAL_GETADDRINFO = socket.getaddrinfo
+_BLOCKED_NETWORK_ATTEMPTS: list[str] = []
+
+
+def _is_loopback_host(host) -> bool:
+    name = (host.decode() if isinstance(host, bytes) else str(host or "")).strip("[]").split("%")[0].lower()
+    if name in ("", "localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def _network_call_site() -> str:
+    """Innermost repository frame outside this guard and the SSOT HTTP layer."""
+    for frame in reversed(traceback.extract_stack()):
+        rel = os.path.relpath(frame.filename, _REPO_ROOT_DIR)
+        if not rel.startswith("..") and "-packages" not in rel and rel not in ("tests/conftest.py", "core/http.py"):
+            return f"{rel}:{frame.lineno}"
+    return "<outside repo>"
+
+
+def _block_outbound(kind: str, target) -> None:
+    attempt = f"{kind} {target!r} from {_network_call_site()} [{threading.current_thread().name}]"
+    _BLOCKED_NETWORK_ATTEMPTS.append(attempt)
+    raise OutboundNetworkBlockedError(f"tests must not reach the network: {attempt}")
+
+
+def _guarded_connect(sock, address):
+    if sock.family in (socket.AF_INET, socket.AF_INET6) and not _is_loopback_host(address[0]):
+        _block_outbound("connect", address)
+    return _REAL_SOCKET_CONNECT(sock, address)
+
+
+def _guarded_getaddrinfo(host, *args, **kwargs):
+    if not _is_loopback_host(host):
+        _block_outbound("getaddrinfo", host)
+    return _REAL_GETADDRINFO(host, *args, **kwargs)
+
+
+def pytest_configure(config):
+    guard = pytest.MonkeyPatch()
+    guard.setattr(socket.socket, "connect", _guarded_connect)
+    guard.setattr(socket, "getaddrinfo", _guarded_getaddrinfo)
+    config.add_cleanup(guard.undo)
+
+
+@pytest.fixture(autouse=True)
+def _fail_on_outbound_network():
+    """Fail any test that tried to reach a non-loopback host, even when the code under test swallowed the error."""
+    first_attempt = len(_BLOCKED_NETWORK_ATTEMPTS)
+    yield
+    if blocked := _BLOCKED_NETWORK_ATTEMPTS[first_attempt:]:
+        pytest.fail(
+            "outbound network access is blocked in tests; patch the network-bound step or fetcher:\n  "
+            + "\n  ".join(blocked),
+            pytrace=False,
+        )
 
 
 # Set at import time, before the test modules are collected. That way not even the calls
@@ -91,6 +165,7 @@ _tracked_t212_runtime_env = Path(_botcore_init._REPO_ROOT) / "212trading" / "run
 if _tracked_t212_runtime_env.is_file():
     shutil.copyfile(_tracked_t212_runtime_env, Path(_t212_cfg_tmp.name) / "runtime.env")
 from providers import market_api as _mkt_mod, t212_provider as _t212_prov_mod  # noqa: E402
+import credentials as _credentials_init  # noqa: E402
 import monitortrades as _mt_init  # noqa: E402
 import order_retry as _order_retry_init  # noqa: E402
 from notify_engine import ntfymailer as _mailer_init  # noqa: E402
@@ -161,6 +236,17 @@ def _isolate_t212_provider_credentials(monkeypatch):
     global_t212 = _mkt_mod.api.provider_by_name("t212")
     if global_t212 is not None:
         monkeypatch.setattr(global_t212, "_cli", None, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_binance_rest_credentials():
+    """Keep the Binance REST client keyless so gitignored binance_api/.env keys never build a live client in tests.
+
+    A private MonkeyPatch keeps the keys blank even when a test calls ``monkeypatch.undo()`` mid-way."""
+    with pytest.MonkeyPatch.context() as creds_patch:
+        creds_patch.setattr(_credentials_init, "api_key", "")
+        creds_patch.setattr(_credentials_init, "api_secret", "")
+        yield
 
 
 @pytest.fixture

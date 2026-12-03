@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from botcore import float_env, parse_dotenv
 from tests.conftest import TempDirTestCase, load_venue_modules, make_t212_test_env
 
@@ -18,6 +20,14 @@ T212_DIR = ROOT / "212trading"
 ipo_common, strategy, market_data, t212_bot, listing_watcher = load_venue_modules(
     "212trading", "ipo_common", "strategy", "market_data", "t212_bot", "listing_watcher"
 )
+
+
+@pytest.fixture(autouse=True)
+def _offline_yahoo_http(monkeypatch):
+    """Strategies read Yahoo prices, FX rates and trend slopes over HTTP; serve the failed-request result instead.
+
+    Market-data tests still feed their own chart payloads by replacing ``market_data.http_get``."""
+    monkeypatch.setattr(market_data, "http_get", lambda *_a, **_kw: (0, b""))
 
 
 def _params(**overrides):

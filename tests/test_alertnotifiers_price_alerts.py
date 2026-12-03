@@ -610,7 +610,14 @@ def test_alertnotifiers__parse_bool_flag_default_preservation_iter163_s3():
     assert an._parse_bool_flag("false", default=True) is False
 
 
+def _offline_price_platforms(monkeypatch):
+    """Price platforms load their symbol lists over HTTP when constructed; fail those fetches like an offline host."""
+    for verb in ("get", "post"):
+        monkeypatch.setattr(f"requests.{verb}", MagicMock(side_effect=ConnectionError("offline")))
+
+
 def test_cache_all_price_fetcher_accepts_data_sync_mode_and_clears_recovered_type_error(tmp_path, monkeypatch):
+    _offline_price_platforms(monkeypatch)
     monkeypatch.setattr(
         "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},
@@ -947,6 +954,7 @@ def test_pricefetcher_carries_forward_legacy_quote_series_and_cleans_legacy_hear
         ),
         encoding="utf-8",
     )
+    _offline_price_platforms(monkeypatch)
     monkeypatch.setattr(
         "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},
@@ -1036,6 +1044,7 @@ def test_pricewatcher_heartbeat_liveness_and_pricefetcher_nonpos_fetchtime_sanit
     assert core_err2 is True
 
     # 2. Dependent cross-check on CacheAllPriceFetcherManager.save_state_to_file stripping non-positive fetchtimes & cursors
+    _offline_price_platforms(monkeypatch)
     monkeypatch.setattr(
         "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},
@@ -1106,6 +1115,7 @@ def test_pass27_market_monitor_rejects_far_future_prices_and_dynamic_coin_timest
     assert breaches == []
 
     # 2. Pure invariant + cross-check on CacheAllPriceFetcherManager: cleanup_old_prices, cleanup_old_symbols, and _load_symbol_metadata reject far-future timestamps.
+    _offline_price_platforms(monkeypatch)
     monkeypatch.setattr(
         "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},

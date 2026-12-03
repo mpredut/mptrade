@@ -661,7 +661,7 @@ class TestFetchDeadline(TempDirTestCase):
         cpm = cm.CacheCurrentPriceManager(
             sync_ts=1.0,
             symbols=["BTCUSDC", "ETHUSDC"],
-            filename=os.path.join(self.tmp, "cache_current_price_dedup.json"),
+            filename=self._empty_cp_file("cache_current_price_dedup.json"),
             read_only=False,
             data_sync_mode=cm.CacheManagerInterface.MODE_PRODUCER,
         )
@@ -972,7 +972,7 @@ class TestFetchDeadline(TempDirTestCase):
         cpm = cm.CacheCurrentPriceManager(
             sync_ts=1.0,
             symbols=["BTCUSDC"],
-            filename=os.path.join(self.tmp, "cache_current_price_p34.json"),
+            filename=self._empty_cp_file("cache_current_price_p34.json"),
             read_only=False,
             data_sync_mode=cm.CacheManagerInterface.MODE_PRODUCER,
         )

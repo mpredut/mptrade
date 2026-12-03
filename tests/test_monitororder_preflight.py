@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import monitororder
 import order_retry_worker
+from providers.kraken_provider import KrakenProvider
 from providers.strategy_executor import (
     OrderStatus,
     ProviderError,
@@ -591,6 +592,8 @@ class MonitorOrderPreflightTest(TempDirTestCase):
         monitororder.initial_sell_prices.clear()
         orders_kr = {"OTXID-KR-1": {"price": 200.0, "quantity": 1.5}}
         with (
+            # Kraken pair metadata is fetched over HTTP; without it round_price keeps the raw reprice target.
+            patch.object(KrakenProvider, "pair_precision", return_value=None),
             patch.object(monitororder, "_native_replace_enabled_for", return_value=True),
             patch.object(monitororder.api, "get_open_orders", return_value=orders_kr),
             patch.object(monitororder.api, "get_current_price", return_value=200.0),
@@ -660,6 +663,8 @@ class MonitorOrderPreflightTest(TempDirTestCase):
             ),
         )
         with (
+            # Kraken pair metadata is fetched over HTTP; without it round_price keeps the raw reprice target.
+            patch.object(KrakenProvider, "pair_precision", return_value=None),
             patch.object(monitororder, "_resolve_provider", return_value=fake_kr),
             patch.object(monitororder.api, "get_open_orders", return_value=orders),
             patch.object(monitororder.api, "get_current_price", return_value=100.0),

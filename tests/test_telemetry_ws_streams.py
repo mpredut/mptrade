@@ -184,6 +184,8 @@ def test_collectors_use_ws_hub_fast_path_and_transparently_fallback_to_rest(tmp_
         return {}
 
     monkeypatch.setattr(deriv_col, "_fetch_json_dict", _fake_deriv_fetch)
+    # The settlement interval comes from a separate fundingInfo REST call; pin the 8h default instead.
+    monkeypatch.setattr(deriv_col, "_resolve_binance_funding_interval_hours", lambda _sym, _now: 8.0)
     snap_ws = deriv_col.fetch("BTCUSDC", allow_network=True, now=now_s + 2.0)
     assert snap_ws is not None
     assert deriv_urls == ["openInterest"]

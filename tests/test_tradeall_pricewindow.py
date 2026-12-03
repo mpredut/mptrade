@@ -1685,12 +1685,15 @@ def test_af_unix_tick_fanout_delivers_multivenue_ticks_sub_100ms(tmp_path):
     """Producer AF_UNIX fanout streams multi-venue ticks to live_reader TradeAll in < 100ms without duplicate WS."""
     syms = ["BTCUSDC", "HYPEUSD", "HYPEUSDC"]
     provs = {"HYPEUSD": "kraken", "HYPEUSDC": "hyperliquid"}
+    # An existing empty snapshot skips the producer's first-run seeding over Kraken/Hyperliquid HTTP.
+    prod_file = tmp_path / "prod_cp.json"
+    prod_file.write_text(json.dumps({"items": {}, "fetchtime": {}}), encoding="utf-8")
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="mptr_tk_") as sock_dir:
         sock_path = os.path.join(sock_dir, "current_price_ticks.sock")
         producer = cm.CacheCurrentPriceManager(
             sync_ts=9999,
             symbols=syms,
-            filename=str(tmp_path / "prod_cp.json"),
+            filename=str(prod_file),
             ws_manager=None,
             provider_names=provs,
             read_only=False,
@@ -1824,6 +1827,10 @@ def test_coordinator_sub_100ms_tick_wakeup_and_confirm_calibration(tmp_path, mon
 
 def test_multivenue_provider_routing_and_closed_rth_skip(monkeypatch, tmp_path):
     """TradeAll routes non-Binance venues explicitly via provider_name and skips closed RTH equities."""
+    from providers.kraken_provider import KrakenProvider
+
+    # Kraken pair metadata is fetched over HTTP; without it the reprice bounds use no venue tick size.
+    monkeypatch.setattr(KrakenProvider, "pair_precision", lambda _self, _symbol: None)
     monkeypatch.setitem(ta.PROVIDER_BY_SYMBOL, "HYPEUSD", "kraken")
     monkeypatch.setitem(ta.PROVIDER_BY_SYMBOL, "NVDA_US_EQ", "t212")
     monkeypatch.setattr(ta, "TRADEALL_FIRE_SYMBOLS", {"HYPEUSD", "BTCUSDC"})
@@ -2102,10 +2109,13 @@ def test_unlisted_symbol_missing_price_no_busy_spin_and_live_http_backoff(tmp_pa
 
     # Live forced HTTP fetch in CacheCurrentPriceManager backs off repeated None responses,
     # while immediately serving any fresh tick pushed via push_price/on_items_update.
+    # An existing empty snapshot skips the constructor's first-run seeding over Kraken HTTP.
+    cp_file = tmp_path / "cp_backoff.json"
+    cp_file.write_text(json.dumps({"items": {}, "fetchtime": {}}), encoding="utf-8")
     cpm = cm.CacheCurrentPriceManager(
         sync_ts=0.8,
         symbols=["ANTxUSD"],
-        filename=str(tmp_path / "cp_backoff.json"),
+        filename=str(cp_file),
         ws_manager=None,
         provider_names={"ANTxUSD": "kraken"},
         data_sync_mode=cm.CacheManagerInterface.MODE_LIVE_READER,

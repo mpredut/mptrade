@@ -870,7 +870,7 @@ def test_daemon_heartbeat_inspection(temp_cache_dir):
     assert status["symbols"] == ["BTCUSDC"]
 
 
-def test_inspect_symbol_intelligence(temp_cache_dir):
+def test_inspect_symbol_intelligence(temp_cache_dir, monkeypatch):
     ob_path = os.path.join(temp_cache_dir, "orderbook_depth_BTCUSDC.json")
     with open(ob_path, "w", encoding="utf-8") as f:
         json.dump(
@@ -889,6 +889,8 @@ def test_inspect_symbol_intelligence(temp_cache_dir):
             f,
         )
 
+    # No kline history: estimate_T falls back to defaults instead of fetching candles over HTTP.
+    monkeypatch.setattr(survival, "fetch_klines", lambda *_a, **_kw: ([], []))
     with patch("order_guard.check_intelligence_guards", return_value=(True, "ok", 1.0)):
         report = inspect_symbol_intelligence("BTCUSDC", cache_dir=temp_cache_dir)
     assert report["symbol"] == "BTCUSDC"
@@ -2636,6 +2638,9 @@ def test_iter59_parabolic_ms_timestamps_persistence_pairs_and_percent_scales(tmp
     gtc.whale_collector.fetch = lambda sym, allow_network=True, now=None: None
     gtc.fear_greed_collector.fetch = lambda force_refresh=False, now_ts=None: None
     gtc.breadth_collector.fetch = lambda force_refresh=False, now_ts=None: None
+    for net_step in ("update_macro_benchmarks", "update_macro_calendar", "update_etf_flows", "update_long_horizon",
+                     "update_intraday_ohlc_archives"):
+        setattr(gtc, net_step, lambda *_a, **_kw: True)
     gtc.run_cycle(force=True, now=1700012345.0)
     assert seen_ob_now == [1700012345.0]
 

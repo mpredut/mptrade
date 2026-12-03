@@ -595,7 +595,8 @@ class HLExecutorContractTest(unittest.TestCase):
             self.assertEqual(calls["q"], 2)
 
     def test_hl_client_cancel_inspects_statuses_error(self):
-        client = HLClient(secret_key="0x" + "1" * 64, account_address="0xABC")
+        # Skip the SDK constructors: Info/Exchange fetch exchange metadata over the network.
+        client = object.__new__(HLClient)
         client.exchange = FakeSigner()
         # Mock exchange cancel returning status ok but error status inside data
         client.exchange.cancel = lambda coin, oid: {
@@ -1563,6 +1564,7 @@ def test_hyperliquid_post_only_alo_and_passive_step_back_retry(monkeypatch):
         spot_order=_flaky_spot_order,
     )
     monkeypatch.setattr(hl, "_signer", lambda: fake_signer)
+    monkeypatch.setattr(hl, "_hl", lambda: fake_signer)
     monkeypatch.setattr(hl, "_pair", lambda: "@107")
     monkeypatch.setattr(hl, "get_current_price", lambda _sym: 25.0)
     monkeypatch.setattr(hl, "preflight_order", lambda *a, **kw: None)
