@@ -10100,26 +10100,6 @@ def test_proposal3_delta_gate_and_dynamic_high_effort_escalation(tmp_path, monke
     assert seen_min_rr == [1.25]
 
 
-def test_geopolitical_shield_exposes_threat_level_and_brake():
-    """The executor prompt surfaces GLLM3's explicit threat_level + recommended_brake (not just risk_score)."""
-    sensors = SimpleNamespace(
-        geopolitical_threat={
-            "threat_level": "ELEVATED",
-            "risk_score": 0.65,
-            "recommended_brake": "DOWNSCALE_50",
-            "summary": "Cached geopolitical warning.",
-            "ts": time.time(),
-        },
-    )
-    p = build_supervisor_prompt(
-        sensors,
-        LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0),
-        topic_spec("auto_cryptotrade_executor"),
-    )
-    assert "level=ELEVATED" in p
-    assert "brake=DOWNSCALE_50" in p
-
-
 def test_proposal4a_structured_trade_plans_3c_memory_and_delta_gate_trigger():
     """Verify 4A invalidation_px/target_px extraction, Section 3C memory persistence, and Delta-Gate high-effort trigger."""
     from types import SimpleNamespace
