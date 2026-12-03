@@ -97,7 +97,7 @@ _TRIGGER_SYM_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]{2,18}\b")
 # SSOT dip-accumulation, anti-chase, structural-invalidation & adaptive MARKET/LIMIT + auto-TTL execution clauses
 # shared by cold (FULL_KEYFRAME) and warm (WARM_DELTA) prompts.
 _CRYPTO_DIP_ACCUM_CONDITIONS: str = (
-    "decel+absorb (`acc_90s`/`5m>=0` or flat `vel_5m`, bid/`spot_cvd` support near `VAL`/`POC` or 24h `pricewatcher` `DROP`; no falling knives)"
+    "decel+absorb (`acc_90s`/`5m>=0` or flat `vel_5m`, bid/`spot_cvd` support near `VAL`/`POC` or 24h `pricewatcher` `DROP`; no falling knives; weigh cross-symbol whale + geopolitical risk_score)"
 )
 _CRYPTO_NO_CHASE_POLICY: str = (
     "no 90s/15m breakout chasing (top of 15m/1h impulse) or chasing BUY limits higher to front-run walls; enter support pullbacks (`BTC` 24h `RISE` confirms trend)"
@@ -171,7 +171,7 @@ _ANTI_PANIC_POS52W_FULL_CLAUSE: str = (
     "before any loss SELL, check `Pos52w`/12m chart -- when `Pos52w<=25%` (near 1y low), "
     "do NOT panic-sell normal dips/annual-support retests; exit only on confirmed HTF support break + unabsorbed selling; "
     f"hard breaker: loss SELL @ `Pos52w<={DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT:g}%` (`spot>=low_52w`) requires `conf>={DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE:g}` & `urgency:\"HIGH\"`; "
-    "bots are profit-only; YOU own crash loss-exits -- act on an extreme-accel cascade, don't HOLD a genuine breakdown"
+    "bots profit-only; you own crash exits -- act on extreme-accel cascades, not HOLD"
 )
 _ANTI_PANIC_POS52W_COMPACT_CLAUSE: str = (
     f"check `Pos52w`/12m chart (no panic <=25%; <=20% loss SELL needs `conf>={DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE:g}`+HIGH); "
