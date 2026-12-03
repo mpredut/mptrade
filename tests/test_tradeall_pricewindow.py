@@ -1197,14 +1197,61 @@ class TestLogicSmall(unittest.TestCase):
         pw.calculate_acceleration.return_value = (-1.0, -0.8)
         with patch.object(ta, "resolve_cached_volatility_1h_pct", return_value=1.48), \
              patch.object(ta, "track_and_place_order", return_value=[789]) as mock_order:
-            # Persistence filter: the first MIN_TICKS-1 extreme evaluations do not fire.
-            for _ in range(ta.ACCEL_LOSS_SELL_MIN_TICKS - 1):
-                self.assertIsNone(ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw))
-            mock_order.assert_not_called()
-            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            # Persistence filter: the cap needs MIN_TICKS consecutive extreme observations.
+            # Earlier ticks fire the normal (uncapped) signal or are retry-throttled.
+            for _ in range(ta.ACCEL_LOSS_SELL_MIN_TICKS):
+                ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            self.assertEqual(mock_order.call_count, 2)
+            self.assertNotIn("profit_margin", mock_order.call_args_list[0].kwargs)
             kwargs = mock_order.call_args.kwargs
             self.assertEqual(kwargs.get("reason"), "accel_plunge_down")
             # X_sym = clamp(8 x (1.48 x 0.5), 3, 8) = 5.92
+            self.assertAlmostEqual(kwargs.get("profit_margin"), -5.92, places=6)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        ta._ACCEL_LOSS_SELL_STREAK.clear()
+
+    def test_logic_small_panic_exit_bypasses_normal_retry_throttle(self):
+        """Bug regression: a prior normal-signal attempt must not discard the matured panic exit."""
+        clock = [1000.0]
+        trend_state = ta.TrendState(300, 300, now_fn=lambda: clock[0])
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        ta._ACCEL_LOSS_SELL_STREAK.clear()
+        pw = MagicMock()
+        with patch.object(ta, "resolve_cached_volatility_1h_pct", return_value=1.48), \
+             patch.object(ta, "track_and_place_order", return_value=[789]) as mock_order:
+            # Normal accel signal fires first (G_PROF would block the loss) and starts the 6m throttle.
+            pw.calculate_acceleration.return_value = (-0.45, -0.35)
+            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            self.assertEqual(mock_order.call_count, 1)
+            self.assertNotIn("profit_margin", mock_order.call_args.kwargs)
+            # Extreme tier matures 3s later, well inside the 6m throttle: the capped panic
+            # exit bypasses the per-trend limits and reaches the pipeline.
+            pw.calculate_acceleration.return_value = (-1.0, -0.8)
+            for t in (1001.0, 1002.0, 1003.0):
+                clock[0] = t
+                ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            self.assertEqual(mock_order.call_count, 2)
+            self.assertAlmostEqual(mock_order.call_args.kwargs.get("profit_margin"), -5.92, places=6)
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        ta._ACCEL_LOSS_SELL_STREAK.clear()
+
+    def test_logic_small_momentum_plunge_gets_panic_cap(self):
+        """Bug regression: slope < -SMALL_SLOPE_THRESHOLD must not escape the extreme-tier cap."""
+        clock = [1000.0]
+        trend_state = ta.TrendState(300, 300, now_fn=lambda: clock[0])
+        ta._ACCEL_LOSS_SELL_LAST_TS.clear()
+        ta._ACCEL_LOSS_SELL_STREAK.clear()
+        pw = MagicMock()
+        pw.calculate_acceleration.return_value = (-1.0, -0.8)
+        steep_slope = -(ta.SMALL_SLOPE_THRESHOLD + 0.75)
+        with patch.object(ta, "resolve_cached_volatility_1h_pct", return_value=1.48), \
+             patch.object(ta, "track_and_place_order", return_value=[789]) as mock_order:
+            for t in (1000.0, 1001.0, 1002.0):
+                clock[0] = t
+                ta.logic_small("SMALL", True, "TAOUSDC", -1, steep_slope, trend_state, 275.0, price_window=pw)
+            self.assertEqual(mock_order.call_count, 2)
+            kwargs = mock_order.call_args.kwargs
+            self.assertEqual(kwargs.get("reason"), "small_window_plunge_down")
             self.assertAlmostEqual(kwargs.get("profit_margin"), -5.92, places=6)
         ta._ACCEL_LOSS_SELL_LAST_TS.clear()
         ta._ACCEL_LOSS_SELL_STREAK.clear()
@@ -1225,18 +1272,19 @@ class TestLogicSmall(unittest.TestCase):
         with patch.object(ta, "resolve_cached_volatility_1h_pct", return_value=1.48), \
              patch.object(ta, "track_and_place_order", return_value=[789]) as mock_order:
             extreme_ticks(ta.ACCEL_LOSS_SELL_MIN_TICKS)
-            self.assertEqual(mock_order.call_count, 1)
+            # t=1000 normal fire, t=1002 capped panic fire (cooldown recorded).
+            self.assertEqual(mock_order.call_count, 2)
             self.assertIn("profit_margin", mock_order.call_args.kwargs)
-            # Past FIRE_MIN_RETRY_INTERVAL (360s) and trend expiration (300s): fires again,
-            # but the panic cooldown (1800s) keeps the normal G_PROF margin.
+            # Past FIRE_MIN_RETRY_INTERVAL (360s): fires again, but the panic cooldown
+            # (1800s) keeps the normal G_PROF margin.
             clock[0] = 1400.0
             extreme_ticks(ta.ACCEL_LOSS_SELL_MIN_TICKS)
-            self.assertEqual(mock_order.call_count, 2)
+            self.assertEqual(mock_order.call_count, 3)
             self.assertNotIn("profit_margin", mock_order.call_args.kwargs)
             # Panic cooldown elapsed: the cap applies again.
             clock[0] = 2900.0
             extreme_ticks(ta.ACCEL_LOSS_SELL_MIN_TICKS)
-            self.assertEqual(mock_order.call_count, 3)
+            self.assertEqual(mock_order.call_count, 4)
             self.assertIn("profit_margin", mock_order.call_args.kwargs)
         ta._ACCEL_LOSS_SELL_LAST_TS.clear()
         ta._ACCEL_LOSS_SELL_STREAK.clear()
@@ -1250,26 +1298,28 @@ class TestLogicSmall(unittest.TestCase):
         with patch.object(ta, "resolve_cached_volatility_1h_pct", return_value=1.48), \
              patch.object(ta, "track_and_place_order", return_value=[789]) as mock_order:
             pw.calculate_acceleration.return_value = (-1.0, -0.8)
-            for _ in range(ta.ACCEL_LOSS_SELL_MIN_TICKS - 1):
+            # Two extreme ticks: normal fire at t=1000, streak=2 at t=1001 (throttled).
+            for t in (1000.0, 1001.0):
+                clock[0] = t
                 ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
-                clock[0] += 1.0
-            mock_order.assert_not_called()
-            # A non-extreme evaluation breaks the streak and fires the normal (uncapped) signal.
-            pw.calculate_acceleration.side_effect = [(-0.45, -0.35), (-0.30, -0.10)]
-            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
             self.assertEqual(mock_order.call_count, 1)
-            self.assertNotIn("profit_margin", mock_order.call_args.kwargs)
+            # A non-extreme evaluation breaks the streak.
+            pw.calculate_acceleration.return_value = (-0.45, -0.35)
+            clock[0] = 1002.0
+            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
             self.assertEqual(ta._ACCEL_LOSS_SELL_STREAK.get("TAOUSDC"), 0)
-            # The wick restarted: MIN_TICKS fresh extreme observations are required again.
-            pw.calculate_acceleration.side_effect = None
+            # The wick restarted: at t=1400 the first fresh extreme tick fires NORMAL
+            # (no cap), proving the streak did not survive the reset.
             pw.calculate_acceleration.return_value = (-1.0, -0.8)
-            clock[0] = 1400.0
-            for _ in range(ta.ACCEL_LOSS_SELL_MIN_TICKS - 1):
+            for t in (1400.0, 1401.0):
+                clock[0] = t
                 ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
-                clock[0] += 1.0
-            self.assertEqual(mock_order.call_count, 1)
-            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
             self.assertEqual(mock_order.call_count, 2)
+            self.assertNotIn("profit_margin", mock_order.call_args.kwargs)
+            # Third fresh extreme observation earns the cap.
+            clock[0] = 1402.0
+            ta.logic_small("SMALL", True, "TAOUSDC", -1, -1.25, trend_state, 275.0, price_window=pw)
+            self.assertEqual(mock_order.call_count, 3)
             self.assertIn("profit_margin", mock_order.call_args.kwargs)
         ta._ACCEL_LOSS_SELL_LAST_TS.clear()
         ta._ACCEL_LOSS_SELL_STREAK.clear()

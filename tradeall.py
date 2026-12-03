@@ -618,20 +618,25 @@ class TrendState:
 
 
 
-def _fire_trend_order(enable, symbol, trend_state, direction, action, price, reason, regime_ctx=None, **kwargs):
+def _fire_trend_order(enable, symbol, trend_state, direction, action, price, reason, regime_ctx=None, panic_exit=False, **kwargs):
     """Enforce the per-trend cooldown and accepted-submission limit.
 
     A non-None result means the provider accepted the submission; it is not a
     confirmed fill. Gate, weight-limit, or budget rejection imposes the retry
     interval but does not block the trend permanently. Permit up to
     FIRE_MAX_PER_TREND accepted submissions per direction and trend.
+
+    A capped extreme-accel panic exit (panic_exit=True) is governed by its own
+    per-symbol cooldown and bypasses the per-trend limits: a prior normal-signal
+    attempt must not silently discard it mid-crash.
     """
     if not enable:
         return None
-    if trend_state.fire_limit_reached(direction):
-        return None
-    if not trend_state.can_retry_fire(direction):
-        return None
+    if not panic_exit:
+        if trend_state.fire_limit_reached(direction):
+            return None
+        if not trend_state.can_retry_fire(direction):
+            return None
     trend_state.mark_fire_attempt(direction)
     result = track_and_place_order(
         action, symbol, trend_state.confirm_count, price, price,
@@ -651,12 +656,40 @@ def _dir_action(is_up: bool) -> tuple[str, str]:
 def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price, regime_ctx=None, price_window=None):
     """Evaluate fast-momentum and short-term acceleration impulses on the small price window."""
     trend_state.check_trend_expiration()
-    # The extreme-accel streak survives only through consecutive extreme observations;
-    # any evaluation that does not re-confirm it below resets to zero (wick filter).
+    # Extreme-tier capped panic exit, shared by the momentum and acceleration plunge
+    # paths (a violent crash must not escape the cap via the momentum branch). The
+    # streak survives only through consecutive extreme observations (wick filter);
+    # acceleration must still be negative, so the exit never sells a decelerating
+    # V-bottom. The cap rides profit_margin through the guarded pipeline; all other
+    # guards stay.
     prev_accel_streak = _ACCEL_LOSS_SELL_STREAK.get(symbol, 0)
     _ACCEL_LOSS_SELL_STREAK[symbol] = 0
+    panic_kwargs: dict = {}
+    panic_kin = None
+    if ACCEL_LOSS_SELL_ENABLED and gradient < 0 and price_window is not None:
+        try:
+            panic_kin = price_window.calculate_acceleration(window_sec=ACCEL_WINDOW_SEC)
+            vel_p, acc_p = panic_kin
+            extreme = (
+                -vel_p >= ACCEL_MIN_VEL_SHORT * ACCEL_EXTREME_MULT
+                and -acc_p >= ACCEL_MIN_ACC_SHORT * ACCEL_EXTREME_MULT
+            )
+            streak = prev_accel_streak + 1 if extreme else 0
+            _ACCEL_LOSS_SELL_STREAK[symbol] = streak
+            if extreme and streak >= ACCEL_LOSS_SELL_MIN_TICKS and check_cooldown_gate(
+                _ACCEL_LOSS_SELL_LAST_TS, symbol, trend_state._now_sec(),
+                cooldown_sec=ACCEL_LOSS_SELL_COOLDOWN_SEC,
+            ):
+                cap_pct = _resolve_accel_loss_cap_pct(symbol)
+                panic_kwargs = {"profit_margin": -cap_pct}
+                print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
+                      f"vel_90s={vel_p:.3f}%/m, acc_90s={acc_p:.3f}%/m^2, "
+                      f"loss cap -{cap_pct:.2f}% vs BUY reference (streak={streak})")
+        except Exception as e:
+            panic_kin = None
+            print(f"[SMALL-WINDOW] Panic-exit kinematics error for {symbol}: {e}")
 
-    def _advance_and_fire_small_window(is_up: bool, reason: str, log_prefix: str, log_detail: str, **fire_kwargs):
+    def _advance_and_fire_small_window(is_up: bool, reason: str, log_prefix: str, log_detail: str, panic_kwargs=None):
         direction, action = _dir_action(is_up)
         print(f"[SMALL-WINDOW] {log_prefix} {action} {'surge' if is_up else 'plunge'}: {log_detail}")
         if trend_state.is_trend_up() if direction == "UP" else trend_state.is_trend_down():
@@ -665,7 +698,7 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
             trend_state.start_trend(direction)
         return _fire_trend_order(
             enable, symbol, trend_state, direction, action, current_price,
-            reason, regime_ctx=regime_ctx, **fire_kwargs,
+            reason, regime_ctx=regime_ctx, panic_exit=bool(panic_kwargs), **(panic_kwargs or {}),
         )
 
     if (gradient > 0 and slope > SMALL_SLOPE_THRESHOLD) or (gradient < 0 and slope < -SMALL_SLOPE_THRESHOLD):
@@ -674,6 +707,7 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
         reason = "small_window_surge_up" if is_up else "small_window_plunge_down"
         return _advance_and_fire_small_window(
             is_up, reason, "Momentum", f"gradient={gradient}, slope={slope} {cmp_str}",
+            panic_kwargs=panic_kwargs,
         )
 
     if ACCEL_ENABLED and price_window is not None and (
@@ -683,7 +717,10 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
         is_up = gradient > 0
         sign = 1.0 if is_up else -1.0
         try:
-            vel_short, acc_short = price_window.calculate_acceleration(window_sec=ACCEL_WINDOW_SEC)
+            if not is_up and panic_kin is not None:
+                vel_short, acc_short = panic_kin
+            else:
+                vel_short, acc_short = price_window.calculate_acceleration(window_sec=ACCEL_WINDOW_SEC)
             vel_med, _ = price_window.calculate_acceleration(window_sec=max(ACCEL_WINDOW_SEC * 2.0, 180.0))
             if (
                 sign * vel_short >= ACCEL_MIN_VEL_SHORT
@@ -691,30 +728,6 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
                 and sign * vel_med >= ACCEL_MIN_VEL_MED
             ):
                 reason = "accel_surge_up" if is_up else "accel_plunge_down"
-                fire_kwargs = {}
-                # Extreme-tier panic exit: a violent fresh plunge may realize an ATR-scaled
-                # capped loss vs the G_PROF BUY reference (profit_margin override); all other
-                # guards stay. Acceleration must still be negative (selling into an accelerating
-                # drop, never into a decelerating V-bottom) and persist MIN_TICKS evaluations.
-                if not is_up and ACCEL_LOSS_SELL_ENABLED:
-                    extreme = (
-                        sign * vel_short >= ACCEL_MIN_VEL_SHORT * ACCEL_EXTREME_MULT
-                        and sign * acc_short >= ACCEL_MIN_ACC_SHORT * ACCEL_EXTREME_MULT
-                    )
-                    streak = prev_accel_streak + 1 if extreme else 0
-                    _ACCEL_LOSS_SELL_STREAK[symbol] = streak
-                    if extreme:
-                        if streak < ACCEL_LOSS_SELL_MIN_TICKS:
-                            return None
-                        if check_cooldown_gate(
-                            _ACCEL_LOSS_SELL_LAST_TS, symbol, trend_state._now_sec(),
-                            cooldown_sec=ACCEL_LOSS_SELL_COOLDOWN_SEC,
-                        ):
-                            cap_pct = _resolve_accel_loss_cap_pct(symbol)
-                            fire_kwargs["profit_margin"] = -cap_pct
-                            print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
-                                  f"vel_90s={vel_short:.3f}%/m, acc_90s={acc_short:.3f}%/m^2, "
-                                  f"loss cap -{cap_pct:.2f}% vs BUY reference (streak={streak})")
                 return _advance_and_fire_small_window(
                     is_up,
                     reason,
@@ -723,7 +736,7 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
                         f"gradient={gradient}, slope={slope:.3f}, "
                         f"vel_90s={vel_short:.3f}%/m, acc_90s={acc_short:.3f}%/m^2, vel_180s={vel_med:.3f}%/m"
                     ),
-                    **fire_kwargs,
+                    panic_kwargs=panic_kwargs,
                 )
         except Exception as e:
             print(f"[SMALL-WINDOW] Acceleration calculation error for {symbol}: {e}")
