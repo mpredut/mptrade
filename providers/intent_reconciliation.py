@@ -37,7 +37,13 @@ from .intent_telemetry import (  # noqa: F401
     build_last_cycle_execution_status,
     summarize_recent_ai_intents,
 )
-from .order_id_context import ScopedOrderIdSet, all_correlatable_client_order_ids, extract_client_order_id
+from .order_id_context import (
+    OrderKey,
+    ScopedOrderIdSet,
+    all_correlatable_client_order_ids,
+    extract_client_order_id,
+    make_order_key,
+)
 from .order_ledger import OrderLedgerReader
 from .order_ohlc_utils import extract_executed_qty
 from .order_status_ssot import (
@@ -117,6 +123,7 @@ def _partition_intents_for_audit_reconciliation(
     # Prior cancels only ever target the canceling intent's own venue/symbol, so scope the shortcut to it:
     # venue order IDs repeat across venues/symbols (Binance: per symbol).
     canceled_prior_scoped = ScopedOrderIdSet()
+    canceled_prior_ts: dict[OrderKey, float] = {}
     for item in intents:
         if not isinstance(item, dict):
             continue
@@ -128,6 +135,8 @@ def _partition_intents_for_audit_reconciliation(
                     if oid_s := clean_order_id(raw_oid):
                         canceled_prior_oids[oid_s] = max(canceled_prior_oids.get(oid_s, 0.0), c_ts)
                         canceled_prior_scoped.add_scoped(oid_s, venue=item.get("venue"), symbol=item.get("symbol"))
+                        if key := make_order_key(item.get("venue"), item.get("symbol"), oid_s):
+                            canceled_prior_ts[key] = max(canceled_prior_ts.get(key, 0.0), c_ts)
     updated = False
     failed_by_id: dict[str, dict[str, Any]] = {}
     executed_incomplete_by_id: dict[str, dict[str, Any]] = {}
@@ -180,7 +189,13 @@ def _partition_intents_for_audit_reconciliation(
                     exec_pay["status"] = "CANCELED"
                     if is_resting_msg:
                         exec_pay.pop("msg", None)
-                    c_ts_val = canceled_prior_oids[item_oid] or safe_pos_float(item.get("timestamp"), default=None)
+                    # Prefer the same venue/symbol cancel's timestamp; the bare-ID max stays as partial-scope fallback.
+                    scope_key = make_order_key(item.get("venue"), item.get("symbol"), item_oid)
+                    c_ts_val = (
+                        canceled_prior_ts.get(scope_key)
+                        or canceled_prior_oids[item_oid]
+                        or safe_pos_float(item.get("timestamp"), default=None)
+                    )
                     if c_ts_val is not None:
                         exec_pay["terminal_ts"] = c_ts_val
                     exec_pay["reconciled_terminal"] = True

@@ -469,9 +469,13 @@ def extract_intent_cancel_order_ids(data: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def collect_canceled_order_ids(items: Sequence[Any], exclude_iid: str = "") -> set[str]:
-    """Collect deduplicated canceled order IDs across both replace-cancel and standalone-cancel intent records."""
-    canceled: set[str] = set()
+def collect_canceled_order_ids(items: Sequence[Any], exclude_iid: str = "") -> ScopedOrderIdSet:
+    """Collect canceled order IDs across replace-cancel and standalone-cancel intent records, scoped per venue/symbol.
+
+    Bare-ID membership still works, but matching a specific intent must use ``.matches(oid, venue=..., symbol=...)``:
+    venue order IDs repeat across venues and, on Binance, across symbols.
+    """
+    canceled = ScopedOrderIdSet()
     for it in items:
         if not isinstance(it, Mapping) or (exclude_iid and _extract_intent_id(it) == exclude_iid):
             continue
@@ -479,8 +483,7 @@ def collect_canceled_order_ids(items: Sequence[Any], exclude_iid: str = "") -> s
             raw_ids = it.get(field_k)
             if isinstance(raw_ids, (list, tuple, set, frozenset)):
                 for c_id in raw_ids:
-                    if clean_c := clean_order_id(c_id):
-                        canceled.add(clean_c)
+                    canceled.add_scoped(c_id, venue=it.get("venue"), symbol=it.get("symbol"))
     return canceled
 
 

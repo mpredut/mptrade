@@ -233,7 +233,7 @@ def evaluate_ai_intent_circuit_breaker(
         if (ep_st in _NON_COUNTED_ZERO_FILL_STATUSES or is_terminal_non_fill_venue_status(ep_st)) and filled_q <= 0.0:
             return False
         prim_oid = extract_intent_primary_order_id(it, default="", include_top_level=True)
-        if prim_oid and str(prim_oid) in all_canceled_oids and filled_q <= 0.0:
+        if prim_oid and filled_q <= 0.0 and all_canceled_oids.matches(prim_oid, venue=it.get("venue"), symbol=it.get("symbol")):
             return False
         return True
 

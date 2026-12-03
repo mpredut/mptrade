@@ -65,7 +65,7 @@ from .nav_drawdown import (
     evaluate_nav_drawdown_metrics,
     format_nav_drawdown_summary_line,
 )
-from .order_id_context import resolve_order_actor, resolve_order_owner
+from .order_id_context import ScopedOrderIdSet, resolve_order_actor, resolve_order_owner
 
 _GUARD_CODE_RE = re.compile(r"^([A-Za-z0-9_]+)")
 _CB_TAG_RE = re.compile(r"^([a-z0-9_]+)")
@@ -192,7 +192,7 @@ def _summarize_outcomes_bucket(outcomes: list[dict[str, Any]]) -> dict[str, Any]
     }
 
 
-def _classify_intent_lifecycle(it: dict[str, Any], canceled_oids: set[str]) -> str:
+def _classify_intent_lifecycle(it: dict[str, Any], canceled_oids: ScopedOrderIdSet) -> str:
     st = clean_upper_scalar(it.get("status")) or "UNKNOWN"
     if st == "EXECUTED":
         return "EXECUTED_FILLED" if _is_filled_ai_intent(it, canceled_oids) else "EXECUTED_UNFILLED"

@@ -73,6 +73,7 @@ from .intent_telemetry import (
     extract_frozen_trade_plan_status,
     resolve_symbol_price_bars,
 )
+from .order_id_context import ScopedOrderIdSet
 from .order_ohlc_utils import extract_executed_qty
 from .order_status_ssot import (
     ACCEPTED_WORKING_VENUE_STATUSES,
@@ -103,7 +104,7 @@ DEFAULT_LIFO_MAX_SELL_RELOAD_HOLD_SEC = 24.0 * 3600.0
 
 def _is_terminal_or_stale_unfilled_intent(
     it: Mapping[str, Any],
-    canceled_oids: set[str],
+    canceled_oids: ScopedOrderIdSet,
     *,
     now_ts: float,
     ref_ts: float,
@@ -111,7 +112,7 @@ def _is_terminal_or_stale_unfilled_intent(
 ) -> bool:
     """Return True when an unfilled EXECUTED intent is canceled/expired or aged past active resting grace."""
     prim_oid = extract_intent_primary_order_id(it, default="", include_top_level=True)
-    if prim_oid and str(prim_oid) in canceled_oids:
+    if prim_oid and canceled_oids.matches(prim_oid, venue=it.get("venue"), symbol=it.get("symbol")):
         return True
     ep = it.get("execution_payload") if isinstance(it.get("execution_payload"), Mapping) else {}
     ep_st = (clean_upper_scalar(ep.get("status")) if ep else "") or ""
@@ -124,7 +125,7 @@ def _is_terminal_or_stale_unfilled_intent(
     return True
 
 
-def _collect_canceled_order_ids(items: list[dict[str, Any]], exclude_iid: str = "") -> set[str]:
+def _collect_canceled_order_ids(items: list[dict[str, Any]], exclude_iid: str = "") -> ScopedOrderIdSet:
     return collect_canceled_order_ids(items, exclude_iid=exclude_iid)
 
 
@@ -144,7 +145,7 @@ def _has_explicit_fill_marker(it: dict[str, Any], ep: dict[str, Any], ep_st: str
     )
 
 
-def _is_filled_ai_intent(it: dict[str, Any], canceled_oids: set[str]) -> bool:
+def _is_filled_ai_intent(it: dict[str, Any], canceled_oids: ScopedOrderIdSet) -> bool:
     """Return True when an executed AI intent actually filled (excludes canceled/expired/unfilled resting orders)."""
     if (clean_upper_scalar(it.get("status")) or "") != "EXECUTED":
         return False
@@ -159,7 +160,7 @@ def _is_filled_ai_intent(it: dict[str, Any], canceled_oids: set[str]) -> bool:
     if ep_st in NON_FILL_ORDER_STATUSES or ep_msg == "resting":
         return False
     prim_oid = extract_intent_primary_order_id(it, default="", include_top_level=True)
-    if prim_oid and str(prim_oid) in canceled_oids:
+    if prim_oid and canceled_oids.matches(prim_oid, venue=it.get("venue"), symbol=it.get("symbol")):
         return False
     if extract_intent_order_type(it) == "LIMIT":
         return _has_explicit_fill_marker(it, ep, ep_st, ep_msg)

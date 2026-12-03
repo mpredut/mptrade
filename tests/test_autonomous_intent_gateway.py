@@ -1878,6 +1878,101 @@ def test_reconcile_prior_cancel_shortcut_is_scoped_to_the_canceling_venue_and_sy
     assert other_symbol["execution_payload"]["executedQty"] == "1.0"
 
 
+def test_reconcile_prior_cancel_terminal_ts_backfill_is_scoped_to_the_canceling_symbol(tmp_path):
+    """terminal_ts backfill prefers the same venue/symbol cancel's timestamp when venue order IDs collide."""
+    now_ts = 1793660000.0
+
+    def _resting_intent(intent_id, symbol, order_id, ts):
+        return {
+            "intent_id": intent_id,
+            "timestamp": ts,
+            "decision": "BUY",
+            "symbol": symbol,
+            "venue": "binance",
+            "order_type": "LIMIT",
+            "status": "EXECUTED",
+            "execution_payload": {"orderId": order_id, "status": "NEW", "executedQty": "0.0"},
+        }
+
+    btc_replaced = _resting_intent("intent_btc_replaced", "BTCUSDC", "731", now_ts - 600.0)
+    tao_replaced = _resting_intent("intent_tao_replaced", "TAOUSDC", "731", now_ts - 600.0)
+    btc_replacer = _resting_intent("intent_btc_replacer", "BTCUSDC", "999", now_ts - 300.0)
+    btc_replacer["canceled_prior_open_orders"] = ["731"]
+    tao_replacer = _resting_intent("intent_tao_replacer", "TAOUSDC", "888", now_ts - 60.0)
+    tao_replacer["canceled_prior_open_orders"] = ["731"]
+    intents = [btc_replaced, tao_replaced, btc_replacer, tao_replacer]
+
+    assert reconcile_intents_from_execution_audit(intents, str(tmp_path)) is True
+    assert btc_replaced["execution_payload"]["status"] == "CANCELED"
+    assert btc_replaced["execution_payload"]["terminal_ts"] == now_ts - 300.0
+    assert tao_replaced["execution_payload"]["status"] == "CANCELED"
+    assert tao_replaced["execution_payload"]["terminal_ts"] == now_ts - 60.0
+
+
+def test_canceled_id_collision_across_symbols_does_not_skew_buy_caps_or_survival_classification():
+    """A BTCUSDC cancel of order ID 731 must not exclude a live TAOUSDC BUY with the same venue ID from the 24h
+    BUY caps, nor classify it as canceled-terminal in the survival guards; the same-symbol intent stays excluded."""
+    from providers.ai_circuit_breaker import evaluate_ai_intent_circuit_breaker
+    from providers.ai_survival_guard import _is_terminal_or_stale_unfilled_intent
+    from providers.intent_state import collect_canceled_order_ids
+
+    now_ts = 1793660000.0
+    btc_cancel = {
+        "intent_id": "intent_btc_replacer",
+        "timestamp": now_ts - 60.0,
+        "decision": "BUY",
+        "symbol": "BTCUSDC",
+        "venue": "binance",
+        "status": "EXECUTED",
+        "execution_payload": {"orderId": "999", "status": "NEW", "executedQty": "0.0"},
+        "canceled_prior_open_orders": ["731"],
+    }
+    tao_buy = {
+        "intent_id": "intent_tao_live",
+        "timestamp": now_ts - 120.0,
+        "decision": "BUY",
+        "symbol": "TAOUSDC",
+        "venue": "binance",
+        "order_type": "LIMIT",
+        "status": "EXECUTED",
+        "clamped_notional_usd": 100.0,
+        "execution_payload": {"orderId": "731", "status": "NEW", "executedQty": "0.0"},
+    }
+    btc_resting = {
+        "intent_id": "intent_btc_replaced",
+        "timestamp": now_ts - 300.0,
+        "decision": "BUY",
+        "symbol": "BTCUSDC",
+        "venue": "binance",
+        "order_type": "LIMIT",
+        "status": "EXECUTED",
+        "clamped_notional_usd": 100.0,
+        "execution_payload": {"orderId": "731", "status": "NEW", "executedQty": "0.0"},
+    }
+    intents = [btc_cancel, tao_buy, btc_resting]
+
+    canceled = collect_canceled_order_ids(intents)
+    assert canceled.matches("731", venue="binance", symbol="BTCUSDC")
+    assert not canceled.matches("731", venue="binance", symbol="TAOUSDC")
+
+    _, _, _, metrics = evaluate_ai_intent_circuit_breaker(
+        {"intent_id": "next_buy", "decision": "BUY"},
+        intents,
+        decision="BUY",
+        symbol="TAOUSDC",
+        venue="binance",
+        price=100.0,
+        effective_usd=100.0,
+        min_notional_usd=10.0,
+        now_ts=now_ts,
+    )
+    assert metrics["daily_sym_buys"] == 1
+    assert metrics["daily_buy_notional_usd"] == 100.0
+
+    assert _is_terminal_or_stale_unfilled_intent(tao_buy, canceled, now_ts=now_ts, ref_ts=now_ts - 120.0) is False
+    assert _is_terminal_or_stale_unfilled_intent(btc_resting, canceled, now_ts=now_ts, ref_ts=now_ts - 300.0) is True
+
+
 def test_enforce_intent_order_cleans_up_refused_retry_record_when_second_attempt_succeeds(tmp_path, monkeypatch):
     monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
     q_file = tmp_path / "order_retry_queue.jsonl"
@@ -6294,7 +6389,9 @@ def test_pass32_venue_prune_zero_fill_markers_future_ts_and_plan_bar_bounds():
             "filled_ts": 0,
         },
     }
-    assert _is_filled_ai_intent(unfilled_zero_markers, set()) is False
+    from providers.order_id_context import ScopedOrderIdSet
+
+    assert _is_filled_ai_intent(unfilled_zero_markers, ScopedOrderIdSet()) is False
     ok_pp_unfilled, _, _ = evaluate_ai_ping_pong_guard(
         {"intent_id": "i_sell_try", "decision": "SELL"},
         [unfilled_zero_markers],
