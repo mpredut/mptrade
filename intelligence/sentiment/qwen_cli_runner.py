@@ -10,24 +10,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-import os
-import subprocess
-import tempfile
 from typing import Any, Callable, Optional
 
-from botcore import (
-    _parse_bool_flag,
-    clean_scalar_str,
-    clone_process_env,
-    optional_env,
-    safe_pos_float,
+from botcore import clean_scalar_str, optional_env
+from intelligence.sentiment.llm_cli_common import (
+    extract_cli_dict_payload,
+    extract_cli_result_event,
+    resolve_headless_cli_config,
+    run_headless_cli_chat,
 )
-from core.llm_topics import parse_topic_list
-from intelligence.sentiment.openai_compat_rest import (
-    normalize_prefixed_model_slugs,
-    strip_think_blocks,
-)
-from state_io import extract_json_object, parse_json_payload
+from intelligence.sentiment.openai_compat_rest import strip_think_blocks
+from state_io import parse_json_payload
 
 logger = logging.getLogger("intelligence.sentiment.qwen_cli_runner")
 
@@ -168,17 +161,6 @@ def format_qwen_cli_model_id(model_slug: Any) -> str:
     return f"{QWEN_CLI_MODEL_PREFIX}{slug}" if slug else ""
 
 
-def _normalize_qwen_models_tuple(raw_models: Any) -> tuple[str, ...]:
-    return normalize_prefixed_model_slugs(raw_models, strip_qwen_cli_prefix)
-
-
-def _expand_qwen_bin_path(raw_path: Any) -> str:
-    txt = clean_scalar_str(raw_path) or ""
-    if not txt:
-        return ""
-    return os.path.expanduser(os.path.expandvars(txt))
-
-
 def resolve_qwen_cli_config(
     *,
     bin_path: Optional[str] = None,
@@ -189,19 +171,18 @@ def resolve_qwen_cli_config(
     allow_empty_models: bool = False,
 ) -> Optional[QwenCliConfig]:
     """Resolve headless Qwen CLI configuration from explicit args or optional environment variables."""
-    eff_bin = _expand_qwen_bin_path(
-        bin_path if (isinstance(bin_path, str) and bin_path.strip()) else optional_env("QWEN_CLI_BIN", "")
+    resolved = resolve_headless_cli_config(
+        env_prefix="QWEN_CLI",
+        strip_fn=strip_qwen_cli_prefix,
+        bin_path=bin_path,
+        models=models,
+        primary_topics=primary_topics,
+        require_executable=require_executable,
+        allow_empty_models=allow_empty_models,
     )
-    if not eff_bin:
+    if resolved is None:
         return None
-    if _parse_bool_flag(require_executable, True):
-        if not (os.path.isfile(eff_bin) and os.access(eff_bin, os.X_OK)):
-            return None
-    eff_models = _normalize_qwen_models_tuple(
-        models if models is not None else optional_env("QWEN_CLI_MODELS", "")
-    )
-    if not eff_models and not _parse_bool_flag(allow_empty_models, False):
-        return None
+    eff_bin, eff_models, eff_topics = resolved
     eff_auth = (
         clean_scalar_str(
             auth_type
@@ -209,9 +190,6 @@ def resolve_qwen_cli_config(
             else optional_env("QWEN_CLI_AUTH_TYPE", DEFAULT_QWEN_CLI_AUTH_TYPE)
         )
         or DEFAULT_QWEN_CLI_AUTH_TYPE
-    )
-    eff_topics = parse_topic_list(
-        primary_topics if primary_topics is not None else optional_env("QWEN_CLI_PRIMARY_TOPICS", "")
     )
     return QwenCliConfig(
         bin_path=eff_bin,
@@ -241,19 +219,6 @@ def _extract_assistant_event_text(events: list[Any]) -> str:
     return ""
 
 
-def _extract_result_event(obj: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
-    if obj.get("is_error") is True:
-        err_obj = obj.get("error")
-        err_msg = (
-            clean_scalar_str(err_obj.get("message"))
-            if isinstance(err_obj, dict)
-            else clean_scalar_str(err_obj)
-        )
-        return None, (err_msg or clean_scalar_str(obj.get("subtype")) or "qwen_cli_error")
-    res_txt = strip_think_blocks(obj.get("result")) if isinstance(obj.get("result"), str) else ""
-    return (res_txt or None), None
-
-
 def extract_qwen_cli_text(raw_stdout: Any) -> tuple[Optional[str], Optional[str]]:
     """Extract final response text or error reason from ``qwen --output-format json`` stdout."""
     raw = str(raw_stdout or "").strip()
@@ -263,7 +228,7 @@ def extract_qwen_cli_text(raw_stdout: Any) -> tuple[Optional[str], Optional[str]
     if isinstance(payload, list):
         for item in reversed(payload):
             if isinstance(item, dict) and item.get("type") == "result":
-                text_out, err_msg = _extract_result_event(item)
+                text_out, err_msg = extract_cli_result_event(item, error_label="qwen_cli_error")
                 if err_msg:
                     return None, err_msg
                 if text_out:
@@ -272,17 +237,7 @@ def extract_qwen_cli_text(raw_stdout: Any) -> tuple[Optional[str], Optional[str]
         fallback_txt = _extract_assistant_event_text(payload)
         return (fallback_txt or None), None
     if isinstance(payload, dict):
-        if payload.get("type") == "result" or "is_error" in payload or "result" in payload:
-            return _extract_result_event(payload)
-        if "error" in payload:
-            err_obj = payload.get("error")
-            err_msg = (
-                clean_scalar_str(err_obj.get("message"))
-                if isinstance(err_obj, dict)
-                else clean_scalar_str(err_obj)
-            )
-            return None, (err_msg or "qwen_cli_error")
-        return None, None
+        return extract_cli_dict_payload(payload, error_label="qwen_cli_error")
     return strip_think_blocks(raw) or None, None
 
 
@@ -292,6 +247,17 @@ def is_hallucinated_tool_call_payload(parsed: Any) -> bool:
         return False
     keys = {str(k).strip().lower() for k in parsed}
     return bool(keys) and keys.issubset(_HALLUCINATED_TOOL_CALL_KEYS)
+
+
+def _reject_hallucinated_tool_call(model_slug: str, parsed_obj: Any) -> bool:
+    if not is_hallucinated_tool_call_payload(parsed_obj):
+        return False
+    logger.warning(
+        "Qwen CLI model '%s' returned hallucinated tool-call JSON (%s); trying next.",
+        model_slug,
+        ",".join(sorted(str(k) for k in parsed_obj)),
+    )
+    return True
 
 
 def build_qwen_cli_command(
@@ -359,72 +325,26 @@ def query_qwen_cli_chat(
     ``failure_sink(model_slug, detail)`` is invoked for each failed transport attempt (not for
     non-JSON/hallucinated content rejections) so callers can persist transport health cooldowns.
     """
-    if config is None or not config.bin_path or not isinstance(prompt, str) or not prompt.strip():
+    if config is None:
         return None, None
-
-    candidates: list[str] = []
-    _, exp_slug = strip_qwen_cli_prefix(explicit_model)
-    if exp_slug:
-        candidates.append(exp_slug)
-    for m_slug in config.models:
-        if m_slug and m_slug not in candidates:
-            candidates.append(m_slug)
-    if not candidates:
-        return None, None
-
-    eff_run = run_fn if callable(run_fn) else subprocess.run
-    eff_timeout = safe_pos_float(timeout_sec, default=240.0) or 240.0
-    eff_cwd = (
-        exec_cwd
-        if isinstance(exec_cwd, str) and exec_cwd.strip() and os.path.isdir(exec_cwd)
-        else tempfile.gettempdir()
+    return run_headless_cli_chat(
+        prompt,
+        bin_path=config.bin_path,
+        explicit_model=explicit_model,
+        config_models=config.models,
+        strip_fn=strip_qwen_cli_prefix,
+        build_command=lambda slug: build_qwen_cli_command(config, slug, allow_readonly_tools=allow_readonly_tools),
+        extract_text=extract_qwen_cli_text,
+        format_model_id=format_qwen_cli_model_id,
+        transport_label="Qwen CLI",
+        logger=logger,
+        timeout_sec=timeout_sec,
+        require_json=require_json,
+        exec_cwd=exec_cwd,
+        run_fn=run_fn,
+        failure_sink=failure_sink,
+        reject_json_payload=_reject_hallucinated_tool_call,
     )
-    bin_dir = os.path.dirname(os.path.abspath(config.bin_path))
-    run_env = clone_process_env()
-    cur_path = run_env.get("PATH", "")
-    if bin_dir and bin_dir not in cur_path.split(os.pathsep):
-        run_env["PATH"] = f"{bin_dir}{os.pathsep}{cur_path}" if cur_path else bin_dir
-
-    for model_slug in candidates:
-        cmd = build_qwen_cli_command(config, model_slug, allow_readonly_tools=allow_readonly_tools)
-        try:
-            proc = eff_run(
-                cmd,
-                input=prompt,
-                capture_output=True,
-                text=True,
-                timeout=eff_timeout,
-                check=False,
-                env=run_env,
-                cwd=eff_cwd,
-            )
-            rc = getattr(proc, "returncode", 1)
-            text, err_msg = extract_qwen_cli_text(getattr(proc, "stdout", ""))
-            if rc != 0 or not text:
-                stderr_snippet = (clean_scalar_str(getattr(proc, "stderr", "")) or "")[:200]
-                detail = err_msg or stderr_snippet or f"rc={rc}"
-                logger.warning("Qwen CLI attempt with model '%s' failed (%s); trying next.", model_slug, detail)
-                if callable(failure_sink):
-                    failure_sink(model_slug, detail)
-                continue
-            if require_json:
-                parsed_obj = extract_json_object(text)
-                if parsed_obj is None:
-                    logger.warning("Qwen CLI model '%s' returned non-JSON output; trying next.", model_slug)
-                    continue
-                if is_hallucinated_tool_call_payload(parsed_obj):
-                    logger.warning(
-                        "Qwen CLI model '%s' returned hallucinated tool-call JSON (%s); trying next.",
-                        model_slug,
-                        ",".join(sorted(str(k) for k in parsed_obj)),
-                    )
-                    continue
-            return text, format_qwen_cli_model_id(model_slug)
-        except Exception as exc:
-            logger.warning("Qwen CLI attempt with model '%s' failed: %s", model_slug, exc)
-            if callable(failure_sink):
-                failure_sink(model_slug, str(exc))
-    return None, None
 
 
 __all__ = [

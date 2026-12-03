@@ -9,24 +9,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-import os
-import subprocess
-import tempfile
 from typing import Any, Callable, Optional
 
-from botcore import (
-    _parse_bool_flag,
-    clean_scalar_str,
-    clone_process_env,
-    optional_env,
-    safe_pos_float,
+from botcore import clean_scalar_str
+from intelligence.sentiment.llm_cli_common import (
+    extract_cli_dict_payload,
+    extract_cli_result_event,
+    resolve_headless_cli_config,
+    run_headless_cli_chat,
 )
-from core.llm_topics import parse_topic_list
-from intelligence.sentiment.openai_compat_rest import (
-    normalize_prefixed_model_slugs,
-    strip_think_blocks,
-)
-from state_io import extract_json_object, parse_json_payload
+from intelligence.sentiment.openai_compat_rest import strip_think_blocks
+from state_io import parse_json_payload
 
 logger = logging.getLogger("intelligence.sentiment.claude_code_runner")
 
@@ -123,17 +116,6 @@ def format_claude_code_model_id(model_slug: Any) -> str:
     return f"{CLAUDE_CODE_MODEL_PREFIX}{slug}" if slug else ""
 
 
-def _normalize_claude_models_tuple(raw_models: Any) -> tuple[str, ...]:
-    return normalize_prefixed_model_slugs(raw_models, strip_claude_code_prefix)
-
-
-def _expand_claude_bin_path(raw_path: Any) -> str:
-    txt = clean_scalar_str(raw_path) or ""
-    if not txt:
-        return ""
-    return os.path.expanduser(os.path.expandvars(txt))
-
-
 def resolve_claude_code_config(
     *,
     bin_path: Optional[str] = None,
@@ -143,40 +125,23 @@ def resolve_claude_code_config(
     allow_empty_models: bool = False,
 ) -> Optional[ClaudeCodeConfig]:
     """Resolve headless Claude Code configuration from explicit args or optional environment variables."""
-    eff_bin = _expand_claude_bin_path(
-        bin_path if (isinstance(bin_path, str) and bin_path.strip()) else optional_env("CLAUDE_CODE_BIN", "")
+    resolved = resolve_headless_cli_config(
+        env_prefix="CLAUDE_CODE",
+        strip_fn=strip_claude_code_prefix,
+        bin_path=bin_path,
+        models=models,
+        primary_topics=primary_topics,
+        require_executable=require_executable,
+        allow_empty_models=allow_empty_models,
     )
-    if not eff_bin:
+    if resolved is None:
         return None
-    if _parse_bool_flag(require_executable, True):
-        if not (os.path.isfile(eff_bin) and os.access(eff_bin, os.X_OK)):
-            return None
-    eff_models = _normalize_claude_models_tuple(
-        models if models is not None else optional_env("CLAUDE_CODE_MODELS", "")
-    )
-    if not eff_models and not _parse_bool_flag(allow_empty_models, False):
-        return None
-    eff_topics = parse_topic_list(
-        primary_topics if primary_topics is not None else optional_env("CLAUDE_CODE_PRIMARY_TOPICS", "")
-    )
+    eff_bin, eff_models, eff_topics = resolved
     return ClaudeCodeConfig(
         bin_path=eff_bin,
         models=eff_models,
         primary_topics=eff_topics,
     )
-
-
-def _extract_result_event(obj: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
-    if obj.get("is_error") is True:
-        err_obj = obj.get("error")
-        err_msg = (
-            clean_scalar_str(err_obj.get("message"))
-            if isinstance(err_obj, dict)
-            else clean_scalar_str(err_obj)
-        )
-        return None, (err_msg or clean_scalar_str(obj.get("subtype")) or "claude_code_error")
-    res_txt = strip_think_blocks(obj.get("result")) if isinstance(obj.get("result"), str) else ""
-    return (res_txt or None), None
 
 
 def extract_claude_code_text(raw_stdout: Any) -> tuple[Optional[str], Optional[str]]:
@@ -186,21 +151,11 @@ def extract_claude_code_text(raw_stdout: Any) -> tuple[Optional[str], Optional[s
         return None, None
     payload = parse_json_payload(raw, default=None)
     if isinstance(payload, dict):
-        if payload.get("type") == "result" or "is_error" in payload or "result" in payload:
-            return _extract_result_event(payload)
-        if "error" in payload:
-            err_obj = payload.get("error")
-            err_msg = (
-                clean_scalar_str(err_obj.get("message"))
-                if isinstance(err_obj, dict)
-                else clean_scalar_str(err_obj)
-            )
-            return None, (err_msg or "claude_code_error")
-        return None, None
+        return extract_cli_dict_payload(payload, error_label="claude_code_error")
     if isinstance(payload, list):
         for item in reversed(payload):
             if isinstance(item, dict) and item.get("type") == "result":
-                return _extract_result_event(item)
+                return extract_cli_result_event(item, error_label="claude_code_error")
         return None, None
     return strip_think_blocks(raw) or None, None
 
@@ -239,60 +194,24 @@ def query_claude_code_chat(
     ``failure_sink(model_slug, detail)`` is invoked for each failed transport attempt (not for
     non-JSON content rejections) so callers can persist transport health cooldowns.
     """
-    if config is None or not config.bin_path or not isinstance(prompt, str) or not prompt.strip():
+    if config is None:
         return None, None
-
-    candidates: list[str] = []
-    _, exp_slug = strip_claude_code_prefix(explicit_model)
-    if exp_slug:
-        candidates.append(exp_slug)
-    for m_slug in config.models:
-        if m_slug and m_slug not in candidates:
-            candidates.append(m_slug)
-    if not candidates:
-        return None, None
-
-    eff_run = run_fn if callable(run_fn) else subprocess.run
-    eff_timeout = safe_pos_float(timeout_sec, default=240.0) or 240.0
-    bin_dir = os.path.dirname(os.path.abspath(config.bin_path))
-    run_env = clone_process_env()
-    cur_path = run_env.get("PATH", "")
-    if bin_dir and bin_dir not in cur_path.split(os.pathsep):
-        run_env["PATH"] = f"{bin_dir}{os.pathsep}{cur_path}" if cur_path else bin_dir
-
-    for model_slug in candidates:
-        cmd = build_claude_code_command(config, model_slug)
-        try:
-            proc = eff_run(
-                cmd,
-                input=prompt,
-                capture_output=True,
-                text=True,
-                timeout=eff_timeout,
-                check=False,
-                env=run_env,
-                cwd=tempfile.gettempdir(),
-            )
-            rc = getattr(proc, "returncode", 1)
-            text, err_msg = extract_claude_code_text(getattr(proc, "stdout", ""))
-            if rc != 0 or not text:
-                stderr_snippet = (clean_scalar_str(getattr(proc, "stderr", "")) or "")[:200]
-                detail = err_msg or stderr_snippet or f"rc={rc}"
-                logger.warning("Claude Code attempt with model '%s' failed (%s); trying next.", model_slug, detail)
-                if callable(failure_sink):
-                    failure_sink(model_slug, detail)
-                continue
-            if require_json:
-                parsed_obj = extract_json_object(text)
-                if parsed_obj is None:
-                    logger.warning("Claude Code model '%s' returned non-JSON output; trying next.", model_slug)
-                    continue
-            return text, format_claude_code_model_id(model_slug)
-        except Exception as exc:
-            logger.warning("Claude Code attempt with model '%s' failed: %s", model_slug, exc)
-            if callable(failure_sink):
-                failure_sink(model_slug, str(exc))
-    return None, None
+    return run_headless_cli_chat(
+        prompt,
+        bin_path=config.bin_path,
+        explicit_model=explicit_model,
+        config_models=config.models,
+        strip_fn=strip_claude_code_prefix,
+        build_command=lambda slug: build_claude_code_command(config, slug),
+        extract_text=extract_claude_code_text,
+        format_model_id=format_claude_code_model_id,
+        transport_label="Claude Code",
+        logger=logger,
+        timeout_sec=timeout_sec,
+        require_json=require_json,
+        run_fn=run_fn,
+        failure_sink=failure_sink,
+    )
 
 
 __all__ = [

@@ -75,26 +75,6 @@ class PostStopReentryGuard(PreTradeLLMGuardBase):
     DEFAULT_FALLBACK = DEFAULT_FALLBACK
     DEFAULT_CACHE_TTL_SEC = DEFAULT_LLM_GUARD_CACHE_TTL_SEC
 
-    def __init__(
-        self,
-        gemini_client: Optional[GeminiClient] = None,
-        timeout_sec: Optional[float] = None,
-        fallback_action: str = DEFAULT_FALLBACK,
-        mode: str = "enforce",
-        notify_enabled: bool = True,
-        cache_ttl_sec: Optional[float] = None,
-        max_telemetry_age_sec: Optional[float] = None,
-    ) -> None:
-        super().__init__(
-            gemini_client=gemini_client,
-            timeout_sec=timeout_sec,
-            fallback_action=fallback_action,
-            mode=mode,
-            notify_enabled=notify_enabled,
-            cache_ttl_sec=cache_ttl_sec,
-            max_telemetry_age_sec=max_telemetry_age_sec,
-        )
-
     @staticmethod
     def _build_post_stop_prompt(symbol: str, context_str: str) -> str:
         is_eq = has_equity_suffix(symbol, include_compact=True)
