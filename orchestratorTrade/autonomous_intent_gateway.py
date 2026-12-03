@@ -156,7 +156,7 @@ from providers.intent_telemetry import (
     TERMINAL_TRADE_PLAN_STATUSES,
     extract_frozen_trade_plan_status,
 )
-from providers.order_id_context import extract_client_order_id, resolve_order_actor
+from providers.order_id_context import ScopedOrderIdSet, extract_client_order_id, resolve_order_actor
 from providers.order_ohlc_utils import extract_executed_qty, extract_remaining_qty
 from providers.order_status_ssot import NON_FILL_ORDER_STATUSES
 from providers.portfolio_state_store import resolve_kraken_trade_cache_position
@@ -349,10 +349,16 @@ class AutonomousIntentGateway:
                 self.save_all_intents(intents)
         return updated
 
-    def _mark_canceled_ai_intents(self, canceled_ids: List[str], now_ts: float) -> int:
-        """Mark unfilled EXECUTED AI intents matching standalone-canceled order IDs as terminal CANCELED."""
-        clean_ids = {c for raw in canceled_ids if (c := clean_order_id(raw))}
-        if not clean_ids:
+    def _mark_canceled_ai_intents(
+        self, canceled_ids: List[str], now_ts: float, *, venue: str, symbol: str
+    ) -> int:
+        """Mark unfilled EXECUTED AI intents matching order IDs canceled on ``(venue, symbol)`` as terminal CANCELED."""
+        # Venue order IDs are only unique per venue (Binance: per symbol), so a bare-ID match could close another
+        # symbol's live order; intents missing venue/symbol scope still match by ID.
+        canceled = ScopedOrderIdSet()
+        for raw in canceled_ids:
+            canceled.add_scoped(raw, venue=venue, symbol=symbol)
+        if not canceled:
             return 0
         eff_now = round(resolve_now_ts(now_ts), 3)
         updated = 0
@@ -370,7 +376,11 @@ class AutonomousIntentGateway:
                     continue
                 if (clean_upper_scalar(ep.get("status")) or "") in ("FILLED", "CLOSED", "CANCELED", "CANCELLED"):
                     continue
-                matched = _intent_order_ids(item) & clean_ids
+                matched = {
+                    oid
+                    for oid in _intent_order_ids(item)
+                    if canceled.matches(oid, venue=item.get("venue"), symbol=item.get("symbol"))
+                }
                 if not matched:
                     continue
                 ep_new = dict(ep)
@@ -1215,7 +1225,6 @@ class AutonomousIntentGateway:
         replace_open: bool,
         cancel_bot_open: bool,
         target_oids: List[str],
-        thesis_cancels_bot_order: bool,
         canceled_order_snapshots: List[Dict[str, Any]],
     ) -> Tuple[bool, bool, float, str]:
         """Clamp notional to live wallet balance, canceling bot-owned locking orders on enforce when needed."""
@@ -1240,7 +1249,7 @@ class AutonomousIntentGateway:
             if (
                 mode == "enforce"
                 and replace_open
-                and not (cancel_bot_open or target_oids or thesis_cancels_bot_order)
+                and not (cancel_bot_open or target_oids)
                 and is_balance_constrained
             ):
                 ok_unlock, unlocked_ids = self._cancel_prior_orders_or_abort(
@@ -1347,18 +1356,14 @@ class AutonomousIntentGateway:
         if resume_reconcile_cid and mode == "enforce" and reconcile_open_intent_by_client_id(inst, intent, now, log=logger):
             return intent
 
+        # Bot-order cancels come only from structured fields (cancel_bot_open_orders, cancel_order_ids) and the
+        # insufficient-balance unlock rule; free-text thesis wording must never change broker calls.
         replace_open = _parse_bool_flag(intent.get("replace_open_orders"), default=False)
         cancel_bot_open = _parse_bool_flag(intent.get("cancel_bot_open_orders"), default=False)
         target_oids = extract_intent_cancel_order_ids(intent)
-        thesis_low = str(intent.get("thesis") or "").lower()
-        thesis_cancels_bot_order = bool(
-            replace_open
-            and any(b in thesis_low for b in ("bot", "tradeall", "assetguardian", "by=bot"))
-            and any(a in thesis_low for a in ("cancel", "override", "unwanted", "premature", "unlock"))
-        )
         all_intents = self.load_all_intents()
         dup_oid: Optional[str] = None
-        if mode == "enforce" and is_limit and not (cancel_bot_open or thesis_cancels_bot_order or target_oids):
+        if mode == "enforce" and is_limit and not (cancel_bot_open or target_oids):
             dup_oid = find_duplicate_ai_open_limit_order(
                 inst,
                 decision,
@@ -1415,13 +1420,12 @@ class AutonomousIntentGateway:
                     decision=decision,
                     now_ts=now,
                     canceled_order_snapshots=preempt_tx.canceled_orders,
-                    rollback_reason="unlock_cancel_failed" if thesis_cancels_bot_order else "cancel_prior_order_failed",
-                    include_bot_orders=cancel_bot_open or bool(target_oids) or thesis_cancels_bot_order,
+                    rollback_reason="cancel_prior_order_failed",
+                    include_bot_orders=cancel_bot_open or bool(target_oids),
                     any_side=bool(target_oids),
                     exclude_order_ids={dup_oid} if dup_oid else None,
                     target_order_ids=target_oids or None,
                     verify_not_filled=replace_open or bool(target_oids),
-                    extra_intent_key="canceled_bot_open_orders" if thesis_cancels_bot_order else None,
                     intents=all_intents,
                 )
                 if not ok_cancel:
@@ -1447,7 +1451,6 @@ class AutonomousIntentGateway:
                 replace_open=replace_open,
                 cancel_bot_open=cancel_bot_open,
                 target_oids=target_oids,
-                thesis_cancels_bot_order=thesis_cancels_bot_order,
                 canceled_order_snapshots=preempt_tx.canceled_orders,
             )
             if not ok_wallet:
@@ -1617,7 +1620,9 @@ class AutonomousIntentGateway:
                 cancel_rec["canceled_order_ids"] = list(canceled_ids)
                 cancel_rec["failed_order_ids"] = list(failed_ids)
                 if canceled_ids:
-                    self._mark_canceled_ai_intents(canceled_ids, now)
+                    self._mark_canceled_ai_intents(
+                        canceled_ids, now, venue=cancel_rec["venue"], symbol=cancel_rec["symbol"]
+                    )
                 if scan_errors:
                     cancel_rec["scan_errors"] = list(scan_errors)
                 if canceled_ids and not failed_ids and not scan_errors and len(canceled_ids) >= len(target_oids):

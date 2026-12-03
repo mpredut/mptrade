@@ -1120,6 +1120,94 @@ def test_cancel_bot_open_orders_and_balance_unlock_via_replacement(temp_workspac
     btc_inst.cancel_order.assert_called_once_with("ai_prior_buy_9")
 
 
+@pytest.mark.parametrize(
+    "thesis",
+    [
+        "Keep the resting bot bid.",
+        "Do not cancel the resting bot bid.",
+        "Supervisory override: cancel the unwanted premature tradeall bot bid.",
+    ],
+)
+def test_thesis_wording_never_cancels_bot_orders_without_structured_flag(temp_workspace, thesis):
+    """Free-text thesis wording never changes broker calls; bot orders are canceled only via structured fields."""
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    btc_inst = _make_mock_inst("BTCUSDC", free_balance=5000.0, place_return={"orderId": "ai_new_1", "status": "NEW"})
+    btc_inst.open_orders.return_value = [
+        {"orderId": "bot_bid_1", "clientOrderId": "TO_bid_1", "side": "BUY", "price": "79000.0", "origQty": "0.01", "status": "NEW"},
+    ]
+
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        rec = gw.submit({
+            "decision": "BUY",
+            "symbol": "BTCUSDC",
+            "venue": "binance",
+            "order_type": "LIMIT",
+            "limit_price": 79950.0,
+            "replace_open_orders": True,
+            "confidence": 0.93,
+            "suggested_notional_usd": 100.0,
+            "thesis": thesis,
+        }, source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"BTCUSDC": btc_inst})
+
+    assert rec["status"] == "EXECUTED"
+    btc_inst.cancel_order.assert_not_called()
+    assert "canceled_prior_open_orders" not in rec
+    btc_inst.place.assert_called_once()
+
+
+def test_standalone_cancel_marks_only_intents_on_the_canceled_venue_and_symbol(temp_workspace):
+    """A standalone CANCEL closes only intents on its venue/symbol; equal venue order IDs elsewhere stay open."""
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    now = time.time()
+
+    def _resting_intent(intent_id, symbol, venue):
+        return {
+            "intent_id": intent_id,
+            "timestamp": now - 60.0,
+            "decision": "BUY",
+            "symbol": symbol,
+            "venue": venue,
+            "confidence": 0.9,
+            "suggested_notional_usd": 100.0,
+            "order_type": "LIMIT",
+            "limit_price": 100.0,
+            "max_mode": "enforce",
+            "status": "EXECUTED",
+            "execution_payload": {"orderId": "731", "status": "NEW", "executedQty": "0"},
+            "history": [],
+        }
+
+    gw.save_all_intents([
+        _resting_intent("intent_btc_731", "BTCUSDC", "binance"),
+        _resting_intent("intent_tao_731", "TAOUSDC", "binance"),
+        _resting_intent("intent_hl_btc_731", "BTCUSDC", "hyperliquid"),
+        _resting_intent("intent_legacy_731", "BTCUSDC", ""),
+    ])
+    btc_inst = _make_mock_inst("BTCUSDC", free_balance=5000.0)
+    btc_inst.open_orders.return_value = [
+        {"orderId": "731", "clientOrderId": "AI_intent_btc_731", "side": "BUY", "price": "100.0", "origQty": "1", "status": "NEW"},
+    ]
+
+    rec = gw.submit(
+        {"decision": "CANCEL", "symbol": "BTCUSDC", "venue": "binance", "cancel_order_ids": ["731"], "confidence": 0.9},
+        source="auto_cryptotrade_executor",
+        max_mode="enforce",
+        instruments_map={"BTCUSDC": btc_inst},
+    )
+
+    assert rec["status"] == "CANCELED"
+    btc_inst.cancel_order.assert_called_once_with("731")
+    after = {it["intent_id"]: it for it in gw.load_all_intents()}
+    assert after["intent_btc_731"]["execution_payload"]["status"] == "CANCELED"
+    assert after["intent_btc_731"]["history"][-1]["action"] == "CANCELED_STANDALONE"
+    # Intents without venue scope keep matching by bare order ID.
+    assert after["intent_legacy_731"]["execution_payload"]["status"] == "CANCELED"
+    assert after["intent_tao_731"]["execution_payload"]["status"] == "NEW"
+    assert after["intent_hl_btc_731"]["execution_payload"]["status"] == "NEW"
+
+
 def test_execution_details_resting_limit_ignores_prior_recent_orders_and_collect_ai_ids():
     """Verify unfilled resting LIMIT orders and non-executed intents do not inherit prior fills from recent_orders."""
 
@@ -1739,6 +1827,55 @@ def test_reconcile_canceled_prior_open_orders_and_carried_resting_multi_tranche(
     assert intents[3]["execution_payload"]["status"] == "FILLED"
     assert intents[3]["execution_payload"]["executedQty"] == "737.1"
     assert intents[3]["execution_payload"]["reconciled_terminal"] is True
+
+
+def test_reconcile_prior_cancel_shortcut_is_scoped_to_the_canceling_venue_and_symbol(tmp_path):
+    """canceled_prior_open_orders closes only same venue/symbol intents; an equal order ID elsewhere stays reconcilable."""
+    now_ts = 1793660000.0
+
+    def _resting_intent(intent_id, symbol, order_id):
+        return {
+            "intent_id": intent_id,
+            "timestamp": now_ts - 600.0,
+            "decision": "BUY",
+            "symbol": symbol,
+            "venue": "binance",
+            "order_type": "LIMIT",
+            "status": "EXECUTED",
+            "execution_payload": {"orderId": order_id, "status": "NEW", "executedQty": "0.0"},
+        }
+
+    replaced = _resting_intent("intent_btc_replaced", "BTCUSDC", "731")
+    other_symbol = _resting_intent("intent_tao_live", "TAOUSDC", "731")
+    replacer = _resting_intent("intent_btc_replacer", "BTCUSDC", "999")
+    replacer["timestamp"] = now_ts - 60.0
+    replacer["canceled_prior_open_orders"] = ["731"]
+    intents = [replaced, other_symbol, replacer]
+
+    assert reconcile_intents_from_execution_audit(intents, str(tmp_path)) is True
+    assert replaced["execution_payload"]["status"] == "CANCELED"
+    assert replaced["execution_payload"]["reconciled_terminal"] is True
+    assert other_symbol["execution_payload"]["status"] == "NEW"
+    assert "reconciled_terminal" not in other_symbol["execution_payload"]
+
+    # The other symbol's same-ID order stays reconcilable, so its later fill is recorded instead of lost.
+    (tmp_path / "execution_audit_2026-11-02.jsonl").write_text(
+        json.dumps({
+            "ts": now_ts - 5.0,
+            "event": "order_terminal",
+            "intent_id": "intent_tao_live",
+            "order_id": "731",
+            "venue_status": "FILLED",
+            "status": "closed",
+            "filled_qty": "1.0",
+            "price": "100.0",
+            "cost": "100.0",
+        }) + "\n",
+        encoding="utf-8",
+    )
+    assert reconcile_intents_from_execution_audit(intents, str(tmp_path)) is True
+    assert other_symbol["execution_payload"]["status"] == "FILLED"
+    assert other_symbol["execution_payload"]["executedQty"] == "1.0"
 
 
 def test_enforce_intent_order_cleans_up_refused_retry_record_when_second_attempt_succeeds(tmp_path, monkeypatch):
@@ -6254,7 +6391,7 @@ def test_pass33_gateway_partial_fill_cancel_guard_and_xstock_cost_basis_future_f
             },
         ]
     )
-    updated = gw._mark_canceled_ai_intents(["OID_PARTIAL", "OID_ZERO"], now_ts=now_s)
+    updated = gw._mark_canceled_ai_intents(["OID_PARTIAL", "OID_ZERO"], now_ts=now_s, venue="binance", symbol="BTCUSDC")
     assert updated == 1
     after = {it["intent_id"]: it for it in load_durable_intents_state(gw.intents_file, read_only=True)}
     assert after["i_partial_top"]["execution_payload"]["status"] == "NEW"

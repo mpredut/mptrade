@@ -37,7 +37,7 @@ from .intent_telemetry import (  # noqa: F401
     build_last_cycle_execution_status,
     summarize_recent_ai_intents,
 )
-from .order_id_context import all_correlatable_client_order_ids, extract_client_order_id
+from .order_id_context import ScopedOrderIdSet, all_correlatable_client_order_ids, extract_client_order_id
 from .order_ledger import OrderLedgerReader
 from .order_ohlc_utils import extract_executed_qty
 from .order_status_ssot import (
@@ -114,6 +114,9 @@ def _partition_intents_for_audit_reconciliation(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], bool]:
     """Partition intents into failed/pending vs incomplete-executed maps, applying prior-cancel shortcuts."""
     canceled_prior_oids: dict[str, float] = {}
+    # Prior cancels only ever target the canceling intent's own venue/symbol, so scope the shortcut to it:
+    # venue order IDs repeat across venues/symbols (Binance: per symbol).
+    canceled_prior_scoped = ScopedOrderIdSet()
     for item in intents:
         if not isinstance(item, dict):
             continue
@@ -124,6 +127,7 @@ def _partition_intents_for_audit_reconciliation(
                 for raw_oid in raw_list:
                     if oid_s := clean_order_id(raw_oid):
                         canceled_prior_oids[oid_s] = max(canceled_prior_oids.get(oid_s, 0.0), c_ts)
+                        canceled_prior_scoped.add_scoped(oid_s, venue=item.get("venue"), symbol=item.get("symbol"))
     updated = False
     failed_by_id: dict[str, dict[str, Any]] = {}
     executed_incomplete_by_id: dict[str, dict[str, Any]] = {}
@@ -162,6 +166,7 @@ def _partition_intents_for_audit_reconciliation(
                 if (
                     item_oid
                     and item_oid in canceled_prior_oids
+                    and canceled_prior_scoped.matches(item_oid, venue=item.get("venue"), symbol=item.get("symbol"))
                     and (
                         (
                             not needs_ts_backfill

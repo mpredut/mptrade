@@ -5215,7 +5215,7 @@ def test_iter87_kalman_multiprocess_merge_execution_audit_cancel_ts_and_archive_
 
     # 2. reconcile_intents_from_execution_audit sets terminal_ts on canceled_prior_oids and _ts_backfill_checked
     #    on unmatched reconciled_terminal intents, and build_last_cycle_execution_status does not let a
-    #    newly-canceled old order hijack last_ts
+    #    newly-canceled old order hijack last_ts (the replaced order shares the replacer's venue/symbol)
     audit_dir = tmp_path / "audit"
     audit_dir.mkdir(parents=True, exist_ok=True)
     (audit_dir / "execution_audit_2099-01-01.jsonl").write_text(
@@ -5233,8 +5233,8 @@ def test_iter87_kalman_multiprocess_merge_execution_audit_cancel_ts_and_archive_
     )
     intents = [
         {
-            "intent_id": "intent_old_btc",
-            "symbol": "BTCUSDC",
+            "intent_id": "intent_old_sol",
+            "symbol": "SOLUSDC",
             "venue": "binance",
             "decision": "BUY",
             "order_type": "LIMIT",
@@ -5295,7 +5295,7 @@ def test_iter87_kalman_multiprocess_merge_execution_audit_cancel_ts_and_archive_
     status_syms = {s["symbol"] for s in status_list}
     assert "SOLUSDC" in status_syms
     assert "ETHUSDC" in status_syms
-    assert "BTCUSDC" not in status_syms
+    assert "oid-old" not in {s.get("order_id") for s in status_list}
 
     # 3. enrich_microstructure_cvd preserves explicit spot_cvd_15m_usd when pinfo is None,
     #    and reconcile_sibling_flow_and_liq_regimes updates sibling spot_perp_flow_regime
