@@ -3349,7 +3349,7 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["min_target_rr"] == pytest.approx(1.0)
     assert cb_cfg["buy_min_accel_5m"] == pytest.approx(0.04)
     assert cb_cfg["buy_kinematic_deep_bid_pct"] == pytest.approx(1.0)
-    assert cb_cfg["buy_kinematic_mode"] == "advisory"
+    assert cb_cfg["buy_kinematic_mode"] == "enforce"
 
     # 2. Pure unit tests on evaluate_ai_intent_circuit_breaker
     now_s = 1_795_000_000.0
@@ -7041,7 +7041,7 @@ def test_gateway_buy_kinematic_advisory_allows_enforce_blocks_and_fails_open(tem
     monkeypatch.setattr(AutonomousIntentGateway, "_resolve_live_accel_5m", _REAL_RESOLVE_LIVE_ACCEL_5M)
     ws, _ = temp_workspace
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
-    assert gw.buy_kinematic_mode == "advisory"  # default: AI owns the dip/reclaim judgment
+    gw.buy_kinematic_mode = "advisory"  # advisory: AI owns the dip/reclaim judgment
     now_s = time.time()
     assert gw._resolve_live_accel_5m("BTCUSDC", now_s) is None
     live_path = os.path.join(gw.cache_dir, CacheShortTrendManager.live_window_relpath_for_symbol("BTCUSDC"))
@@ -7068,10 +7068,8 @@ def test_gateway_buy_kinematic_advisory_allows_enforce_blocks_and_fails_open(tem
     mock_adv.place.assert_called()
 
     # Enforce mode: same negative-acc near-spot BUY is hard-blocked
-    with open(os.path.join(ws, "order_guard.conf"), "a", encoding="utf-8") as f:
-        f.write("autonomous_trading_buy_kinematic_mode = enforce\n")
     gw_enf = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
-    assert gw_enf.buy_kinematic_mode == "enforce"
+    gw_enf.buy_kinematic_mode = "enforce"
     mock_enf = _make_mock_inst(price=50000.0, free_balance=2500.0, place_return={"orderId": "kin_enf", "status": "NEW"})
     with patch.object(gw_enf, "_dispatch_notify", return_value=True):
         blocked = gw_enf.process_intent(_buy_intent("intent_kin_enf"), instruments_map={"BTC": mock_enf})
@@ -7084,3 +7082,23 @@ def test_gateway_buy_kinematic_advisory_allows_enforce_blocks_and_fails_open(tem
         opened = gw_enf.process_intent(_buy_intent("intent_kin_open"), instruments_map={"BTC": mock_open})
     assert opened["status"] == "EXECUTED"
     mock_open.place.assert_called()
+
+    # Enforce + real spot absorption (spot_cvd_15m>0): ALLOWED via objective bypass (not over-blocked)
+    from cachepaths import CACHE_ORDERBOOK_DEPTH_PREFIX, telemetry_cache_file_path
+    ob_path = telemetry_cache_file_path(gw_enf.cache_dir, CACHE_ORDERBOOK_DEPTH_PREFIX.rstrip("_"), "BTCUSDC")
+    os.makedirs(os.path.dirname(ob_path), exist_ok=True)
+    atomic_write_json(ob_path, {"ts": now_s, "spot_cvd_15m_usd": 2_900_000.0})
+    assert gw_enf._resolve_live_spot_cvd_15m("BTCUSDC", now_s) == pytest.approx(2_900_000.0)
+    mock_cvd = _make_mock_inst(price=50000.0, free_balance=2500.0, place_return={"orderId": "kin_cvd", "status": "NEW"})
+    with patch.object(gw_enf, "_resolve_live_accel_5m", return_value=-0.0367), patch.object(gw_enf, "_dispatch_notify", return_value=True):
+        cvd_ok = gw_enf.process_intent(_buy_intent("intent_kin_cvd"), instruments_map={"BTC": mock_cvd})
+    assert cvd_ok["status"] == "EXECUTED"
+    mock_cvd.place.assert_called()
+
+    # Enforce + objective bottom_6h reclaim (negative acc AND negative CVD): ALLOWED via reclaim bypass
+    atomic_write_json(ob_path, {"ts": now_s, "spot_cvd_15m_usd": -500_000.0})
+    mock_rec = _make_mock_inst(price=50000.0, free_balance=2500.0, place_return={"orderId": "kin_rec", "status": "NEW"})
+    with patch.object(gw_enf, "_resolve_live_accel_5m", return_value=-0.0367), patch.object(gw_enf, "_dispatch_notify", return_value=True):
+        rec_ok = gw_enf.process_intent(_buy_intent("intent_kin_rec"), instruments_map={"BTC": mock_rec}, reclaim_confirmed=True)
+    assert rec_ok["status"] == "EXECUTED"
+    mock_rec.place.assert_called()

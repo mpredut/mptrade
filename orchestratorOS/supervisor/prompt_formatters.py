@@ -97,7 +97,7 @@ _TRIGGER_SYM_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]{2,18}\b")
 # SSOT dip-accumulation, anti-chase, structural-invalidation & adaptive MARKET/LIMIT + auto-TTL execution clauses
 # shared by cold (FULL_KEYFRAME) and warm (WARM_DELTA) prompts.
 _CRYPTO_DIP_ACCUM_CONDITIONS: str = (
-    "decel+absorb (`acc_90s`/`5m>=0` or flat `vel_5m`, bid/`spot_cvd` support near `VAL`/`POC` or 24h `pricewatcher` `DROP`; no falling knives; weigh cross-symbol whale + geopolitical risk_score)"
+    "decel+absorb (`acc_90s`/`5m` above noise ~0.04 or flat `vel_5m`, bid/`spot_cvd` support near `VAL`/`POC` or 24h `pricewatcher` `DROP`; no falling knives; weigh cross-symbol whale + geopolitical risk_score)"
 )
 _CRYPTO_NO_CHASE_POLICY: str = (
     "no 90s/15m breakout chasing (top of 15m/1h impulse) or chasing BUY limits higher to front-run walls; enter support pullbacks (`BTC` 24h `RISE` confirms trend)"
@@ -888,7 +888,7 @@ def build_supervisor_prompt(
                 f"   - SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL): Submit {crypto_exec_spec}; "
                 "passive `LIMIT` (maker fee) rests at walls/BBO (`[agg_X]`). "
                 "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and TCA `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`unfilled_off_bps` "
-                "(advisory knife-check `acc_5m`/`spot_cvd_15m`/reclaim on near-spot/crossing BUY; deep resting bids exempt): "
+                "(code knife-gate: near-spot/crossing BUY needs `acc_5m` above noise ~0.04 or real `spot_cvd_15m`>0/objective `bottom_6h` reclaim; deep resting bids exempt): "
                 "re-anchor stale/far (`|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` and do NOT chase BUY limits higher to front-run walls (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             )
         )
