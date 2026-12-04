@@ -1,6 +1,6 @@
 [
   {
-    "ts": "2026-12-04T01:18:40+00:00",
+    "ts": "2026-12-04T13:15:13+00:00",
     "full_key": "BINANCE_BTC.mt.gain",
     "section": "BINANCE_BTC",
     "key": "mt.gain",
@@ -9,22 +9,22 @@
     "winner_value": 5.25,
     "margin_vs_current": {
       "half1": 95.74,
-      "half2": 135.24
+      "half2": 140.86
     },
-    "dev_commit": "58a157d6"
+    "dev_commit": "7ad52921"
   },
   {
-    "ts": "2026-12-04T01:18:40+00:00",
-    "full_key": "BINANCE_TAO.mt.maxage_days",
+    "ts": "2026-12-04T13:15:14+00:00",
+    "full_key": "BINANCE_TAO.mt.lost",
     "section": "BINANCE_TAO",
-    "key": "mt.maxage_days",
+    "key": "mt.lost",
     "symbol": "TAOUSDC",
-    "current_on_dev": 24.375,
-    "winner_value": 28.0,
+    "current_on_dev": 5.0687,
+    "winner_value": 6.5,
     "margin_vs_current": {
-      "half1": 368.93,
-      "half2": 271.5
+      "half1": 485.85,
+      "half2": 72.11
     },
-    "dev_commit": "58a157d6"
+    "dev_commit": "7ad52921"
   }
 ]
