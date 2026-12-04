@@ -51,6 +51,7 @@ from botcore import (
     load_key_value_conf,
     opposite_side,
     resolve_now_ts,
+    safe_float,
     safe_nonneg_float,
     safe_pos_float,
     split_csv,
@@ -66,6 +67,7 @@ from cachepaths import (
     normalize_venue_name,
     resolve_cachedb_filepath,
 )
+from cachetrend import CacheShortTrendManager
 from instrument import (
     load_tradable_instruments,
     resolve_instrument_live_price,
@@ -84,6 +86,8 @@ import notify_engine.ntfyapi as _ntfyapi
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
 from providers.ai_circuit_breaker import (
     DEFAULT_ADVISORY_MODE,
+    DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT,
+    DEFAULT_BUY_MIN_ACCEL_5M,
     DEFAULT_FLIP_COOLDOWN_MIN,
     DEFAULT_FLIP_MIN_EDGE_PCT,
     DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD,
@@ -111,6 +115,7 @@ from providers.ai_survival_guard import (
     DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT,
     build_persisted_round_trip_fee_resolver,
     evaluate_ai_annual_low_sell_guard,
+    evaluate_ai_buy_kinematic_guard,
     evaluate_ai_decision_scorecard,
     evaluate_ai_ping_pong_guard,
     evaluate_ai_target_ev_guard,
@@ -232,6 +237,8 @@ class AutonomousIntentGateway:
         self.target_ev_fee_mult: float = cb_cfg["target_ev_fee_mult"]
         self.min_target_rr: float = cb_cfg["min_target_rr"]
         self.max_flips_6h: int = cb_cfg["max_flips_6h"]
+        self.buy_min_accel_5m: float = cb_cfg["buy_min_accel_5m"]
+        self.buy_kinematic_deep_bid_pct: float = cb_cfg["buy_kinematic_deep_bid_pct"]
         self.scorecard_window_trades: int = cb_cfg["scorecard_window_trades"]
         self.scorecard_max_loss_streak: int = cb_cfg["scorecard_max_loss_streak"]
         self.scorecard_cooldown_hours: float = cb_cfg["scorecard_cooldown_hours"]
@@ -438,6 +445,27 @@ class AutonomousIntentGateway:
     def _get_live_price(self, inst: Any) -> float:
         """Fetches live market price from provider or cache."""
         return resolve_instrument_live_price(inst, cache_dir=self.cache_dir)
+
+    def _resolve_live_accel_5m(self, symbol: str, now_ts: float) -> Optional[float]:
+        """Read producer-published 5m acceleration (%/min^2) from ``24trend/live_<SYM>.json`` (read-only, fresh only)."""
+        if not self.cache_dir:
+            return None
+        try:
+            rel = CacheShortTrendManager.live_window_relpath_for_symbol(symbol)
+            doc = read_json_dict(
+                str(resolve_cachedb_filepath(os.path.join(self.cache_dir, rel))), default={}, recover_previous=True
+            )
+        except Exception:
+            return None
+        wins = doc.get("windows") if isinstance(doc, dict) and isinstance(doc.get("windows"), dict) else doc
+        for win in wins.values() if isinstance(wins, dict) else ():
+            if not isinstance(win, dict):
+                continue
+            acc = safe_float(win.get("accel_5m_pct_min2"), default=None)
+            ts_s = safe_pos_float(win.get("ts"), default=None)
+            if acc is not None and ts_s is not None and abs(now_ts - ts_s) <= CacheShortTrendManager.TREND_STALE_SEC:
+                return acc
+        return None
 
     def _load_live_prices_for_scorecard(
         self,
@@ -1063,6 +1091,27 @@ class AutonomousIntentGateway:
                     live_spot_px = fetched_spot
             except Exception:
                 pass
+
+        if decision == "BUY" and not is_equity_venue_or_suffix(symbol, venue):
+            kin_allowed, kin_reason, kin_metrics = evaluate_ai_buy_kinematic_guard(
+                decision=decision,
+                symbol=symbol,
+                venue=venue,
+                price=price,
+                spot_price=live_spot_px,
+                accel_5m=self._resolve_live_accel_5m(symbol, now_ts),
+                min_accel_5m=getattr(self, "buy_min_accel_5m", DEFAULT_BUY_MIN_ACCEL_5M),
+                deep_bid_pct=getattr(self, "buy_kinematic_deep_bid_pct", DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT),
+            )
+            if not kin_allowed:
+                return (
+                    self._block_by_circuit_breaker(
+                        inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
+                        confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
+                        is_limit=is_limit, reason_str=kin_reason, metrics_dict=kin_metrics,
+                    ),
+                    effective_usd,
+                )
 
         recent_bot_fill = self._resolve_recent_bot_opposite_fill(inst, decision, now_ts, all_intents)
         pp_allowed, pp_reason, pp_metrics = evaluate_ai_ping_pong_guard(
