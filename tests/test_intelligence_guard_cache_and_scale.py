@@ -1500,6 +1500,80 @@ class TestBatch6IntelligenceAndRoutingFixes:
         assert dec_mod.suggested_scale == pytest.approx(0.50)
         assert "moderate_taker_buying_pressure" in dec_mod.reason
 
+    def test_whale_accumulation_sell_veto_releases_when_taker_impulse_fades(self):
+        """The squeeze/accumulation SELL veto must hold only while the freshest taker ratio (5m, else 15m)
+        shows net buying above its own 1h baseline, so structurally long-heavy symbols are not vetoed forever."""
+        guard = WhaleDivergenceGuard()
+
+        def _accum_snap(**flow):
+            return {"divergence_regime": "accumulation", "whale_long_pct": 71.4, "oi_1h_chg_pct": 1.2, **flow}
+
+        # Impulse alive: 5m taker buying above the 1h baseline -> DEFER
+        dec_alive = guard.check(
+            "HYPEUSDC", "SELL",
+            snapshot=_accum_snap(taker_buy_sell_ratio=1.08, taker_ratio_5m=1.30, taker_ratio_1h=1.10),
+        )
+        assert dec_alive.allowed is False
+        assert "whale_squeeze_or_accumulation_active" in dec_alive.reason
+        assert "impulse=1.30 > 1.10" in dec_alive.reason
+
+        # Impulse faded: net 5m buying but below the 1h baseline -> released
+        dec_fading = guard.check(
+            "HYPEUSDC", "SELL",
+            snapshot=_accum_snap(taker_buy_sell_ratio=1.05, taker_ratio_5m=1.05, taker_ratio_1h=1.20),
+        )
+        assert dec_fading.allowed is True and dec_fading.suggested_scale == pytest.approx(1.0)
+
+        # Impulse reversed: takers net selling in the last 5m -> released even with a weak 1h baseline
+        dec_reversed = guard.check(
+            "HYPEUSDC", "SELL",
+            snapshot=_accum_snap(taker_buy_sell_ratio=0.94, taker_ratio_5m=0.90, taker_ratio_1h=0.85),
+        )
+        assert dec_reversed.allowed is True
+
+        # No multi-horizon flow: fall back to the 15m ratio against the neutral 1.0 baseline
+        assert guard.check("HYPEUSDC", "SELL", snapshot=_accum_snap(taker_buy_sell_ratio=1.10)).allowed is False
+        assert guard.check("HYPEUSDC", "SELL", snapshot=_accum_snap(taker_buy_sell_ratio=0.94)).allowed is True
+
+        # Short squeeze follows the same release rule; BUY-side protection is unchanged
+        sqz = {"divergence_regime": "short_squeeze", "whale_long_pct": 62.0, "taker_buy_sell_ratio": 1.15}
+        assert guard.check("BTCUSDC", "SELL", snapshot={**sqz, "taker_ratio_5m": 1.40, "taker_ratio_1h": 1.20}).allowed is False
+        assert guard.check("BTCUSDC", "SELL", snapshot={**sqz, "taker_ratio_5m": 0.95, "taker_ratio_1h": 1.20}).allowed is True
+        dec_buy = guard.check(
+            "BTCUSDC", "BUY",
+            snapshot={"divergence_regime": "short_covering", "taker_buy_sell_ratio": 1.0, "taker_ratio_5m": 0.5, "taker_ratio_1h": 1.5},
+        )
+        assert dec_buy.allowed is False and "short_covering_fakeout" in dec_buy.reason
+
+    def test_orderbook_sell_wall_veto_requires_dominant_whale_bid_wall(self):
+        """A bid wall defers a SELL only when it is whale-sized AND dominates the ask wall of the same snapshot
+        (scale-free), so venue-aggregated price zones do not veto a SELL on size alone. BUY stays size-only."""
+        guard = OrderbookWallGuard(min_buy_imbalance=0.25, max_sell_imbalance=0.75, whale_wall_usd_limit=1_000_000.0)
+
+        def _book(bid_wall, ask_wall, imb=0.52):
+            return {"ob_imbalance": imb, "bid_wall_usd": bid_wall, "bid_wall_px": 61.7, "ask_wall_usd": ask_wall, "ask_wall_px": 63.4}
+
+        # Hyperliquid-style aggregated zones: both sides above $1M but balanced -> SELL released, BUY protection unchanged
+        zones = _book(1_640_000.0, 1_990_000.0)
+        assert guard.check("HYPEUSDC", "SELL", snapshot=zones).allowed is True
+        dec_zone_buy = guard.check("HYPEUSDC", "BUY", snapshot=zones)
+        assert dec_zone_buy.allowed is False and "whale_sell_wall_blocking" in dec_zone_buy.reason
+
+        # Dominant whale bid wall -> SELL deferred, BUY unaffected
+        bid_dom = _book(3_500_000.0, 190_000.0, imb=0.60)
+        dec_sell = guard.check("BTCUSDC", "SELL", snapshot=bid_dom)
+        assert dec_sell.allowed is False
+        assert "whale_buy_wall_supporting" in dec_sell.reason and "wall_imbalance=0.95 > 0.75" in dec_sell.reason
+        assert guard.check("BTCUSDC", "BUY", snapshot=bid_dom).allowed is True
+
+        # Dominance exactly at the bound is not a veto; a dominant but sub-whale wall is not a veto either
+        assert guard.check("BTCUSDC", "SELL", snapshot=_book(3_000_000.0, 1_000_000.0 - 1.0)).allowed is False
+        assert guard.check("BTCUSDC", "SELL", snapshot=_book(3_000_000.0, 1_000_000.0)).allowed is True
+        assert guard.check("ARBUSDC", "SELL", snapshot=_book(45_000.0, 12_000.0, imb=0.59)).allowed is True
+
+        # A lone whale bid wall (ask wall missing from telemetry) keeps vetoing the SELL
+        assert guard.check("BTCUSDC", "SELL", snapshot={"ob_imbalance": 0.5, "bid_wall_usd": 1_500_000.0}).allowed is False
+
     def test_batch7_dynamic_window_canonical_extractors_and_per_side_suggested_scale(self, monkeypatch):
         """check_math_profit_reference dynamic mode must support Kraken/Hyperliquid fill keys (px, cost/vol, T),
         and SELL suggested_scale must not overwrite BUY suggested_scale on a shared regime_context."""

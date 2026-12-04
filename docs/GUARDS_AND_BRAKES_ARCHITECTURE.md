@@ -76,7 +76,7 @@ To ensure absolute transparency between microsecond execution and qualitative re
   1. `OrderbookWallGuard` (`GI_OBOOK`):
      - *Telemetry:* `cachedb/orderbook_depth_collect.json`
      - *Trigger 1:* `min_buy_imbalance < 0.25` (less than 25% bids in top 20 book levels).
-     - *Trigger 2:* Overhead ask wall exceeding `whale_wall_usd_limit` (default: $\$1,000,000$) within 1–2% of entry price.
+     - *Trigger 2:* Whale wall on the opposing side at or above `whale_wall_usd_limit` (default: $\$1,000,000$): an overhead ask wall defers a BUY on size alone; a supporting bid wall defers a SELL only when it also dominates the largest ask wall of the same snapshot (`wall_imbalance = bid_wall / (bid_wall + ask_wall)` above `max_sell_imbalance`). The dominance test is scale-free, so venue-aggregated price buckets (Hyperliquid `nSigFigs` zones) never veto a SELL on size alone.
      - *Brake:* `DEFER_WAIT` (holds order in worker retry queue until wall softens or pulls) or `VETO_STOP`.
   2. `FundingCrowdingGuard` (`GI_FUNDING` / `GI_CROWD`):
      - *Telemetry:* `cachedb/funding_rates_collect.json`
@@ -88,6 +88,7 @@ To ensure absolute transparency between microsecond execution and qualitative re
        - `aggressive_shorting`: Heavy short expansion ($P \downarrow, OI \uparrow, \text{Taker} < 0.85$). *Brake:* `DEFER_WAIT` on BUY.
        - `short_squeeze_primed`: Shorts trapped underwater ($P \uparrow, OI \uparrow$ with negative funding or crowded shorts). *Brake:* `DEFER_WAIT` on SELL (allows rally to mature); permits BUY.
        - `short_squeeze`: Active forced liquidation cascade ($P \uparrow, OI \downarrow, \text{Taker} \ge 1.25$). *Brake:* Permits BUY momentum; `DEFER_WAIT` on SELL.
+       - *SELL veto release (squeeze / accumulation):* the SELL deferral holds only while the buying impulse is alive, i.e. the freshest taker ratio (5m, else 15m) is above $\max(1.0, \text{Taker}_{1h})$; once the impulse fades below its own 1h baseline the SELL is released.
        - `short_covering`: Passive low-volume fakeout ($P \uparrow, OI \downarrow, \text{Taker} < 1.25$). *Brake:* `DEFER_WAIT` on BUY (`short_covering_fakeout`).
        - `long_liquidation`: Involuntary forced liquidation cascade ($\Delta OI \le -3.0\%$, taker dump $< 0.85$). *Brake:* `DEFER_WAIT` on BUY (`liquidation_cascade_active`).
        - `long_unwinding`: Orderly voluntary position closing (gentle OI drop, healthy taker ratio). *Brake:* Permits BUY with progressive downscaling (`DOWNSCALE_QTY`) only if taker selling is noticeable.

@@ -2,6 +2,13 @@
 
 Prevents buying directly into massive whale sell walls (resistance) or selling directly
 into massive whale buy walls (support).
+
+A buy wall vetoes a SELL only when it is whale-sized (``whale_wall_usd_limit``) AND dominates
+the largest ask wall of the same snapshot by the same odds as the depth imbalance bound
+(``wall_imbalance`` vs ``max_sell_imbalance``). Comparing both walls of one snapshot keeps the
+test scale-free: venue-aggregated price buckets (e.g. Hyperliquid ``nSigFigs`` zones) inflate
+both sides alike and no longer veto a SELL on size alone. The BUY side stays size-only by
+owner decision (buy protection must not loosen).
 """
 
 from __future__ import annotations
@@ -99,12 +106,19 @@ class OrderbookWallGuard(OrderGuardEvaluatorBase):
                     reason=f"orderbook_heavily_bid_supported (imbalance={imb:.2f} > {self.max_sell_imbalance:.2f})",
                     imbalance=imb,
                 )
-            if bid_wall_usd >= self.whale_wall_usd_limit:
+            # 0.0 (ask wall only) to 1.0 (bid wall only); same scale as the depth imbalance ratio.
+            wall_total_usd = bid_wall_usd + ask_wall_usd
+            wall_imb = bid_wall_usd / wall_total_usd if wall_total_usd > 0.0 else 0.5
+            if bid_wall_usd >= self.whale_wall_usd_limit and wall_imb > self.max_sell_imbalance:
                 return GuardDecision.defer(
                     guard_name="OrderbookWallGuard",
-                    reason=f"whale_buy_wall_supporting (${bid_wall_usd:,.0f} @ {bid_wall_px:.2f})",
+                    reason=(
+                        f"whale_buy_wall_supporting (${bid_wall_usd:,.0f} @ {bid_wall_px:.2f}, "
+                        f"wall_imbalance={wall_imb:.2f} > {self.max_sell_imbalance:.2f})"
+                    ),
                     wall_usd=bid_wall_usd,
                     wall_price=bid_wall_px,
+                    wall_imbalance=wall_imb,
                 )
 
         return GuardDecision.allow(
