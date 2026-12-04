@@ -147,16 +147,25 @@ class WhaleDivergenceGuard(OrderGuardEvaluatorBase):
                     divergence_regime=regime,
                     taker_ratio=taker_ratio,
                 )
-            if (
+            # The squeeze/accumulation veto holds only while the buying impulse is alive: the freshest taker
+            # ratio (5m, else the 15m ratio) must show net buying that is not fading below its own 1h baseline.
+            flow_now = safe_nonneg_float(obj_attr(snapshot, "taker_ratio_5m"), default=taker_ratio)
+            flow_base = max(1.0, safe_nonneg_float(obj_attr(snapshot, "taker_ratio_1h"), default=1.0))
+            if flow_now > flow_base and (
                 (regime == "accumulation" and top_long_pct >= 0.70)
                 or (regime in ("short_squeeze", "short_squeeze_primed") and top_long_pct >= 0.50)
             ):
                 return GuardDecision.defer(
                     guard_name="WhaleDivergenceGuard",
-                    reason=f"whale_squeeze_or_accumulation_active (regime={regime}, whales {top_long_pct*100:.1f}% long, taker_ratio={taker_ratio:.2f})",
+                    reason=(
+                        f"whale_squeeze_or_accumulation_active (regime={regime}, whales {top_long_pct*100:.1f}% long, "
+                        f"taker_ratio={taker_ratio:.2f}, impulse={flow_now:.2f} > {flow_base:.2f})"
+                    ),
                     open_interest_change=oi_1h,
                     divergence_regime=regime,
                     top_long_pct=top_long_pct,
+                    taker_impulse=flow_now,
+                    taker_impulse_base=flow_base,
                 )
             max_taker_ratio = (1.0 / self.min_taker_ratio) if self.min_taker_ratio > 0 else math.inf
             if taker_ratio > max_taker_ratio:
