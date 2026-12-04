@@ -54,6 +54,14 @@ from providers.kraken_provider import KrakenProvider
 from providers.order_id_context import REPRICEABLE_BOTS, resolve_order_owner
 from providers.order_ohlc_utils import normalize_open_order
 
+_REAL_RESOLVE_LIVE_ACCEL_5M = AutonomousIntentGateway._resolve_live_accel_5m
+
+
+@pytest.fixture(autouse=True)
+def _confirmed_buy_kinematics(monkeypatch):
+    """Default to a confirmed 5m reclaim so non-kinematic gateway tests are not blocked by the anti-knife gate."""
+    monkeypatch.setattr(AutonomousIntentGateway, "_resolve_live_accel_5m", lambda self, symbol, now_ts: 1.0)
+
 
 @pytest.fixture
 def temp_workspace(tmp_path):
@@ -3337,7 +3345,10 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["max_daily_buy_notional_usd"] == pytest.approx(30000.0)
     assert cb_cfg["flip_cooldown_min"] == pytest.approx(45.0)
     assert cb_cfg["flip_min_edge_pct"] == pytest.approx(0.40)
-    assert cb_cfg["target_ev_fee_mult"] == pytest.approx(1.5)
+    assert cb_cfg["target_ev_fee_mult"] == pytest.approx(2.0)
+    assert cb_cfg["min_target_rr"] == pytest.approx(1.0)
+    assert cb_cfg["buy_min_accel_5m"] == pytest.approx(0.04)
+    assert cb_cfg["buy_kinematic_deep_bid_pct"] == pytest.approx(1.0)
 
     # 2. Pure unit tests on evaluate_ai_intent_circuit_breaker
     now_s = 1_795_000_000.0
@@ -4753,7 +4764,7 @@ def test_fee_aware_ping_pong_and_4b1_negative_ev_target_guard(tmp_path):
             "order_type": "LIMIT",
             "limit_price": 200.0,
             "target_px": 204.0,  # +2.00% >= 0.64%
-            "invalidation_px": 195.0,
+            "invalidation_px": 198.0,
             "confidence": 0.92,
             "suggested_notional_usd": 300.0,
             "urgency": "NORMAL",
@@ -4960,7 +4971,7 @@ def test_etapa0_gateway_survival_guards_use_persisted_live_venue_fees(tmp_path):
             "order_type": "LIMIT",
             "limit_price": 200.0,
             "target_px": 201.5,  # +0.75% >= static 0.64%
-            "invalidation_px": 198.0,
+            "invalidation_px": 199.0,
             "confidence": 0.92,
             "suggested_notional_usd": 300.0,
             "urgency": "NORMAL",
@@ -6989,3 +7000,62 @@ def test_annual_low_panic_sell_guard_unit_and_gateway_integration(tmp_path) -> N
     assert hi_52 == pytest.approx(98000.0)
     assert cost_px is None
 
+
+
+def test_ai_buy_kinematic_guard_blocks_near_spot_noise_and_exempts_deep_bids():
+    from providers.ai_survival_guard import evaluate_ai_buy_kinematic_guard
+
+    base = dict(decision="BUY", symbol="BTCUSDC", venue="binance", min_accel_5m=0.04, deep_bid_pct=1.0)
+    # Noise-level positive acceleration on a near-spot BUY (2026-12-04 04:39 pattern) is blocked
+    ok, rsn, m = evaluate_ai_buy_kinematic_guard(price=51613.0, spot_price=51844.0, accel_5m=0.0012, **base)
+    assert not ok and rsn.startswith("ai_buy_kinematic_gate(BTCUSDC@binance:acc_5m=+0.0012<min=0.04")
+    assert m["limit_offset_pct"] == pytest.approx(0.446, abs=1e-3)
+    # Crossing BUY with negative acceleration (2026-12-04 01:38 pattern) is blocked
+    ok, _, _ = evaluate_ai_buy_kinematic_guard(price=53026.6, spot_price=52894.4, accel_5m=-0.076, **base)
+    assert not ok
+    # Missing/stale kinematics fail closed for near-spot BUYs
+    ok, rsn, _ = evaluate_ai_buy_kinematic_guard(price=52900.0, spot_price=53000.0, accel_5m=None, **base)
+    assert not ok and "acc_5m=n/a" in rsn
+    # Real positive acceleration passes
+    ok, rsn, _ = evaluate_ai_buy_kinematic_guard(price=51960.0, spot_price=52201.0, accel_5m=0.147, **base)
+    assert ok and rsn == ""
+    # Deep resting bid (>=1% below spot) is exempt even while accelerating down
+    ok, _, m = evaluate_ai_buy_kinematic_guard(price=51000.0, spot_price=54055.0, accel_5m=-0.2, **base)
+    assert ok and m["deep_bid_exempt"] is True
+    # SELL and disabled threshold are never gated
+    assert evaluate_ai_buy_kinematic_guard(price=50000.0, spot_price=50000.0, accel_5m=-1.0, **{**base, "decision": "SELL"})[0]
+    assert evaluate_ai_buy_kinematic_guard(price=50000.0, spot_price=50000.0, accel_5m=-1.0, **{**base, "min_accel_5m": 0.0})[0]
+
+
+def test_gateway_buy_kinematic_gate_reads_live_trend_window_and_fails_closed(temp_workspace, monkeypatch):
+    from cachetrend import CacheShortTrendManager
+    from state_io import atomic_write_json
+
+    monkeypatch.setattr(AutonomousIntentGateway, "_resolve_live_accel_5m", _REAL_RESOLVE_LIVE_ACCEL_5M)
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    now_s = time.time()
+    # No live trend file -> no kinematics (fail closed upstream in the pure guard)
+    assert gw._resolve_live_accel_5m("BTCUSDC", now_s) is None
+    live_path = os.path.join(gw.cache_dir, CacheShortTrendManager.live_window_relpath_for_symbol("BTCUSDC"))
+    os.makedirs(os.path.dirname(live_path), exist_ok=True)
+    atomic_write_json(live_path, {"90": {"ts": now_s}, "222": {"ts": now_s, "accel_5m_pct_min2": -0.0367}})
+    assert gw._resolve_live_accel_5m("BTCUSDC", now_s) == pytest.approx(-0.0367)
+    # Stale producer window is ignored
+    assert gw._resolve_live_accel_5m("BTCUSDC", now_s + CacheShortTrendManager.TREND_STALE_SEC + 5.0) is None
+
+    mock_inst = _make_mock_inst(price=50000.0, free_balance=2500.0, place_return={"orderId": "kin_buy", "status": "NEW"})
+    intent = {
+        "id": "intent_kin_buy",
+        "decision": "BUY",
+        "symbol": "BTCUSDC",
+        "venue": "binance",
+        "confidence": 0.9,
+        "suggested_notional_usd": 1000.0,
+        "status": "PENDING",
+        "thesis": "Near-spot dip buy on a bounce while 5m acceleration is still negative",
+    }
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        processed = gw.process_intent(intent, instruments_map={"BTC": mock_inst})
+    assert processed["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    mock_inst.place.assert_not_called()
