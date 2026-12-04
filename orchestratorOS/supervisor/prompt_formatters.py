@@ -294,7 +294,8 @@ def _format_crypto_supervisor_rules(
         "a BUY below it. A standalone `\"decision\":\"CANCEL\"` removes only your own (`by=AI`) orders.\n"
         "   - ENTRIES: Your BUY passes the same profit and trend gates as a bot order; prefer resting bids at support "
         "(`VAL`, prior swing low, bid wall) to buying near spot. "
-        f"A BUY with `confidence>={override_conf:g}` bypasses the gates: use it for a completed base with strong 1h/4h spot inflow, not a bounce. "
+        f"A BUY with `confidence>={override_conf:g}` bypasses the profit gate only (use it for a completed base with strong 1h/4h spot inflow, not a bounce); "
+        "the trend gate always refuses a BUY near spot while the short trend falls (a deep resting bid is exempt). "
         f"{budget_full}never add at the same level twice and never while your previous add is beyond its `invalidation_px`. "
         "Do not enter on 90s/5m kinematics (stale by execution, reversing within minutes); "
         "use 15m/1h structure, `flow_horizons` (1h, 4h) and `spot_cvd_15m[real_spot]`.\n"
@@ -961,8 +962,7 @@ def build_supervisor_prompt(
             else (
                 f"   - SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL): Submit {crypto_exec_spec}; "
                 "passive `LIMIT` (maker fee) rests at walls/BBO (`[agg_X]`). "
-                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and TCA `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`unfilled_off_bps` "
-                "(code knife-gate: near-spot/crossing BUY needs `acc_5m` above noise ~0.04 or real `spot_cvd_15m`>0/objective `bottom_6h` reclaim; deep resting bids exempt): "
+                "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and TCA `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`unfilled_off_bps`: "
                 "re-anchor stale/far (`|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` and do NOT chase BUY limits higher to front-run walls (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             )
         )
@@ -1113,7 +1113,7 @@ def build_supervisor_prompt(
             )
         )
         compact_gate_policy = (
-            f"bots' profit+trend gates apply to your orders unless `conf>={override_conf:g}`; AI survival breakers active"
+            f"bots' profit+trend gates apply to your orders, `conf>={override_conf:g}` lifts only the profit gate; AI survival breakers active"
             if compact_lanes
             else "no order_guard gates; AI survival breakers active"
         )

@@ -138,12 +138,17 @@ owns what they cannot decide: stop-losses, order corrections and exceptional ent
 two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestratorTrade/autonomous_intent_gateway.py),
 `evaluate_ai_guard_lane` in [`ai_survival_guard.py`](file:///home/predut/mptrade/providers/ai_survival_guard.py)):
 
-- **Guarded lane (default):** `Instrument.probe_entry_gates` evaluates read-only the same `G_PROF` reference the bots
-  obey and, for a near-spot `BUY`, the short-trend gate `GT_S`. A resting bid at least
-  `autonomous_trading_buy_kinematic_deep_bid_pct` below spot skips the trend gate. An order that passes is placed.
-- **Override lane:** a refused order is placed only when `confidence >= autonomous_trading_guard_override_min_confidence`.
-  On `SELL` this is the stop-loss lane (an exit below the profit gate). A refused order below that confidence is
-  rejected with `ai_guard_lane(...)`. A failed gate read counts as a refusal (fail closed).
+- **Guarded lane (default):** `Instrument.probe_entry_gates` evaluates read-only the short-trend gate `GT_S` for a
+  `BUY` that can execute now and the same `G_PROF` reference the bots obey. A resting bid at least the venue profit
+  margin below spot fills only on a further drop and skips the trend gate. An order that passes is placed.
+- **Override lane:** an order refused by the profit gate is placed only when
+  `confidence >= autonomous_trading_guard_override_min_confidence`. On `SELL` this is the stop-loss lane (an exit
+  below the profit gate). A refused order below that confidence is rejected with `ai_guard_lane(...)`. A failed gate
+  read counts as a refusal (fail closed).
+- **The short-trend gate is never overridable:** a `trend_deferred` verdict rejects the `BUY` at any confidence
+  (`NON_OVERRIDABLE_GATE_REASONS`). On the AI's orders of 2 Nov - 4 Dec 2026 this turned the worst case of the
+  lanes (the model declaring the override confidence whenever a gate refuses) from a loss into a small gain.
+  The former AI-only 5-minute acceleration gate was removed: over 180 days its condition showed no predictive value.
 - **Risk budget:** `compute_symbol_risk_budget` ([`order_guard.py`](file:///home/predut/mptrade/order_guard.py)) caps a
   `BUY` at `autonomous_trading_risk_budget_nav_pct` of unified NAV per symbol per 24h, counting every buyer's fills
   plus resting bids. It binds when the position is underwater (price below the 24h volume-weighted buy price) or the

@@ -51,9 +51,6 @@ DEFAULT_FLIP_MIN_EDGE_PCT: float = 0.60
 DEFAULT_TARGET_EV_FEE_MULT: float = 2.0
 DEFAULT_MIN_TARGET_RR: float = 0.50
 DEFAULT_MAX_FLIPS_6H: int = 2
-DEFAULT_BUY_MIN_ACCEL_5M: float = 0.04
-DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT: float = 1.0
-DEFAULT_BUY_KINEMATIC_MODE: str = "advisory"
 DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE: float = 0.0
 DEFAULT_RISK_BUDGET_NAV_PCT: float = 0.0
 DEFAULT_SCORECARD_WINDOW_TRADES: int = 5
@@ -125,18 +122,6 @@ def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
         "max_flips_6h": safe_nonneg_int(
             cfg.get("autonomous_trading_max_flips_6h"),
             default=DEFAULT_MAX_FLIPS_6H,
-        ),
-        "buy_min_accel_5m": safe_nonneg_float(
-            cfg.get("autonomous_trading_buy_min_accel_5m"),
-            default=DEFAULT_BUY_MIN_ACCEL_5M,
-        ),
-        "buy_kinematic_deep_bid_pct": safe_nonneg_float(
-            cfg.get("autonomous_trading_buy_kinematic_deep_bid_pct"),
-            default=DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT,
-        ),
-        "buy_kinematic_mode": normalize_advisory_mode(
-            cfg.get("autonomous_trading_buy_kinematic_mode"),
-            default=DEFAULT_BUY_KINEMATIC_MODE,
         ),
         "guard_override_min_confidence": safe_nonneg_float(
             cfg.get("autonomous_trading_guard_override_min_confidence"),

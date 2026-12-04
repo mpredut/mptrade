@@ -3082,19 +3082,28 @@ def test_probe_entry_gates_reports_profit_and_trend_refusals_without_placing(mon
     monkeypatch.setattr(_inst_mod.ct, "get_short_trend_manager", lambda: object())
     monkeypatch.setattr(_inst_mod.pw, "should_wait_short_trend", lambda *a, **k: wait["val"])
 
-    # Profit gate refuses first; the trend gate is not consulted
+    # Short trend fine, profit gate refuses
     assert inst.probe_entry_gates("BUY", 100.0) == "profit_guard"
     assert profit_calls[-1][:3] == ("BTCUSDC", "BUY", 100.0)
-    assert profit_calls[-1][3] == pytest.approx(order_guard.get_margin_cfg("binance"))
+    margin_pct = order_guard.get_margin_cfg("binance")
+    assert profit_calls[-1][3] == pytest.approx(margin_pct)
 
-    # Profit passes, short trend still adverse -> trend_deferred; a deep resting bid skips the trend gate
-    profit_ok["val"] = True
+    # Both gates refuse: the trend verdict comes first because callers treat it as final
     wait["val"] = True
     assert inst.probe_entry_gates("BUY", 100.0) == "trend_deferred"
-    assert inst.probe_entry_gates("BUY", 100.0, check_trend=False) is None
 
-    # Both gates pass; invalid input is refused; nothing is ever sent to the venue
+    # Profit passes, short trend still adverse: a BUY that can execute now is deferred, while a resting bid
+    # at least the venue profit margin below spot skips the trend gate
+    profit_ok["val"] = True
+    assert inst.probe_entry_gates("BUY", 100.0) == "trend_deferred"
+    near_spot = 100.0 / (1.0 - (margin_pct - 0.5) / 100.0)
+    deep_spot = 100.0 / (1.0 - (margin_pct + 0.5) / 100.0)
+    assert inst.probe_entry_gates("BUY", 100.0, spot_price=near_spot) == "trend_deferred"
+    assert inst.probe_entry_gates("BUY", 100.0, spot_price=deep_spot) is None
+
+    # The trend gate never judges a SELL; invalid input is refused; nothing is ever sent to the venue
+    assert inst.probe_entry_gates("SELL", 100.0, spot_price=100.0) is None
     wait["val"] = False
-    assert inst.probe_entry_gates("SELL", 100.0) is None
+    assert inst.probe_entry_gates("BUY", 100.0) is None
     assert inst.probe_entry_gates("BUY", 0.0) == "invalid_order"
     provider.place_order.assert_not_called()

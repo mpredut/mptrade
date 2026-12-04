@@ -47,6 +47,7 @@ from botcore import (
     lru_dict_put,
     normalize_side,
     obj_attr,
+    profit_diff_pct,
     resolve_patched_attr,
     safe_float,
     safe_nonneg_float,
@@ -1609,17 +1610,28 @@ class Instrument:
                 else:
                     preempt_tx.set_reason(f"{ctx.caller_module or 'bot'} placement refused ({ctx.reason})")
 
-    def probe_entry_gates(self, side: str, price: float, *, check_trend: bool = True) -> Optional[str]:
-        """Read-only verdict of the deterministic profit (G_PROF) and short-trend (GT_S) gates for a candidate order.
+    def probe_entry_gates(self, side: str, price: float, *, spot_price: Optional[float] = None) -> Optional[str]:
+        """Read-only verdict of the deterministic short-trend (GT_S) and profit (G_PROF) gates for a candidate order.
 
-        Returns the refusal reason a guarded bot order would get (``profit_guard``, ``trend_deferred``) or None
-        when the order would pass. No sizing, no venue call and no side effects; guard read errors propagate
-        so callers can fail closed.
+        Returns ``trend_deferred`` or ``profit_guard`` (the trend verdict first, since callers treat it as final)
+        or None when the order would pass. The trend gate judges a BUY that can execute now: a resting bid at
+        least the venue profit margin below ``spot_price`` fills only on a further drop and is exempt. No sizing,
+        no venue call and no side effects; guard read errors propagate so callers can fail closed.
         """
         side_u = normalize_side(side)
         px = safe_pos_float(price, default=None)
         if not side_u or px is None:
             return "invalid_order"
+        margin_pct = order_guard.get_margin_cfg(self._provider.name)
+        spot = safe_pos_float(spot_price, default=None)
+        resting = spot is not None and profit_diff_pct(side_u, px, spot) >= margin_pct
+        if side_u == "BUY" and not resting and pw.should_wait_short_trend(
+            ct.get_short_trend_manager(),
+            side_u,
+            self.symbol,
+            short_trend_cls=ct.CacheShortTrendManager,
+        ):
+            return "trend_deferred"
         regime_ctx = self._resolve_regime_context()
         if order_guard.get_profit_guard_mode_cfg(self._provider.name, side_u) != "off":
             window_ref = self._call_profit_guard_window_ref(self.symbol, side_u, None, regime_context=regime_ctx)
@@ -1628,17 +1640,10 @@ class Instrument:
                 self.symbol,
                 side_u,
                 px,
-                order_guard.get_margin_cfg(self._provider.name),
+                margin_pct,
                 **self._build_profit_guard_kwargs(window_ref, regime_ctx, None, None, None, None, include_qty=False),
             ):
                 return "profit_guard"
-        if check_trend and pw.should_wait_short_trend(
-            ct.get_short_trend_manager(),
-            side_u,
-            self.symbol,
-            short_trend_cls=ct.CacheShortTrendManager,
-        ):
-            return "trend_deferred"
         return None
 
     def min_qty(self) -> float:

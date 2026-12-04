@@ -36,8 +36,6 @@ from cachepaths import (
 from instrument_registry import canonical_display_symbol, casefold_get, resolve_symbol_identity
 from .ai_circuit_breaker import (
     DEFAULT_ADVISORY_MODE,
-    DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT,
-    DEFAULT_BUY_MIN_ACCEL_5M,
     DEFAULT_FLIP_COOLDOWN_MIN,
     DEFAULT_FLIP_MIN_EDGE_PCT,
     DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE,
@@ -840,71 +838,8 @@ def evaluate_ai_target_ev_guard(
     return True, "", metrics
 
 
-def evaluate_ai_buy_kinematic_guard(
-    *,
-    decision: str,
-    symbol: str,
-    venue: str,
-    price: float,
-    spot_price: Optional[float],
-    accel_5m: Optional[float],
-    spot_cvd_15m: Optional[float] = None,
-    reclaim_confirmed: bool = False,
-    min_accel_5m: float = DEFAULT_BUY_MIN_ACCEL_5M,
-    deep_bid_pct: float = DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT,
-) -> tuple[bool, str, dict[str, Any]]:
-    """Pure anti-falling-knife signal for near-spot/crossing AI BUYs (advisory by default).
-
-    Returns ``(allowed, reason, metrics)``.
-    - Applies to ``BUY`` only; ``min_accel_5m <= 0`` disables the guard.
-    - Resting bids at least ``deep_bid_pct`` below spot are exempt: they only fill on a further flush.
-    - Missing/stale ``accel_5m`` fails OPEN (cannot measure -> do not block AI judgment).
-    - A confirmed reclaim (``reclaim_confirmed``) or positive real spot absorption
-      (``spot_cvd_15m > 0``) exempts the BUY: the AI may judge a dip/reclaim profitable.
-    - Otherwise near-spot BUYs are flagged when ``accel_5m`` (%/min^2) is below ``min_accel_5m``,
-      so noise-level readings (e.g. ``+0.001``) never count as a reclaim.
-    """
-    min_acc = safe_nonneg_float(min_accel_5m, default=DEFAULT_BUY_MIN_ACCEL_5M)
-    if min_acc <= 0.0 or normalize_side(decision) != "BUY":
-        return True, "", {}
-    px = safe_pos_float(price, default=None)
-    if px is None:
-        return True, "", {}
-    spot = safe_pos_float(spot_price, default=None) or px
-    offset_pct = ((spot - px) / spot) * 100.0
-    deep_pct = safe_nonneg_float(deep_bid_pct, default=DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT)
-    acc = safe_float(accel_5m, default=None)
-    cvd = safe_float(spot_cvd_15m, default=None)
-    metrics: dict[str, Any] = {
-        "accel_5m": acc,
-        "min_accel_5m": round(min_acc, 5),
-        "limit_offset_pct": round(offset_pct, 3),
-        "deep_bid_pct": round(deep_pct, 3),
-        "spot_cvd_15m": cvd,
-        "reclaim_confirmed": bool(reclaim_confirmed),
-    }
-    if deep_pct > 0.0 and offset_pct >= deep_pct:
-        metrics["deep_bid_exempt"] = True
-        return True, "", metrics
-    if acc is None:
-        metrics["kinematics_unavailable"] = True
-        return True, "", metrics
-    if reclaim_confirmed:
-        metrics["reclaim_bypass"] = True
-        return True, "", metrics
-    if cvd is not None and cvd > 0.0:
-        metrics["spot_absorption_exempt"] = True
-        return True, "", metrics
-    if acc >= min_acc:
-        return True, "", metrics
-    return (
-        False,
-        (
-            f"ai_buy_kinematic_gate({symbol}@{venue}:acc_5m={fmt_signed(acc, 4)}<min={min_acc:g}%/m^2, "
-            f"offset={offset_pct:.2f}%<deep_bid={deep_pct:g}%)"
-        ),
-        metrics,
-    )
+# Gate refusals the override confidence never lifts: the short-trend gate holds on both lanes.
+NON_OVERRIDABLE_GATE_REASONS: frozenset[str] = frozenset({"trend_deferred"})
 
 
 def evaluate_ai_guard_lane(
@@ -924,8 +859,9 @@ def evaluate_ai_guard_lane(
 
     - Guarded lane (default): the order passed the deterministic profit/trend gates the bots obey
       (``gate_reason`` is None).
-    - Override lane: a gate refused it and ``confidence >= override_min_confidence``. A refused order
-      below that confidence is blocked. For SELL this is the stop-loss lane (an exit below the profit gate).
+    - Override lane: the profit gate refused it and ``confidence >= override_min_confidence``. A refused
+      order below that confidence is blocked. For SELL this is the stop-loss lane (an exit below the profit gate).
+    - A refusal in ``NON_OVERRIDABLE_GATE_REASONS`` (the short-trend gate) blocks at any confidence.
     - BUY adds are capped by the per-symbol risk budget when the position is underwater or the order
       rides the override lane; an exhausted budget blocks, a partial one clamps ``effective_usd``.
     - ``override_min_confidence <= 0`` disables the lanes (legacy bypass-all); ``risk_budget_required``
@@ -943,6 +879,8 @@ def evaluate_ai_guard_lane(
         conf = safe_nonneg_float(confidence, default=0.0) or 0.0
         if refusal is not None:
             metrics["gate_reason"] = refusal
+            if refusal in NON_OVERRIDABLE_GATE_REASONS:
+                return False, usd, f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, not overridable)", metrics
             if conf < thr:
                 return (
                     False,

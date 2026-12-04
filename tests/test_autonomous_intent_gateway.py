@@ -54,14 +54,6 @@ from providers.kraken_provider import KrakenProvider
 from providers.order_id_context import REPRICEABLE_BOTS, resolve_order_owner
 from providers.order_ohlc_utils import normalize_open_order
 
-_REAL_RESOLVE_LIVE_ACCEL_5M = AutonomousIntentGateway._resolve_live_accel_5m
-
-
-@pytest.fixture(autouse=True)
-def _confirmed_buy_kinematics(monkeypatch):
-    """Default to a confirmed 5m reclaim so non-kinematic gateway tests are not blocked by the anti-knife gate."""
-    monkeypatch.setattr(AutonomousIntentGateway, "_resolve_live_accel_5m", lambda self, symbol, now_ts: 1.0)
-
 
 @pytest.fixture
 def temp_workspace(tmp_path):
@@ -3348,11 +3340,9 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["flip_min_edge_pct"] == pytest.approx(0.40)
     assert cb_cfg["target_ev_fee_mult"] == pytest.approx(2.0)
     assert cb_cfg["min_target_rr"] == pytest.approx(1.0)
-    assert cb_cfg["buy_min_accel_5m"] == pytest.approx(0.04)
     assert cb_cfg["guard_override_min_confidence"] == pytest.approx(0.92)
     assert cb_cfg["risk_budget_nav_pct"] == pytest.approx(30.0)
-    assert cb_cfg["buy_kinematic_deep_bid_pct"] == pytest.approx(1.0)
-    assert cb_cfg["buy_kinematic_mode"] == "enforce"
+    assert not any("kinematic" in key or "accel" in key for key in cb_cfg)
 
     # 2. Pure unit tests on evaluate_ai_intent_circuit_breaker
     now_s = 1_795_000_000.0
@@ -5790,7 +5780,7 @@ def test_min_target_rr_guard_explicit_cancel_decision_horizon_and_prompt_parity(
     # Two-lane policy: no fixed "$X-$Y dip size" rule; stop-losses are HIGH urgency and gate overrides need 0.92
     assert '`urgency:"NORMAL"`' not in full_p and '`urgency:"NORMAL"`' not in comp_p
     assert 'SELL with `urgency:"HIGH"`' in full_p and "needs `confidence>=0.92`" in full_p
-    assert "bots' profit+trend gates apply to your orders unless `conf>=0.92`" in comp_p
+    assert "bots' profit+trend gates apply to your orders, `conf>=0.92` lifts only the profit gate" in comp_p
 
 
 def test_simultaneous_buys_share_cycle_venue_quote_cash_budget(tmp_path):
@@ -7009,107 +6999,6 @@ def test_annual_low_panic_sell_guard_unit_and_gateway_integration(tmp_path) -> N
 
 
 
-def test_ai_buy_kinematic_guard_flags_noise_exempts_deep_absorption_reclaim_and_fails_open():
-    from providers.ai_survival_guard import evaluate_ai_buy_kinematic_guard
-
-    base = dict(decision="BUY", symbol="BTCUSDC", venue="binance", min_accel_5m=0.04, deep_bid_pct=1.0)
-    # Noise-level positive acceleration on a near-spot BUY (2026-12-04 04:39 pattern) is flagged
-    ok, rsn, m = evaluate_ai_buy_kinematic_guard(price=51613.0, spot_price=51844.0, accel_5m=0.0012, **base)
-    assert not ok and rsn.startswith("ai_buy_kinematic_gate(BTCUSDC@binance:acc_5m=+0.0012<min=0.04")
-    assert m["limit_offset_pct"] == pytest.approx(0.446, abs=1e-3)
-    # Crossing BUY with negative acceleration (2026-12-04 01:38 pattern) is flagged
-    ok, _, _ = evaluate_ai_buy_kinematic_guard(price=53026.6, spot_price=52894.4, accel_5m=-0.076, **base)
-    assert not ok
-    # Missing/stale kinematics fail OPEN (cannot measure -> do not block AI judgment)
-    ok, rsn, m = evaluate_ai_buy_kinematic_guard(price=52900.0, spot_price=53000.0, accel_5m=None, **base)
-    assert ok and rsn == "" and m["kinematics_unavailable"] is True
-    # Positive real spot absorption (spot_cvd_15m>0) exempts a near-spot BUY even with negative acc
-    ok, _, m = evaluate_ai_buy_kinematic_guard(price=52900.0, spot_price=53000.0, accel_5m=-0.076, spot_cvd_15m=2_900_000.0, **base)
-    assert ok and m["spot_absorption_exempt"] is True
-    # Confirmed bottom_6h reclaim exempts a near-spot BUY even with negative acc
-    ok, _, m = evaluate_ai_buy_kinematic_guard(price=52900.0, spot_price=53000.0, accel_5m=-0.076, reclaim_confirmed=True, **base)
-    assert ok and m["reclaim_bypass"] is True
-    # Real positive acceleration passes
-    ok, rsn, _ = evaluate_ai_buy_kinematic_guard(price=51960.0, spot_price=52201.0, accel_5m=0.147, **base)
-    assert ok and rsn == ""
-    # Deep resting bid (>=1% below spot) is exempt even while accelerating down
-    ok, _, m = evaluate_ai_buy_kinematic_guard(price=51000.0, spot_price=54055.0, accel_5m=-0.2, **base)
-    assert ok and m["deep_bid_exempt"] is True
-    # SELL and disabled threshold are never gated
-    assert evaluate_ai_buy_kinematic_guard(price=50000.0, spot_price=50000.0, accel_5m=-1.0, **{**base, "decision": "SELL"})[0]
-    assert evaluate_ai_buy_kinematic_guard(price=50000.0, spot_price=50000.0, accel_5m=-1.0, **{**base, "min_accel_5m": 0.0})[0]
-
-
-def test_gateway_buy_kinematic_advisory_allows_enforce_blocks_and_fails_open(temp_workspace, monkeypatch):
-    from cachetrend import CacheShortTrendManager
-    from state_io import atomic_write_json
-
-    monkeypatch.setattr(AutonomousIntentGateway, "_resolve_live_accel_5m", _REAL_RESOLVE_LIVE_ACCEL_5M)
-    ws, _ = temp_workspace
-    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
-    gw.buy_kinematic_mode = "advisory"  # advisory: AI owns the dip/reclaim judgment
-    now_s = time.time()
-    assert gw._resolve_live_accel_5m("BTCUSDC", now_s) is None
-    live_path = os.path.join(gw.cache_dir, CacheShortTrendManager.live_window_relpath_for_symbol("BTCUSDC"))
-    os.makedirs(os.path.dirname(live_path), exist_ok=True)
-    atomic_write_json(live_path, {"90": {"ts": now_s}, "222": {"ts": now_s, "accel_5m_pct_min2": -0.0367}})
-    assert gw._resolve_live_accel_5m("BTCUSDC", now_s) == pytest.approx(-0.0367)
-    assert gw._resolve_live_accel_5m("BTCUSDC", now_s + CacheShortTrendManager.TREND_STALE_SEC + 5.0) is None
-    # No orderbook snapshot -> spot_cvd absorption alternative unavailable
-    assert gw._resolve_live_spot_cvd_15m("BTCUSDC", now_s) is None
-
-    def _buy_intent(tag):
-        return {
-            "id": tag, "decision": "BUY", "symbol": "BTCUSDC", "venue": "binance",
-            "confidence": 0.9, "suggested_notional_usd": 1000.0, "status": "PENDING",
-            "thesis": "Near-spot dip buy while 5m acceleration is negative",
-        }
-
-    # Advisory (default): negative-acc near-spot BUY is ALLOWED with an observational marker
-    mock_adv = _make_mock_inst(price=50000.0, free_balance=2500.0, place_return={"orderId": "kin_adv", "status": "NEW"})
-    with patch.object(gw, "_dispatch_notify", return_value=True):
-        adv = gw.process_intent(_buy_intent("intent_kin_adv"), instruments_map={"BTC": mock_adv})
-    assert adv["status"] == "EXECUTED"
-    assert "ai_buy_kinematic_gate" in str(adv.get("buy_kinematic_advisory", ""))
-    mock_adv.place.assert_called()
-
-    # Enforce mode: same negative-acc near-spot BUY is hard-blocked
-    gw_enf = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
-    gw_enf.buy_kinematic_mode = "enforce"
-    mock_enf = _make_mock_inst(price=50000.0, free_balance=2500.0, place_return={"orderId": "kin_enf", "status": "NEW"})
-    with patch.object(gw_enf, "_dispatch_notify", return_value=True):
-        blocked = gw_enf.process_intent(_buy_intent("intent_kin_enf"), instruments_map={"BTC": mock_enf})
-    assert blocked["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
-    mock_enf.place.assert_not_called()
-
-    # Fail-open: missing/stale kinematics is ALLOWED even in enforce mode
-    mock_open = _make_mock_inst(price=50000.0, free_balance=2500.0, place_return={"orderId": "kin_open", "status": "NEW"})
-    with patch.object(gw_enf, "_resolve_live_accel_5m", return_value=None), patch.object(gw_enf, "_dispatch_notify", return_value=True):
-        opened = gw_enf.process_intent(_buy_intent("intent_kin_open"), instruments_map={"BTC": mock_open})
-    assert opened["status"] == "EXECUTED"
-    mock_open.place.assert_called()
-
-    # Enforce + real spot absorption (spot_cvd_15m>0): ALLOWED via objective bypass (not over-blocked)
-    from cachepaths import CACHE_ORDERBOOK_DEPTH_PREFIX, telemetry_cache_file_path
-    ob_path = telemetry_cache_file_path(gw_enf.cache_dir, CACHE_ORDERBOOK_DEPTH_PREFIX.rstrip("_"), "BTCUSDC")
-    os.makedirs(os.path.dirname(ob_path), exist_ok=True)
-    atomic_write_json(ob_path, {"ts": now_s, "spot_cvd_15m_usd": 2_900_000.0})
-    assert gw_enf._resolve_live_spot_cvd_15m("BTCUSDC", now_s) == pytest.approx(2_900_000.0)
-    mock_cvd = _make_mock_inst(price=50000.0, free_balance=2500.0, place_return={"orderId": "kin_cvd", "status": "NEW"})
-    with patch.object(gw_enf, "_resolve_live_accel_5m", return_value=-0.0367), patch.object(gw_enf, "_dispatch_notify", return_value=True):
-        cvd_ok = gw_enf.process_intent(_buy_intent("intent_kin_cvd"), instruments_map={"BTC": mock_cvd})
-    assert cvd_ok["status"] == "EXECUTED"
-    mock_cvd.place.assert_called()
-
-    # Enforce + objective bottom_6h reclaim (negative acc AND negative CVD): ALLOWED via reclaim bypass
-    atomic_write_json(ob_path, {"ts": now_s, "spot_cvd_15m_usd": -500_000.0})
-    mock_rec = _make_mock_inst(price=50000.0, free_balance=2500.0, place_return={"orderId": "kin_rec", "status": "NEW"})
-    with patch.object(gw_enf, "_resolve_live_accel_5m", return_value=-0.0367), patch.object(gw_enf, "_dispatch_notify", return_value=True):
-        rec_ok = gw_enf.process_intent(_buy_intent("intent_kin_rec"), instruments_map={"BTC": mock_rec}, reclaim_confirmed=True)
-    assert rec_ok["status"] == "EXECUTED"
-    mock_rec.place.assert_called()
-
-
 def test_ai_guard_lane_and_symbol_risk_budget_pure():
     from order_guard import compute_symbol_risk_budget
     from providers.ai_survival_guard import evaluate_ai_guard_lane
@@ -7140,6 +7029,10 @@ def test_ai_guard_lane_and_symbol_risk_budget_pure():
         )
         assert not ok and rsn.startswith(f"ai_guard_lane(BTCUSDC@binance:{side} refused by profit_guard, conf=0.91<override=0.92")
         assert m == {"gate_reason": "profit_guard"}
+    # A short-trend refusal is final at any confidence; only the profit gate is overridable
+    ok, _, rsn, m = evaluate_ai_guard_lane(decision="BUY", confidence=0.97, gate_reason="trend_deferred", effective_usd=800.0, **base)
+    assert not ok and rsn == "ai_guard_lane(BTCUSDC@binance:BUY refused by trend_deferred, not overridable)"
+    assert m == {"gate_reason": "trend_deferred"}
     # Override lane: very sure. A SELL stop-loss needs no budget; a BUY consumes it
     ok, usd, rsn, m = evaluate_ai_guard_lane(decision="SELL", confidence=0.92, gate_reason="profit_guard", effective_usd=800.0, **base)
     assert ok and usd == 800.0 and m["guard_lane"] == "override"
@@ -7195,7 +7088,7 @@ def _lane_intent(side, *, conf, px, usd=1000.0, **extra):
     }
 
 
-def test_gateway_ai_orders_pass_profit_and_trend_gates_unless_very_sure(temp_workspace):
+def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_sure(temp_workspace):
     ws, _ = temp_workspace
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
     gw.guard_override_min_confidence = 0.92
@@ -7212,12 +7105,19 @@ def test_gateway_ai_orders_pass_profit_and_trend_gates_unless_very_sure(temp_wor
     assert rec["circuit_breaker_reason"].startswith("ai_guard_lane(BTCUSDC@binance:BUY refused by profit_guard")
     assert rec["guard_gate_reason"] == "profit_guard" and "guard_lane" not in rec
     inst.place.assert_not_called()
-    # Near-spot BUY: the trend gate is consulted; a resting bid >= 1% below spot is probed without it
-    assert inst.probe_entry_gates.call_args.kwargs == {"check_trend": True}
-    _run(_lane_intent("BUY", conf=0.88, px=49000.0))
-    assert inst.probe_entry_gates.call_args.kwargs == {"check_trend": False}
+    # The instrument receives the live spot and decides itself whether the bid rests deep enough to skip the trend gate
+    assert inst.probe_entry_gates.call_args.args == ("BUY", 49900.0)
+    assert inst.probe_entry_gates.call_args.kwargs == {"spot_price": pytest.approx(50000.0)}
 
-    # Very sure -> override lane
+    # A short-trend refusal is final: even a very sure BUY is rejected
+    inst.probe_entry_gates.return_value = "trend_deferred"
+    rec = _run(_lane_intent("BUY", conf=0.95, px=49950.0))
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"] == "ai_guard_lane(BTCUSDC@binance:BUY refused by trend_deferred, not overridable)"
+    inst.place.assert_not_called()
+
+    # Very sure -> override lane, for the profit gate only
+    inst.probe_entry_gates.return_value = "profit_guard"
     rec = _run(_lane_intent("BUY", conf=0.93, px=49900.0))
     assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override" and rec["guard_gate_reason"] == "profit_guard"
 
@@ -7231,7 +7131,7 @@ def test_gateway_ai_orders_pass_profit_and_trend_gates_unless_very_sure(temp_wor
     inst._provider.free_balance.return_value = 0.5
     rec = _run(_lane_intent("SELL", conf=0.88, px=50100.0))
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "SELL refused by profit_guard" in rec["circuit_breaker_reason"]
-    assert inst.probe_entry_gates.call_args.kwargs == {"check_trend": False}
+    assert inst.probe_entry_gates.call_args.args[0] == "SELL"
     rec = _run(_lane_intent("SELL", conf=0.92, px=50100.0))
     assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override"
 
