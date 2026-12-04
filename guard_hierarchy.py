@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from abc import ABC
 from collections.abc import Mapping
+import math
 import os
 import sys
 import time
@@ -845,7 +846,16 @@ def resolve_high_stake_min_notional_usd(
     side: Optional[str] = None,
     require_key: bool = False,
 ) -> float:
-    """Resolve the unified high-stake notional threshold (high_stake_min_notional_usd) from margins."""
+    """Resolve the high-stake notional threshold (high_stake_min_notional_usd) from margins.
+
+    An optional symmetric ``<side>_high_stake_min_notional_usd`` key overrides the unified key for that
+    side; ``0`` disables GLLM1 vetting on that side (returns ``+inf``).
+    """
+    side_l = side.lower() if isinstance(side, str) else ""
+    if isinstance(margins, dict) and side_l in ("buy", "sell"):
+        side_thr = safe_nonneg_float(margins.get(f"{side_l}_high_stake_min_notional_usd"), default=None)
+        if side_thr is not None:
+            return side_thr if side_thr > 0.0 else math.inf
     if isinstance(margins, dict) and "high_stake_min_notional_usd" in margins:
         return safe_pos_float(margins.get("high_stake_min_notional_usd"), default=700.0) or 700.0
     if require_key:

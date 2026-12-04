@@ -29,8 +29,8 @@ flowchart TD
     
     P3 -- War / Energy Critical Shock (GLLM3) --> VetoGeo["⛔ VETO_STOP (GLLM3 · GEO-SHIELD)"]
     P3 -- Elevated Geopolitical Risk (GLLM3) --> ScaleGeo["📉 DOWNSCALE_QTY (GLLM3 · GEO-SHIELD: 25-50%)"]
-    P3 -- Large Order (≥ €700) Vetoed (GLLM1) --> VetoStake["⛔ VETO_STOP (GLLM1 · HIGH-STAKE)"]
-    P3 -- Large Order (≥ €700) Scaled (GLLM1) --> ScaleStake["📉 DOWNSCALE_QTY (GLLM1 · HIGH-STAKE)"]
+    P3 -- Large BUY (≥ $1500) Vetoed (GLLM1) --> VetoStake["⛔ VETO_STOP (GLLM1 · HIGH-STAKE)"]
+    P3 -- Large BUY (≥ $1500) Scaled (GLLM1) --> ScaleStake["📉 DOWNSCALE_QTY (GLLM1 · HIGH-STAKE)"]
     P3 -- Passed / Approved --> Exec["🚀 EXCHANGE DISPATCH\n(Executed with Final Safe Quantity)"]
 ```
 
@@ -48,7 +48,7 @@ To ensure absolute transparency between microsecond execution and qualitative re
 | **`GI_OBOOK`, `GI_WHALE`, `GI_FUNDING`** | [`external_order_guard.py`](file:///home/predut/mptrade/external_order_guard.py) | 🚫 **NO LLM** (Pure Microstructure) | $0\text{ ms}$ (Local cache) | Every BUY & large SELL ($\ge \$700$) |
 | **`GLLM3`** (`llm_geopolitical`) | [`llm_order_guard.py`](file:///home/predut/mptrade/llm_order_guard.py)<br>↳ [`geopolitical_guard.py`](file:///home/predut/mptrade/intelligence/macro/geopolitical_guard.py) | 🤖 **BACKGROUND LLM** | $< 1\text{ ms}$ at pre-trade | Asynchronous cycle: **Every 4.5 hours** |
 | **`GLLM2`** (`llm_sentiment`) | [`llm_order_guard.py`](file:///home/predut/mptrade/llm_order_guard.py)<br>↳ [`sentiment_advisor.py`](file:///home/predut/mptrade/intelligence/sentiment/sentiment_advisor.py) | 🤖 **BACKGROUND LLM** | $0\text{ ms}$ at pre-trade | Asynchronous cycle: **Every 3.0 hours** |
-| **`GLLM1`** (`llm_high_stake`) | [`llm_order_guard.py`](file:///home/predut/mptrade/llm_order_guard.py)<br>↳ [`high_stake_guard.py`](file:///home/predut/mptrade/intelligence/sentiment/guards/high_stake_guard.py) | 🤖 **ACTIVE LLM** | $\sim 10\text{--}15\text{ s}$ | Event-driven: **BUY / SELL $\ge 700\text{ EUR/USD}$** |
+| **`GLLM1`** (`llm_high_stake`) | [`llm_order_guard.py`](file:///home/predut/mptrade/llm_order_guard.py)<br>↳ [`high_stake_guard.py`](file:///home/predut/mptrade/intelligence/sentiment/guards/high_stake_guard.py) | 🤖 **ACTIVE LLM** | $\sim 10\text{--}15\text{ s}$ | Event-driven: **BUY $\ge 1500\text{ USD}$** (SELL unvetted) |
 
 ---
 
@@ -121,7 +121,7 @@ To ensure absolute transparency between microsecond execution and qualitative re
        - **Recommended Action:** `ALLOW` | `TRIM_PROFITS` | `DEFENSIVE` | `HALT_NEW_BUYS`
        - **Risk Level:** `LOW` | `MODERATE` | `HIGH` | `EXTREME`
   3. `HighStakeGuard` (`[P3C · HIGH-STAKE]` / `GLLM1`):
-     - *Pre-Trade Trigger:* Fires **for orders $\ge$ `high_stake_min_notional_usd = 700.0`**. Orders below 700 USD pass immediately with $0\text{ ms}$ latency (`ACCEPT`).
+     - *Pre-Trade Trigger:* Fires **for `BUY` orders $\ge$ `high_stake_min_notional_usd = 1500.0`**; `sell_high_stake_min_notional_usd = 0` leaves `SELL` unvetted. Orders below the threshold pass immediately with $0\text{ ms}$ latency (`ACCEPT`).
      - *Context Ingested:* Real-time synthesis of L2 orderbook imbalance, overhead whale walls, funding rates, whale OI positioning, Fear & Greed index, and current geopolitical threat state.
      - *Decisions:*
        - `APPROVED`: Allows execution (`ALLOW`, 100% scale).

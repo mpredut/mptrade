@@ -2212,6 +2212,59 @@ def test_high_stake_cache_reuse_across_buckets_and_100pct_notional_jump(monkeypa
     assert len(qlimit2_calls) == 2
 
 
+def test_high_stake_side_threshold_disables_llm_vetting_on_sell_only(monkeypatch):
+    """`sell_high_stake_min_notional_usd = 0` removes GLLM1 vetting from SELL while BUY keeps the unified threshold."""
+    import math
+
+    from guard_hierarchy import resolve_high_stake_min_notional_usd
+
+    side_margins = {"high_stake_min_notional_usd": 1500.0, "sell_high_stake_min_notional_usd": 0}
+    assert resolve_high_stake_min_notional_usd(side_margins, side="BUY", require_key=True) == pytest.approx(1500.0)
+    assert resolve_high_stake_min_notional_usd(side_margins, side="SELL", require_key=True) == math.inf
+    assert resolve_high_stake_min_notional_usd({"high_stake_min_notional_usd": 1500.0}, side="SELL") == pytest.approx(1500.0)
+    assert resolve_high_stake_min_notional_usd(
+        {"high_stake_min_notional_usd": 1500.0, "buy_high_stake_min_notional_usd": 900.0}, side="BUY"
+    ) == pytest.approx(900.0)
+
+    hsg_mod._HIGH_STAKE_DECISION_CACHE.clear()
+    monkeypatch.setattr(hsg_mod, "is_llm_guard_exempt", lambda explicit_client=False: False)
+    llm_calls = []
+    monkeypatch.setattr(hsg_mod, "collect_pretrade_telemetry", lambda symbol, **kw: {"whale_flow": 1.15})
+    monkeypatch.setattr(
+        hsg_mod,
+        "query_topic_json",
+        lambda client, topic, prompt, **kw: (
+            llm_calls.append(prompt) or {"decision": "DOWNSCALE", "suggested_scale": 0.5, "reason": "scale to 50%"}
+        ),
+    )
+    monkeypatch.setattr(order_guard, "_load_margins", lambda: _margins(
+        internal_guard_mode="enforce",
+        intelligence_guards_mode="enforce",
+        llm_guard_mode="enforce",
+        high_stake_min_notional_usd=1500.0,
+        sell_high_stake_min_notional_usd=0,
+        regime_context_max_age_sec=120.0,
+    ))
+    now_ts = time.time()
+
+    # A large bot SELL is no longer vetted or downscaled by the LLM
+    ok_s, _, scale_s = order_guard.check_intelligence_guards(
+        MockProvider(), "BTCUSDC", "SELL", 100.0, regime_context=make_test_regime_context(), qty=75.0, now=now_ts + 1.0
+    )
+    assert ok_s is True and scale_s == pytest.approx(1.0)
+    assert llm_calls == []
+
+    # BUY below the unified threshold passes unvetted; at or above it the LLM still vets
+    ok_b1, _, scale_b1 = order_guard.check_intelligence_guards(
+        MockProvider(), "BTCUSDC", "BUY", 100.0, regime_context=make_test_regime_context(), qty=14.0, now=now_ts + 2.0
+    )
+    assert ok_b1 is True and scale_b1 == pytest.approx(1.0) and llm_calls == []
+    ok_b2, _, scale_b2 = order_guard.check_intelligence_guards(
+        MockProvider(), "BTCUSDC", "BUY", 100.0, regime_context=make_test_regime_context(), qty=16.0, now=now_ts + 3.0
+    )
+    assert ok_b2 is True and scale_b2 == pytest.approx(0.5) and len(llm_calls) == 1
+
+
 def test_check_intelligence_guards_cache_hit_across_g_prof_gllm1_bypass_gllm1_iter9_s1(monkeypatch):
     """[ITER9 #1] check_intelligence_guards cache hit across G_PROF/GLLM1 bypass & GLLM1 re-eval when un-bypassed."""
     # 1. check_intelligence_guards cache hit across G_PROF/GLLM1 bypass & GLLM1 re-eval when un-bypassed

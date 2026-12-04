@@ -35,7 +35,7 @@ flowchart TD
         direction TB
         FG["Fear & Greed Collector (API / TTL 1h)"]
         MB["Market Breadth 24h Advance/Decline"]
-        HSG["HighStakeGuard<br/>(Event-driven: BUY/SELL >= 700 USD)"]
+        HSG["HighStakeGuard<br/>(Event-driven: BUY >= 1500 USD)"]
         ADV["SentimentAdvisor<br/>(Periodic 3h / cachedb)"]
         note3["Google Gemini LLM integrated"]
     end
@@ -110,7 +110,7 @@ The LLM (tiered Gemini 4 Neon via the isolated `agy-bot` CLI: `gemini-4-neon-xhi
   - **Event-Driven (no fixed timer)**: Triggered strictly when a trading bot intends to submit an order.
   - **Activation conditions (Symmetric BUY & SELL)**:
     1. All local guards ($0\text{ ms}$: `G_QLIMIT2`, `GI_OBOOK`, `GI_WHALE`, `GI_FUNDING`) run symmetrically on **every** `BUY` and `SELL` order regardless of size.
-    2. `GLLM1` (`HighStakeGuard`) activates symmetrically on `BUY` and `SELL` exclusively when notional value $\ge 700\text{ USD}$ (`high_stake_min_notional_usd = 700.0`). Orders below $700\text{ USD}$ or Stop-Loss exits do not invoke synchronous LLM checks.
+    2. `GLLM1` (`HighStakeGuard`) activates when notional value $\ge 1500\text{ USD}$ (`high_stake_min_notional_usd = 1500.0`); an optional symmetric `<side>_high_stake_min_notional_usd` overrides it per side and `sell_high_stake_min_notional_usd = 0` leaves `SELL` unvetted. Orders below the threshold, `SELL` orders, or Stop-Loss exits do not invoke synchronous LLM checks.
     3. Notional cache protection: if an order context was recently evaluated at a similar notional level ($\pm 20\%$), the cached decision is reused without re-querying the LLM.
 - **Possible decisions**: `allow`, `downscale` (on BUY), `defer_wait` (on SELL during an active short squeeze), `hard_veto` (full block).
 
@@ -156,7 +156,8 @@ AGY_PROJECT=autonommptrade            # Dedicated workspace for autonomous calls
 
 # GLLM1: High-Stake Notional Guard (order_guard.conf) - Symmetric BUY & SELL
 llm_guard_mode=enforce                # Execution mode: off | shadow | enforce
-high_stake_min_notional_usd=700.0     # Unified notional threshold (USD) for GLLM1 activation (BUY & SELL)
+high_stake_min_notional_usd=1500.0    # Unified notional threshold (USD) for GLLM1 activation
+sell_high_stake_min_notional_usd=0    # Optional per-side override; 0 = no GLLM1 vetting on SELL
 llm_timeout_sec=120.0                 # Maximum timeout for LLM response
 llm_fallback=allow                    # Fail-open safety policy on LLM timeout
 
