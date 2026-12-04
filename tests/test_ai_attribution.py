@@ -225,6 +225,43 @@ def test_ai_attribution_pure_evaluation_and_override_audit():
     assert "t212:NVDA_US_EQ" in rep_eq["ai_by_symbol"]
 
 
+def test_ai_attribution_guard_lane_audit_scores_each_power_by_the_move_since_the_fill():
+    """Filled intents carrying ``guard_lane`` are grouped by lane, side and bot-order replacement and scored
+    by the price move since the fill in the order's favor (BUY up, SELL down)."""
+    now_s = 1_795_300_000.0
+
+    def _filled(iid, side, px, lane, age_s, **extra):
+        return {
+            "intent_id": iid, "timestamp": now_s - age_s, "decision": side, "symbol": "BTCUSDC", "venue": "binance",
+            "order_type": "MARKET", "status": "EXECUTED", "model_used": "m", "clamped_notional_usd": 500.0,
+            "guard_lane": lane,
+            "execution_payload": {"orderId": iid, "status": "FILLED", "executedQty": "0.01", "avg_fill_price": px},
+            **extra,
+        }
+
+    intents = [
+        _filled("stop_1", "SELL", 52000.0, "override", 7200.0),                      # price fell to 50000 -> right
+        _filled("stop_2", "SELL", 49000.0, "override", 6000.0),                      # price rose to 50000 -> wrong
+        _filled("entry_1", "BUY", 49500.0, "guarded", 5000.0),                       # right
+        _filled("swap_1", "SELL", 51000.0, "override", 4000.0, replaced_orders=[{"order_id": "bot_1", "price": 50500.0}]),
+        _filled("legacy_1", "BUY", 49000.0, None, 3000.0),                           # no lane -> not audited
+    ]
+    rep = evaluate_ai_attribution(intents, now_ts=now_s, lookback_days=7.0, scope="crypto", live_prices={"BTCUSDC": 50000.0})
+    lanes = rep["ai_guard_lane_audit"]
+    assert set(lanes) == {"guarded:BUY", "override:SELL", "override:SELL:replaced"}
+    assert lanes["override:SELL"] == {"filled": 2, "scored": 2, "right_rate_pct": 50.0, "avg_edge_pct": pytest.approx(0.903, abs=0.01)}
+    assert lanes["guarded:BUY"]["right_rate_pct"] == 100.0 and lanes["guarded:BUY"]["avg_edge_pct"] == pytest.approx(1.01, abs=0.01)
+    assert lanes["override:SELL:replaced"]["filled"] == 1
+
+    # Without a live price the fills are counted but not scored
+    unscored = evaluate_ai_attribution(intents, now_ts=now_s, lookback_days=7.0, scope="crypto")["ai_guard_lane_audit"]
+    assert unscored["override:SELL"] == {"filled": 2, "scored": 0, "right_rate_pct": None, "avg_edge_pct": None}
+
+    txt = format_ai_attribution_report(rep)
+    assert "-- Guard lanes (price move since the fill, in the order's favor) --" in txt
+    assert "override:SELL" in txt and "50.0%" in txt
+
+
 def test_ai_attribution_workspace_loader_and_cli(tmp_path, capsys):
     """Verify workspace loader and standalone CLI verify_tools/ai_attribution_report.py emit valid JSON and text reports."""
     now_s = datetime.now(timezone.utc).timestamp()

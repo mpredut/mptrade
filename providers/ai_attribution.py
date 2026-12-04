@@ -641,6 +641,7 @@ def evaluate_ai_attribution(
     all_unfilled_lim_offs: list[float] = []
     all_filled_rows: list[dict[str, Any]] = []
     filled_rows: list[dict[str, Any]] = []
+    lane_audit: dict[str, dict[str, Any]] = {}
 
     for it in items:
         if not isinstance(it, dict):
@@ -697,6 +698,19 @@ def evaluate_ai_attribution(
         px = _extract_intent_exec_price(it)
         if px <= 0.0:
             continue
+
+        # Guard-lane audit: how the price moved since each filled order, in the order's favor (BUY up, SELL down).
+        if in_window and (lane := clean_scalar_str(it.get("guard_lane"))):
+            la = lane_audit.setdefault(
+                f"{lane}:{side}:replaced" if it.get("replaced_orders") else f"{lane}:{side}",
+                {"filled": 0, "scored": 0, "right": 0, "sum_edge_pct": 0.0},
+            )
+            la["filled"] += 1
+            if (live_px := _resolve_live_price_for_symbol(prices_map, ven, sym)) is not None and live_px > 0.0:
+                lane_edge = compute_signed_price_edge_pct(side, px, live_px)
+                la["scored"] += 1
+                la["right"] += 1 if lane_edge > 0.0 else 0
+                la["sum_edge_pct"] += lane_edge
 
         raw_ov = it.get("advisory_guards_overridden")
         ov_codes = sorted({
@@ -942,6 +956,15 @@ def evaluate_ai_attribution(
         "ai_by_venue": by_venue,
         "ai_by_symbol": by_symbol,
         "ai_by_model": by_model,
+        "ai_guard_lane_audit": {
+            power: {
+                "filled": la["filled"],
+                "scored": la["scored"],
+                "right_rate_pct": round((la["right"] / la["scored"]) * 100.0, 1) if la["scored"] else None,
+                "avg_edge_pct": round(la["sum_edge_pct"] / la["scored"], 3) if la["scored"] else None,
+            }
+            for power, la in sorted(lane_audit.items())
+        },
         "advisory_guard_override_audit": override_audit,
         "trade_plan_calibration": trade_plan_calibration,
         "execution_quality": execution_quality,
@@ -1024,6 +1047,19 @@ def format_ai_attribution_report(report: Mapping[str, Any]) -> str:
                 f"{safe_nonneg_float(m.get('win_rate_pct'), 0.0):>5.1f}% "
                 f"{fmt_signed(safe_float(m.get('avg_net_edge_pct'), 0.0) or 0.0, 2):>6}% "
                 f"{_fmt_usd(m.get('total_net_usd')):>10} {_fmt_pf(m.get('profit_factor')):>6}"
+            )
+
+    lane_rep = report.get("ai_guard_lane_audit") if isinstance(report.get("ai_guard_lane_audit"), Mapping) else {}
+    if lane_rep:
+        lines.append("")
+        lines.append("-- Guard lanes (price move since the fill, in the order's favor) --")
+        lines.append(f"  {'Lane:Side':<28} {'Fil':>4} {'Scr':>4} {'Right%':>7} {'Avg%':>7}")
+        for power, m in sorted(lane_rep.items()):
+            rr = safe_float(m.get("right_rate_pct"), default=None)
+            avg = safe_float(m.get("avg_edge_pct"), default=None)
+            lines.append(
+                f"  {power:<28} {safe_nonneg_int(m.get('filled'), 0):>4} {safe_nonneg_int(m.get('scored'), 0):>4} "
+                f"{(f'{rr:.1f}%' if rr is not None else 'n/a'):>7} {(f'{fmt_signed(avg, 2)}%' if avg is not None else 'n/a'):>7}"
             )
 
     by_sym = report.get("ai_by_symbol") if isinstance(report.get("ai_by_symbol"), Mapping) else {}
