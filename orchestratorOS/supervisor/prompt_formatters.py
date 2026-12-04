@@ -74,8 +74,8 @@ from providers.ai_survival_guard import (
     _MAX_BOT_FLIP_COOLDOWN_SEC,
 )
 from providers.intent_execution import (
+    resolve_ai_deep_passive_ttl_cap_sec,
     resolve_ai_default_order_ttl_sec,
-    resolve_ai_limit_order_ttl_sec,
 )
 from providers.intent_telemetry import evaluate_open_order_front_run_rr
 
@@ -111,43 +111,43 @@ def _format_crypto_exec_clauses(
     *,
     market_min_conf: float,
     near_ttl_min: float,
-    deep_ttl_min: float,
+    deep_cap_h: float,
 ) -> Tuple[str, str]:
     """Build SSOT full-execution and compact-execution clauses from configured thresholds."""
     mkt_enabled = market_min_conf > 0.0
     full_spec = (
         f'adaptive `"order_type": "MARKET"` (`conf>={market_min_conf:g}` on HL/Binance; HL IOC 50bp cap) or fee-aware `"LIMIT"` '
         f"(crossing <=+/-0.25% on Binance USDC `taker <= maker`; post-only maker on HL/Kraken; "
-        f"auto-TTL in `monitororder`: {near_ttl_min:g}m near-spot <=0.5%, {deep_ttl_min:g}m deep >0.5%, or `ttl_min`)"
+        f"auto-TTL `monitororder`: {near_ttl_min:g}m near <=0.5%; deep >0.5% per `horizon_h` (cap {deep_cap_h:g}h) or `ttl_min`)"
         if mkt_enabled
         else (
             'fee-aware `"order_type": "LIMIT"` (crossing on Binance USDC `taker <= maker`; post-only maker on HL/Kraken; '
-            f"auto-TTL {near_ttl_min:g}m near-spot / {deep_ttl_min:g}m deep or `ttl_min`)"
+            f"auto-TTL {near_ttl_min:g}m near; deep per `horizon_h` (cap {deep_cap_h:g}h) or `ttl_min`)"
         )
     )
     compact_spec = (
         f"adaptive `MARKET` (`conf>={market_min_conf:g}` HL/Binance) or fee-aware `LIMIT` "
-        f"(crossing Binance, post-only HL/Kraken; auto-TTL {near_ttl_min:g}m/{deep_ttl_min:g}m)"
+        f"(crossing Binance, post-only HL/Kraken; auto-TTL {near_ttl_min:g}m near / `horizon_h` deep cap {deep_cap_h:g}h)"
         if mkt_enabled
-        else f"fee-aware `LIMIT` (crossing Binance, post-only HL/Kraken; auto-TTL {near_ttl_min:g}m/{deep_ttl_min:g}m)"
+        else f"fee-aware `LIMIT` (crossing Binance, post-only HL/Kraken; auto-TTL {near_ttl_min:g}m near / `horizon_h` deep cap {deep_cap_h:g}h)"
     )
     return full_spec, compact_spec
 
 
-def _default_crypto_ttl_mins() -> Tuple[float, float]:
+def _default_crypto_ttl_params() -> Tuple[float, float]:
     base_s = resolve_ai_default_order_ttl_sec()
-    deep_s = resolve_ai_limit_order_ttl_sec({}, limit_price=1.02, live_price=1.0, base_ttl_sec=base_s)
-    return round(base_s / 60.0, 1), round(deep_s / 60.0, 1)
+    cap_h = resolve_ai_deep_passive_ttl_cap_sec() / 3600.0
+    return round(base_s / 60.0, 1), round(cap_h, 1)
 
 
-_DEFAULT_NEAR_TTL_MIN, _DEFAULT_DEEP_TTL_MIN = _default_crypto_ttl_mins()
+_DEFAULT_NEAR_TTL_MIN, _DEFAULT_DEEP_CAP_H = _default_crypto_ttl_params()
 (
     _CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC,
     _CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC,
 ) = _format_crypto_exec_clauses(
     market_min_conf=DEFAULT_MARKET_MIN_CONFIDENCE,
     near_ttl_min=_DEFAULT_NEAR_TTL_MIN,
-    deep_ttl_min=_DEFAULT_DEEP_TTL_MIN,
+    deep_cap_h=_DEFAULT_DEEP_CAP_H,
 )
 
 
@@ -833,11 +833,11 @@ def build_supervisor_prompt(
     ann_pos52w = gw_th["annual_low_sell_pos52w_pct"]
     ann_min_conf = gw_th["annual_low_sell_min_confidence"]
     sc_cd_mode = gw_th["scorecard_cooldown_mode"]
-    near_ttl_m, deep_ttl_m = _default_crypto_ttl_mins()
+    near_ttl_m, deep_cap_h = _default_crypto_ttl_params()
     crypto_exec_spec, crypto_compact_spec = _format_crypto_exec_clauses(
         market_min_conf=mkt_min_conf,
         near_ttl_min=near_ttl_m,
-        deep_ttl_min=deep_ttl_m,
+        deep_cap_h=deep_cap_h,
     )
     xs_target_lbl = "tokenized xStocks"
     if spec.can_trade:

@@ -37,6 +37,7 @@ from .intent_state import (
     ai_intent_client_order_id,
     append_intent_history,
     collect_known_ai_order_ids,
+    extract_intent_horizon_hours,
     extract_intent_limit_price,
     extract_intent_order_type,
     extract_intent_trade_plan_levels,
@@ -79,18 +80,31 @@ def resolve_ai_default_order_ttl_sec() -> float:
     return val
 
 
+def resolve_ai_deep_passive_ttl_cap_sec() -> float:
+    """Return the ``AI_DEEP_PASSIVE_TTL_CAP_SEC`` ceiling for horizon-derived deep passive AI LIMIT TTL."""
+    raw = env_values_map(_REPO_ROOT, ("AI_DEEP_PASSIVE_TTL_CAP_SEC",)).get("AI_DEEP_PASSIVE_TTL_CAP_SEC")
+    val = safe_pos_float(raw, default=None)
+    if val is None:
+        raise ValueError(f"Missing or invalid required float env var: AI_DEEP_PASSIVE_TTL_CAP_SEC={raw!r}")
+    return val
+
+
 def resolve_ai_limit_order_ttl_sec(
     intent: Any,
     *,
     limit_price: float,
     live_price: float,
     base_ttl_sec: Optional[float] = None,
+    deep_cap_sec: Optional[float] = None,
 ) -> float:
     """Resolve effective ``monitororder`` TTL (seconds) for an AI ``LIMIT`` order.
 
     Explicit AI ``ttl_min``/``ttl_sec`` takes precedence (clamped to [60s, 86400s]).
-    Otherwise near-spot limits (<= 0.50% from live) inherit ``AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC``
-    and deep passive limits (> 0.50% from live) derive ``15x`` (capped at 24h).
+    Otherwise near-spot limits (<= 0.50% from live) inherit ``AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC``.
+    Deep passive limits (> 0.50% from live) persist for the thesis ``horizon_h`` (formulaic
+    correlation), clamped to [15x base floor, ``AI_DEEP_PASSIVE_TTL_CAP_SEC``]; without a declared
+    horizon they derive the 15x base floor. Structural invalidation / defensive cancels retire the
+    order earlier than the TTL.
     """
     if (explicit_ttl := extract_intent_ttl_sec(intent)) is not None:
         return explicit_ttl
@@ -102,7 +116,15 @@ def resolve_ai_limit_order_ttl_sec(
     if lim_px is not None and live_px is not None:
         dist_ratio = abs(lim_px - live_px) / live_px
         if dist_ratio > _AI_LIMIT_NEAR_SPOT_DIST_RATIO:
-            return round(min(eff_base * _AI_LIMIT_DEEP_PASSIVE_TTL_MULT, _AI_LIMIT_TTL_MAX_SEC), 1)
+            floor_sec = min(eff_base * _AI_LIMIT_DEEP_PASSIVE_TTL_MULT, _AI_LIMIT_TTL_MAX_SEC)
+            horizon_h = extract_intent_horizon_hours(intent)
+            if horizon_h is None:
+                return round(floor_sec, 1)
+            cap_sec = safe_pos_float(deep_cap_sec, default=None)
+            if cap_sec is None:
+                cap_sec = resolve_ai_deep_passive_ttl_cap_sec()
+            cap_sec = max(min(cap_sec, _AI_LIMIT_TTL_MAX_SEC), floor_sec)
+            return round(min(max(horizon_h * 3600.0, floor_sec), cap_sec), 1)
     return round(min(eff_base, _AI_LIMIT_TTL_MAX_SEC), 1)
 
 
@@ -1217,6 +1239,7 @@ __all__ = [
     "preflight_intent_and_resolve_price",
     "reconcile_open_intent_by_client_id",
     "record_shadow_intent_observation",
+    "resolve_ai_deep_passive_ttl_cap_sec",
     "resolve_ai_default_order_ttl_sec",
     "resolve_ai_limit_order_ttl_sec",
     "resolve_intent_execution_price",

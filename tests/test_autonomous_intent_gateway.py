@@ -6656,6 +6656,25 @@ def test_pass33_gateway_partial_fill_cancel_guard_and_xstock_cost_basis_future_f
     assert xs["alloc_price"] == pytest.approx(130.0)
 
 
+def test_deep_passive_ttl_horizon_correlation_and_cap_fail_fast(monkeypatch):
+    """Deep passive AI LIMIT TTL derives from thesis horizon_h (clamped to floor/cap); cap config is fail-fast."""
+    import providers.intent_execution as ie
+
+    cap_cfg = ie.resolve_ai_deep_passive_ttl_cap_sec()
+    assert cap_cfg == pytest.approx(43200.0)
+    # horizon 72h capped to config cap; horizon 4h honored; sub-floor horizon clamps to 15x base floor (60m)
+    assert ie.resolve_ai_limit_order_ttl_sec({"horizon_h": 72}, limit_price=39.0, live_price=40.0, base_ttl_sec=240.0) == pytest.approx(min(72 * 3600.0, cap_cfg))
+    assert ie.resolve_ai_limit_order_ttl_sec({"horizon_h": 4}, limit_price=39.0, live_price=40.0, base_ttl_sec=240.0, deep_cap_sec=43200.0) == pytest.approx(14400.0)
+    assert ie.resolve_ai_limit_order_ttl_sec({"horizon_h": 0.5}, limit_price=39.0, live_price=40.0, base_ttl_sec=240.0, deep_cap_sec=43200.0) == pytest.approx(3600.0)
+    # no declared horizon -> legacy 15x floor; explicit ttl_min and near-spot still take precedence
+    assert ie.resolve_ai_limit_order_ttl_sec({}, limit_price=39.0, live_price=40.0, base_ttl_sec=240.0) == pytest.approx(3600.0)
+    assert ie.resolve_ai_limit_order_ttl_sec({"horizon_h": 72, "ttl_min": 3}, limit_price=39.0, live_price=40.0, base_ttl_sec=240.0, deep_cap_sec=43200.0) == pytest.approx(180.0)
+    assert ie.resolve_ai_limit_order_ttl_sec({"horizon_h": 72}, limit_price=39.9, live_price=40.0, base_ttl_sec=240.0, deep_cap_sec=43200.0) == pytest.approx(240.0)
+    monkeypatch.setattr(ie, "env_values_map", lambda *a, **k: {})
+    with pytest.raises(ValueError, match="AI_DEEP_PASSIVE_TTL_CAP_SEC"):
+        ie.resolve_ai_deep_passive_ttl_cap_sec()
+
+
 def test_high_conviction_market_execution_policy_ttl_and_ledger_cancel_reconciliation(temp_workspace):
     """Verify polymorphic AI MARKET capability, confidence gating, formulaic LIMIT TTL forwarding, and OrderLedger CANCEL_ACK reconciliation."""
     from providers.base import MarketDataProvider
