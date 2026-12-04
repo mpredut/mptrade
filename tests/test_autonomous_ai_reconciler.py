@@ -3291,7 +3291,7 @@ def test_open_limit_orders_macro_benchmarks_and_last_cycle_execution_status(tmp_
     )
     prompt_empty_oo = captured_prompts[-1]
     assert "Active Open Limit Orders on Exchange — open_limit_orders: [] (none resting)" in prompt_empty_oo
-    assert "BOT & OPERATOR ORDERS (`by=BOT`/`by=MANUAL`): they passed the profit gate: leave them." in prompt_empty_oo
+    assert "BOT & OPERATOR ORDERS (`by=BOT`/`by=MANUAL`): not yours to cancel or replace; code ignores such requests." in prompt_empty_oo
     assert "by=AI" in prompt_empty_oo
 
 
@@ -3394,7 +3394,8 @@ def test_bot_vs_ai_fill_attribution_and_reversal_prompt(temp_env):
     assert "BTCUSDC Last Action=SELL (by=BOT" in prompt_text
     assert "by=AI)" in prompt_text
     assert "by=BOT" in prompt_text
-    assert "Replace one only when very sure (`confidence>=0.92`) with your own same-side order" in prompt_text
+    assert "Only a stop-loss SELL (`urgency:\"HIGH\"`, `confidence>=0.92`) may free inventory locked in their SELL orders" in prompt_text
+    assert "Code defers a stop-loss for 60m after a bot BUY of that symbol and while a fast fall is braking (V turn)" in prompt_text
     assert 'A standalone `"decision":"CANCEL"` removes only your own (`by=AI`) orders.' in prompt_text
     assert "If a bot SOLD prematurely" not in prompt_text
 

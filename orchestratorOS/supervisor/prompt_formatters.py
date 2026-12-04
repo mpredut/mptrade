@@ -61,6 +61,7 @@ from providers.ai_circuit_breaker import (
     DEFAULT_MIN_TARGET_RR,
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
     DEFAULT_RISK_BUDGET_NAV_PCT,
+    DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
     DEFAULT_TARGET_EV_FEE_MULT,
     DEFAULT_XSTOCK_SELL_COOLDOWN_HOURS,
     DEFAULT_XSTOCK_SELL_CRASH_MIN_CONFIDENCE,
@@ -244,6 +245,7 @@ def _format_crypto_supervisor_rules(
     *,
     override_conf: float,
     budget_nav_pct: float,
+    sl_grace_min: float,
     annual_low_pos52w_pct: float,
     xs_exception_sfx: str,
     compact: bool,
@@ -260,7 +262,7 @@ def _format_crypto_supervisor_rules(
             "a 52w-low break on volume is an exit; "
             "(2) Exits: stop out on a close beyond `invalidation_px`, never widen it or average down; "
             "TP into resistance, runner while 4h holds; "
-            f"(3) Bot/operator orders: replace only with your own better same-side order at `conf>={override_conf:g}`; "
+            "(3) Bot/operator orders: never cancel or replace them (only a HIGH-urgency stop-loss frees inventory locked in their SELLs); "
             f"(4) Entries: resting bids at support, adds only at a new lower level, {budget_compact}no 90s/5m entry triggers; "
             f"(5) Stops: {_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE}; "
             "(6) Confidence = P(right at `horizon_h`) vs Scorecard/Calibration.\n"
@@ -287,11 +289,17 @@ def _format_crypto_supervisor_rules(
         "Take-profit: trim into resistance, exhaustion or fading flow, keep a runner only while 4h structure holds, "
         "scale `target_px`/`horizon_h` to `atr`/`swing_wave`. "
         f"A SELL below the profit gate is a stop-loss and needs `confidence>={override_conf:g}` "
-        f"(at `Pos52w<={annual_low_pos52w_pct:g}%` also `urgency:\"HIGH\"`){xs_exception_sfx}.\n"
-        "   - BOT & OPERATOR ORDERS (`by=BOT`/`by=MANUAL`): they passed the profit gate: leave them. "
-        f"Replace one only when very sure (`confidence>={override_conf:g}`) with your own same-side order carrying `cancel_order_ids:[...]` "
-        "(or `cancel_bot_open_orders:true`): a SELL above it (better take-profit; a HIGH-urgency stop-loss may free the inventory), "
-        "a BUY below it. A standalone `\"decision\":\"CANCEL\"` removes only your own (`by=AI`) orders.\n"
+        f"(at `Pos52w<={annual_low_pos52w_pct:g}%` also `urgency:\"HIGH\"`){xs_exception_sfx}. "
+        + (
+            f"Code defers a stop-loss for {sl_grace_min:g}m after a bot BUY of that symbol and while a fast fall is braking "
+            "(V turn): re-issue it next cycle if still valid.\n"
+            if sl_grace_min > 0.0
+            else "\n"
+        )
+        + "   - BOT & OPERATOR ORDERS (`by=BOT`/`by=MANUAL`): not yours to cancel or replace; code ignores such requests. "
+        f"Only a stop-loss SELL (`urgency:\"HIGH\"`, `confidence>={override_conf:g}`) may free inventory locked in their SELL orders "
+        "(`cancel_bot_open_orders:true` or `cancel_order_ids:[...]`). "
+        "A standalone `\"decision\":\"CANCEL\"` removes only your own (`by=AI`) orders.\n"
         "   - ENTRIES: Your BUY passes the same profit and trend gates as a bot order; prefer resting bids at support "
         "(`VAL`, prior swing low, bid wall) to buying near spot. "
         f"A BUY with `confidence>={override_conf:g}` bypasses the profit gate only (use it for a completed base with strong 1h/4h spot inflow, not a bounce); "
@@ -565,6 +573,9 @@ def _resolve_gateway_survival_prompt_thresholds(
         ),
         "risk_budget_nav_pct": safe_nonneg_float(
             cb_cfg.get("risk_budget_nav_pct"), default=DEFAULT_RISK_BUDGET_NAV_PCT
+        ),
+        "stop_loss_bot_entry_grace_min": safe_nonneg_float(
+            cb_cfg.get("stop_loss_bot_entry_grace_min"), default=DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN
         ),
     }
 
@@ -908,6 +919,7 @@ def build_supervisor_prompt(
     sc_cd_mode = gw_th["scorecard_cooldown_mode"]
     override_conf = gw_th["guard_override_min_confidence"]
     budget_nav_pct = gw_th["risk_budget_nav_pct"]
+    sl_grace_min = gw_th["stop_loss_bot_entry_grace_min"]
     near_ttl_m, deep_cap_h = _default_crypto_ttl_params()
     crypto_exec_spec, crypto_compact_spec = _format_crypto_exec_clauses(
         market_min_conf=mkt_min_conf,
@@ -1027,7 +1039,7 @@ def build_supervisor_prompt(
         )
         conf_rubric = (
             f"`0.85-0.87`=valid, `0.88-0.91`=regime+structure+flow, `>={override_conf:g}`=very sure "
-            "[gate override/stop-loss/order replacement/xStock]"
+            "[profit-gate override/stop-loss/xStock]"
             if crypto_lanes
             else "`0.85-0.87`=valid, `0.88-0.91`=multi-TF+flow, `>=0.92`=extreme [MARKET/xStock/Pos52w<=20% loss SELL]"
         )
@@ -1038,6 +1050,7 @@ def build_supervisor_prompt(
                 _format_crypto_supervisor_rules(
                     override_conf=override_conf,
                     budget_nav_pct=budget_nav_pct,
+                    sl_grace_min=sl_grace_min,
                     annual_low_pos52w_pct=ann_pos52w,
                     xs_exception_sfx=xs_exception_sfx,
                     compact=False,
@@ -1104,6 +1117,7 @@ def build_supervisor_prompt(
                 _format_crypto_supervisor_rules(
                     override_conf=override_conf,
                     budget_nav_pct=budget_nav_pct,
+                    sl_grace_min=sl_grace_min,
                     annual_low_pos52w_pct=ann_pos52w,
                     xs_exception_sfx="",
                     compact=True,

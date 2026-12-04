@@ -44,6 +44,7 @@ from .ai_circuit_breaker import (
     DEFAULT_SCORECARD_COOLDOWN_HOURS,
     DEFAULT_SCORECARD_MAX_LOSS_STREAK,
     DEFAULT_SCORECARD_WINDOW_TRADES,
+    DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
     DEFAULT_TARGET_EV_FEE_MULT,
     DEFAULT_XSTOCK_SELL_COOLDOWN_HOURS,
     DEFAULT_XSTOCK_SELL_CRASH_MIN_CONFIDENCE,
@@ -835,6 +836,59 @@ def evaluate_ai_target_ev_guard(
                     ),
                     metrics,
                 )
+    return True, "", metrics
+
+
+# The producer's "5m" kinematics (vel_5m_pct_min, accel_5m_pct_min2) are fitted over this window.
+KINEMATIC_WINDOW_MIN: float = 5.0
+
+
+def evaluate_ai_stop_loss_deferral(
+    *,
+    symbol: str,
+    venue: str,
+    now_ts: float,
+    recent_bot_buy: Optional[Mapping[str, Any]] = None,
+    bot_entry_grace_min: float = DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
+    vel_5m: Optional[float] = None,
+    accel_5m: Optional[float] = None,
+    margin_pct: Optional[float] = None,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Pure deferral verdict for a by=AI stop-loss (a SELL below the profit gate). Returns ``(allowed, reason, metrics)``.
+
+    - Bot-entry grace: a position a bot bought less than ``bot_entry_grace_min`` ago is the bot's to manage.
+      Right after a drawdown buy "structure broken" is always true, so an immediate stop only sells the low.
+    - V-brake: a fall of at least one profit margin per kinematic window that is already braking and projected
+      to stop within the window (``|vel_5m| / accel_5m``) is followed by a rebound more often than by another leg.
+    Missing or stale inputs never defer: an exit is not blocked by a failed read.
+    """
+    metrics: dict[str, Any] = {}
+    grace_min = safe_nonneg_float(bot_entry_grace_min, default=DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN)
+    if grace_min > 0.0 and isinstance(recent_bot_buy, Mapping):
+        buy_ts = parse_pos_epoch_s(recent_bot_buy.get("ts")) or 0.0
+        age_min = (resolve_now_ts(now_ts) - buy_ts) / 60.0
+        if buy_ts > 0.0 and 0.0 <= age_min < grace_min:
+            metrics.update(bot_buy_age_min=round(age_min, 1), bot_entry_grace_min=grace_min)
+            return (
+                False,
+                f"ai_stop_loss_bot_entry_grace({symbol}@{venue}: bot BUY {age_min:.1f}m ago < {grace_min:g}m)",
+                metrics,
+            )
+    vel = safe_float(vel_5m, default=None)
+    acc = safe_float(accel_5m, default=None)
+    margin = safe_pos_float(margin_pct, default=None)
+    if vel is not None and acc is not None and margin is not None and acc > 0.0 and vel <= -(margin / KINEMATIC_WINDOW_MIN):
+        stop_in_min = -vel / acc
+        if stop_in_min <= KINEMATIC_WINDOW_MIN:
+            metrics.update(vel_5m=vel, accel_5m=acc, stop_in_min=round(stop_in_min, 2))
+            return (
+                False,
+                (
+                    f"ai_stop_loss_v_brake({symbol}@{venue}: vel_5m={fmt_signed(vel, 3)}%/m braking at "
+                    f"{fmt_signed(acc, 3)}%/m^2, stop in {stop_in_min:.1f}m)"
+                ),
+                metrics,
+            )
     return True, "", metrics
 
 

@@ -989,7 +989,7 @@ def test_passive_limit_orders_order_replacement_and_contrarian_dip_prompt(temp_w
     # Crypto two-lane policy (live order_guard.conf): regime-first supervisor rules replace dip accumulation
     assert "REGIME FIRST: Classify each symbol" in prompt and "CONTRARIAN DIP ACCUMULATION" not in prompt
     assert "SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL)" in prompt
-    assert "BOT & OPERATOR ORDERS (`by=BOT`/`by=MANUAL`): they passed the profit gate: leave them." in prompt
+    assert "BOT & OPERATOR ORDERS (`by=BOT`/`by=MANUAL`): not yours to cancel or replace; code ignores such requests." in prompt
     assert "corrective `BUY` `LIMIT` at `best_bid`" not in prompt
     assert '"order_type": "LIMIT" | "MARKET"' in prompt
     assert '"ttl_min": null' in prompt
@@ -3342,6 +3342,7 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["min_target_rr"] == pytest.approx(1.0)
     assert cb_cfg["guard_override_min_confidence"] == pytest.approx(0.92)
     assert cb_cfg["risk_budget_nav_pct"] == pytest.approx(30.0)
+    assert cb_cfg["stop_loss_bot_entry_grace_min"] == pytest.approx(60.0)
     assert not any("kinematic" in key or "accel" in key for key in cb_cfg)
 
     # 2. Pure unit tests on evaluate_ai_intent_circuit_breaker
@@ -7150,6 +7151,86 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "gate_unavailable" in rec["circuit_breaker_reason"]
 
 
+def test_ai_stop_loss_deferral_pure_bot_entry_grace_and_v_brake():
+    from providers.ai_survival_guard import KINEMATIC_WINDOW_MIN, evaluate_ai_stop_loss_deferral
+
+    now = 1_796_430_000.0
+    base = dict(symbol="TAOUSDC", venue="binance", now_ts=now, margin_pct=1.15)
+    # Nothing known: an exit is never deferred by a missing read
+    assert evaluate_ai_stop_loss_deferral(**base) == (True, "", {})
+    # A position a bot bought two minutes ago is the bot's to manage for the grace period
+    ok, rsn, m = evaluate_ai_stop_loss_deferral(
+        recent_bot_buy={"ts": now - 120.0, "price": 140.35}, bot_entry_grace_min=60.0, **base
+    )
+    assert not ok and rsn == "ai_stop_loss_bot_entry_grace(TAOUSDC@binance: bot BUY 2.0m ago < 60m)"
+    assert m == {"bot_buy_age_min": 2.0, "bot_entry_grace_min": 60.0}
+    assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 3660.0}, bot_entry_grace_min=60.0, **base)[0]
+    assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 120.0}, bot_entry_grace_min=0.0, **base)[0]
+    # V-brake: a fall of at least one profit margin per kinematic window (1.15% / 5 min = 0.23 %/min) that is
+    # braking to a stop within the window
+    assert KINEMATIC_WINDOW_MIN == 5.0
+    ok, rsn, m = evaluate_ai_stop_loss_deferral(vel_5m=-0.60, accel_5m=0.20, **base)
+    assert not ok and rsn.startswith("ai_stop_loss_v_brake(TAOUSDC@binance: vel_5m=") and rsn.endswith("stop in 3.0m)")
+    assert m["stop_in_min"] == 3.0
+    # Still accelerating down (the TAO stop of 2026-12-05 01:09), a slow fall, gentle braking or no margin: allowed
+    assert evaluate_ai_stop_loss_deferral(vel_5m=-2.03, accel_5m=-0.33, **base)[0]
+    assert evaluate_ai_stop_loss_deferral(vel_5m=-0.20, accel_5m=0.20, **base)[0]
+    assert evaluate_ai_stop_loss_deferral(vel_5m=-0.60, accel_5m=0.05, **base)[0]
+    assert evaluate_ai_stop_loss_deferral(vel_5m=-0.60, accel_5m=0.20, **{**base, "margin_pct": None})[0]
+
+
+def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_braking_fall(temp_workspace):
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+    gw.stop_loss_bot_entry_grace_min = 60.0
+    inst = _make_mock_inst(price=50000.0, free_balance=0.5, place_return={"orderId": "sl_ord", "status": "NEW"})
+    inst.probe_entry_gates.return_value = "profit_guard"  # a SELL below the profit gate rides the stop-loss lane
+
+    def _run(intent, *, bot_buy=None, kin=(None, None)):
+        with patch.object(gw, "_dispatch_notify", return_value=True), \
+             patch.object(gw, "_resolve_recent_bot_opposite_fill", return_value=bot_buy) as bot_fill, \
+             patch.object(gw, "_resolve_live_kinematics_5m", return_value=kin):
+            rec = gw.process_intent(intent, instruments_map={"BTC": inst})
+        return rec, bot_fill
+
+    rec, bot_fill = _run(_lane_intent("SELL", conf=0.93, px=50100.0))
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override"
+    assert bot_fill.call_args_list[0].args[-1] == pytest.approx(3600.0)  # the grace window, in seconds
+
+    # A bot bought the symbol two minutes ago: the stop-loss is deferred, nothing is sold
+    inst.place.reset_mock()
+    rec, _ = _run(
+        _lane_intent("SELL", conf=0.93, px=50090.0),
+        bot_buy={"ts": time.time() - 120.0, "price": 50500.0, "side": "BUY", "actor": "BOT"},
+    )
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: bot BUY 2.")
+    inst.place.assert_not_called()
+
+    # A fast fall that is already braking (V turn): deferred as well
+    rec, _ = _run(_lane_intent("SELL", conf=0.93, px=50080.0), kin=(-0.60, 0.20))
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "ai_stop_loss_v_brake(BTCUSDC@binance" in rec["circuit_breaker_reason"]
+    inst.place.assert_not_called()
+
+    # A take-profit (guarded lane) is never deferred
+    inst.probe_entry_gates.return_value = None
+    rec, _ = _run(_lane_intent("SELL", conf=0.88, px=50070.0), kin=(-0.60, 0.20))
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "guarded"
+
+    # The kinematics reader returns the producer's fresh 5m velocity and acceleration, and nothing when stale
+    from cachetrend import CacheShortTrendManager
+    from cachepaths import resolve_cachedb_filepath
+
+    now_s = time.time()
+    live_path = str(resolve_cachedb_filepath(os.path.join(gw.cache_dir, CacheShortTrendManager.live_window_relpath_for_symbol("BTCUSDC"))))
+    os.makedirs(os.path.dirname(live_path), exist_ok=True)
+    with open(live_path, "w", encoding="utf-8") as fh:
+        json.dump({"222": {"vel_5m_pct_min": -0.61, "accel_5m_pct_min2": 0.21, "ts": now_s}}, fh)
+    assert gw._resolve_live_kinematics_5m("BTCUSDC", now_s) == (pytest.approx(-0.61), pytest.approx(0.21))
+    assert gw._resolve_live_kinematics_5m("BTCUSDC", now_s + CacheShortTrendManager.TREND_STALE_SEC + 5.0) == (None, None)
+
+
 def test_gateway_guard_lanes_skip_equities_and_legacy_default(temp_workspace):
     ws, _ = temp_workspace
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
@@ -7270,40 +7351,35 @@ def test_risk_budget_does_not_count_the_resting_bids_an_ai_buy_replaces(temp_wor
     # No replacement: fills (4200) plus both resting bids (2669.55 + 300) exhaust the 5100 budget
     plain = _budget({"decision": "BUY"}, 0.92)
     assert plain["used_usd"] == pytest.approx(7169.55) and plain["left_usd"] == 0.0
-    # Very sure and bidding lower: the named bot bid is replaced, so it is no longer used budget
-    swap = _budget({"decision": "BUY", "cancel_order_ids": ["733775933"]}, 0.92)
-    assert swap["used_usd"] == pytest.approx(4500.0) and swap["replaced_usd"] == pytest.approx(2669.55)
-    assert swap["left_usd"] == pytest.approx(2669.55)
-    # The replace-only rule still decides: not sure enough, or bidding above the bot bid, replaces nothing
-    assert _budget({"decision": "BUY", "cancel_order_ids": ["733775933"]}, 0.91)["replaced_usd"] == 0.0
-    assert _budget({"decision": "BUY", "cancel_order_ids": ["733775933"]}, 0.95, px=145.0)["replaced_usd"] == 0.0
-    # The AI's own bid is credited when the intent replaces its open orders; all bot bids with the bot flag
+    # The AI's own bid is credited when the intent replaces its open orders or names it
     own = _budget({"decision": "BUY", "replace_open_orders": True}, 0.86)
     assert own["replaced_usd"] == pytest.approx(300.0) and own["used_usd"] == pytest.approx(6869.55)
-    assert _budget({"decision": "BUY", "cancel_bot_open_orders": True}, 0.93)["replaced_usd"] == pytest.approx(2669.55)
+    assert _budget({"decision": "BUY", "cancel_order_ids": ["ai_old"]}, 0.86)["replaced_usd"] == pytest.approx(300.0)
+    # A bot bid is never the AI's to replace, at any confidence or price, so it always counts as used
+    for intent, conf, px in (
+        ({"decision": "BUY", "cancel_order_ids": ["733775933"]}, 0.95, 140.1),
+        ({"decision": "BUY", "cancel_bot_open_orders": True}, 0.95, 140.1),
+    ):
+        assert _budget(intent, conf, px)["replaced_usd"] == 0.0
+    # Outside the two-lane scope (legacy) the AI may still preempt bot orders, and the budget follows
+    gw.guard_override_min_confidence = 0.0
+    assert _budget({"decision": "BUY", "cancel_order_ids": ["733775933"]}, 0.86)["replaced_usd"] == pytest.approx(2669.55)
+    gw.guard_override_min_confidence = 0.92
 
-    # End to end: the defensive swap goes through and removes the bot bid; the same order without the
-    # override confidence may not touch the bot bid and is stopped by the exhausted budget
-    def _submit(conf):
-        inst.cancel_order.reset_mock()
-        inst.open_orders.return_value = [dict(bot_bid)]
-        with nav, patch.object(gw, "_dispatch_notify", return_value=True):
-            return gw.submit(
-                {"decision": "BUY", "symbol": "TAOUSDC", "venue": "binance", "order_type": "LIMIT", "limit_price": 140.1,
-                 "suggested_notional_usd": 400.0, "confidence": conf, "cancel_order_ids": ["733775933"]},
-                source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"TAOUSDC": inst},
-            )
-
-    rec = _submit(0.92)
-    assert rec["status"] == "EXECUTED" and rec["canceled_prior_open_orders"] == ["733775933"]
-    inst.cancel_order.assert_called_once_with("733775933")
-    rec = _submit(0.91)
+    # End to end: naming a bot bid does not remove it, and the exhausted budget stops the AI's own bid
+    inst.open_orders.return_value = [dict(bot_bid)]
+    with nav, patch.object(gw, "_dispatch_notify", return_value=True):
+        rec = gw.submit(
+            {"decision": "BUY", "symbol": "TAOUSDC", "venue": "binance", "order_type": "LIMIT", "limit_price": 140.1,
+             "suggested_notional_usd": 400.0, "confidence": 0.95, "cancel_order_ids": ["733775933"]},
+            source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"TAOUSDC": inst},
+        )
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
     assert rec["circuit_breaker_reason"].startswith("ai_risk_budget_exhausted(TAOUSDC@binance:underwater")
     inst.cancel_order.assert_not_called()
 
 
-def test_bot_orders_are_replaced_only_by_a_better_same_side_ai_order(temp_workspace):
+def test_bot_orders_are_cancelled_only_by_an_urgent_ai_stop_loss(temp_workspace):
     ws, _ = temp_workspace
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
     gw.guard_override_min_confidence = 0.92
@@ -7330,28 +7406,27 @@ def test_bot_orders_are_replaced_only_by_a_better_same_side_ai_order(temp_worksp
             )
 
     sell = {"decision": "SELL", "order_type": "LIMIT", "suggested_notional_usd": 300.0, "cancel_bot_open_orders": True}
-    # A better take-profit replaces only the bot SELL priced below it
-    rec = _submit({**sell, "limit_price": 80000.0, "confidence": 0.93})
-    assert rec["status"] == "EXECUTED"
-    assert rec["canceled_prior_open_orders"] == ["bot_sell_lo"] and rec["bot_cancel_denied"] == ["bot_sell_hi"]
-    assert rec["replaced_orders"] == [{"order_id": "bot_sell_lo", "side": "SELL", "price": 79000.0, "qty": 0.01}]
-    inst.cancel_order.assert_called_once_with("bot_sell_lo")
-
-    # Not very sure: no bot order is touched, the AI order still goes out on free balance
-    rec = _submit({**sell, "limit_price": 80000.0, "confidence": 0.90})
+    # A better take-profit does not replace a bot SELL, however sure the AI is; its own order still goes out
+    rec = _submit({**sell, "limit_price": 80000.0, "confidence": 0.95})
     assert rec["status"] == "EXECUTED" and "canceled_prior_open_orders" not in rec
     assert rec["bot_cancel_denied"] == ["bot_sell_hi", "bot_sell_lo"]
     inst.cancel_order.assert_not_called()
 
-    # A HIGH-urgency stop-loss frees inventory locked in bot take-profits even though it sits below them
+    # A HIGH-urgency stop-loss frees the inventory locked in bot take-profits; below the override confidence it does not
     rec = _submit({**sell, "limit_price": 78000.0, "confidence": 0.93, "urgency": "HIGH"})
     assert rec["status"] == "EXECUTED" and sorted(rec["canceled_prior_open_orders"]) == ["bot_sell_hi", "bot_sell_lo"]
+    assert [o["order_id"] for o in rec["replaced_orders"]] == ["bot_sell_hi", "bot_sell_lo"] or sorted(
+        o["order_id"] for o in rec["replaced_orders"]
+    ) == ["bot_sell_hi", "bot_sell_lo"]
+    rec = _submit({**sell, "limit_price": 78000.0, "confidence": 0.90, "urgency": "HIGH"})
+    assert "canceled_prior_open_orders" not in rec and rec["bot_cancel_denied"] == ["bot_sell_hi", "bot_sell_lo"]
 
-    # Symmetric on BUY: only the bot bid above the AI's lower bid is replaced
+    # A BUY never touches a bot bid, even a lower and very sure one
     buy = {"decision": "BUY", "order_type": "LIMIT", "suggested_notional_usd": 300.0, "cancel_bot_open_orders": True}
-    rec = _submit({**buy, "limit_price": 78000.0, "confidence": 0.93})
-    assert rec["status"] == "EXECUTED"
-    assert rec["canceled_prior_open_orders"] == ["bot_buy_hi"] and rec["bot_cancel_denied"] == ["bot_buy_lo"]
+    rec = _submit({**buy, "limit_price": 78000.0, "confidence": 0.95})
+    assert rec["status"] == "EXECUTED" and "canceled_prior_open_orders" not in rec
+    assert rec["bot_cancel_denied"] == ["bot_buy_hi", "bot_buy_lo"]
+    inst.cancel_order.assert_not_called()
 
     # A standalone CANCEL never removes a bot/operator order, but still cancels the AI's own
     rec = _submit({"decision": "CANCEL", "confidence": 0.95, "cancel_order_ids": ["bot_sell_lo", "bot_buy_lo"]})

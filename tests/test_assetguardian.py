@@ -327,7 +327,13 @@ class AssetGuardianTest(unittest.TestCase):
             self.assertEqual(shallow, (7.0, 0.20))
             self.assertEqual(middle, (10.0, 0.30))
             self.assertEqual(deepest, (14.0, 0.50))
-            self.assertEqual(ag.GUARDED_BUY_THRESHOLD, 7.0)
+            # Every drawdown tier, not only the first, goes through the guards (cascade brake, profit gate, LLM vetting)
+            for tier in ((7.0, 0.20), (10.0, 0.30), (14.0, 0.50)):
+                with patch.object(ag, "_submit_campaign_tier", side_effect=lambda *a: a[-1]("cid")) as submit, \
+                     patch.object(ag, "buy_with_all_cash", return_value={"orderId": "x"}) as buy:
+                    ag._submit_buy_tier("TAOUSDC", 140.0, 1000.0, tier, state)
+                submit.assert_called_once()
+                self.assertTrue(buy.call_args.kwargs["respect_guard"])
 
         with self.subTest(msg="test_legacy_global_campaign_maps_only_to_btc"):
             state = MemoryState({

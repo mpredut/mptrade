@@ -175,7 +175,6 @@ _SELL_INIT_ALLOC = round(
 SELL_TIERS = tuple(
     zip(_SELL_ORDERED, _progressive_tier_allocations(len(_SELL_ORDERED), _SELL_INIT_ALLOC, mode="linear"))
 )
-GUARDED_BUY_THRESHOLD = min((t for t, _ in BUY_TIERS), default=None)
 TRACKED_SYMBOLS = tuple(symbols_for(None, "assetguardian"))
 LEGACY_BUY_SYMBOL = TRACKED_SYMBOLS[0] if TRACKED_SYMBOLS else "BTCUSDC"
 ORDER_MISSING_CONFIRMATIONS = required_int_env("AG_ORDER_MISSING_CONFIRMATIONS")
@@ -2103,7 +2102,6 @@ def _submit_sell_tier(symbol, current_price, tier, state):
 
 def _submit_buy_tier(symbol, current_price, cash_amount, tier, state):
     threshold, allocation = tier
-    respect_guard = GUARDED_BUY_THRESHOLD is not None and threshold == GUARDED_BUY_THRESHOLD
     cash_f = _finite_float(cash_amount, positive=True)
     px_f = _finite_float(current_price, positive=True)
     if cash_f is None or px_f is None:
@@ -2113,7 +2111,7 @@ def _submit_buy_tier(symbol, current_price, cash_amount, tier, state):
         {"threshold": threshold, "allocation": allocation, "requested_cash": cash_amount},
         lambda client_order_id: buy_with_all_cash(
             buy_symbol=symbol, cash_amount=cash_amount,
-            client_order_id=client_order_id, respect_guard=respect_guard,
+            client_order_id=client_order_id, respect_guard=True,
         ),
     )
 

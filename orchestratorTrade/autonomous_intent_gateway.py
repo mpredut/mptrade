@@ -58,6 +58,7 @@ from botcore import (
     safe_pos_float,
     split_csv,
 )
+from cachetrend import CacheShortTrendManager
 from cachepaths import (
     AUTO_ORDER_INTENTS_STATE_FILENAME,
     CACHE_CURRENT_PRICE_FILENAME,
@@ -84,7 +85,7 @@ from intelligence.sentiment.collectors.guard_probe_collector import (
     probe_deterministic_guards,
 )
 import notify_engine.ntfyapi as _ntfyapi
-from order_guard import compute_symbol_risk_budget
+from order_guard import compute_symbol_risk_budget, get_margin_cfg
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
 from providers.ai_circuit_breaker import (
     DEFAULT_ADVISORY_MODE,
@@ -98,6 +99,7 @@ from providers.ai_circuit_breaker import (
     DEFAULT_MIN_TARGET_RR,
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
     DEFAULT_RISK_BUDGET_NAV_PCT,
+    DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
     DEFAULT_SCORECARD_COOLDOWN_HOURS,
     DEFAULT_SCORECARD_MAX_LOSS_STREAK,
     DEFAULT_SCORECARD_WINDOW_TRADES,
@@ -119,6 +121,7 @@ from providers.ai_survival_guard import (
     evaluate_ai_annual_low_sell_guard,
     evaluate_ai_decision_scorecard,
     evaluate_ai_guard_lane,
+    evaluate_ai_stop_loss_deferral,
     evaluate_ai_ping_pong_guard,
     evaluate_ai_target_ev_guard,
     evaluate_ai_tokenized_equity_sell_guard,
@@ -241,6 +244,7 @@ class AutonomousIntentGateway:
         self.max_flips_6h: int = cb_cfg["max_flips_6h"]
         self.guard_override_min_confidence: float = cb_cfg["guard_override_min_confidence"]
         self.risk_budget_nav_pct: float = cb_cfg["risk_budget_nav_pct"]
+        self.stop_loss_bot_entry_grace_min: float = cb_cfg["stop_loss_bot_entry_grace_min"]
         self.scorecard_window_trades: int = cb_cfg["scorecard_window_trades"]
         self.scorecard_max_loss_streak: int = cb_cfg["scorecard_max_loss_streak"]
         self.scorecard_cooldown_hours: float = cb_cfg["scorecard_cooldown_hours"]
@@ -448,6 +452,28 @@ class AutonomousIntentGateway:
         """Fetches live market price from provider or cache."""
         return resolve_instrument_live_price(inst, cache_dir=self.cache_dir)
 
+    def _resolve_live_kinematics_5m(self, symbol: str, now_ts: float) -> Tuple[Optional[float], Optional[float]]:
+        """Read producer-published 5m velocity (%/min) and acceleration (%/min^2) from ``24trend/live_<SYM>.json`` (fresh only)."""
+        if not self.cache_dir:
+            return None, None
+        try:
+            rel = CacheShortTrendManager.live_window_relpath_for_symbol(symbol)
+            doc = read_json_dict(
+                str(resolve_cachedb_filepath(os.path.join(self.cache_dir, rel))), default={}, recover_previous=True
+            )
+        except Exception:
+            return None, None
+        wins = doc.get("windows") if isinstance(doc, dict) and isinstance(doc.get("windows"), dict) else doc
+        for win in wins.values() if isinstance(wins, dict) else ():
+            if not isinstance(win, dict):
+                continue
+            vel = safe_float(win.get("vel_5m_pct_min"), default=None)
+            acc = safe_float(win.get("accel_5m_pct_min2"), default=None)
+            ts_s = safe_pos_float(win.get("ts"), default=None)
+            if vel is not None and acc is not None and ts_s is not None and abs(now_ts - ts_s) <= CacheShortTrendManager.TREND_STALE_SEC:
+                return vel, acc
+        return None, None
+
     def _is_guard_lane_scope(self, symbol: str, venue: str) -> bool:
         """Two-lane AI policy scope: crypto pairs only (equities and SELL-only tokenized xStocks keep their own policy)."""
         return bool(
@@ -540,31 +566,20 @@ class AutonomousIntentGateway:
         confidence: float,
         urgency: str,
     ) -> Optional[Any]:
-        """Replace-only rule for bot/operator orders: the AI preempts one only with its own better same-side order.
+        """Bot/operator orders are not the AI's to cancel or replace.
 
-        Needs ``confidence >= guard_override_min_confidence``; a SELL must sit above the order it replaces
-        (a better take-profit) unless it is an ``urgency="HIGH"`` stop-loss freeing inventory, and a BUY must
-        sit below it. A standalone CANCEL (``decision`` is not BUY/SELL) never preempts a non-AI order.
+        The one exception is a stop-loss: a SELL with ``urgency="HIGH"`` at ``confidence >=
+        guard_override_min_confidence`` may cancel bot/operator SELL orders that lock the inventory it needs.
+        A BUY, an ordinary SELL and a standalone CANCEL never preempt a non-AI order.
         Returns None outside the two-lane scope (legacy behavior).
         """
         if not self._is_guard_lane_scope(symbol, venue):
             return None
         thr = getattr(self, "guard_override_min_confidence", DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE)
-        side = normalize_side(decision)
-        ai_px = safe_pos_float(price, default=None)
-        sure = side in ("BUY", "SELL") and confidence >= thr and ai_px is not None
+        stop_loss = normalize_side(decision) == "SELL" and urgency == "HIGH" and confidence >= thr
 
         def _allow(order: Optional[Dict[str, Any]], order_side: str) -> bool:
-            if not sure or normalize_side(order_side) != side:
-                return False
-            if order is None:
-                return True
-            order_px = extract_order_price(order, default=0.0) or 0.0
-            if order_px <= 0.0:
-                return False
-            if side == "SELL":
-                return ai_px > order_px or urgency == "HIGH"
-            return ai_px < order_px
+            return stop_loss and normalize_side(order_side) == "SELL"
 
         return _allow
 
@@ -595,8 +610,9 @@ class AutonomousIntentGateway:
         decision: str,
         now_ts: float,
         all_intents: List[Dict[str, Any]],
+        window_sec: float = 1800.0,
     ) -> Optional[Dict[str, Any]]:
-        """Return latest recent by=BOT opposite-side fill from local provider order cache (mock-safe)."""
+        """Return latest by=BOT opposite-side fill of the last ``window_sec`` from local provider order cache (mock-safe)."""
         opp = opposite_side(decision)
         if opp not in ("BUY", "SELL"):
             return None
@@ -605,7 +621,7 @@ class AutonomousIntentGateway:
         if not callable(get_orders_fn):
             return None
         try:
-            raw_orders = get_orders_fn(inst.symbol, opp, 1800)
+            raw_orders = get_orders_fn(inst.symbol, opp, window_sec)
         except Exception:
             return None
         if not isinstance(raw_orders, list) or not raw_orders:
@@ -1269,6 +1285,36 @@ class AutonomousIntentGateway:
                 )
                 effective_usd = lane_usd
                 intent["risk_budget_clamped"] = lane_reason
+            if decision == "SELL" and lane_metrics.get("guard_lane") == "override":
+                grace_min = getattr(self, "stop_loss_bot_entry_grace_min", DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN)
+                vel_5m, accel_5m = self._resolve_live_kinematics_5m(symbol, now_ts)
+                try:
+                    margin_pct = get_margin_cfg(venue)
+                except Exception:
+                    margin_pct = None
+                sl_ok, sl_reason, sl_metrics = evaluate_ai_stop_loss_deferral(
+                    symbol=symbol,
+                    venue=venue,
+                    now_ts=now_ts,
+                    recent_bot_buy=(
+                        self._resolve_recent_bot_opposite_fill(inst, decision, now_ts, all_intents, grace_min * 60.0)
+                        if grace_min > 0.0
+                        else None
+                    ),
+                    bot_entry_grace_min=grace_min,
+                    vel_5m=vel_5m,
+                    accel_5m=accel_5m,
+                    margin_pct=margin_pct,
+                )
+                if not sl_ok:
+                    return (
+                        self._block_by_circuit_breaker(
+                            inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
+                            confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
+                            is_limit=is_limit, reason_str=sl_reason, metrics_dict=sl_metrics,
+                        ),
+                        effective_usd,
+                    )
 
         recent_bot_fill = self._resolve_recent_bot_opposite_fill(inst, decision, now_ts, all_intents)
         pp_allowed, pp_reason, pp_metrics = evaluate_ai_ping_pong_guard(

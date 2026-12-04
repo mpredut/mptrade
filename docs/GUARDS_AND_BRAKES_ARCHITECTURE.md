@@ -155,10 +155,20 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   order rides the override lane; an unreadable budget blocks the `BUY`. Resting bids the order replaces (its
   explicit `cancel_order_ids`, its own bids under `replace_open_orders`, bot bids it may preempt) are not counted
   as used, and their notional can always be re-used: a swap that adds no resting exposure is never blocked.
-- **Replace-only rule:** the AI removes a bot or operator order only with its own better same-side order at the
-  override confidence (`SELL` above it, `BUY` below it; a `HIGH`-urgency stop-loss may free the inventory). A
-  standalone `CANCEL` only removes `by=AI` orders. Every replaced order is journaled on the intent
-  (`replaced_orders`) with its price so the veto can be scored later.
+- **Bot and operator orders are not the AI's to cancel or replace.** Cancelling them does not work as a control:
+  the owning bot re-places its order on its next loop. The one exception is a stop-loss: a `SELL` with
+  `urgency="HIGH"` at the override confidence may cancel bot/operator `SELL` orders that lock the inventory it needs.
+  A standalone `CANCEL` only removes `by=AI` orders. Every order removed this way is journaled on the intent
+  (`replaced_orders`) with its price.
+- **Stop-loss deferral** (`evaluate_ai_stop_loss_deferral`): a by=AI stop-loss is rejected for the cycle
+  (a) during `autonomous_trading_stop_loss_bot_entry_grace_min` after a bot bought the symbol, because right after
+  a drawdown buy "structure broken" is always true and an immediate stop only sells the low, and (b) while the
+  producer's 5-minute kinematics show a fall of at least one profit margin per window that is already braking and
+  projected to stop within the window (V turn). On 180 days of 1-minute data such a braking fall was followed by a
+  lower price 15 minutes later in about one case in three. Missing kinematics never defer an exit.
+- **Bot entries are controlled at entry:** every `assetguardian` drawdown-buy tier now passes the same guards as
+  the first tier (profit gate, cascade/whale brake, LLM vetting above the high-stake threshold), instead of the
+  deeper tiers bypassing them.
 
 Equities and SELL-only tokenized xStocks keep their own policy. `0` in either key disables that part.
 

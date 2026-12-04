@@ -53,6 +53,7 @@ DEFAULT_MIN_TARGET_RR: float = 0.50
 DEFAULT_MAX_FLIPS_6H: int = 2
 DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE: float = 0.0
 DEFAULT_RISK_BUDGET_NAV_PCT: float = 0.0
+DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN: float = 0.0
 DEFAULT_SCORECARD_WINDOW_TRADES: int = 5
 DEFAULT_SCORECARD_MAX_LOSS_STREAK: int = 3
 DEFAULT_SCORECARD_COOLDOWN_HOURS: float = 4.0
@@ -130,6 +131,10 @@ def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
         "risk_budget_nav_pct": safe_nonneg_float(
             cfg.get("autonomous_trading_risk_budget_nav_pct"),
             default=DEFAULT_RISK_BUDGET_NAV_PCT,
+        ),
+        "stop_loss_bot_entry_grace_min": safe_nonneg_float(
+            cfg.get("autonomous_trading_stop_loss_bot_entry_grace_min"),
+            default=DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
         ),
         "scorecard_window_trades": safe_nonneg_int(
             cfg.get("autonomous_trading_scorecard_window_trades"),
