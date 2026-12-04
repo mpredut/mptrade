@@ -60,12 +60,14 @@ from cachepaths import (
     AUTO_ORDER_INTENTS_STATE_FILENAME,
     CACHE_CURRENT_PRICE_FILENAME,
     CACHE_LONG_HORIZON_FILENAME,
+    CACHE_ORDERBOOK_DEPTH_PREFIX,
     VENUE_RUNTIME_DIR_MAP,
     clean_symbol_key,
     cycle_state_filename,
     is_equity_venue_or_suffix,
     normalize_venue_name,
     resolve_cachedb_filepath,
+    telemetry_cache_file_path,
 )
 from cachetrend import CacheShortTrendManager
 from instrument import (
@@ -79,6 +81,7 @@ from instrument_registry import (
     resolve_kraken_tokenized_pair,
     resolve_symbol_identity,
 )
+from intelligence.macro_sentiment_ssot import resolve_derived_telemetry_intervals
 from intelligence.sentiment.collectors.guard_probe_collector import (
     probe_deterministic_guards,
 )
@@ -87,6 +90,7 @@ from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instru
 from providers.ai_circuit_breaker import (
     DEFAULT_ADVISORY_MODE,
     DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT,
+    DEFAULT_BUY_KINEMATIC_MODE,
     DEFAULT_BUY_MIN_ACCEL_5M,
     DEFAULT_FLIP_COOLDOWN_MIN,
     DEFAULT_FLIP_MIN_EDGE_PCT,
@@ -239,6 +243,9 @@ class AutonomousIntentGateway:
         self.max_flips_6h: int = cb_cfg["max_flips_6h"]
         self.buy_min_accel_5m: float = cb_cfg["buy_min_accel_5m"]
         self.buy_kinematic_deep_bid_pct: float = cb_cfg["buy_kinematic_deep_bid_pct"]
+        self.buy_kinematic_mode: str = cb_cfg["buy_kinematic_mode"]
+        # Orderbook CVD freshness grace = 4x producer orderbook cadence (matches microstructure <=60s @15s).
+        self._ob_cvd_max_age_sec: float = 4.0 * resolve_derived_telemetry_intervals()["orderbook_interval_sec"]
         self.scorecard_window_trades: int = cb_cfg["scorecard_window_trades"]
         self.scorecard_max_loss_streak: int = cb_cfg["scorecard_max_loss_streak"]
         self.scorecard_cooldown_hours: float = cb_cfg["scorecard_cooldown_hours"]
@@ -465,6 +472,23 @@ class AutonomousIntentGateway:
             ts_s = safe_pos_float(win.get("ts"), default=None)
             if acc is not None and ts_s is not None and abs(now_ts - ts_s) <= CacheShortTrendManager.TREND_STALE_SEC:
                 return acc
+        return None
+
+    def _resolve_live_spot_cvd_15m(self, symbol: str, now_ts: float) -> Optional[float]:
+        """Read producer-published real 15m spot net CVD (USD) from ``orderbook_depth_<SYM>.json`` (read-only, fresh only)."""
+        if not self.cache_dir:
+            return None
+        try:
+            path = telemetry_cache_file_path(self.cache_dir, CACHE_ORDERBOOK_DEPTH_PREFIX.rstrip("_"), symbol)
+            if not path:
+                return None
+            doc = read_json_dict(path, default={}, recover_previous=True)
+        except Exception:
+            return None
+        cvd = safe_float(doc.get("spot_cvd_15m_usd"), default=None)
+        ts_s = safe_pos_float(doc.get("ts"), default=None)
+        if cvd is not None and ts_s is not None and abs(now_ts - ts_s) <= self._ob_cvd_max_age_sec:
+            return cvd
         return None
 
     def _load_live_prices_for_scorecard(
@@ -1100,18 +1124,31 @@ class AutonomousIntentGateway:
                 price=price,
                 spot_price=live_spot_px,
                 accel_5m=self._resolve_live_accel_5m(symbol, now_ts),
+                spot_cvd_15m=self._resolve_live_spot_cvd_15m(symbol, now_ts),
+                reclaim_confirmed=reclaim_confirmed,
                 min_accel_5m=getattr(self, "buy_min_accel_5m", DEFAULT_BUY_MIN_ACCEL_5M),
                 deep_bid_pct=getattr(self, "buy_kinematic_deep_bid_pct", DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT),
             )
             if not kin_allowed:
-                return (
-                    self._block_by_circuit_breaker(
-                        inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
-                        confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
-                        is_limit=is_limit, reason_str=kin_reason, metrics_dict=kin_metrics,
-                    ),
-                    effective_usd,
-                )
+                kin_mode = getattr(self, "buy_kinematic_mode", DEFAULT_BUY_KINEMATIC_MODE)
+                if kin_mode == "advisory":
+                    # Advisory: surface the anti-knife signal but let the AI engine own the dip/reclaim
+                    # judgment (absorption/reclaim exemptions already applied); survival breakers still enforce.
+                    intent["buy_kinematic_advisory"] = kin_reason
+                    intent["buy_kinematic_metrics"] = kin_metrics
+                    logger.warning(
+                        "[LLM TRADER] Observational anti-knife warning on BUY %s (advisory mode, order allowed): %s",
+                        inst.symbol, kin_reason,
+                    )
+                else:
+                    return (
+                        self._block_by_circuit_breaker(
+                            inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
+                            confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
+                            is_limit=is_limit, reason_str=kin_reason, metrics_dict=kin_metrics,
+                        ),
+                        effective_usd,
+                    )
 
         recent_bot_fill = self._resolve_recent_bot_opposite_fill(inst, decision, now_ts, all_intents)
         pp_allowed, pp_reason, pp_metrics = evaluate_ai_ping_pong_guard(

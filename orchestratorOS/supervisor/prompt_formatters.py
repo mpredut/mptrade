@@ -888,7 +888,7 @@ def build_supervisor_prompt(
                 f"   - SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL): Submit {crypto_exec_spec}; "
                 "passive `LIMIT` (maker fee) rests at walls/BBO (`[agg_X]`). "
                 "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and TCA `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`unfilled_off_bps` "
-                "(code gate: near-spot/crossing BUY needs real positive `acc_5m`; deep resting bids exempt): "
+                "(advisory knife-check `acc_5m`/`spot_cvd_15m`/reclaim on near-spot/crossing BUY; deep resting bids exempt): "
                 "re-anchor stale/far (`|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` and do NOT chase BUY limits higher to front-run walls (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             )
         )

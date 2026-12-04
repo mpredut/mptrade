@@ -847,16 +847,21 @@ def evaluate_ai_buy_kinematic_guard(
     price: float,
     spot_price: Optional[float],
     accel_5m: Optional[float],
+    spot_cvd_15m: Optional[float] = None,
+    reclaim_confirmed: bool = False,
     min_accel_5m: float = DEFAULT_BUY_MIN_ACCEL_5M,
     deep_bid_pct: float = DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT,
 ) -> tuple[bool, str, dict[str, Any]]:
-    """Pure anti-falling-knife guard: near-spot or crossing AI BUYs need measurable positive 5m acceleration.
+    """Pure anti-falling-knife signal for near-spot/crossing AI BUYs (advisory by default).
 
     Returns ``(allowed, reason, metrics)``.
     - Applies to ``BUY`` only; ``min_accel_5m <= 0`` disables the guard.
     - Resting bids at least ``deep_bid_pct`` below spot are exempt: they only fill on a further flush.
-    - Near-spot BUYs (passive or crossing) are blocked when ``accel_5m`` (%/min^2) is missing or
-      below ``min_accel_5m``, so noise-level readings (e.g. ``+0.001``) never count as a reclaim.
+    - Missing/stale ``accel_5m`` fails OPEN (cannot measure -> do not block AI judgment).
+    - A confirmed reclaim (``reclaim_confirmed``) or positive real spot absorption
+      (``spot_cvd_15m > 0``) exempts the BUY: the AI may judge a dip/reclaim profitable.
+    - Otherwise near-spot BUYs are flagged when ``accel_5m`` (%/min^2) is below ``min_accel_5m``,
+      so noise-level readings (e.g. ``+0.001``) never count as a reclaim.
     """
     min_acc = safe_nonneg_float(min_accel_5m, default=DEFAULT_BUY_MIN_ACCEL_5M)
     if min_acc <= 0.0 or normalize_side(decision) != "BUY":
@@ -868,22 +873,33 @@ def evaluate_ai_buy_kinematic_guard(
     offset_pct = ((spot - px) / spot) * 100.0
     deep_pct = safe_nonneg_float(deep_bid_pct, default=DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT)
     acc = safe_float(accel_5m, default=None)
+    cvd = safe_float(spot_cvd_15m, default=None)
     metrics: dict[str, Any] = {
         "accel_5m": acc,
         "min_accel_5m": round(min_acc, 5),
         "limit_offset_pct": round(offset_pct, 3),
         "deep_bid_pct": round(deep_pct, 3),
+        "spot_cvd_15m": cvd,
+        "reclaim_confirmed": bool(reclaim_confirmed),
     }
     if deep_pct > 0.0 and offset_pct >= deep_pct:
         metrics["deep_bid_exempt"] = True
         return True, "", metrics
-    if acc is not None and acc >= min_acc:
+    if acc is None:
+        metrics["kinematics_unavailable"] = True
         return True, "", metrics
-    acc_txt = "n/a" if acc is None else fmt_signed(acc, 4)
+    if reclaim_confirmed:
+        metrics["reclaim_bypass"] = True
+        return True, "", metrics
+    if cvd is not None and cvd > 0.0:
+        metrics["spot_absorption_exempt"] = True
+        return True, "", metrics
+    if acc >= min_acc:
+        return True, "", metrics
     return (
         False,
         (
-            f"ai_buy_kinematic_gate({symbol}@{venue}:acc_5m={acc_txt}<min={min_acc:g}%/m^2, "
+            f"ai_buy_kinematic_gate({symbol}@{venue}:acc_5m={fmt_signed(acc, 4)}<min={min_acc:g}%/m^2, "
             f"offset={offset_pct:.2f}%<deep_bid={deep_pct:g}%)"
         ),
         metrics,

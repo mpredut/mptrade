@@ -72,7 +72,7 @@ def test_wave3_p2_1_prompt_reframing_tca_rubric_and_size_bounds():
         assert "`conf` rubric: `0.85-0.87`=valid, `0.88-0.91`=multi-TF+flow, `>=0.92`=extreme" in txt
 
     # Actionable TCA rules per scope
-    assert "code gate: near-spot/crossing BUY needs real positive `acc_5m`; deep resting bids exempt" in cr_cold
+    assert "advisory knife-check `acc_5m`/`spot_cvd_15m`/reclaim on near-spot/crossing BUY; deep resting bids exempt" in cr_cold
     assert "when `unf_miss1h>+30bp` & `FR<50%`, place `limit_price` <=15-25bp from spot" in eq_cold
 
     # Equities header must not mention crypto derivatives in structure/macro rule
