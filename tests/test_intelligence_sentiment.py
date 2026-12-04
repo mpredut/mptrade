@@ -10220,9 +10220,11 @@ def test_kinematic_velocity_acceleration_and_impulse_wakeup(tmp_path, monkeypatc
         botcore.topic_spec("auto_cryptotrade_executor"),
         1.0,
     )
-    assert "UNBIASED QUANTITATIVE FREEDOM & DYNAMIC POSITION SIZING" in prompt_txt
-    assert "even at breakeven or below cost basis" in prompt_txt
-    assert "kinematics(vel_90s/5m, acc_90s/5m, kalman_z)" in prompt_txt
+    # Two-lane crypto policy (live order_guard.conf): supervisor rules replace the unconstrained-autonomy block
+    assert "ROLE: Bots open positions and take profits behind profit and trend gates." in prompt_txt
+    assert "being below cost is no reason to hold" in prompt_txt
+    assert "Do not enter on 90s/5m kinematics" in prompt_txt
+    assert "UNBIASED QUANTITATIVE FREEDOM" not in prompt_txt
 
     # 5. Event-driven kinematic impulse wakeup (symmetric drop/spike, equity filter, cooldown & cron guards)
     shocked_syms = evaluate_kinematic_impulse_symbols(

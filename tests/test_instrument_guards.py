@@ -3061,3 +3061,40 @@ def test_active_intents_surfaces_portfolio_cache_holdings_and_skips_dust_and_dup
     assert "SPCXxUSD: 12.135889 ($1636.45) [kraken]" in formatted
     assert "TAOUSDC: 3.5 ($630.00) [binance]" in formatted
 
+
+
+def test_probe_entry_gates_reports_profit_and_trend_refusals_without_placing(monkeypatch):
+    """Instrument.probe_entry_gates is a read-only verdict of G_PROF and GT_S for a candidate order."""
+    provider = _make_mock_binance_provider()
+    mock_api = MagicMock()
+    mock_api.provider_by_name.return_value = provider
+    inst = Instrument("test_inst", "BTCUSDC", "binance", api=mock_api)
+
+    profit_calls = []
+    profit_ok = {"val": False}
+
+    def fake_math_ref(prov, sym, side, px, margin, **kw):
+        profit_calls.append((sym, side, px, margin))
+        return profit_ok["val"]
+
+    wait = {"val": False}
+    monkeypatch.setattr(order_guard, "check_math_profit_reference", fake_math_ref)
+    monkeypatch.setattr(_inst_mod.ct, "get_short_trend_manager", lambda: object())
+    monkeypatch.setattr(_inst_mod.pw, "should_wait_short_trend", lambda *a, **k: wait["val"])
+
+    # Profit gate refuses first; the trend gate is not consulted
+    assert inst.probe_entry_gates("BUY", 100.0) == "profit_guard"
+    assert profit_calls[-1][:3] == ("BTCUSDC", "BUY", 100.0)
+    assert profit_calls[-1][3] == pytest.approx(order_guard.get_margin_cfg("binance"))
+
+    # Profit passes, short trend still adverse -> trend_deferred; a deep resting bid skips the trend gate
+    profit_ok["val"] = True
+    wait["val"] = True
+    assert inst.probe_entry_gates("BUY", 100.0) == "trend_deferred"
+    assert inst.probe_entry_gates("BUY", 100.0, check_trend=False) is None
+
+    # Both gates pass; invalid input is refused; nothing is ever sent to the venue
+    wait["val"] = False
+    assert inst.probe_entry_gates("SELL", 100.0) is None
+    assert inst.probe_entry_gates("BUY", 0.0) == "invalid_order"
+    provider.place_order.assert_not_called()

@@ -131,6 +131,32 @@ To ensure absolute transparency between microsecond execution and qualitative re
 
 ---
 
+### Two-Lane Policy for `by=AI` Orders (crypto pairs)
+
+Deterministic bots open positions and take profits behind the profit and trend gates. The autonomous AI executor
+owns what they cannot decide: stop-losses, order corrections and exceptional entries. Its orders therefore run on
+two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestratorTrade/autonomous_intent_gateway.py),
+`evaluate_ai_guard_lane` in [`ai_survival_guard.py`](file:///home/predut/mptrade/providers/ai_survival_guard.py)):
+
+- **Guarded lane (default):** `Instrument.probe_entry_gates` evaluates read-only the same `G_PROF` reference the bots
+  obey and, for a near-spot `BUY`, the short-trend gate `GT_S`. A resting bid at least
+  `autonomous_trading_buy_kinematic_deep_bid_pct` below spot skips the trend gate. An order that passes is placed.
+- **Override lane:** a refused order is placed only when `confidence >= autonomous_trading_guard_override_min_confidence`.
+  On `SELL` this is the stop-loss lane (an exit below the profit gate). A refused order below that confidence is
+  rejected with `ai_guard_lane(...)`. A failed gate read counts as a refusal (fail closed).
+- **Risk budget:** `compute_symbol_risk_budget` ([`order_guard.py`](file:///home/predut/mptrade/order_guard.py)) caps a
+  `BUY` at `autonomous_trading_risk_budget_nav_pct` of unified NAV per symbol per 24h, counting every buyer's fills
+  plus resting bids. It binds when the position is underwater (price below the 24h volume-weighted buy price) or the
+  order rides the override lane; an unreadable budget blocks the `BUY`.
+- **Replace-only rule:** the AI removes a bot or operator order only with its own better same-side order at the
+  override confidence (`SELL` above it, `BUY` below it; a `HIGH`-urgency stop-loss may free the inventory). A
+  standalone `CANCEL` only removes `by=AI` orders. Every replaced order is journaled on the intent
+  (`replaced_orders`) with its price so the veto can be scored later.
+
+Equities and SELL-only tokenized xStocks keep their own policy. `0` in either key disables that part.
+
+---
+
 ## 4. The Unified Brake System (`BrakeAction`)
 
 Canonical definition in [`intelligence/internal/guards/guard_decision.py`](file:///home/predut/mptrade/intelligence/internal/guards/guard_decision.py):

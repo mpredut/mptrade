@@ -572,8 +572,15 @@ def cancel_existing_ai_open_orders(
     failed_order_ids: Optional[list[str]] = None,
     scan_errors: Optional[list[str]] = None,
     canceled_orders_out: Optional[list[dict[str, Any]]] = None,
+    non_ai_cancel_filter: Optional[Callable[[Optional[dict[str, Any]], str], bool]] = None,
+    denied_order_ids: Optional[list[str]] = None,
 ) -> list[str]:
-    """Cancel prior unfilled AI-placed (or bot-placed when ``include_bot_orders=True``) open orders on the symbol."""
+    """Cancel prior unfilled AI-placed (or bot-placed when ``include_bot_orders=True``) open orders on the symbol.
+
+    ``non_ai_cancel_filter(order, side)`` decides per bot/operator order whether the AI may preempt it
+    (``order`` is None for queued retry records); a denied order stays live, is reported in
+    ``denied_order_ids`` and is never treated as a failed cancel.
+    """
     canceled_ids: list[str] = []
     open_fn = getattr(inst, "open_orders", None)
     cancel_fn = getattr(inst, "cancel_order", None)
@@ -640,6 +647,11 @@ def cancel_existing_ai_open_orders(
             continue
         is_ai_order = resolve_order_actor(oo, ai_oids, venue=inst_venue, symbol=inst_sym) == "AI"
         cancel_ref = str(oid or coid or "")
+        preempt_denied = bool(
+            not is_ai_order
+            and non_ai_cancel_filter is not None
+            and not non_ai_cancel_filter(oo, oo_side or side)
+        )
         if targeted is not None:
             oid_hit = bool(oid and (str(oid) in targeted or str(oid).lower() in targeted_lc))
             coid_hit = bool(coid and (str(coid) in targeted or str(coid).lower() in targeted_lc))
@@ -648,6 +660,7 @@ def cancel_existing_ai_open_orders(
                 if (
                     include_bots
                     and not is_ai_order
+                    and not preempt_denied
                     and parent_refs
                     and (parent_refs & targeted_lc)
                     and cancel_ref
@@ -658,6 +671,11 @@ def cancel_existing_ai_open_orders(
                 matched_targets_lc.add(str(oid).lower())
             if coid_hit:
                 matched_targets_lc.add(str(coid).lower())
+        if preempt_denied:
+            if include_bots and denied_order_ids is not None and cancel_ref and cancel_ref not in denied_order_ids:
+                denied_order_ids.append(cancel_ref)
+            if include_bots:
+                continue
         if is_ai_order and only_bots:
             if targeted is not None and failed_order_ids is not None:
                 failed_order_ids.append(cancel_ref or "<missing_order_id>")
@@ -758,7 +776,10 @@ def cancel_existing_ai_open_orders(
                     want_side,
                     canceled_ids=canceled_ids,
                     ai_order_ids=ai_oids,
-                    include_bot_orders=include_bots,
+                    include_bot_orders=bool(
+                        include_bots
+                        and (non_ai_cancel_filter is None or non_ai_cancel_filter(None, want_side or side))
+                    ),
                     any_side=eff_any_side,
                     cancel_fn_is_mock=hasattr(cancel_fn, "_mock_name"),
                 )

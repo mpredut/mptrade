@@ -720,6 +720,39 @@ def weight_limit(provider, symbol, order_type, price, required_qty, *, available
     return adjusted
 
 
+def compute_symbol_risk_budget(filled_buys, open_buys, price, nav_usd, budget_nav_pct) -> Optional[dict]:
+    """Per-symbol 24h add budget shared by every buyer (bots, AI, operator).
+
+    ``budget = nav_usd * budget_nav_pct / 100``; ``used`` is the filled BUY notional of the window plus
+    resting BUY orders. ``underwater`` is True when ``price`` is below the volume-weighted fill price of
+    the window, i.e. a new BUY would add to a losing position. Returns None when the inputs are unusable.
+    """
+    nav = safe_pos_float(nav_usd, default=None)
+    pct = safe_pos_float(budget_nav_pct, default=None)
+    px = safe_pos_float(price, default=None)
+    if nav is None or pct is None or px is None:
+        return None
+    cost = qty = resting = 0.0
+    for o in (filled_buys or ()):
+        _ts, o_qty, o_px = _order_ts_qty_price(o)
+        if o_qty > 0.0 and o_px > 0.0:
+            cost += o_qty * o_px
+            qty += o_qty
+    for o in (open_buys or ()):
+        _ts, o_qty, o_px = _order_ts_qty_price(o)
+        if o_qty > 0.0 and o_px > 0.0:
+            resting += o_qty * o_px
+    budget = nav * pct / 100.0
+    avg_cost = cost / qty if qty > 0.0 else None
+    return {
+        "budget_usd": round(budget, 2),
+        "used_usd": round(cost + resting, 2),
+        "left_usd": round(max(0.0, budget - cost - resting), 2),
+        "avg_cost": avg_cost,
+        "underwater": bool(avg_cost is not None and px < avg_cost),
+    }
+
+
 DAILY_LIMIT_WINDOW_SEC = 86400.0
 
 

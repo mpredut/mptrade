@@ -255,6 +255,24 @@ def _isolate_binance_rest_credentials(_isolation_patch):
     _isolation_patch.setattr(_credentials_init, "api_secret", "")
 
 
+@pytest.fixture(autouse=True)
+def _ai_guard_lanes_off_by_default(_isolation_patch):
+    """Gateway tests drive mock instruments and predate the two-lane AI policy: keep the guarded/override
+    lanes and the per-symbol risk budget off unless a test turns them on (``gw.guard_override_min_confidence``,
+    ``gw.risk_budget_nav_pct``). The live order_guard.conf values are asserted by the config snapshot tests."""
+    import orchestratorTrade.autonomous_intent_gateway as gw_mod
+
+    real_parse = gw_mod.parse_intent_circuit_breaker_config
+
+    def _parse_without_lanes(conf):
+        cfg = real_parse(conf)
+        cfg["guard_override_min_confidence"] = 0.0
+        cfg["risk_budget_nav_pct"] = 0.0
+        return cfg
+
+    _isolation_patch.setattr(gw_mod, "parse_intent_circuit_breaker_config", _parse_without_lanes)
+
+
 @pytest.fixture
 def no_kline_history(monkeypatch):
     """Serve empty kline history so estimate_T falls back to defaults instead of fetching candles over HTTP."""

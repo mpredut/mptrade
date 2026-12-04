@@ -1609,6 +1609,38 @@ class Instrument:
                 else:
                     preempt_tx.set_reason(f"{ctx.caller_module or 'bot'} placement refused ({ctx.reason})")
 
+    def probe_entry_gates(self, side: str, price: float, *, check_trend: bool = True) -> Optional[str]:
+        """Read-only verdict of the deterministic profit (G_PROF) and short-trend (GT_S) gates for a candidate order.
+
+        Returns the refusal reason a guarded bot order would get (``profit_guard``, ``trend_deferred``) or None
+        when the order would pass. No sizing, no venue call and no side effects; guard read errors propagate
+        so callers can fail closed.
+        """
+        side_u = normalize_side(side)
+        px = safe_pos_float(price, default=None)
+        if not side_u or px is None:
+            return "invalid_order"
+        regime_ctx = self._resolve_regime_context()
+        if order_guard.get_profit_guard_mode_cfg(self._provider.name, side_u) != "off":
+            window_ref = self._call_profit_guard_window_ref(self.symbol, side_u, None, regime_context=regime_ctx)
+            if not order_guard.check_math_profit_reference(
+                self._provider,
+                self.symbol,
+                side_u,
+                px,
+                order_guard.get_margin_cfg(self._provider.name),
+                **self._build_profit_guard_kwargs(window_ref, regime_ctx, None, None, None, None, include_qty=False),
+            ):
+                return "profit_guard"
+        if check_trend and pw.should_wait_short_trend(
+            ct.get_short_trend_manager(),
+            side_u,
+            self.symbol,
+            short_trend_cls=ct.CacheShortTrendManager,
+        ):
+            return "trend_deferred"
+        return None
+
     def min_qty(self) -> float:
         """Return the venue minimum order quantity; ``0`` means no known minimum."""
         try:

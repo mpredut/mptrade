@@ -1093,9 +1093,10 @@ def test_multi_coin_trading_decisions_and_full_telemetry_prompt_context(temp_env
     assert "est_rem=42.5h, med_d=3.0d/p90=6.2d" in prompt_text
     assert "order_retry_queue.jsonl" in prompt_text
     assert "[kraken] HYPEUSD: qty=13.68" in prompt_text
-    assert "ZERO PROFIT OR STRATEGY GUARDS" in prompt_text
+    assert "PRIORITIES (earlier wins): 1) preserve capital" in prompt_text
+    assert "ZERO PROFIT OR STRATEGY GUARDS" not in prompt_text
     assert "between 10 and 2000 USD" in prompt_text
-    assert "zero artificial cooldowns or dedup locks" in prompt_text
+    assert "Code breakers (no need to reason about them)" in prompt_text
     assert "1. Formulate symmetric autonomous trading decisions" in prompt_text
     assert "Explain the technical root cause of any bot exceptions" not in prompt_text
     assert "LOG ANOMALIES & GUARD VETOES" not in prompt_text
@@ -2611,9 +2612,9 @@ def test_swing_wave_metrics_fast_trends_execution_audit_and_unbiased_autonomy(tm
     assert "g_coeff(" not in prompt_out
     assert "vol_1h=0.85%" in prompt_out
     assert "FULL READ ACCESS TO `cachedb/` & `statedb/`" in prompt_out
-    assert "UNBIASED QUANTITATIVE FREEDOM & DYNAMIC POSITION SIZING" in prompt_out
-    assert "up to 100%/2000 USD on swing extension or breakdown" in prompt_out
-    assert "parallel bots are advisory only" in prompt_out
+    assert "ENTRIES: Your BUY passes the same profit and trend gates as a bot order" in prompt_out
+    assert "Take-profit: trim into resistance, exhaustion or fading flow" in prompt_out
+    assert "parallel bots are advisory only" not in prompt_out
     assert "providers.market_api" in prompt_out
     assert "cachedb_catalog" not in prompt_out
     assert "STRONG_SELL_HARVEST_ZONE" not in prompt_out
@@ -3290,7 +3291,7 @@ def test_open_limit_orders_macro_benchmarks_and_last_cycle_execution_status(tmp_
     )
     prompt_empty_oo = captured_prompts[-1]
     assert "Active Open Limit Orders on Exchange — open_limit_orders: [] (none resting)" in prompt_empty_oo
-    assert "SUPERVISORY AUTHORITY TO AUDIT & REPAIR / REVERSE UNWANTED BOT OR FLEET TRADES" in prompt_empty_oo
+    assert "BOT & OPERATOR ORDERS (`by=BOT`/`by=MANUAL`): they passed the profit gate: leave them." in prompt_empty_oo
     assert "by=AI" in prompt_empty_oo
 
 
@@ -3393,8 +3394,9 @@ def test_bot_vs_ai_fill_attribution_and_reversal_prompt(temp_env):
     assert "BTCUSDC Last Action=SELL (by=BOT" in prompt_text
     assert "by=AI)" in prompt_text
     assert "by=BOT" in prompt_text
-    assert "If a bot SOLD prematurely or when it should NOT have" in prompt_text
-    assert "If a bot BOUGHT prematurely or when it should NOT have" in prompt_text
+    assert "Replace one only when very sure (`confidence>=0.92`) with your own same-side order" in prompt_text
+    assert 'A standalone `"decision":"CANCEL"` removes only your own (`by=AI`) orders.' in prompt_text
+    assert "If a bot SOLD prematurely" not in prompt_text
 
 
 def test_harvest_recent_orders_multi_venue_cache_and_symbol_collision(temp_env):
@@ -10440,7 +10442,7 @@ def test_advisory_guard_probe_and_scorecard_surfaced_in_section_3c(capsys):
         topic_spec("auto_cryptotrade_executor"),
     )
     assert "AI Decision Scorecard (48h, n=4): 1W/0BE/3L, avg=-1.45%, net=-$195, streak=3L [BUY_SHADOW_COOLDOWN: 3.4h left]" in prompt_txt
-    assert "ZERO PROFIT OR STRATEGY GUARDS (AI SURVIVAL BREAKERS ONLY)" in prompt_txt
+    assert "check it against `AI Decision Scorecard` and `Plan Calibration`" in prompt_txt
     assert "Advisory Deterministic Guard Probes" not in prompt_txt
     assert "verify_tools/probe_order_guards.py" not in prompt_txt
     assert "[binance] TAOUSDC: BUY=" not in prompt_txt

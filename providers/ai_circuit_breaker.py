@@ -54,6 +54,8 @@ DEFAULT_MAX_FLIPS_6H: int = 2
 DEFAULT_BUY_MIN_ACCEL_5M: float = 0.04
 DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT: float = 1.0
 DEFAULT_BUY_KINEMATIC_MODE: str = "advisory"
+DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE: float = 0.0
+DEFAULT_RISK_BUDGET_NAV_PCT: float = 0.0
 DEFAULT_SCORECARD_WINDOW_TRADES: int = 5
 DEFAULT_SCORECARD_MAX_LOSS_STREAK: int = 3
 DEFAULT_SCORECARD_COOLDOWN_HOURS: float = 4.0
@@ -135,6 +137,14 @@ def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
         "buy_kinematic_mode": normalize_advisory_mode(
             cfg.get("autonomous_trading_buy_kinematic_mode"),
             default=DEFAULT_BUY_KINEMATIC_MODE,
+        ),
+        "guard_override_min_confidence": safe_nonneg_float(
+            cfg.get("autonomous_trading_guard_override_min_confidence"),
+            default=DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE,
+        ),
+        "risk_budget_nav_pct": safe_nonneg_float(
+            cfg.get("autonomous_trading_risk_budget_nav_pct"),
+            default=DEFAULT_RISK_BUDGET_NAV_PCT,
         ),
         "scorecard_window_trades": safe_nonneg_int(
             cfg.get("autonomous_trading_scorecard_window_trades"),

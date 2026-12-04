@@ -2017,7 +2017,9 @@ def test_conditional_12m_ascii_charts_and_annual_low_anti_panic_prompt() -> None
     spec = topic_spec("auto_cryptotrade_executor")
     p1 = evaluate_prompt_delta_plan(sensors, asset_scope="crypto", now_ts=t0, is_warm_resume=False, conversation_id="ann-1")
     cold = build_supervisor_prompt(sensors, logs, spec=spec, compact_rules=False, delta_plan=p1)
-    assert "when `Pos52w<=25%` (near 1y low), do NOT panic-sell" in cold
+    # Two-lane crypto policy: the 52-week low is no longer framed as support to hold through
+    assert "when `Pos52w<=25%` (near 1y low), do NOT panic-sell" not in cold
+    assert "The 52-week low is not support" in cold and '(at `Pos52w<=20%` also `urgency:"HIGH"`)' in cold
     assert "12-Month Annual Support Charts" in cold
     assert "=== BTCUSDC (1w," in cold
     assert audit_rendered_prompt_text(cold) == []
@@ -2033,7 +2035,7 @@ def test_conditional_12m_ascii_charts_and_annual_low_anti_panic_prompt() -> None
     )
     p2 = evaluate_prompt_delta_plan(sensors_t2, asset_scope="crypto", now_ts=t2, is_warm_resume=True, prev_state=p1.next_state, conversation_id="ann-1")
     warm = build_supervisor_prompt(sensors_t2, logs, spec=spec, compact_rules=True, delta_plan=p2)
-    assert "Loss SELL: check `Pos52w`/12m chart" in warm
+    assert "a 52w-low break on volume is an exit" in warm and "Pos52w<=20%-loss-SELL(conf>=0.92+HIGH)" in warm
     assert "12-Month Annual Support Charts" not in warm
     assert audit_rendered_prompt_text(warm) == []
     marker = "LIVE TELEMETRY SNAPSHOT:\n"

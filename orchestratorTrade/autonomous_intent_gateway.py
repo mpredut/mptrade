@@ -43,12 +43,14 @@ from botcore import (
     disable_auto_start_websockets_default,
     extract_order_id,
     extract_order_price,
+    extract_order_qty,
     extract_order_side,
     extract_timestamp_s,
     first_pos_float,
     format_notify_price,
     is_us_rth_open,
     load_key_value_conf,
+    normalize_side,
     opposite_side,
     resolve_now_ts,
     safe_float,
@@ -86,6 +88,7 @@ from intelligence.sentiment.collectors.guard_probe_collector import (
     probe_deterministic_guards,
 )
 import notify_engine.ntfyapi as _ntfyapi
+from order_guard import compute_symbol_risk_budget
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
 from providers.ai_circuit_breaker import (
     DEFAULT_ADVISORY_MODE,
@@ -94,12 +97,14 @@ from providers.ai_circuit_breaker import (
     DEFAULT_BUY_MIN_ACCEL_5M,
     DEFAULT_FLIP_COOLDOWN_MIN,
     DEFAULT_FLIP_MIN_EDGE_PCT,
+    DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE,
     DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD,
     DEFAULT_MAX_DAILY_BUYS_PER_SYMBOL,
     DEFAULT_MAX_FLIPS_6H,
     DEFAULT_MAX_HOURLY_REPLACES_PER_SYMBOL,
     DEFAULT_MIN_TARGET_RR,
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
+    DEFAULT_RISK_BUDGET_NAV_PCT,
     DEFAULT_SCORECARD_COOLDOWN_HOURS,
     DEFAULT_SCORECARD_MAX_LOSS_STREAK,
     DEFAULT_SCORECARD_WINDOW_TRADES,
@@ -121,6 +126,7 @@ from providers.ai_survival_guard import (
     evaluate_ai_annual_low_sell_guard,
     evaluate_ai_buy_kinematic_guard,
     evaluate_ai_decision_scorecard,
+    evaluate_ai_guard_lane,
     evaluate_ai_ping_pong_guard,
     evaluate_ai_target_ev_guard,
     evaluate_ai_tokenized_equity_sell_guard,
@@ -244,6 +250,8 @@ class AutonomousIntentGateway:
         self.buy_min_accel_5m: float = cb_cfg["buy_min_accel_5m"]
         self.buy_kinematic_deep_bid_pct: float = cb_cfg["buy_kinematic_deep_bid_pct"]
         self.buy_kinematic_mode: str = cb_cfg["buy_kinematic_mode"]
+        self.guard_override_min_confidence: float = cb_cfg["guard_override_min_confidence"]
+        self.risk_budget_nav_pct: float = cb_cfg["risk_budget_nav_pct"]
         # Orderbook CVD freshness grace = 4x producer orderbook cadence (matches microstructure <=60s @15s).
         self._ob_cvd_max_age_sec: float = 4.0 * resolve_derived_telemetry_intervals()["orderbook_interval_sec"]
         self.scorecard_window_trades: int = cb_cfg["scorecard_window_trades"]
@@ -490,6 +498,99 @@ class AutonomousIntentGateway:
         if cvd is not None and ts_s is not None and abs(now_ts - ts_s) <= self._ob_cvd_max_age_sec:
             return cvd
         return None
+
+    def _is_guard_lane_scope(self, symbol: str, venue: str) -> bool:
+        """Two-lane AI policy scope: crypto pairs only (equities and SELL-only tokenized xStocks keep their own policy)."""
+        return bool(
+            getattr(self, "guard_override_min_confidence", DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE) > 0.0
+            and self._is_crypto_pair(symbol, venue)
+        )
+
+    @staticmethod
+    def _is_crypto_pair(symbol: str, venue: str) -> bool:
+        return not (
+            is_equity_venue_or_suffix(symbol, venue)
+            or resolve_symbol_identity(symbol, venue=venue).is_tokenized_equity
+        )
+
+    def _probe_ai_entry_gates(self, inst: Any, decision: str, price: float, spot_price: float) -> Optional[str]:
+        """Ask the instrument which deterministic gate (profit, short trend) would refuse this order; None = pass."""
+        probe = getattr(inst, "probe_entry_gates", None)
+        if not callable(probe):
+            return None
+        spot = safe_pos_float(spot_price, default=None) or price
+        deep_pct = getattr(self, "buy_kinematic_deep_bid_pct", DEFAULT_BUY_KINEMATIC_DEEP_BID_PCT)
+        # The short-trend gate guards near-spot BUYs; a resting bid below spot only fills on a further flush.
+        check_trend = decision == "BUY" and ((spot - price) / spot) * 100.0 < deep_pct
+        try:
+            verdict = probe(decision, price, check_trend=check_trend)
+        except Exception as gate_err:
+            logger.warning("[LLM TRADER] Deterministic gate probe failed on %s %s: %s", decision, inst.symbol, gate_err)
+            return "gate_unavailable"
+        return verdict if isinstance(verdict, str) and verdict else None
+
+    def _resolve_symbol_risk_budget(self, inst: Any, price: float, now_ts: float) -> Optional[Dict[str, Any]]:
+        """Per-symbol 24h add budget from every buyer's fills, resting bids and the live unified NAV (None = unavailable)."""
+        try:
+            try:
+                open_buys = [
+                    o for o in (inst.open_orders() or [])
+                    if isinstance(o, dict) and normalize_side(extract_order_side(o)) == "BUY"
+                ]
+            except Exception as open_err:
+                # Resting bids are a refinement; the budget still binds on fills when the venue scan fails.
+                logger.warning("[LLM TRADER] Risk budget: open-order scan failed on %s: %s", getattr(inst, "symbol", ""), open_err)
+                open_buys = []
+            nav_usd = load_and_evaluate_nav_drawdown(
+                self.workspace_dir, now_ts=now_ts, include_live_point=True
+            ).get("current_nav_usd")
+            return compute_symbol_risk_budget(
+                inst.orders("BUY", 86400.0),
+                open_buys,
+                price,
+                nav_usd,
+                getattr(self, "risk_budget_nav_pct", DEFAULT_RISK_BUDGET_NAV_PCT),
+            )
+        except Exception as budget_err:
+            logger.warning("[LLM TRADER] Risk budget unavailable on %s: %s", getattr(inst, "symbol", ""), budget_err)
+            return None
+
+    def _build_non_ai_cancel_filter(
+        self,
+        symbol: str,
+        venue: str,
+        decision: str,
+        price: float,
+        confidence: float,
+        urgency: str,
+    ) -> Optional[Any]:
+        """Replace-only rule for bot/operator orders: the AI preempts one only with its own better same-side order.
+
+        Needs ``confidence >= guard_override_min_confidence``; a SELL must sit above the order it replaces
+        (a better take-profit) unless it is an ``urgency="HIGH"`` stop-loss freeing inventory, and a BUY must
+        sit below it. A standalone CANCEL (``decision`` is not BUY/SELL) never preempts a non-AI order.
+        Returns None outside the two-lane scope (legacy behavior).
+        """
+        if not self._is_guard_lane_scope(symbol, venue):
+            return None
+        thr = getattr(self, "guard_override_min_confidence", DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE)
+        side = normalize_side(decision)
+        ai_px = safe_pos_float(price, default=None)
+        sure = side in ("BUY", "SELL") and confidence >= thr and ai_px is not None
+
+        def _allow(order: Optional[Dict[str, Any]], order_side: str) -> bool:
+            if not sure or normalize_side(order_side) != side:
+                return False
+            if order is None:
+                return True
+            order_px = extract_order_price(order, default=0.0) or 0.0
+            if order_px <= 0.0:
+                return False
+            if side == "SELL":
+                return ai_px > order_px or urgency == "HIGH"
+            return ai_px < order_px
+
+        return _allow
 
     def _load_live_prices_for_scorecard(
         self,
@@ -794,6 +895,8 @@ class AutonomousIntentGateway:
         intents: Optional[List[Dict[str, Any]]] = None,
         failed_ids_out: Optional[List[str]] = None,
         scan_errors_out: Optional[List[str]] = None,
+        non_ai_cancel_filter: Optional[Any] = None,
+        denied_ids_out: Optional[List[str]] = None,
     ) -> Tuple[bool, List[str]]:
         if intent is not None:
             cache_ok, cache_reason = ensure_submit_account_cache_ready(inst, side=decision)
@@ -823,6 +926,8 @@ class AutonomousIntentGateway:
                 return False, []
         failed_ids: List[str] = []
         scan_errors: List[str] = []
+        denied_ids: List[str] = []
+        snap_start = len(canceled_order_snapshots) if canceled_order_snapshots is not None else 0
         canceled_ids = cancel_existing_ai_open_orders(
             inst,
             decision,
@@ -837,13 +942,37 @@ class AutonomousIntentGateway:
             failed_order_ids=failed_ids,
             scan_errors=scan_errors,
             canceled_orders_out=canceled_order_snapshots,
+            non_ai_cancel_filter=non_ai_cancel_filter,
+            denied_order_ids=denied_ids,
         )
         if failed_ids_out is not None and failed_ids:
             failed_ids_out.extend(failed_ids)
         if scan_errors_out is not None and scan_errors:
             scan_errors_out.extend(scan_errors)
+        if denied_ids_out is not None and denied_ids:
+            denied_ids_out.extend(denied_ids)
+        if denied_ids:
+            logger.info(
+                "[INTENT GATEWAY] Kept %d bot/operator order(s) on %s: replacing one needs a better same-side AI order.",
+                len(denied_ids), getattr(inst, "symbol", ""),
+            )
         if intent is None:
             return not (failed_ids or scan_errors), canceled_ids
+        if denied_ids:
+            intent["bot_cancel_denied"] = sorted(set(list(intent.get("bot_cancel_denied") or []) + denied_ids))
+        # Journal every preempted bot/operator order with its price so the veto can be scored later.
+        replaced = [
+            {
+                "order_id": extract_order_id(snap, default=""),
+                "side": normalize_side(extract_order_side(snap)) or "",
+                "price": extract_order_price(snap, default=0.0) or 0.0,
+                "qty": extract_order_qty(snap, default=0.0) or 0.0,
+            }
+            for snap in (canceled_order_snapshots or [])[snap_start:]
+            if isinstance(snap, dict) and snap.get("actor") != "AI"
+        ]
+        if replaced:
+            intent["replaced_orders"] = list(intent.get("replaced_orders") or []) + replaced
         if canceled_ids:
             prior_c = list(intent.get("canceled_prior_open_orders") or [])
             for cid in canceled_ids:
@@ -1116,6 +1245,49 @@ class AutonomousIntentGateway:
             except Exception:
                 pass
 
+        lanes_on = self._is_guard_lane_scope(symbol, venue)
+        budget_on = bool(
+            decision == "BUY"
+            and getattr(self, "risk_budget_nav_pct", DEFAULT_RISK_BUDGET_NAV_PCT) > 0.0
+            and self._is_crypto_pair(symbol, venue)
+        )
+        if lanes_on or budget_on:
+            lane_ok, lane_usd, lane_reason, lane_metrics = evaluate_ai_guard_lane(
+                decision=decision,
+                symbol=symbol,
+                venue=venue,
+                confidence=confidence,
+                gate_reason=self._probe_ai_entry_gates(inst, decision, price, live_spot_px) if lanes_on else None,
+                effective_usd=effective_usd,
+                min_notional_usd=self.min_notional_usd,
+                override_min_confidence=(
+                    getattr(self, "guard_override_min_confidence", DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE)
+                    if lanes_on
+                    else 0.0
+                ),
+                risk_budget=self._resolve_symbol_risk_budget(inst, price, now_ts) if budget_on else None,
+                risk_budget_required=budget_on,
+            )
+            for lane_key in ("guard_lane", "gate_reason"):
+                if lane_metrics.get(lane_key):
+                    intent[lane_key if lane_key == "guard_lane" else "guard_gate_reason"] = lane_metrics[lane_key]
+            if not lane_ok:
+                return (
+                    self._block_by_circuit_breaker(
+                        inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
+                        confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
+                        is_limit=is_limit, reason_str=lane_reason, metrics_dict=lane_metrics,
+                    ),
+                    effective_usd,
+                )
+            if lane_reason and lane_usd < effective_usd:
+                logger.info(
+                    "[LLM TRADER] Clamped %s %s notional from $%.2f to $%.2f (%s).",
+                    decision, inst.symbol, effective_usd, lane_usd, lane_reason,
+                )
+                effective_usd = lane_usd
+                intent["risk_budget_clamped"] = lane_reason
+
         if decision == "BUY" and not is_equity_venue_or_suffix(symbol, venue):
             kin_allowed, kin_reason, kin_metrics = evaluate_ai_buy_kinematic_guard(
                 decision=decision,
@@ -1328,6 +1500,7 @@ class AutonomousIntentGateway:
         cancel_bot_open: bool,
         target_oids: List[str],
         canceled_order_snapshots: List[Dict[str, Any]],
+        non_ai_cancel_filter: Optional[Any] = None,
     ) -> Tuple[bool, bool, float, str]:
         """Clamp notional to live wallet balance, canceling bot-owned locking orders on enforce when needed."""
         requested_effective_usd = effective_usd
@@ -1366,6 +1539,7 @@ class AutonomousIntentGateway:
                     only_bot_orders=True,
                     extra_intent_key="canceled_bot_open_orders",
                     intents=all_intents,
+                    non_ai_cancel_filter=non_ai_cancel_filter,
                 )
                 if not ok_unlock:
                     return False, guard_allowed, effective_usd, guard_reason
@@ -1509,6 +1683,9 @@ class AutonomousIntentGateway:
             if short_circuit is not None:
                 return short_circuit
 
+        bot_cancel_filter = self._build_non_ai_cancel_filter(
+            symbol, venue, decision, price, confidence, clean_upper_scalar(intent.get("urgency")) or "NORMAL"
+        )
         intent_ref: List[Dict[str, Any]] = [intent]
         with OrderPreemptionTransaction(
             restore_fn=lambda orders, reason: self._rollback_canceled_orders(
@@ -1531,6 +1708,7 @@ class AutonomousIntentGateway:
                     target_order_ids=target_oids or None,
                     verify_not_filled=replace_open or bool(target_oids),
                     intents=all_intents,
+                    non_ai_cancel_filter=bot_cancel_filter,
                 )
                 if not ok_cancel:
                     # _cancel_prior_orders_or_abort already rolled back canceled_order_snapshots.
@@ -1556,6 +1734,7 @@ class AutonomousIntentGateway:
                 cancel_bot_open=cancel_bot_open,
                 target_oids=target_oids,
                 canceled_order_snapshots=preempt_tx.canceled_orders,
+                non_ai_cancel_filter=bot_cancel_filter,
             )
             if not ok_wallet:
                 # _unlock_and_clamp_wallet_notional already rolled back on cancel failure.
@@ -1703,6 +1882,7 @@ class AutonomousIntentGateway:
             if mode == "enforce":
                 failed_ids: List[str] = []
                 scan_errors: List[str] = []
+                denied_ids: List[str] = []
                 cancel_snaps: List[Dict[str, Any]] = []
                 _, canceled_ids = self._cancel_prior_orders_or_abort(
                     inst,
@@ -1715,7 +1895,14 @@ class AutonomousIntentGateway:
                     intents=intents,
                     failed_ids_out=failed_ids,
                     scan_errors_out=scan_errors,
+                    non_ai_cancel_filter=self._build_non_ai_cancel_filter(
+                        cancel_rec["symbol"], cancel_rec["venue"], "CANCEL", 0.0, 0.0, "NORMAL"
+                    ),
+                    denied_ids_out=denied_ids,
                 )
+                if denied_ids:
+                    cancel_rec["denied_order_ids"] = list(denied_ids)
+                    cancel_rec["reason"] = "bot_order_cancel_requires_replacement"
                 cycle_caps = getattr(self, "_cycle_quote_caps", None)
                 if isinstance(cycle_caps, dict) and cancel_snaps:
                     if (q_key := self._resolve_cycle_quote_key(inst)) is not None and q_key in cycle_caps:

@@ -40,6 +40,7 @@ from .ai_circuit_breaker import (
     DEFAULT_BUY_MIN_ACCEL_5M,
     DEFAULT_FLIP_COOLDOWN_MIN,
     DEFAULT_FLIP_MIN_EDGE_PCT,
+    DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE,
     DEFAULT_MAX_FLIPS_6H,
     DEFAULT_MIN_TARGET_RR,
     DEFAULT_SCORECARD_COOLDOWN_HOURS,
@@ -904,6 +905,79 @@ def evaluate_ai_buy_kinematic_guard(
         ),
         metrics,
     )
+
+
+def evaluate_ai_guard_lane(
+    *,
+    decision: str,
+    symbol: str,
+    venue: str,
+    confidence: float,
+    gate_reason: Optional[str],
+    effective_usd: float,
+    min_notional_usd: float,
+    override_min_confidence: float = DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE,
+    risk_budget: Optional[Mapping[str, Any]] = None,
+    risk_budget_required: bool = False,
+) -> tuple[bool, float, str, dict[str, Any]]:
+    """Pure two-lane verdict for a by=AI order. Returns ``(allowed, effective_usd, reason, metrics)``.
+
+    - Guarded lane (default): the order passed the deterministic profit/trend gates the bots obey
+      (``gate_reason`` is None).
+    - Override lane: a gate refused it and ``confidence >= override_min_confidence``. A refused order
+      below that confidence is blocked. For SELL this is the stop-loss lane (an exit below the profit gate).
+    - BUY adds are capped by the per-symbol risk budget when the position is underwater or the order
+      rides the override lane; an exhausted budget blocks, a partial one clamps ``effective_usd``.
+    - ``override_min_confidence <= 0`` disables the lanes (legacy bypass-all); ``risk_budget_required``
+      with no usable budget fails closed on BUY.
+    """
+    usd = safe_nonneg_float(effective_usd, default=0.0) or 0.0
+    thr = safe_nonneg_float(override_min_confidence, default=DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE)
+    side = normalize_side(decision)
+    if side not in ("BUY", "SELL"):
+        return True, usd, "", {}
+    refusal = clean_scalar_str(gate_reason)
+    metrics: dict[str, Any] = {}
+    lane = "guarded"
+    if thr > 0.0:
+        conf = safe_nonneg_float(confidence, default=0.0) or 0.0
+        if refusal is not None:
+            metrics["gate_reason"] = refusal
+            if conf < thr:
+                return (
+                    False,
+                    usd,
+                    f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, conf={conf:.2f}<override={thr:g})",
+                    metrics,
+                )
+            lane = "override"
+        metrics["guard_lane"] = lane
+    if side != "BUY" or not (risk_budget_required or risk_budget is not None):
+        return True, usd, "", metrics
+    if not isinstance(risk_budget, Mapping):
+        return False, usd, f"ai_risk_budget_unavailable({symbol}@{venue})", metrics
+    metrics["risk_budget"] = dict(risk_budget)
+    if not (lane == "override" or risk_budget.get("underwater")):
+        return True, usd, "", metrics
+    left = safe_nonneg_float(risk_budget.get("left_usd"), default=0.0) or 0.0
+    budget = safe_nonneg_float(risk_budget.get("budget_usd"), default=0.0) or 0.0
+    used = safe_nonneg_float(risk_budget.get("used_usd"), default=0.0) or 0.0
+    why = "override" if lane == "override" else "underwater"
+    if left < (safe_nonneg_float(min_notional_usd, default=0.0) or 0.0) or left <= 0.0:
+        return (
+            False,
+            usd,
+            f"ai_risk_budget_exhausted({symbol}@{venue}:{why}, used=${used:.0f}/${budget:.0f})",
+            metrics,
+        )
+    if usd > left:
+        return (
+            True,
+            left,
+            f"ai_risk_budget_clamped({symbol}@{venue}:{why}, ${used:.0f}+${left:.0f}/${budget:.0f})",
+            metrics,
+        )
+    return True, usd, "", metrics
 
 
 def evaluate_ai_tokenized_equity_sell_guard(

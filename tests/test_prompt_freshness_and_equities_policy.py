@@ -60,7 +60,8 @@ def test_equities_cold_header_day_validity_and_real_kinematics_fields():
     assert "spot_cvd_15m" not in eq
     crypto = _render("crypto", compact=False)
     assert "DAY-validity" not in crypto
-    assert "vel_90s" in crypto
+    # Two-lane crypto policy: short-horizon kinematics are named only as something not to enter on
+    assert "Do not enter on 90s/5m kinematics" in crypto and "spot_cvd_15m[real_spot]" in crypto
 
 
 def test_equities_playbook_parity_and_no_crypto_terminology():
@@ -75,8 +76,9 @@ def test_equities_playbook_parity_and_no_crypto_terminology():
     assert "Pos52w" in eq_warm
     assert "DAY-validity" in eq_warm
     crypto_warm = _render("crypto", compact=True)
-    assert "alt RISE" in crypto_warm
-    assert "when cash ample" in crypto_warm
+    # Two-lane crypto policy: the warm playbook is regime-first, without the dip-size or alt-RISE trim rules
+    assert "alt RISE" not in crypto_warm and "when cash ample" not in crypto_warm
+    assert "Regime first: DOWN on 4h/1d = no BUY" in crypto_warm
 
 
 def test_stale_telemetry_policy_on_all_prompt_variants():

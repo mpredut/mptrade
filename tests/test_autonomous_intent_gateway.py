@@ -994,10 +994,11 @@ def test_passive_limit_orders_order_replacement_and_contrarian_dip_prompt(temp_w
     assert "level=CRITICAL_SHOCK" not in prompt
     assert "brake=" not in prompt
     assert "risk_score=0.96 | summary=Headline shock" in prompt
-    assert "CONTRARIAN DIP ACCUMULATION (SCALE-IN)" in prompt
+    # Crypto two-lane policy (live order_guard.conf): regime-first supervisor rules replace dip accumulation
+    assert "REGIME FIRST: Classify each symbol" in prompt and "CONTRARIAN DIP ACCUMULATION" not in prompt
     assert "SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL)" in prompt
-    assert "do NOT sell minutes after a bot fill unless structure genuinely breaks down" in prompt
-    assert "right at live BBO (`best_bid` for BUY / `best_ask` for SELL)" in prompt
+    assert "BOT & OPERATOR ORDERS (`by=BOT`/`by=MANUAL`): they passed the profit gate: leave them." in prompt
+    assert "corrective `BUY` `LIMIT` at `best_bid`" not in prompt
     assert '"order_type": "LIMIT" | "MARKET"' in prompt
     assert '"ttl_min": null' in prompt
     assert '"decision": "BUY" | "SELL" | "CANCEL" | "HOLD"' in prompt
@@ -3348,6 +3349,8 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["target_ev_fee_mult"] == pytest.approx(2.0)
     assert cb_cfg["min_target_rr"] == pytest.approx(1.0)
     assert cb_cfg["buy_min_accel_5m"] == pytest.approx(0.04)
+    assert cb_cfg["guard_override_min_confidence"] == pytest.approx(0.92)
+    assert cb_cfg["risk_budget_nav_pct"] == pytest.approx(30.0)
     assert cb_cfg["buy_kinematic_deep_bid_pct"] == pytest.approx(1.0)
     assert cb_cfg["buy_kinematic_mode"] == "enforce"
 
@@ -5784,7 +5787,10 @@ def test_min_target_rr_guard_explicit_cancel_decision_horizon_and_prompt_parity(
     assert "instead of chasing into poor R:R" in full_p and "instead of chasing into poor R:R" in comp_p
     assert 'near-BBO maker `LIMIT` (`urgency:"HIGH"' not in full_p
     assert 'near-BBO maker `LIMIT` (`urgency:"HIGH"' not in comp_p
-    assert '`urgency:"NORMAL"`' in full_p and '`urgency:"NORMAL"`' in comp_p
+    # Two-lane policy: no fixed "$X-$Y dip size" rule; stop-losses are HIGH urgency and gate overrides need 0.92
+    assert '`urgency:"NORMAL"`' not in full_p and '`urgency:"NORMAL"`' not in comp_p
+    assert 'SELL with `urgency:"HIGH"`' in full_p and "needs `confidence>=0.92`" in full_p
+    assert "bots' profit+trend gates apply to your orders unless `conf>=0.92`" in comp_p
 
 
 def test_simultaneous_buys_share_cycle_venue_quote_cash_budget(tmp_path):
@@ -7102,3 +7108,298 @@ def test_gateway_buy_kinematic_advisory_allows_enforce_blocks_and_fails_open(tem
         rec_ok = gw_enf.process_intent(_buy_intent("intent_kin_rec"), instruments_map={"BTC": mock_rec}, reclaim_confirmed=True)
     assert rec_ok["status"] == "EXECUTED"
     mock_rec.place.assert_called()
+
+
+def test_ai_guard_lane_and_symbol_risk_budget_pure():
+    from order_guard import compute_symbol_risk_budget
+    from providers.ai_survival_guard import evaluate_ai_guard_lane
+
+    fills = [
+        {"price": "53000", "executedQty": "0.05", "time": 1},
+        {"price": "52000", "executedQty": "0.02", "time": 2},
+    ]
+    resting = [{"price": "51000", "origQty": "0.01", "time": 3}]
+    budget = compute_symbol_risk_budget(fills, resting, 52500.0, 17239.0, 30.0)
+    assert budget["budget_usd"] == pytest.approx(5171.7)
+    assert budget["used_usd"] == pytest.approx(4200.0)  # 2650 + 1040 filled, 510 resting
+    assert budget["left_usd"] == pytest.approx(971.7)
+    assert budget["underwater"] is True
+    assert compute_symbol_risk_budget(fills, [], 53500.0, 17239.0, 30.0)["underwater"] is False
+    assert compute_symbol_risk_budget([], [], 52500.0, 17239.0, 30.0)["underwater"] is False
+    assert compute_symbol_risk_budget(fills, [], 52500.0, None, 30.0) is None
+    assert compute_symbol_risk_budget(fills, [], 52500.0, 17239.0, 0.0) is None
+
+    base = dict(symbol="BTCUSDC", venue="binance", min_notional_usd=10.0, override_min_confidence=0.92)
+    # Guarded lane: gates passed, any confidence
+    ok, usd, rsn, m = evaluate_ai_guard_lane(decision="BUY", confidence=0.86, gate_reason=None, effective_usd=800.0, **base)
+    assert ok and usd == 800.0 and rsn == "" and m == {"guard_lane": "guarded"}
+    # Gate refusal below the override confidence blocks, symmetrically for BUY and SELL
+    for side in ("BUY", "SELL"):
+        ok, _, rsn, m = evaluate_ai_guard_lane(
+            decision=side, confidence=0.91, gate_reason="profit_guard", effective_usd=800.0, **base
+        )
+        assert not ok and rsn.startswith(f"ai_guard_lane(BTCUSDC@binance:{side} refused by profit_guard, conf=0.91<override=0.92")
+        assert m == {"gate_reason": "profit_guard"}
+    # Override lane: very sure. A SELL stop-loss needs no budget; a BUY consumes it
+    ok, usd, rsn, m = evaluate_ai_guard_lane(decision="SELL", confidence=0.92, gate_reason="profit_guard", effective_usd=800.0, **base)
+    assert ok and usd == 800.0 and m["guard_lane"] == "override"
+    ok, usd, rsn, m = evaluate_ai_guard_lane(
+        decision="BUY", confidence=0.93, gate_reason="profit_guard", effective_usd=3000.0,
+        risk_budget=budget, risk_budget_required=True, **base
+    )
+    assert ok and usd == pytest.approx(971.7) and rsn.startswith("ai_risk_budget_clamped(BTCUSDC@binance:override")
+    # Guarded BUY into an underwater position is capped by the same budget; above cost it is free
+    ok, usd, rsn, _ = evaluate_ai_guard_lane(
+        decision="BUY", confidence=0.88, gate_reason=None, effective_usd=3000.0,
+        risk_budget=budget, risk_budget_required=True, **base
+    )
+    assert ok and usd == pytest.approx(971.7) and "underwater" in rsn
+    ok, usd, rsn, _ = evaluate_ai_guard_lane(
+        decision="BUY", confidence=0.88, gate_reason=None, effective_usd=3000.0,
+        risk_budget={**budget, "underwater": False}, risk_budget_required=True, **base
+    )
+    assert ok and usd == 3000.0 and rsn == ""
+    # Exhausted or unavailable budget fails closed on BUY only
+    ok, _, rsn, _ = evaluate_ai_guard_lane(
+        decision="BUY", confidence=0.88, gate_reason=None, effective_usd=500.0,
+        risk_budget={**budget, "left_usd": 4.0}, risk_budget_required=True, **base
+    )
+    assert not ok and rsn.startswith("ai_risk_budget_exhausted(BTCUSDC@binance:underwater")
+    ok, _, rsn, _ = evaluate_ai_guard_lane(
+        decision="BUY", confidence=0.88, gate_reason=None, effective_usd=500.0, risk_budget=None, risk_budget_required=True, **base
+    )
+    assert not ok and rsn == "ai_risk_budget_unavailable(BTCUSDC@binance)"
+    assert evaluate_ai_guard_lane(
+        decision="SELL", confidence=0.88, gate_reason=None, effective_usd=500.0, risk_budget=None, risk_budget_required=True, **base
+    )[0]
+    # Lanes disabled (legacy): a refused order is not blocked
+    assert evaluate_ai_guard_lane(
+        decision="BUY", symbol="BTCUSDC", venue="binance", confidence=0.5, gate_reason="profit_guard",
+        effective_usd=500.0, min_notional_usd=10.0,
+    ) == (True, 500.0, "", {})
+
+
+def _lane_intent(side, *, conf, px, usd=1000.0, **extra):
+    return {
+        "id": f"lane_{side.lower()}_{int(conf * 100)}_{int(px)}_{len(extra)}",
+        "decision": side,
+        "symbol": "BTCUSDC",
+        "venue": "binance",
+        "order_type": "LIMIT",
+        "limit_price": px,
+        "confidence": conf,
+        "suggested_notional_usd": usd,
+        "status": "PENDING",
+        "thesis": "lane test",
+        **extra,
+    }
+
+
+def test_gateway_ai_orders_pass_profit_and_trend_gates_unless_very_sure(temp_workspace):
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+    inst = _make_mock_inst(price=50000.0, free_balance=5000.0, place_return={"orderId": "lane_ord", "status": "NEW"})
+
+    def _run(intent):
+        with patch.object(gw, "_dispatch_notify", return_value=True):
+            return gw.process_intent(intent, instruments_map={"BTC": inst})
+
+    # Guarded lane refused by the profit gate, confidence below the override -> rejected, nothing placed
+    inst.probe_entry_gates.return_value = "profit_guard"
+    rec = _run(_lane_intent("BUY", conf=0.88, px=49900.0))
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].startswith("ai_guard_lane(BTCUSDC@binance:BUY refused by profit_guard")
+    assert rec["guard_gate_reason"] == "profit_guard" and "guard_lane" not in rec
+    inst.place.assert_not_called()
+    # Near-spot BUY: the trend gate is consulted; a resting bid >= 1% below spot is probed without it
+    assert inst.probe_entry_gates.call_args.kwargs == {"check_trend": True}
+    _run(_lane_intent("BUY", conf=0.88, px=49000.0))
+    assert inst.probe_entry_gates.call_args.kwargs == {"check_trend": False}
+
+    # Very sure -> override lane
+    rec = _run(_lane_intent("BUY", conf=0.93, px=49900.0))
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override" and rec["guard_gate_reason"] == "profit_guard"
+
+    # Gates pass -> guarded lane at ordinary confidence
+    inst.probe_entry_gates.return_value = None
+    rec = _run(_lane_intent("BUY", conf=0.86, px=49800.0))
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "guarded" and "guard_gate_reason" not in rec
+
+    # SELL below the profit gate is a stop-loss: needs the override confidence, and is never trend-gated
+    inst.probe_entry_gates.return_value = "profit_guard"
+    inst._provider.free_balance.return_value = 0.5
+    rec = _run(_lane_intent("SELL", conf=0.88, px=50100.0))
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "SELL refused by profit_guard" in rec["circuit_breaker_reason"]
+    assert inst.probe_entry_gates.call_args.kwargs == {"check_trend": False}
+    rec = _run(_lane_intent("SELL", conf=0.92, px=50100.0))
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override"
+
+    # A broken gate read fails closed into the override requirement
+    inst.probe_entry_gates.side_effect = RuntimeError("order history unavailable")
+    inst._provider.free_balance.return_value = 5000.0
+    rec = _run(_lane_intent("BUY", conf=0.88, px=49700.0))
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "gate_unavailable" in rec["circuit_breaker_reason"]
+
+
+def test_gateway_guard_lanes_skip_equities_and_legacy_default(temp_workspace):
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    assert gw.guard_override_min_confidence == 0.0 and gw.risk_budget_nav_pct == 0.0
+    inst = _make_mock_inst(price=50000.0, free_balance=5000.0, place_return={"orderId": "legacy_ord", "status": "NEW"})
+    inst.probe_entry_gates.return_value = "profit_guard"
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        rec = gw.process_intent(_lane_intent("BUY", conf=0.86, px=49900.0), instruments_map={"BTC": inst})
+    assert rec["status"] == "EXECUTED" and "guard_lane" not in rec
+    inst.probe_entry_gates.assert_not_called()
+
+    gw.guard_override_min_confidence = 0.92
+    gw.risk_budget_nav_pct = 30.0
+    assert gw._is_guard_lane_scope("BTCUSDC", "binance") is True
+    assert gw._is_guard_lane_scope("HYPEUSDC", "hyperliquid") is True
+    assert gw._is_guard_lane_scope("NVDA_US_EQ", "t212") is False
+    assert gw._is_guard_lane_scope("SPCXxUSD", "kraken") is False
+
+
+def test_gateway_risk_budget_clamps_blocks_and_fails_closed(temp_workspace):
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.risk_budget_nav_pct = 30.0
+    inst = _make_mock_inst(price=50000.0, free_balance=9000.0, place_return={"orderId": "bud_ord", "status": "NEW"})
+    budget = {"budget_usd": 5171.7, "used_usd": 4671.7, "left_usd": 500.0, "avg_cost": 52000.0, "underwater": True}
+
+    def _run(intent, bud):
+        with patch.object(gw, "_dispatch_notify", return_value=True), \
+             patch.object(gw, "_resolve_symbol_risk_budget", return_value=bud):
+            return gw.process_intent(intent, instruments_map={"BTC": inst})
+
+    # Underwater add is clamped to what is left of the per-symbol budget
+    rec = _run(_lane_intent("BUY", conf=0.88, px=49900.0, usd=1500.0), budget)
+    assert rec["status"] == "EXECUTED"
+    assert rec["risk_budget_clamped"].startswith("ai_risk_budget_clamped(BTCUSDC@binance:underwater")
+    assert rec["clamped_notional_usd"] == pytest.approx(500.0)
+    assert inst.place.call_args.kwargs["qty"] == pytest.approx(500.0 / 49900.0)
+
+    # Above cost the budget does not bind
+    inst.place.reset_mock()
+    rec = _run(_lane_intent("BUY", conf=0.88, px=49800.0, usd=1500.0), {**budget, "underwater": False})
+    assert rec["status"] == "EXECUTED" and "risk_budget_clamped" not in rec
+    assert inst.place.call_args.kwargs["qty"] == pytest.approx(1500.0 / 49800.0)
+
+    # Exhausted or unreadable budget blocks the BUY; a SELL is never budget-gated
+    inst.place.reset_mock()
+    rec = _run(_lane_intent("BUY", conf=0.88, px=49700.0), {**budget, "left_usd": 0.0})
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and rec["circuit_breaker_reason"].startswith("ai_risk_budget_exhausted(")
+    rec = _run(_lane_intent("BUY", conf=0.88, px=49600.0), None)
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and rec["circuit_breaker_reason"] == "ai_risk_budget_unavailable(BTCUSDC@binance)"
+    inst.place.assert_not_called()
+    inst._provider.free_balance.return_value = 0.5
+    rec = _run(_lane_intent("SELL", conf=0.88, px=50100.0), None)
+    assert rec["status"] == "EXECUTED"
+
+
+def test_gateway_resolves_risk_budget_from_all_buyers_fills_and_nav(temp_workspace):
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.risk_budget_nav_pct = 30.0
+    inst = _make_mock_inst(price=50000.0)
+    inst.orders.return_value = [
+        {"orderId": "bot_fill", "clientOrderId": "TO_9", "side": "BUY", "price": "53000", "executedQty": "0.05", "time": 1},
+        {"orderId": "ai_fill", "clientOrderId": "AI_x", "side": "BUY", "price": "52000", "executedQty": "0.02", "time": 2},
+    ]
+    inst.open_orders.return_value = [
+        {"orderId": "rest_buy", "side": "BUY", "price": "51000", "origQty": "0.01"},
+        {"orderId": "rest_sell", "side": "SELL", "price": "58000", "origQty": "0.5"},
+    ]
+    with patch(
+        "orchestratorTrade.autonomous_intent_gateway.load_and_evaluate_nav_drawdown",
+        return_value={"current_nav_usd": 17239.0},
+    ):
+        budget = gw._resolve_symbol_risk_budget(inst, 52500.0, time.time())
+    inst.orders.assert_called_once_with("BUY", 86400.0)
+    assert budget["used_usd"] == pytest.approx(4200.0) and budget["left_usd"] == pytest.approx(971.7)
+    assert budget["underwater"] is True
+    # A failed venue open-order scan only drops the resting-bid refinement; fills and NAV still bind
+    inst.open_orders.side_effect = RuntimeError("venue scan failed")
+    with patch(
+        "orchestratorTrade.autonomous_intent_gateway.load_and_evaluate_nav_drawdown",
+        return_value={"current_nav_usd": 17239.0},
+    ):
+        budget_no_scan = gw._resolve_symbol_risk_budget(inst, 52500.0, time.time())
+    assert budget_no_scan["used_usd"] == pytest.approx(3690.0) and budget_no_scan["underwater"] is True
+    # Unreadable fills or NAV make the budget unavailable (the lane then fails closed on BUY)
+    inst.orders.side_effect = RuntimeError("order cache not ready")
+    assert gw._resolve_symbol_risk_budget(inst, 52500.0, time.time()) is None
+
+
+def test_bot_orders_are_replaced_only_by_a_better_same_side_ai_order(temp_workspace):
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+    inst = MagicMock(symbol="BTCUSDC", base="BTC", quote="USDC", provider_name="binance")
+    inst._provider.name = "binance"
+    inst._provider.get_current_price.return_value = 80000.0
+    inst._provider.free_balance.return_value = 5000.0
+    inst.probe_entry_gates.return_value = None
+    inst.place.return_value = {"orderId": "ai_new", "status": "NEW"}
+    bot_orders = [
+        {"orderId": "bot_sell_lo", "clientOrderId": "TO_1", "side": "SELL", "price": "79000.0", "origQty": "0.01"},
+        {"orderId": "bot_sell_hi", "clientOrderId": "TO_2", "side": "SELL", "price": "81000.0", "origQty": "0.01"},
+        {"orderId": "bot_buy_hi", "clientOrderId": "TO_3", "side": "BUY", "price": "79500.0", "origQty": "0.01"},
+        {"orderId": "bot_buy_lo", "clientOrderId": "TO_4", "side": "BUY", "price": "77000.0", "origQty": "0.01"},
+    ]
+
+    def _submit(decision):
+        inst.cancel_order.reset_mock()
+        inst.open_orders.return_value = [dict(o) for o in bot_orders]
+        with patch.object(gw, "_dispatch_notify", return_value=True):
+            return gw.submit(
+                {"symbol": "BTCUSDC", "venue": "binance", **decision},
+                source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"BTCUSDC": inst},
+            )
+
+    sell = {"decision": "SELL", "order_type": "LIMIT", "suggested_notional_usd": 300.0, "cancel_bot_open_orders": True}
+    # A better take-profit replaces only the bot SELL priced below it
+    rec = _submit({**sell, "limit_price": 80000.0, "confidence": 0.93})
+    assert rec["status"] == "EXECUTED"
+    assert rec["canceled_prior_open_orders"] == ["bot_sell_lo"] and rec["bot_cancel_denied"] == ["bot_sell_hi"]
+    assert rec["replaced_orders"] == [{"order_id": "bot_sell_lo", "side": "SELL", "price": 79000.0, "qty": 0.01}]
+    inst.cancel_order.assert_called_once_with("bot_sell_lo")
+
+    # Not very sure: no bot order is touched, the AI order still goes out on free balance
+    rec = _submit({**sell, "limit_price": 80000.0, "confidence": 0.90})
+    assert rec["status"] == "EXECUTED" and "canceled_prior_open_orders" not in rec
+    assert rec["bot_cancel_denied"] == ["bot_sell_hi", "bot_sell_lo"]
+    inst.cancel_order.assert_not_called()
+
+    # A HIGH-urgency stop-loss frees inventory locked in bot take-profits even though it sits below them
+    rec = _submit({**sell, "limit_price": 78000.0, "confidence": 0.93, "urgency": "HIGH"})
+    assert rec["status"] == "EXECUTED" and sorted(rec["canceled_prior_open_orders"]) == ["bot_sell_hi", "bot_sell_lo"]
+
+    # Symmetric on BUY: only the bot bid above the AI's lower bid is replaced
+    buy = {"decision": "BUY", "order_type": "LIMIT", "suggested_notional_usd": 300.0, "cancel_bot_open_orders": True}
+    rec = _submit({**buy, "limit_price": 78000.0, "confidence": 0.93})
+    assert rec["status"] == "EXECUTED"
+    assert rec["canceled_prior_open_orders"] == ["bot_buy_hi"] and rec["bot_cancel_denied"] == ["bot_buy_lo"]
+
+    # A standalone CANCEL never removes a bot/operator order, but still cancels the AI's own
+    rec = _submit({"decision": "CANCEL", "confidence": 0.95, "cancel_order_ids": ["bot_sell_lo", "bot_buy_lo"]})
+    assert rec["status"] == "CANCEL_NOOP" and rec["canceled_order_ids"] == []
+    assert sorted(rec["denied_order_ids"]) == ["bot_buy_lo", "bot_sell_lo"]
+    assert rec["reason"] == "bot_order_cancel_requires_replacement"
+    inst.cancel_order.assert_not_called()
+    inst.cancel_order.reset_mock()
+    inst.open_orders.return_value = [
+        {"orderId": "ai_own", "clientOrderId": "AI_intent_1_buy_btcusdc", "side": "BUY", "price": "78000.0", "origQty": "0.01"}
+    ]
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        rec = gw.submit(
+            {"decision": "CANCEL", "symbol": "BTCUSDC", "venue": "binance", "confidence": 0.95, "cancel_order_ids": ["ai_own"]},
+            source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"BTCUSDC": inst},
+        )
+    assert rec["status"] == "CANCELED" and rec["canceled_order_ids"] == ["ai_own"]
+
+    # Outside the lane scope (legacy default) the old behavior is untouched
+    gw.guard_override_min_confidence = 0.0
+    rec = _submit({"decision": "CANCEL", "confidence": 0.95, "cancel_order_ids": ["bot_sell_lo"]})
+    assert rec["status"] == "CANCELED" and rec["canceled_order_ids"] == ["bot_sell_lo"]

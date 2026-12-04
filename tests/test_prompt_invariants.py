@@ -4021,8 +4021,11 @@ def test_p0_breakout_rules_cold_warm_ssot_and_vp_distance_sign_convention() -> N
     warm = build_supervisor_prompt(sensors, logs, spec=spec, compact_rules=True)
 
     for label, prompt_txt in (("cold", cold), ("warm", warm)):
-        assert _CRYPTO_DIP_ACCUM_CONDITIONS in prompt_txt, f"Missing SSOT dip accumulation conditions in {label}"
-        assert _CRYPTO_NO_CHASE_POLICY in prompt_txt, f"Missing SSOT no-chase policy in {label}"
+        # Two-lane crypto policy (live order_guard.conf): regime-first supervisor rules replace the dip-accumulation playbook
+        assert _CRYPTO_DIP_ACCUM_CONDITIONS not in prompt_txt, f"Legacy dip accumulation conditions must be absent in {label}"
+        assert _CRYPTO_NO_CHASE_POLICY not in prompt_txt, f"Legacy no-chase policy must be absent in {label}"
+        exp_regime = "REGIME FIRST: Classify each symbol" if label == "cold" else "Regime first: DOWN on 4h/1d = no BUY"
+        assert exp_regime in prompt_txt, f"Missing regime-first rule in {label}"
         assert _CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE in prompt_txt, f"Missing SSOT structural invalidation clause in {label}"
         assert "tight `invalidation_px`" not in prompt_txt, f"Legacy tight invalidation_px must be absent in {label}"
         exp_exec = _CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC if label == "cold" else _CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC
@@ -4074,7 +4077,9 @@ def test_dynamic_swing_runner_playbook_and_tightened_xstock_thresholds() -> None
         for compact in (False, True):
             prompt_txt = build_supervisor_prompt(snap, logs, spec=spec, compact_rules=compact)
             if topic == "auto_cryptotrade_executor":
-                assert (_SWING_RUNNER_COMPACT_CLAUSE if compact else _SWING_RUNNER_EXIT_CLAUSE) in prompt_txt
+                # Two-lane crypto policy: the runner rule lives in the supervisor exit rules, not the swing playbook
+                assert _SWING_RUNNER_COMPACT_CLAUSE not in prompt_txt and _SWING_RUNNER_EXIT_CLAUSE not in prompt_txt
+                assert ("runner while 4h holds" if compact else "keep a runner only while 4h structure holds") in prompt_txt
                 assert ">+12% profit `conf>=0.92` + `target_px` >=6% lower" in prompt_txt
                 assert "48h cooldown" in prompt_txt
             elif compact:

@@ -1256,7 +1256,7 @@ def test_crypto_executor_prompt_data_accuracy_guards(tmp_path):
         LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0),
         topic_spec("auto_cryptotrade_executor"),
     )
-    assert "WHICH venue (`binance`, `kraken`, `hyperliquid`)." in crypto_prompt
+    assert '"venue": "binance" | "kraken" | "hyperliquid"' in crypto_prompt and "t212" not in crypto_prompt
     assert "0bps SELL-only xStock SPCXxUSD" in crypto_prompt
 
 
