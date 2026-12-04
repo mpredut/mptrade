@@ -474,8 +474,23 @@ class AutonomousIntentGateway:
             return "gate_unavailable"
         return verdict if isinstance(verdict, str) and verdict else None
 
-    def _resolve_symbol_risk_budget(self, inst: Any, price: float, now_ts: float) -> Optional[Dict[str, Any]]:
-        """Per-symbol 24h add budget from every buyer's fills, resting bids and the live unified NAV (None = unavailable)."""
+    def _resolve_symbol_risk_budget(
+        self,
+        inst: Any,
+        price: float,
+        now_ts: float,
+        *,
+        intent: Optional[Dict[str, Any]] = None,
+        symbol: str = "",
+        venue: str = "",
+        confidence: float = 0.0,
+    ) -> Optional[Dict[str, Any]]:
+        """Per-symbol 24h add budget from every buyer's fills, resting bids and the live unified NAV (None = unavailable).
+
+        Resting BUY orders the intent replaces are not counted as used: its explicit ``cancel_order_ids``, its own
+        bids under ``replace_open_orders`` and bot bids under ``cancel_bot_open_orders``; a bot/operator order
+        only when the replace-only rule lets this intent preempt it.
+        """
         try:
             try:
                 open_buys = [
@@ -486,15 +501,31 @@ class AutonomousIntentGateway:
                 # Resting bids are a refinement; the budget still binds on fills when the venue scan fails.
                 logger.warning("[LLM TRADER] Risk budget: open-order scan failed on %s: %s", getattr(inst, "symbol", ""), open_err)
                 open_buys = []
+            replaced_buys: List[Dict[str, Any]] = []
+            if isinstance(intent, dict) and open_buys:
+                named = set(extract_intent_cancel_order_ids(intent))
+                own = _parse_bool_flag(intent.get("replace_open_orders"), False)
+                bots = _parse_bool_flag(intent.get("cancel_bot_open_orders"), False)
+                may_preempt = self._build_non_ai_cancel_filter(symbol, venue, "BUY", price, confidence, "NORMAL")
+                for o in open_buys:
+                    is_named = bool(
+                        {str(extract_order_id(o, default="")), str(extract_client_order_id(o, default=""))} & named
+                    )
+                    if resolve_order_actor(o) == "AI":
+                        if is_named or own:
+                            replaced_buys.append(o)
+                    elif (is_named or bots) and (may_preempt is None or may_preempt(o, "BUY")):
+                        replaced_buys.append(o)
             nav_usd = load_and_evaluate_nav_drawdown(
                 self.workspace_dir, now_ts=now_ts, include_live_point=True
             ).get("current_nav_usd")
             return compute_symbol_risk_budget(
                 inst.orders("BUY", 86400.0),
-                open_buys,
+                [o for o in open_buys if not any(o is r for r in replaced_buys)],
                 price,
                 nav_usd,
                 getattr(self, "risk_budget_nav_pct", DEFAULT_RISK_BUDGET_NAV_PCT),
+                replaced_buys=replaced_buys,
             )
         except Exception as budget_err:
             logger.warning("[LLM TRADER] Risk budget unavailable on %s: %s", getattr(inst, "symbol", ""), budget_err)
@@ -1210,7 +1241,13 @@ class AutonomousIntentGateway:
                     if lanes_on
                     else 0.0
                 ),
-                risk_budget=self._resolve_symbol_risk_budget(inst, price, now_ts) if budget_on else None,
+                risk_budget=(
+                    self._resolve_symbol_risk_budget(
+                        inst, price, now_ts, intent=intent, symbol=symbol, venue=venue, confidence=confidence
+                    )
+                    if budget_on
+                    else None
+                ),
                 risk_budget_required=budget_on,
             )
             for lane_key in ("guard_lane", "gate_reason"):

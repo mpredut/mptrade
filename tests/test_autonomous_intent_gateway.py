@@ -7017,6 +7017,14 @@ def test_ai_guard_lane_and_symbol_risk_budget_pure():
     assert compute_symbol_risk_budget([], [], 52500.0, 17239.0, 30.0)["underwater"] is False
     assert compute_symbol_risk_budget(fills, [], 52500.0, None, 30.0) is None
     assert compute_symbol_risk_budget(fills, [], 52500.0, 17239.0, 0.0) is None
+    # Resting bids the candidate order replaces are not used budget, and their notional can always be re-used:
+    # a swap that adds no resting exposure is never blocked, even when fills alone exceed the budget
+    swap = compute_symbol_risk_budget(fills, [], 52500.0, 17239.0, 30.0, replaced_buys=resting)
+    assert swap["used_usd"] == pytest.approx(3690.0) and swap["replaced_usd"] == pytest.approx(510.0)
+    assert swap["left_usd"] == pytest.approx(1481.7)
+    over = compute_symbol_risk_budget(fills, [], 52500.0, 10000.0, 30.0, replaced_buys=resting)
+    assert over["used_usd"] == pytest.approx(3690.0) and over["left_usd"] == pytest.approx(510.0)
+    assert budget["replaced_usd"] == 0.0
 
     base = dict(symbol="BTCUSDC", venue="binance", min_notional_usd=10.0, override_min_confidence=0.92)
     # Guarded lane: gates passed, any confidence
@@ -7230,6 +7238,69 @@ def test_gateway_resolves_risk_budget_from_all_buyers_fills_and_nav(temp_workspa
     # Unreadable fills or NAV make the budget unavailable (the lane then fails closed on BUY)
     inst.orders.side_effect = RuntimeError("order cache not ready")
     assert gw._resolve_symbol_risk_budget(inst, 52500.0, time.time()) is None
+
+
+def test_risk_budget_does_not_count_the_resting_bids_an_ai_buy_replaces(temp_workspace):
+    """A by=AI BUY that swaps a bot's near-spot bid for a smaller, lower one must not be blocked by the very bid it removes."""
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+    gw.risk_budget_nav_pct = 30.0
+    inst = MagicMock(symbol="TAOUSDC", base="TAO", quote="USDC", provider_name="binance")
+    inst._provider.name = "binance"
+    inst._provider.get_current_price.return_value = 145.9
+    inst._provider.free_balance.return_value = 5000.0
+    inst.probe_entry_gates.return_value = None
+    inst.place.return_value = {"orderId": "ai_deep_bid", "status": "NEW"}
+    inst.orders.return_value = [{"orderId": "f1", "side": "BUY", "price": "168", "executedQty": "25.0", "time": 1}]
+    bot_bid = {"orderId": "733775933", "clientOrderId": "AGBa5a9b6ace16d5e", "side": "BUY", "price": "144.3", "origQty": "18.5"}
+    ai_bid = {"orderId": "ai_old", "clientOrderId": "AI_intent_9_buy_taousdc", "side": "BUY", "price": "150.0", "origQty": "2.0"}
+    nav = patch(
+        "orchestratorTrade.autonomous_intent_gateway.load_and_evaluate_nav_drawdown",
+        return_value={"current_nav_usd": 17000.0},
+    )
+
+    def _budget(intent, conf, px=140.1):
+        inst.open_orders.return_value = [dict(bot_bid), dict(ai_bid)]
+        with nav:
+            return gw._resolve_symbol_risk_budget(
+                inst, px, time.time(), intent=intent, symbol="TAOUSDC", venue="binance", confidence=conf
+            )
+
+    # No replacement: fills (4200) plus both resting bids (2669.55 + 300) exhaust the 5100 budget
+    plain = _budget({"decision": "BUY"}, 0.92)
+    assert plain["used_usd"] == pytest.approx(7169.55) and plain["left_usd"] == 0.0
+    # Very sure and bidding lower: the named bot bid is replaced, so it is no longer used budget
+    swap = _budget({"decision": "BUY", "cancel_order_ids": ["733775933"]}, 0.92)
+    assert swap["used_usd"] == pytest.approx(4500.0) and swap["replaced_usd"] == pytest.approx(2669.55)
+    assert swap["left_usd"] == pytest.approx(2669.55)
+    # The replace-only rule still decides: not sure enough, or bidding above the bot bid, replaces nothing
+    assert _budget({"decision": "BUY", "cancel_order_ids": ["733775933"]}, 0.91)["replaced_usd"] == 0.0
+    assert _budget({"decision": "BUY", "cancel_order_ids": ["733775933"]}, 0.95, px=145.0)["replaced_usd"] == 0.0
+    # The AI's own bid is credited when the intent replaces its open orders; all bot bids with the bot flag
+    own = _budget({"decision": "BUY", "replace_open_orders": True}, 0.86)
+    assert own["replaced_usd"] == pytest.approx(300.0) and own["used_usd"] == pytest.approx(6869.55)
+    assert _budget({"decision": "BUY", "cancel_bot_open_orders": True}, 0.93)["replaced_usd"] == pytest.approx(2669.55)
+
+    # End to end: the defensive swap goes through and removes the bot bid; the same order without the
+    # override confidence may not touch the bot bid and is stopped by the exhausted budget
+    def _submit(conf):
+        inst.cancel_order.reset_mock()
+        inst.open_orders.return_value = [dict(bot_bid)]
+        with nav, patch.object(gw, "_dispatch_notify", return_value=True):
+            return gw.submit(
+                {"decision": "BUY", "symbol": "TAOUSDC", "venue": "binance", "order_type": "LIMIT", "limit_price": 140.1,
+                 "suggested_notional_usd": 400.0, "confidence": conf, "cancel_order_ids": ["733775933"]},
+                source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"TAOUSDC": inst},
+            )
+
+    rec = _submit(0.92)
+    assert rec["status"] == "EXECUTED" and rec["canceled_prior_open_orders"] == ["733775933"]
+    inst.cancel_order.assert_called_once_with("733775933")
+    rec = _submit(0.91)
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].startswith("ai_risk_budget_exhausted(TAOUSDC@binance:underwater")
+    inst.cancel_order.assert_not_called()
 
 
 def test_bot_orders_are_replaced_only_by_a_better_same_side_ai_order(temp_workspace):

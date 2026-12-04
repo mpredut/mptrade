@@ -152,7 +152,9 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
 - **Risk budget:** `compute_symbol_risk_budget` ([`order_guard.py`](file:///home/predut/mptrade/order_guard.py)) caps a
   `BUY` at `autonomous_trading_risk_budget_nav_pct` of unified NAV per symbol per 24h, counting every buyer's fills
   plus resting bids. It binds when the position is underwater (price below the 24h volume-weighted buy price) or the
-  order rides the override lane; an unreadable budget blocks the `BUY`.
+  order rides the override lane; an unreadable budget blocks the `BUY`. Resting bids the order replaces (its
+  explicit `cancel_order_ids`, its own bids under `replace_open_orders`, bot bids it may preempt) are not counted
+  as used, and their notional can always be re-used: a swap that adds no resting exposure is never blocked.
 - **Replace-only rule:** the AI removes a bot or operator order only with its own better same-side order at the
   override confidence (`SELL` above it, `BUY` below it; a `HIGH`-urgency stop-loss may free the inventory). A
   standalone `CANCEL` only removes `by=AI` orders. Every replaced order is journaled on the intent
