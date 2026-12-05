@@ -31,6 +31,7 @@ from guard_hierarchy import (
     _load_margins,
     merge_guard_scale,
     preflight_intelligence_guard_entry,
+    profit_release_active,
     resolve_effective_bypass_guards,
     validate_guard_mode_cfg,
 )
@@ -100,13 +101,7 @@ def check_external_order_guards(
     release_mult = safe_pos_float(m.get("profit_release_diff_mult"), default=None)
     release_scale = clean_scale(m.get("profit_release_scale"), default=None, min_positive=True)
     depth_f = safe_pos_float(profit_depth, default=None)
-    profit_release_active = (
-        order_side == "SELL"
-        and depth_f is not None
-        and release_mult is not None and release_mult > 1.0
-        and release_scale is not None
-        and depth_f >= release_mult
-    )
+    release_active = profit_release_active(order_side, profit_depth, m)
 
     def _eval_ext_guard(
         mode_key: str,
@@ -163,7 +158,7 @@ def check_external_order_guards(
                 if g_mode == "enforce":
                     if not d_allowed or d_scale <= 0.0:
                         if (
-                            profit_release_active
+                            release_active
                             and guard_id in ("GI_WHALE", "GI_OBOOK")
                             and d_brake == BrakeAction.DEFER_WAIT
                         ):

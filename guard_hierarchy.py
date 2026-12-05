@@ -528,8 +528,28 @@ _RAW_INTEL_CACHE_CODES: tuple[str, ...] = (
 )
 
 
-def make_intel_cache_key(side: str, bypassed: set[str]) -> tuple[str, frozenset[str]]:
-    """Build the canonical (side, bypassed_intel_codes) cache key for MarketRegimeContext."""
+def profit_release_active(order_side: str, profit_depth: Any, margins: Mapping[str, Any]) -> bool:
+    """True when a SELL's profit depth reaches the release multiple (external vetoes downgrade to a partial exit)."""
+    release_mult = safe_pos_float(margins.get("profit_release_diff_mult"), default=None)
+    release_scale = clean_scale(margins.get("profit_release_scale"), default=None, min_positive=True)
+    depth_f = safe_pos_float(profit_depth, default=None)
+    return (
+        normalize_side(order_side) == "SELL"
+        and depth_f is not None
+        and release_mult is not None and release_mult > 1.0
+        and release_scale is not None
+        and depth_f >= release_mult
+    )
+
+
+def make_intel_cache_key(
+    side: str, bypassed: set[str], *, profit_release: bool = False
+) -> tuple[str, frozenset[str]]:
+    """Build the canonical (side, bypassed_intel_codes[, PROFIT_RELEASE]) cache key for MarketRegimeContext.
+
+    ``profit_release`` must be set whenever the external vetoes depend on the profit depth; otherwise a
+    cached deep-profit verdict leaks into a shallow-profit SELL on the same regime context (and vice versa).
+    """
     side_norm = normalize_side(side)
     _, parabolic_only, weibull_only = resolve_qlimit2_sub_bypasses(bypassed)
     codes = {
@@ -542,6 +562,8 @@ def make_intel_cache_key(side: str, bypassed: set[str]) -> tuple[str, frozenset[
         codes.add("G_QLIMIT2:PARABOLIC")
     elif weibull_only:
         codes.add("G_QLIMIT2:WEIBULL")
+    if profit_release:
+        codes.add("PROFIT_RELEASE")
     return (side_norm, frozenset(codes))
 
 

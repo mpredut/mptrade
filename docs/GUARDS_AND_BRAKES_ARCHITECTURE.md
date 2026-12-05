@@ -148,7 +148,10 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
 - **Override lane:** an order refused by the profit gate is placed only when
   `confidence >= autonomous_trading_guard_override_min_confidence`. On `SELL` this is the stop-loss lane (an exit
   below the profit gate). A refused order below that confidence is rejected with `ai_guard_lane(...)`. A failed gate
-  read counts as a refusal (fail closed).
+  read on a `BUY` is a refusal that the confidence threshold can still lift (open gap: not fail closed yet). A failed
+  gate read on a `SELL` (`gate_unavailable`,
+  `invalid_order`) proceeds on the guarded verdict with lane `gate_read_failure`: it is an exit, not a stop-loss
+  override, so it never reaches the stop-loss deferral.
 - **The short-trend gate is never overridable:** a `trend_deferred` verdict rejects the `BUY` at any confidence
   (`NON_OVERRIDABLE_GATE_REASONS`). On the AI's orders of 2 Nov - 4 Dec 2026 this turned the worst case of the
   lanes (the model declaring the override confidence whenever a gate refuses) from a loss into a small gain.

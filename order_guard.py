@@ -63,6 +63,7 @@ from guard_hierarchy import (
     normalize_bypassed_guards,
     normalize_intel_bypass_with_qlimit2_subs,
     preflight_intelligence_guard_entry,
+    profit_release_active,
     resolve_effective_bypass_guards,
     resolve_high_stake_min_notional_usd,
     set_regime_context_attrs,
@@ -942,7 +943,9 @@ def check_intelligence_guards(
     explicit_dur_sec = safe_pos_float(trend_duration_seconds, 0.0)
 
     # Check if expensive static analysis is already cached on regime_context for this (side, intel_bypass) key
-    cache_key = make_intel_cache_key(side, bypassed)
+    cache_key = make_intel_cache_key(
+        side, bypassed, profit_release=profit_release_active(side, profit_depth, m)
+    )
     legacy_cache_key = (side, frozenset(bypassed))
     decisions_map = getattr(regime_context, "_intelligence_decisions_by_key", None) if valid_context else None
     if isinstance(decisions_map, dict) and (cache_key in decisions_map or legacy_cache_key in decisions_map):
@@ -1220,6 +1223,7 @@ def check_math_profit_reference(
             )
             if pos_window_ref is not None:
                 diff = profit_diff_pct(side, px_val, pos_window_ref)
+                _record_profit_context(side, px_val, prof_pct, diff)
                 if diff < prof_pct:
                     print(
                         f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
@@ -1232,6 +1236,7 @@ def check_math_profit_reference(
                 return True
         if pos_window_ref is not None:
             diff = profit_diff_pct(side, px_val, pos_window_ref)
+            _record_profit_context(side, px_val, prof_pct, diff)
             if diff < prof_pct:
                 if hasattr(provider, "get_orders"):
                     try:
@@ -1251,6 +1256,7 @@ def check_math_profit_reference(
                         return True
                     pos_window_ref = resolved_dyn_ref
                     diff = profit_diff_pct(side, px_val, pos_window_ref)
+                    _record_profit_context(side, px_val, prof_pct, diff)
                 elif _is_favorable_trend(side, trend):
                     print(f"[GUARD] {side} {symbol}: dynamic mode bypassed historical {opp_side.lower()} reference "
                           f"during confirmed {trend.upper()} trend; price {px_val} permitted")
@@ -1296,9 +1302,7 @@ def check_math_profit_reference(
     if ref is None:
         return True
     diff = profit_diff_pct(side, px_val, ref)
-    _PROFIT_GUARD_LOCAL.last_profit_context = {
-        "side": side, "price": px_val, "diff_pct": diff, "threshold_pct": prof_pct,
-    }
+    _record_profit_context(side, px_val, prof_pct, diff)
     src = "the window" if window_ref is not None else "the provider"
     print(f"[GUARD] {side} {symbol} (mode={mode}): ref {ref} ({src}), price {px_val}, "
           f"diff {diff:.2f}%, threshold {prof_pct}%")
@@ -1331,10 +1335,26 @@ def unpack_daily_limit_result(
 _PROFIT_GUARD_LOCAL = threading.local()
 
 
+def _record_profit_context(side: str, px_val: float, prof_pct: float, diff: float) -> None:
+    """Single writer of the Stage-1 profit context (read by ``profit_guard`` for ``profit_depth``)."""
+    _PROFIT_GUARD_LOCAL.last_profit_context = {
+        "side": side, "price": px_val, "diff_pct": diff, "threshold_pct": prof_pct,
+    }
+
+
 def clear_last_profit_guard_block_reason() -> None:
-    """Clear the thread-local refusal reason and profit context recorded by ``profit_guard``."""
+    """Clear the thread-local refusal reason, profit context and intelligence scale recorded by ``profit_guard``."""
     _PROFIT_GUARD_LOCAL.last_block_reason = None
     _PROFIT_GUARD_LOCAL.last_profit_context = None
+    _PROFIT_GUARD_LOCAL.last_intel_scale = None
+
+
+def get_last_profit_intel_scale(side: str) -> Optional[float]:
+    """Intelligence scale from the last ``profit_guard`` call on this thread for ``side`` (None if none)."""
+    rec = getattr(_PROFIT_GUARD_LOCAL, "last_intel_scale", None)
+    if isinstance(rec, dict) and rec.get("side") == normalize_side(side):
+        return rec.get("scale")
+    return None
 
 
 def get_last_profit_guard_block_reason(default: str = "profit_guard") -> str:
@@ -1368,8 +1388,7 @@ def profit_guard(
       and Geopolitical shock shield only on mathematically cleared orders when
       evaluate_intelligence=True.
     """
-    _PROFIT_GUARD_LOCAL.last_block_reason = None
-    _PROFIT_GUARD_LOCAL.last_profit_context = None
+    clear_last_profit_guard_block_reason()
     bypassed = normalize_bypassed_guards(bypass_guards=bypass_guards)
     if is_master_bypass(bypassed):
         return True
@@ -1415,6 +1434,8 @@ def profit_guard(
         return False
 
     s_scale = clean_scale(suggested_scale, default=1.0)
+    # Kept on the thread even without a regime context, so the late scale in Instrument still applies it.
+    _PROFIT_GUARD_LOCAL.last_intel_scale = {"side": normalize_side(order_type), "scale": s_scale}
     if regime_context is not None and s_scale < 1.0:
         _record_context_suggested_scale(
             regime_context,

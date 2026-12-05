@@ -901,6 +901,9 @@ def evaluate_ai_stop_loss_deferral(
 
 # Gate refusals the override confidence never lifts: the short-trend gate holds on both lanes.
 NON_OVERRIDABLE_GATE_REASONS: frozenset[str] = frozenset({"trend_deferred"})
+# Gate read failures (the probe raised or priced the order invalid). A SELL on these proceeds on the guarded
+# verdict but is not labelled an override, so it is not routed to the stop-loss deferral.
+GATE_READ_FAILURE_REASONS: frozenset[str] = frozenset({"gate_unavailable", "invalid_order"})
 
 
 def evaluate_ai_guard_lane(
@@ -950,7 +953,7 @@ def evaluate_ai_guard_lane(
                     f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, conf={conf:.2f}<override={thr:g})",
                     metrics,
                 )
-            lane = "override"
+            lane = "gate_read_failure" if (side == "SELL" and refusal in GATE_READ_FAILURE_REASONS) else "override"
         metrics["guard_lane"] = lane
     if side != "BUY" or not (risk_budget_required or risk_budget is not None):
         return True, usd, "", metrics
