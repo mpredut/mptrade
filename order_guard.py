@@ -943,6 +943,9 @@ def check_intelligence_guards(
     explicit_dur_sec = safe_pos_float(trend_duration_seconds, 0.0)
 
     # Check if expensive static analysis is already cached on regime_context for this (side, intel_bypass) key
+    # The static verdict (GI_WHALE/GI_OBOOK release) depends on the profit depth; the GLLM1 verdict does not, so
+    # the LLM keeps the base key and is never re-asked when a SELL crosses the release multiple.
+    base_cache_key = make_intel_cache_key(side, bypassed)
     cache_key = make_intel_cache_key(
         side, bypassed, profit_release=profit_release_active(side, profit_depth, m)
     )
@@ -1049,7 +1052,7 @@ def check_intelligence_guards(
         computed_notional=computed_notional,
         regime_context=regime_context,
         valid_context=valid_context,
-        cache_key=cache_key,
+        cache_key=base_cache_key,
         margins=m,
         bypassed=bypassed,
         now=now,

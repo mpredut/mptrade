@@ -926,6 +926,9 @@ def evaluate_ai_guard_lane(
     - Override lane: the profit gate refused it. A BUY needs ``confidence >= override_min_confidence`` and is
       blocked below it. A SELL is the stop-loss lane (an exit below the profit gate) and is never blocked on
       confidence: the declared number does not separate good stop-losses from bad ones.
+    - Gate read failure lane: a SELL refused by ``GATE_READ_FAILURE_REASONS`` (the probe raised or the price
+      was invalid) proceeds like the guarded lane but is labelled ``gate_read_failure``, not ``override``,
+      so it is not treated as a stop-loss. On BUY these reasons stay on the override lane.
     - A refusal in ``NON_OVERRIDABLE_GATE_REASONS`` (the short-trend gate) blocks at any confidence.
     - BUY adds are capped by the per-symbol risk budget when the position is underwater or the order
       rides the override lane; an exhausted budget blocks, a partial one clamps ``effective_usd``.
