@@ -1609,6 +1609,26 @@ def _format_3b_source_ages_suffix(
     return f", source_ages({', '.join(stale_parts)})"
 
 
+def _flow_regime_tag(minfo: Dict[str, Any]) -> str:
+    """Factual composite flow-regime tag, exposed only when significant (cascade/trap/squeeze).
+
+    Crowded whale longs alone are not support: long_liquidation / long_trap mark long-liquidation
+    cascade fuel (OI unwinding + spot selling); the symmetric squeeze marks upside. Balanced flow
+    adds no tag, keeping the empty-sensors prompt budget and cognitive noise unchanged.
+    """
+    div_reg = str(minfo.get("divergence_regime") or "").strip().lower()
+    flow_reg = str(minfo.get("spot_perp_flow_regime") or "").strip().upper()
+    if div_reg == "long_liquidation":
+        return ",flow_regime=liq_cascade"
+    if flow_reg == "RETAIL_PERP_LONG_TRAP":
+        return ",flow_regime=long_trap"
+    if flow_reg == "INSTITUTIONAL_SPOT_ABSORPTION_SQUEEZE":
+        return ",flow_regime=spot_squeeze"
+    if div_reg in ("short_squeeze", "short_squeeze_primed"):
+        return ",flow_regime=short_squeeze"
+    return ""
+
+
 def _build_microstructure_symbol_record(
     row: Dict[str, Any],
     rendered_agg_spot: set[tuple[str, str]],
@@ -1963,16 +1983,17 @@ def _build_microstructure_symbol_record(
                 f"taker_ratio={minfo.get('taker_buy_sell_ratio')} "
                 f"(buy_v={bv_s}/sell_v={sv_s}){cvd_sfx}"
             )
+    regime_tag = _flow_regime_tag(minfo)
     book_str = (
         f"{book_core}{liq_sfx}"
         if ob_is_frozen
         else f"{book_core}{spread_sfx}{liq_sfx}"
     )
-    flow_str = f"{flow_3b_core}{deriv_oi_sfx}{basis_sfx}{cd_sfx}{src_age_sfx}"
+    flow_str = f"{flow_3b_core}{deriv_oi_sfx}{basis_sfx}{cd_sfx}{regime_tag}{src_age_sfx}"
     legacy_line = (
-        f"  * {sym_3b_lbl}: {book_core}, {flow_3b_core}{deriv_oi_sfx}{basis_sfx}{liq_sfx}{cd_sfx}{src_age_sfx}"
+        f"  * {sym_3b_lbl}: {book_core}, {flow_3b_core}{deriv_oi_sfx}{basis_sfx}{liq_sfx}{cd_sfx}{regime_tag}{src_age_sfx}"
         if ob_is_frozen
-        else f"  * {sym_3b_lbl}: {book_core}, {flow_3b_core}{deriv_oi_sfx}{basis_sfx}{spread_sfx}{liq_sfx}{cd_sfx}{src_age_sfx}"
+        else f"  * {sym_3b_lbl}: {book_core}, {flow_3b_core}{deriv_oi_sfx}{basis_sfx}{spread_sfx}{liq_sfx}{cd_sfx}{regime_tag}{src_age_sfx}"
     )
     return {
         "sym": sym,

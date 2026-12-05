@@ -4254,3 +4254,32 @@ def test_sre_section_surfaces_self_reported_heartbeat_failures_with_duration() -
     assert _sre_lines(heartbeats) == lines
     healthy = _sre_lines({k: v for k, v in heartbeats.items() if k in ("tradeall.heartbeat", "rtrade.heartbeat")})
     assert not any("Self-Reported Heartbeat Failures" in l for l in healthy)
+
+
+def test_microstructure_flow_regime_tag_exposes_cascade_and_squeeze():
+    """The composite flow regime is exposed as a factual tag only when significant (cascade/trap/squeeze);
+    balanced flow adds no tag, so the empty-sensors prompt budget is unaffected."""
+    from orchestratorOS.supervisor.prompt_sections import _flow_regime_tag, _format_microstructure_section
+
+    # Pure helper: factual tag only for significant regimes; balanced/neutral adds nothing.
+    assert _flow_regime_tag({"divergence_regime": "long_liquidation"}) == ",flow_regime=liq_cascade"
+    assert _flow_regime_tag({"spot_perp_flow_regime": "RETAIL_PERP_LONG_TRAP"}) == ",flow_regime=long_trap"
+    assert _flow_regime_tag({"spot_perp_flow_regime": "INSTITUTIONAL_SPOT_ABSORPTION_SQUEEZE"}) == ",flow_regime=spot_squeeze"
+    assert _flow_regime_tag({"divergence_regime": "short_squeeze"}) == ",flow_regime=short_squeeze"
+    assert _flow_regime_tag({"divergence_regime": "short_squeeze_primed"}) == ",flow_regime=short_squeeze"
+    assert _flow_regime_tag({"divergence_regime": "neutral", "spot_perp_flow_regime": "BALANCED_CROSS_VENUE_FLOW"}) == ""
+    assert _flow_regime_tag({}) == ""
+
+    # Integration: divergence_regime passes through the prompt view, so the cascade tag renders live.
+    now_s = 1_795_750_000.0
+    base = {
+        "ob_mid_price": 42000.0, "bid_depth_usd": 100000.0, "ask_depth_usd": 100000.0,
+        "taker_buy_sell_ratio": 0.84, "cvd_15m_usd": -5_000_000.0,
+        "whale_long_pct": 0.675, "oi_1h_chg_pct": -3.4,
+        "_ob_raw_ts": now_s - 5.0, "_ob_ts": now_s - 5.0,
+    }
+    prices = {"BTCUSDC": {"price": 42000.0}}
+    cascade = _format_microstructure_section({"BTCUSDC": dict(base, divergence_regime="long_liquidation")}, prices, now_ts=now_s)
+    assert "flow_regime=liq_cascade" in "\n".join(cascade)
+    balanced = _format_microstructure_section({"BTCUSDC": dict(base, divergence_regime="neutral")}, prices, now_ts=now_s)
+    assert "flow_regime=" not in "\n".join(balanced)
