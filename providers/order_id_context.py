@@ -121,6 +121,10 @@ KNOWN_BOT_PROCESS_CODES = frozenset(_PROCESS_NAME_OVERRIDES.values()) | frozense
 
 REPRICEABLE_BOTS = frozenset({"tradeall", "monitororder", "manual"})
 
+# Bots whose BUYs carry their own hard cash cap (tier allocation, per-episode budget) and may
+# therefore skip the trend-weighted 24h quantity budget (G_QLIMIT1). Every other caller keeps it.
+QUANTITY_POLICY_EXEMPT_BUY_BOTS = frozenset({"assetguardian", "fallbuyer"})
+
 BOT_PRIORITY_RANKS: dict[str, int] = {
     "rtrade": 10,
     "tradeall": 20,

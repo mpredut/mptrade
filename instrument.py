@@ -471,7 +471,7 @@ class Instrument:
             ctx.bypass_quantity_policy
             and not ctx.bypass_profit_guard
             and ctx.side_u != "SELL"
-            and ctx.caller_module != "assetguardian"
+            and ctx.caller_module not in order_id_context.QUANTITY_POLICY_EXEMPT_BUY_BOTS
             and not ctx.is_monitor_replace
         ):
             ctx.bypass_quantity_policy = False

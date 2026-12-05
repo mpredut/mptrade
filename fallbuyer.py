@@ -2,8 +2,9 @@
 
 Evidence (offline/research/v_patterns, five years of 1-minute data): after a sharp fall, a
 resting bid placed under the trigger price and held one day paid on BTC, and the deeper the bid
-the better the outcome. Existing bots exit the position in profit; every order passes the guards
-of ``Instrument.place()``.
+the better the outcome. Existing bots exit the position in profit. Every order passes the guards
+of ``Instrument.place()`` except the trend-weighted 24h quantity budget: that budget is at its
+minimum exactly during a fall, and the module carries its own hard cap (one capped bid per episode).
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from botcore import (
     require_pos_float,
     required_env,
     required_float_env,
+    required_int_env,
     safe_pos_float,
     split_csv,
     touch_module_heartbeat,
@@ -45,7 +47,7 @@ MODULE = "fallbuyer"
 BUDGET_KEY = "fallbuyer.budget_usd"
 REQUIRED_CONFIG_KEYS = (
     "FB_CHECK_INTERVAL_SEC", "FB_FALL_TRIGGER_PCT", "FB_FALL_ANCHOR_WINDOW_MIN", "FB_FALL_WINDOWS_MIN",
-    "FB_BID_DEPTH_RATIO", "FB_BID_VALIDITY_WINDOWS", "FB_EPISODE_COOLDOWN_MIN",
+    "FB_BID_DEPTH_RATIO", "FB_BID_VALIDITY_WINDOWS", "FB_EPISODE_COOLDOWN_MIN", "FB_ORDER_MISSING_CONFIRMATIONS",
 )
 validate_required_env_keys(REQUIRED_CONFIG_KEYS, label="FallBuyer")
 CHECK_INTERVAL_SECONDS = required_float_env("FB_CHECK_INTERVAL_SEC")
@@ -57,6 +59,7 @@ FALL_WINDOWS_MIN = tuple(
 BID_DEPTH_RATIO = required_float_env("FB_BID_DEPTH_RATIO")
 BID_VALIDITY_WINDOWS = required_float_env("FB_BID_VALIDITY_WINDOWS")
 EPISODE_COOLDOWN_SECONDS = required_float_env("FB_EPISODE_COOLDOWN_MIN") * 60.0
+ORDER_MISSING_CONFIRMATIONS = required_int_env("FB_ORDER_MISSING_CONFIRMATIONS")
 if not FALL_WINDOWS_MIN or not 0.0 < BID_DEPTH_RATIO < 1.0:
     raise ValueError("FallBuyer: FB_FALL_WINDOWS_MIN must be set and FB_BID_DEPTH_RATIO must be in (0, 1)")
 
@@ -105,7 +108,7 @@ def _lifecycle(symbol: str, validity_sec: float):
     key = (pname, validity_sec)
     if key not in _LIFECYCLES:
         _LIFECYCLES[key] = mkt.tracked_order_lifecycle(
-            provider_name=pname, venue=pname.capitalize(), missing_confirmations=1,
+            provider_name=pname, venue=pname.capitalize(), missing_confirmations=ORDER_MISSING_CONFIRMATIONS,
             retry_on_lookup_error=True, max_age_seconds=validity_sec, audit=ExecutionAudit(),
         )
     return _LIFECYCLES[key]
@@ -127,15 +130,17 @@ def _persistor(root: dict, path: str, symbol: str):
     return persist
 
 
-def _submit_bid(symbol: str, budget_usd: float, fall: dict, now_ts: float, root: dict, path: str) -> None:
+def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, root: dict, path: str) -> bool:
+    """Submit the bid of one episode; return True once the venue may hold it (accepted or ambiguous)."""
     _, quote_asset = resolve_assets(symbol)
     free_cash = safe_pos_float(mkt.provider_by_name(mkt.provider_name_for(symbol)).free_balance(quote_asset), default=None)
     if free_cash is None:
         print(f"[{symbol}] fall {fall['fall_pct']:.2f}% in {fall['window_min']:g}m but no free {quote_asset}; skip.")
-        return
+        return False
     bid_price = fall["bid_price"]
     qty = min(budget_usd, free_cash) / bid_price
-    cid = "FB_" + hashlib.sha256(f"{MODULE}:{symbol}:{math.trunc(now_ts)}".encode("utf-8")).hexdigest()[:28]
+    # One client order ID per episode: a refused attempt is retried under the same ID.
+    cid = "FB_" + hashlib.sha256(f"{MODULE}:{symbol}:{math.trunc(episode_ts)}".encode("utf-8")).hexdigest()[:28]
     lifecycle = _lifecycle(symbol, fall["validity_sec"])
     intent = lifecycle.new_intent(
         intent_id=cid, client_order_id=cid, symbol=symbol, side="BUY", requested_qty=qty,
@@ -146,7 +151,7 @@ def _submit_bid(symbol: str, budget_usd: float, fall: dict, now_ts: float, root:
     def _submit():
         resp = mkt.place(
             symbol, "BUY", bid_price, qty, force=False, smart=False, caller_owns_retry=True,
-            module=MODULE, wait_for_trend=True, client_order_id=cid,
+            bypass_guards={"G_QLIMIT1"}, module=MODULE, wait_for_trend=True, client_order_id=cid,
             motivation="fallbuyer_deep_bid", _outcome_context=_LAST_SUBMIT_OUTCOME,
         )
         return propagate_submission_refusal(resp, _LAST_SUBMIT_OUTCOME)
@@ -159,27 +164,38 @@ def _submit_bid(symbol: str, budget_usd: float, fall: dict, now_ts: float, root:
         f"[{symbol}] fall {fall['fall_pct']:.2f}% in {fall['window_min']:g}m -> BUY {qty:.8f} @ {bid_price:.8g} "
         f"valid {fall['validity_sec'] / 3600.0:g}h: {result.outcome} {result.intent.get('refusal_reason') or ''}"
     )
+    return result.outcome != "refused"
+
+
+def _mark_trigger(entry: dict, now_ts: float) -> dict:
+    """Pure: refresh the episode clock. A new episode starts after a full cooldown without any trigger."""
+    in_episode = now_ts - (safe_pos_float(entry.get("last_trigger_ts"), default=None) or 0.0) <= EPISODE_COOLDOWN_SECONDS
+    return {**entry, "last_trigger_ts": now_ts, "episode_ts": (entry.get("episode_ts") if in_episode else None) or now_ts}
 
 
 def evaluate_symbol(symbol: str, budget_usd: float, symbols: list[str], root: dict, path: str, now_ts: float) -> None:
+    fall = evaluate_fall(*_read_series(symbol, symbols, now_ts), now_ts)
+    if fall is not None:
+        root[symbol] = _mark_trigger(root.get(symbol) or {}, now_ts)
+        FallbuyerStateStore.save_state(root, path)
     entry = root.get(symbol) or {}
     pending = entry.get("pending")
     if isinstance(pending, dict) and pending:
-        validity_sec = (pending.get("fall") or {}).get("validity_sec") or EPISODE_COOLDOWN_SECONDS
-        result = _lifecycle(symbol, validity_sec).reconcile(pending, persist=_persistor(root, path, symbol))
+        persist = _persistor(root, path, symbol)
+        result = _lifecycle(symbol, pending["fall"]["validity_sec"]).reconcile(pending, persist=persist)
         if result.outcome != "active":
-            _persistor(root, path, symbol)(None)
+            persist(None)
+            if result.outcome != "terminal":  # The venue never held it: the episode still has no bid.
+                root[symbol].pop("bid_episode_ts", None)
+                FallbuyerStateStore.save_state(root, path)
             print(f"[{symbol}] bid {pending.get('client_order_id')} closed: {result.outcome}")
         return
-    fall = evaluate_fall(*_read_series(symbol, symbols, now_ts), now_ts)
-    if fall is None:
+    # One bid per episode; a refused attempt leaves the episode open and is retried while the fall persists.
+    if fall is None or entry.get("bid_episode_ts") == entry["episode_ts"]:
         return
-    # Every trigger refreshes the episode clock, so one long fall yields exactly one bid.
-    new_episode = now_ts - (safe_pos_float(entry.get("last_trigger_ts"), default=None) or 0.0) > EPISODE_COOLDOWN_SECONDS
-    root[symbol] = {**entry, "last_trigger_ts": now_ts}
-    FallbuyerStateStore.save_state(root, path)
-    if new_episode:
-        _submit_bid(symbol, budget_usd, fall, now_ts, root, path)
+    if _submit_bid(symbol, budget_usd, fall, entry["episode_ts"], root, path):
+        root[symbol] = {**root[symbol], "bid_episode_ts": entry["episode_ts"]}
+        FallbuyerStateStore.save_state(root, path)
 
 
 def run_cycle() -> dict:

@@ -1,13 +1,19 @@
 """FallBuyer: pure trigger math, episode gating and the tracked bid lifecycle."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 import fallbuyer as fb
-from order_lifecycle import TrackedOrderResult
+import order_guard
+from instrument import Instrument
+from order_lifecycle import TrackedOrderLifecycle
 from providers import order_id_context
+from providers.strategy_executor import OrderStatus
 
 
 NOW = 1_800_000_000.0
+STATE = "state.json"
 
 
 def _series(points):
@@ -39,64 +45,138 @@ def test_widest_triggered_window_wins():
     assert fall["window_min"] == 240 and fall["fall_pct"] == pytest.approx(10.0)
 
 
-class _Lifecycle:
+def test_episode_clock_restarts_only_after_a_full_cooldown_without_triggers():
+    first = fb._mark_trigger({}, NOW)
+    assert first == {"last_trigger_ts": NOW, "episode_ts": NOW}
+    later = fb._mark_trigger(first, NOW + fb.EPISODE_COOLDOWN_SECONDS - 60.0)
+    assert later["episode_ts"] == NOW and later["last_trigger_ts"] == NOW + fb.EPISODE_COOLDOWN_SECONDS - 60.0
+    # Every trigger refreshes the clock, so a slide that keeps triggering stays one episode.
+    assert fb._mark_trigger(later, later["last_trigger_ts"] + fb.EPISODE_COOLDOWN_SECONDS - 60.0)["episode_ts"] == NOW
+    fresh_ts = later["last_trigger_ts"] + fb.EPISODE_COOLDOWN_SECONDS + 60.0
+    assert fb._mark_trigger(later, fresh_ts)["episode_ts"] == fresh_ts
+    # State written before episodes were tracked joins the running episode.
+    assert fb._mark_trigger({"last_trigger_ts": NOW - 60.0}, NOW)["episode_ts"] == NOW
+
+
+class _Venue:
+    """Fake market API behind the real ``TrackedOrderLifecycle`` and ``mkt.place``."""
+
     def __init__(self):
-        self.submitted, self.reconcile_outcome = [], "active"
+        self.now = NOW
+        self.refuse_reason = None
+        self.ambiguous = False
+        self.places = []
+        self.cancelled = []
+        self.status = OrderStatus("open", 0.0, 0.0, 0.0)
+        self.falling = True
 
-    def new_intent(self, **kw):
-        return {**kw, **kw.pop("metadata")}
+    def place(self, symbol, side, price, qty, **kwargs):
+        self.places.append({"symbol": symbol, "side": side, "price": price, "qty": qty, **kwargs})
+        if self.ambiguous:  # No order ID and no refusal.
+            return None
+        if self.refuse_reason:
+            kwargs["_outcome_context"].update(accepted=False, state="refused", reason=self.refuse_reason)
+            return None
+        return {"orderId": "777", "status": "NEW", "price": price, "origQty": qty}
 
-    def submit(self, intent, *, persist, submit):
-        self.submitted.append(intent)
-        persist(intent)
-        return TrackedOrderResult("active", intent)
+    def order_by_client_id(self, symbol, client_order_id, *, provider_name=None):
+        return None
 
-    def reconcile(self, intent, *, persist):
-        return TrackedOrderResult(self.reconcile_outcome, intent, object() if self.reconcile_outcome == "terminal" else None)
+    def order_status(self, symbol, order_id, *, provider_name=None):
+        return self.status
+
+    def cancel_order(self, symbol, order_id, *, provider_name=None):
+        self.cancelled.append(order_id)
+        self.status = OrderStatus("canceled", 0.0, 0.0, 0.0)
+
+    def series(self):
+        return (
+            np.array([self.now - 61 * 60.0, self.now]),
+            np.array([100.0, 95.0 if self.falling else 99.0]),
+        )
+
+    def step(self, root, seconds=60.0):
+        self.now += seconds
+        fb.evaluate_symbol("BTCUSDC", 500.0, ["BTCUSDC"], root, STATE, self.now)
 
 
 @pytest.fixture
-def harness(monkeypatch):
-    lifecycle, saved = _Lifecycle(), []
-    monkeypatch.setattr(fb, "_lifecycle", lambda symbol, validity_sec: lifecycle)
-    monkeypatch.setattr(fb.FallbuyerStateStore, "save_state", lambda root, path: saved.append(dict(root)))
-    monkeypatch.setattr(fb, "_read_series", lambda symbol, symbols, now_ts: _series([(61, 100.0), (0, 95.0)]))
-
-    class _Provider:
-        def free_balance(self, asset):
-            return 200.0
-
+def venue(monkeypatch):
+    v = _Venue()
+    monkeypatch.setattr(
+        fb, "_lifecycle",
+        lambda symbol, validity_sec: TrackedOrderLifecycle(
+            v, provider_name="binance", missing_confirmations=fb.ORDER_MISSING_CONFIRMATIONS,
+            retry_on_lookup_error=True, max_age_seconds=validity_sec, clock=lambda: v.now,
+        ),
+    )
+    monkeypatch.setattr(fb.FallbuyerStateStore, "save_state", lambda root, path: None)
+    monkeypatch.setattr(fb, "_read_series", lambda symbol, symbols, now_ts: v.series())
+    monkeypatch.setattr(fb.mkt, "place", v.place)
     monkeypatch.setattr(fb.mkt, "provider_name_for", lambda symbol: "binance")
-    monkeypatch.setattr(fb.mkt, "provider_by_name", lambda name: _Provider())
-    return lifecycle
+    monkeypatch.setattr(fb.mkt, "provider_by_name", lambda name: SimpleNamespace(free_balance=lambda asset: 200.0))
+    return v
 
 
-def test_one_bid_per_episode_capped_by_budget_and_free_cash(harness):
+def test_one_bid_per_episode_capped_by_budget_and_free_cash(venue):
     root = {}
-    fb.evaluate_symbol("BTCUSDC", 500.0, ["BTCUSDC"], root, "state.json", NOW)
-    (intent,) = harness.submitted
-    assert intent["side"] == "BUY" and intent["client_order_id"].startswith("FB_")
-    assert intent["requested_qty"] * intent["requested_price"] == pytest.approx(200.0)
-    assert order_id_context.resolve_order_owner(intent["client_order_id"]) == "fallbuyer"
-    assert not order_id_context.is_order_repriceable_by_monitororder(intent["client_order_id"])
-    assert order_id_context.bot_priority_rank(intent["client_order_id"]) == 0
+    venue.step(root)
+    (order,) = venue.places
+    cid = order["client_order_id"]
+    assert order["side"] == "BUY" and order["module"] == fb.MODULE and order["bypass_guards"] == {"G_QLIMIT1"}
+    assert order["qty"] * order["price"] == pytest.approx(200.0)
+    assert order["price"] == pytest.approx(95.0 * (1 - fb.BID_DEPTH_RATIO * 0.05))
+    assert cid.startswith("FB_") and order_id_context.resolve_order_owner(cid) == "fallbuyer"
+    assert not order_id_context.is_order_repriceable_by_monitororder(cid)
+    assert order_id_context.bot_priority_rank(cid) == 0
+    assert root["BTCUSDC"]["pending"]["order_id"] == "777"
 
-    # The bid is pending: nothing new is submitted, and once it closes the same episode stays spent.
-    fb.evaluate_symbol("BTCUSDC", 500.0, ["BTCUSDC"], root, "state.json", NOW + 60.0)
-    harness.reconcile_outcome = "terminal"
-    fb.evaluate_symbol("BTCUSDC", 500.0, ["BTCUSDC"], root, "state.json", NOW + 120.0)
+    # While the bid rests nothing new is submitted; once it fills the episode stays spent.
+    venue.step(root)
+    venue.status = OrderStatus("closed", order["qty"], 200.0, 0.2)
+    venue.step(root)
     assert "pending" not in root["BTCUSDC"]
-    fb.evaluate_symbol("BTCUSDC", 500.0, ["BTCUSDC"], root, "state.json", NOW + 180.0)
-    assert len(harness.submitted) == 1
+    venue.step(root)
+    assert len(venue.places) == 1
 
 
-def test_a_continuing_fall_keeps_the_episode_open(harness):
-    root = {"BTCUSDC": {"last_trigger_ts": NOW - fb.EPISODE_COOLDOWN_SECONDS + 60.0}}
-    fb.evaluate_symbol("BTCUSDC", 500.0, ["BTCUSDC"], root, "state.json", NOW)
-    assert not harness.submitted and root["BTCUSDC"]["last_trigger_ts"] == NOW
-    root["BTCUSDC"]["last_trigger_ts"] = NOW - fb.EPISODE_COOLDOWN_SECONDS - 60.0
-    fb.evaluate_symbol("BTCUSDC", 500.0, ["BTCUSDC"], root, "state.json", NOW)
-    assert len(harness.submitted) == 1
+def test_a_refused_attempt_leaves_the_episode_open_and_is_retried_under_the_same_id(venue):
+    root = {}
+    venue.refuse_reason = "qty_zero_after_policy"
+    venue.step(root)
+    venue.step(root)
+    assert len(venue.places) == 2 and "pending" not in root["BTCUSDC"] and "bid_episode_ts" not in root["BTCUSDC"]
+    # The fall pauses and comes back hours later inside the same episode: the bid is still owed.
+    venue.falling = False
+    venue.step(root, 3 * 3600.0)
+    assert len(venue.places) == 2
+    venue.falling, venue.refuse_reason = True, None
+    venue.step(root)
+    assert len(venue.places) == 3 and root["BTCUSDC"]["pending"]["order_id"] == "777"
+    assert len({p["client_order_id"] for p in venue.places}) == 1
+    venue.step(root)
+    assert len(venue.places) == 3
+
+
+def test_an_unfilled_bid_is_cancelled_after_its_validity_and_spends_the_episode(venue):
+    root = {}
+    venue.step(root)
+    validity_sec = root["BTCUSDC"]["pending"]["fall"]["validity_sec"]
+    venue.step(root, validity_sec - 120.0)
+    assert not venue.cancelled
+    venue.step(root, 240.0)
+    assert venue.cancelled == ["777"] and "pending" not in root["BTCUSDC"]
+    venue.step(root)
+    assert len(venue.places) == 1
+
+
+def test_a_submit_the_venue_never_saw_reopens_the_episode(venue):
+    root = {}
+    venue.ambiguous = True
+    venue.step(root)
+    assert root["BTCUSDC"]["bid_episode_ts"] == root["BTCUSDC"]["episode_ts"]
+    venue.step(root)  # Lookup by client order ID misses: confirmed absent.
+    assert "pending" not in root["BTCUSDC"] and "bid_episode_ts" not in root["BTCUSDC"]
 
 
 def test_only_opted_in_instruments_are_traded():
@@ -104,6 +184,23 @@ def test_only_opted_in_instruments_are_traded():
 
 
 def test_profit_guard_mode_resolves_for_the_module():
-    import order_guard
-
     assert order_guard.get_profit_guard_mode_cfg("binance", "BUY", module=fb.MODULE) == order_guard.get_profit_guard_mode_cfg("binance", "BUY")
+
+
+def test_quantity_budget_bypass_on_buy_is_limited_to_self_capped_bots():
+    prov = SimpleNamespace(
+        name="Binance", execution_enabled=True, validate_symbol=lambda _s: None,
+        requires_cache_permit=lambda: False, defers_smart_cancellation=lambda: False,
+        supports_business_minimum=lambda: True, supports_post_only=lambda: False,
+        supports_order_validity=lambda: False, guards_internally=lambda: False,
+    )
+    inst = Instrument("BTCUSDC", "BTCUSDC", "Binance", api=SimpleNamespace(provider_by_name=lambda _n: prov))
+
+    def gate(module):
+        ctx, err = inst._init_and_gate_pre_pipeline("BUY", 40000.0, 0.01, {"module": module, "bypass_guards": {"G_QLIMIT1"}})
+        assert err is None
+        return ctx.bypass_quantity_policy
+
+    assert order_id_context.QUANTITY_POLICY_EXEMPT_BUY_BOTS == {"assetguardian", "fallbuyer"}
+    assert gate("fallbuyer") is True and gate("assetguardian") is True
+    assert gate("tradeall") is False and gate("rtrade") is False and gate(None) is False
