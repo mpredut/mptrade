@@ -1117,6 +1117,11 @@ def evaluate_microstructure_cycle_deltas(
         cur_fr = safe_float(minfo.get("funding_rate"), None)
         cur_fr_ann = safe_float(minfo.get("funding_annualized_pct"), None)
         cur_basis = safe_float(minfo.get("perp_spot_basis_bps"), None)
+        # Realized liquidation aggregates (already merged into minfo by the microstructure collector);
+        # persisted per cycle so the 24h history retains the long-liquidation cascade trail for auditing.
+        cur_liq_long = safe_nonneg_float(minfo.get("realized_liq_15m_long_usd"), default=None)
+        cur_liq_short = safe_nonneg_float(minfo.get("realized_liq_15m_short_usd"), default=None)
+        cur_liq_events = safe_nonneg_float(minfo.get("realized_liq_15m_events"), default=None)
         if (
             has_equity_suffix(msym)
             and cur_cvd is None
@@ -1303,6 +1308,9 @@ def evaluate_microstructure_cycle_deltas(
                 ("funding_rate", cur_fr, 6),
                 ("funding_annualized_pct", cur_fr_ann, 4),
                 ("perp_spot_basis_bps", cur_basis, 2),
+                ("realized_liq_15m_long_usd", cur_liq_long, 0),
+                ("realized_liq_15m_short_usd", cur_liq_short, 0),
+                ("realized_liq_15m_events", cur_liq_events, 0),
             ):
                 if v_rec is not None:
                     new_rec[k_rec] = round(v_rec, dec_r)

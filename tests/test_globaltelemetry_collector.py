@@ -2608,6 +2608,25 @@ def test_microstructure_history_retention_is_24h_time_based():
     assert len(capped) == 90
 
 
+def test_cycle_history_records_realized_liquidation_aggregates():
+    """Per-cycle realized liquidation aggregates are persisted so the 24h history keeps the cascade trail."""
+    from intelligence.sentiment.evaluators.microstructure_evaluator import evaluate_microstructure_cycle_deltas
+
+    now = 1_800_000_000.0
+    micro = {"BTCUSDC": {
+        "ob_imbalance": 0.88, "cvd_15m_usd": -5_000_000.0, "whale_long_pct": 0.675,
+        "oi_usd": 4_900_000_000.0, "taker_buy_sell_ratio": 0.84,
+        "realized_liq_15m_long_usd": 2_400_000.0, "realized_liq_15m_short_usd": 600_000.0,
+        "realized_liq_15m_events": 249,
+    }}
+    _, hist, dirty = evaluate_microstructure_cycle_deltas(micro, {}, now_ts=now)
+    assert dirty is True
+    rec = hist["BTCUSDC"][-1]
+    assert rec["realized_liq_15m_long_usd"] == 2_400_000.0
+    assert rec["realized_liq_15m_short_usd"] == 600_000.0
+    assert rec["realized_liq_15m_events"] == 249
+
+
 def test_live_cycle_avoids_start_ts_backdating_and_fast_microstructure_deltas(tmp_path, monkeypatch):
     """Verify live run_cycle(now=None) stamps real step wall-clock timestamps and update_venue_balances skips 24h/7d archive I/O."""
     from intelligence.macro import daemon_ssot as ds_mod
