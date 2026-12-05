@@ -1,0 +1,56 @@
+BTCUSDT_1s.npz: 30.0 days; true V bottoms (drop and 60 s rebound of at least 6x the usual 5-minute move): 18
+  on 11 distinct days: 11-08 23:55:51 (-2.44% in 5 min, +1.17% in the next 60 s); 11-09 00:06:58 (-0.96% in 5 min, +0.54% in the next 60 s); 11-09 02:06:07 (-0.34% in 5 min, +0.35% in the next 60 s); 11-09 02:21:27 (-0.66% in 5 min, +0.33% in the next 60 s); 11-10 15:30:27 (-1.67% in 5 min, +0.80% in the next 60 s); 11-12 15:10:16 (-1.04% in 5 min, +0.53% in the next 60 s); 11-13 05:23:20 (-1.12% in 5 min, +0.70% in the next 60 s); 11-13 07:56:09 (-1.51% in 5 min, +0.93% in the next 60 s); 11-14 22:54:36 (-1.43% in 5 min, +0.83% in the next 60 s); 11-14 23:18:17 (-0.92% in 5 min, +0.82% in the next 60 s); 11-21 08:17:15 (-1.19% in 5 min, +1.40% in the next 60 s); 11-29 10:22:40 (-1.50% in 5 min, +0.64% in the next 60 s); 11-30 16:53:59 (-1.06% in 5 min, +0.77% in the next 60 s); 12-03 11:40:21 (-2.59% in 5 min, +1.24% in the next 60 s); 12-03 11:54:32 (-3.30% in 5 min, +1.69% in the next 60 s); 12-03 14:16:15 (-1.93% in 5 min, +2.42% in the next 60 s); 12-05 00:49:38 (-5.58% in 5 min, +3.15% in the next 60 s); 12-05 01:09:35 (-7.77% in 5 min, +6.52% in the next 60 s)
+
+After each signal (one per minute at most): further fall to the 5-minute low, time to it, raw change from the signal close
+  detector            k     n | further fall mean / median | median s to low | +5s +10s +20s +30s +60s +120s +300s
+  accel_down_15     top 0.1%   493 |  -0.42% /  -0.25% |    119 | -0.01 -0.01 -0.01 -0.01 +0.01 -0.01 -0.01
+  accel_down_15    top 0.03%   211 |  -0.47% /  -0.31% |     92 | +0.00 -0.01 +0.00 +0.01 +0.03 +0.03 +0.05
+  accel_down_15    top 0.01%   106 |  -0.56% /  -0.37% |     90 | -0.01 -0.04 -0.04 -0.00 +0.03 +0.04 +0.05
+  accel_down_30     top 0.1%   295 |  -0.44% /  -0.25% |    109 | -0.01 -0.00 +0.01 +0.00 +0.01 +0.01 +0.01
+  accel_down_30    top 0.03%   139 |  -0.52% /  -0.30% |     92 | +0.00 +0.01 +0.02 +0.02 +0.01 +0.03 +0.07
+  accel_down_30    top 0.01%    85 |  -0.47% /  -0.28% |     66 | +0.01 +0.03 +0.05 +0.05 +0.03 +0.10 +0.15
+  fall_braking      top 0.1%   101 |  -0.55% /  -0.32% |    111 | +0.01 -0.00 +0.01 +0.03 +0.02 -0.01 +0.05
+  fall_braking     top 0.03%    55 |  -0.65% /  -0.36% |    121 | -0.00 -0.02 +0.01 +0.05 +0.09 -0.02 +0.04
+  fall_braking     top 0.01%    39 |  -0.60% /  -0.33% |    137 | +0.01 -0.01 +0.03 +0.10 +0.19 +0.02 +0.13
+  short_turn        top 0.1%    66 |  -0.54% /  -0.34% |    114 | -0.02 -0.04 -0.00 -0.00 +0.04 +0.00 +0.09
+  short_turn       top 0.03%    41 |  -0.67% /  -0.44% |    133 | -0.02 -0.05 -0.03 -0.01 +0.03 -0.07 +0.07
+  short_turn       top 0.01%    39 |  -0.71% /  -0.48% |    129 | -0.03 -0.05 -0.03 -0.01 +0.02 -0.08 +0.05
+  climax_absorb     top 0.1%    50 |  -0.59% /  -0.28% |     90 | -0.02 -0.04 +0.00 +0.04 +0.07 +0.06 +0.20
+  climax_absorb    top 0.03%    34 |  -0.67% /  -0.31% |     81 | -0.05 -0.07 -0.02 -0.01 +0.02 +0.01 +0.26
+  climax_absorb    top 0.01%    23 |  -0.84% /  -0.40% |    119 | -0.05 -0.10 -0.01 -0.05 -0.01 -0.11 +0.26
+  round_touch       top 0.1%    19 |  -1.00% /  -0.40% |     89 | -0.04 -0.03 -0.07 +0.06 +0.09 -0.03 +0.38
+  round_touch      top 0.03%    14 |  -1.27% /  -0.54% |    106 | -0.07 -0.08 -0.17 -0.02 +0.02 -0.19 +0.35
+  round_touch      top 0.01%    11 |  -1.43% /  -0.64% |    103 | -0.09 -0.13 -0.26 -0.07 +0.01 -0.15 +0.39
+  big_drop_120      top 0.1%   115 |  -0.65% /  -0.35% |    106 | -0.01 -0.04 -0.02 -0.02 -0.01 -0.04 +0.05
+  big_drop_120     top 0.03%    74 |  -0.70% /  -0.31% |     94 | -0.04 -0.05 -0.02 +0.01 -0.01 -0.00 +0.12
+  big_drop_120     top 0.01%    56 |  -0.76% /  -0.34% |     74 | -0.03 -0.03 -0.01 +0.00 -0.02 -0.00 +0.18
+  big_drop_300      top 0.1%   145 |  -0.55% /  -0.32% |     97 | -0.02 -0.03 -0.01 +0.00 +0.01 +0.02 +0.04
+  big_drop_300     top 0.03%   111 |  -0.58% /  -0.33% |    107 | -0.01 -0.03 +0.01 -0.01 -0.00 +0.01 +0.08
+  big_drop_300     top 0.01%    97 |  -0.60% /  -0.33% |    106 | -0.00 -0.02 +0.02 -0.00 +0.02 +0.05 +0.09
+
+True V bottoms: share flagged within [-60 s, +10 s], how early the first flag came, price premium over the bottom at that flag; share of the detector's signals that sat within 60 s of a true V
+  detector            k | flagged | median lead s | median premium | signals inside a true V
+  accel_down_15     top 0.1% |  61.1% |       28 |    +0.89% |   4.5% of 493
+  accel_down_15    top 0.03% |  61.1% |       28 |    +0.67% |   9.0% of 211
+  accel_down_15    top 0.01% |  50.0% |       23 |    +0.84% |  15.1% of 106
+  accel_down_30     top 0.1% |  55.6% |       25 |    +0.56% |   6.1% of 295
+  accel_down_30    top 0.03% |  38.9% |       21 |    +0.62% |  11.5% of 139
+  accel_down_30    top 0.01% |  38.9% |       12 |    +0.50% |  16.5% of 85
+  fall_braking      top 0.1% |  61.1% |       14 |    +0.52% |   9.9% of 101
+  fall_braking     top 0.03% |  55.6% |       10 |    +0.46% |  18.2% of 55
+  fall_braking     top 0.01% |  50.0% |        6 |    +0.40% |  23.1% of 39
+  short_turn        top 0.1% |  55.6% |       25 |    +0.62% |  22.7% of 66
+  short_turn       top 0.03% |  38.9% |       37 |    +0.62% |  26.8% of 41
+  short_turn       top 0.01% |  33.3% |       46 |    +1.02% |  28.2% of 39
+  climax_absorb     top 0.1% |  55.6% |       26 |    +0.39% |  30.0% of 50
+  climax_absorb    top 0.03% |  50.0% |       38 |    +0.42% |  32.4% of 34
+  climax_absorb    top 0.01% |  33.3% |       24 |    +0.83% |  34.8% of 23
+  round_touch       top 0.1% |  27.8% |       33 |    +0.45% |  31.6% of 19
+  round_touch      top 0.03% |  22.2% |       38 |    +0.54% |  35.7% of 14
+  round_touch      top 0.01% |  22.2% |       38 |    +0.54% |  45.5% of 11
+  big_drop_120      top 0.1% |  66.7% |       60 |    +0.91% |  15.7% of 115
+  big_drop_120     top 0.03% |  66.7% |       59 |    +0.82% |  24.3% of 74
+  big_drop_120     top 0.01% |  61.1% |       59 |    +0.99% |  26.8% of 56
+  big_drop_300      top 0.1% |  72.2% |       56 |    +0.64% |  14.5% of 145
+  big_drop_300     top 0.03% |  66.7% |       56 |    +0.71% |  16.2% of 111
+  big_drop_300     top 0.01% |  66.7% |       54 |    +0.57% |  19.6% of 97

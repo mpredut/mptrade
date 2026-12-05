@@ -1,0 +1,136 @@
+TAOUSDT_1s.npz: window 2026-12-05 00:40 -> 2026-12-05 01:20; low 131.4 at 01:09:52; close at window end 140.8
+
+accel_down_15 (top 0.1%): huge downward acceleration on 15s (owner's first formulation) -- 15 signals
+   00:40:29 signal at     154.8 (+17.81% vs the low, -1763s) | fill +2s     155.1 +9s     154.9 | worst within 10 min of the +9s fill -9.62% | net after fees from the +9s fill: 30s +0.37% 120s +0.82% 300s -1.31% 900s -5.89%
+   00:45:34 signal at     154.6 (+17.66% vs the low, -1458s) | fill +2s     154.7 +9s     153.5 | worst within 10 min of the +9s fill -8.79% | net after fees from the +9s fill: 30s +0.05% 120s -5.03% 300s -5.03% 900s -4.90%
+   00:46:36 signal at     151.2 (+15.07% vs the low, -1396s) | fill +2s     151.3 +9s     152.3 | worst within 10 min of the +9s fill -8.08% | net after fees from the +9s fill: 30s -3.82% 120s -7.49% 300s -3.82% 900s -3.36%
+   00:47:36 signal at     146.2 (+11.26% vs the low, -1336s) | fill +2s     146.2 +9s     145.6 | worst within 10 min of the +9s fill -3.85% | net after fees from the +9s fill: 30s +0.40% 120s -2.89% 300s -0.22% 900s +0.06%
+   00:48:39 signal at     141.5 (+7.69% vs the low, -1273s) | fill +2s     141.9 +9s     141.9 | worst within 10 min of the +9s fill -1.34% | net after fees from the +9s fill: 30s -0.71% 120s +2.81% 300s +2.95% 900s +2.66%
+   00:50:08 signal at     144.3 (+9.82% vs the low, -1184s) | fill +2s     145.2 +9s     145.5 | worst within 10 min of the +9s fill -0.82% | net after fees from the +9s fill: 30s +0.06% 120s +0.67% 300s +0.12% 900s -0.56%
+   00:51:22 signal at     146.6 (+11.57% vs the low, -1110s) | fill +2s     146.3 +9s     147.1 | worst within 10 min of the +9s fill -1.63% | net after fees from the +9s fill: 30s -0.56% 120s -0.96% 300s -0.83% 900s -2.80%
+   00:53:03 signal at     146.4 (+11.42% vs the low, -1009s) | fill +2s     146.4 +9s     146.7 | worst within 10 min of the +9s fill -1.36% | net after fees from the +9s fill: 30s -0.15% 120s -0.63% 300s -1.44% 900s -4.91%
+   00:54:31 signal at     145.8 (+10.96% vs the low,  -921s) | fill +2s     145.8 +9s     145.5 | worst within 10 min of the +9s fill -0.55% | net after fees from the +9s fill: 30s +0.19% 120s +0.06% 300s +0.60% 900s -8.59%
+   00:56:36 signal at     146.1 (+11.19% vs the low,  -796s) | fill +2s     146.1 +9s     145.8 | worst within 10 min of the +9s fill -1.92% | net after fees from the +9s fill: 30s -0.29% 120s -0.36% 300s +0.95% 900s -4.81%
+   01:06:17 signal at     143.6 (+9.28% vs the low,  -215s) | fill +2s     143.5 +9s     143.2 | worst within 10 min of the +9s fill -8.24% | net after fees from the +9s fill: 30s -1.06% 120s -2.10% 300s -3.92% 900s -0.57%
+   01:07:25 signal at     138.8 (+5.63% vs the low,  -147s) | fill +2s     138.8 +9s     138.5 | worst within 10 min of the +9s fill -5.13% | net after fees from the +9s fill: 30s +0.57% 120s -4.84% 300s +0.79% 900s +3.31%
+   01:08:32 signal at     140.4 (+6.85% vs the low,   -80s) | fill +2s     140.4 +9s     139.9 | worst within 10 min of the +9s fill -6.08% | net after fees from the +9s fill: 30s -4.36% 120s -3.15% 300s +0.21% 900s +2.63%
+   01:09:32 signal at     133.6 (+1.67% vs the low,   -20s) | fill +2s     133.4 +9s     133.3 | worst within 10 min of the +9s fill -1.43% | net after fees from the +9s fill: 30s +1.57% 120s +3.90% 300s +4.49% 900s +8.46%
+   01:10:43 signal at     135.7 (+3.27% vs the low,   +51s) | fill +2s     135.8 +9s     136.8 | worst within 10 min of the +9s fill -0.44% | net after fees from the +9s fill: 30s +0.51% 120s +2.48% 300s +1.75% 900s +5.54%
+
+accel_down_30 (top 0.1%): huge downward acceleration on 30s -- 15 signals
+   00:40:27 signal at     155.6 (+18.42% vs the low, -1765s) | fill +2s     155.3 +9s     154.6 | worst within 10 min of the +9s fill -9.44% | net after fees from the +9s fill: 30s +0.50% 120s +1.14% 300s -1.18% 900s -5.90%
+   00:41:57 signal at     155.6 (+18.42% vs the low, -1675s) | fill +2s     155.5 +9s     155.8 | worst within 10 min of the +9s fill -10.14% | net after fees from the +9s fill: 30s +0.36% 120s +0.43% 300s -5.02% 900s -6.49%
+   00:45:39 signal at     153.5 (+16.82% vs the low, -1453s) | fill +2s     153.3 +9s       154 | worst within 10 min of the +9s fill -9.09% | net after fees from the +9s fill: 30s -0.80% 120s -4.75% 300s -5.27% 900s -5.34%
+   00:46:39 signal at     151.4 (+15.22% vs the low, -1393s) | fill +2s     151.7 +9s     152.1 | worst within 10 min of the +9s fill -7.96% | net after fees from the +9s fill: 30s -4.15% 120s -7.70% 300s -3.63% 900s -3.24%
+   00:48:06 signal at     146.6 (+11.57% vs the low, -1306s) | fill +2s     146.4 +9s       147 | worst within 10 min of the +9s fill -4.76% | net after fees from the +9s fill: 30s -4.16% 120s -1.51% 300s -1.10% 900s -0.83%
+   00:49:07 signal at     140.3 (+6.77% vs the low, -1245s) | fill +2s     140.8 +9s     140.9 | worst within 10 min of the +9s fill -0.57% | net after fees from the +9s fill: 30s +0.49% 120s +4.03% 300s +3.54% 900s +2.76%
+   00:50:17 signal at     145.2 (+10.50% vs the low, -1175s) | fill +2s     145.6 +9s     145.2 | worst within 10 min of the +9s fill -0.62% | net after fees from the +9s fill: 30s -0.22% 120s +0.95% 300s +0.19% 900s -0.42%
+   00:51:29 signal at       147 (+11.87% vs the low, -1103s) | fill +2s     147.1 +9s     146.8 | worst within 10 min of the +9s fill -1.43% | net after fees from the +9s fill: 30s -0.29% 120s -0.42% 300s -0.76% 900s -2.67%
+   00:52:43 signal at     146.3 (+11.34% vs the low, -1029s) | fill +2s     146.4 +9s     146.3 | worst within 10 min of the +9s fill -1.09% | net after fees from the +9s fill: 30s -0.35% 120s -0.97% 300s -0.97% 900s -5.61%
+   00:55:27 signal at     145.5 (+10.73% vs the low,  -865s) | fill +2s     145.6 +9s     145.9 | worst within 10 min of the +9s fill -0.82% | net after fees from the +9s fill: 30s -0.42% 120s -0.42% 300s +0.12% 900s -7.27%
+   00:56:43 signal at       146 (+11.11% vs the low,  -789s) | fill +2s     145.8 +9s     146.1 | worst within 10 min of the +9s fill -2.46% | net after fees from the +9s fill: 30s -0.70% 120s -0.42% 300s +0.67% 900s -5.00%
+   01:06:53 signal at     142.5 (+8.45% vs the low,  -179s) | fill +2s     142.3 +9s     141.9 | worst within 10 min of the +9s fill -7.40% | net after fees from the +9s fill: 30s -2.82% 120s -3.39% 300s -2.26% 900s +0.20%
+   01:07:59 signal at     137.8 (+4.87% vs the low,  -113s) | fill +2s     138.4 +9s     139.9 | worst within 10 min of the +9s fill -6.08% | net after fees from the +9s fill: 30s -0.36% 120s -3.58% 300s -0.22% 900s +2.21%
+   01:09:04 signal at     137.8 (+4.87% vs the low,   -48s) | fill +2s     137.9 +9s     134.3 | worst within 10 min of the +9s fill -2.16% | net after fees from the +9s fill: 30s -1.71% 120s +1.49% 300s +4.31% 900s +6.91%
+   01:10:23 signal at     135.3 (+2.97% vs the low,   +31s) | fill +2s       135 +9s       135 | worst within 10 min of the +9s fill -0.15% | net after fees from the +9s fill: 30s +1.33% 120s +3.18% 300s +3.10% 900s +6.65%
+
+fall_braking (top 0.1%): huge 90s speed down, 30s fall braking to a stop within 30s -- 9 signals
+   00:40:40 signal at     155.1 (+18.04% vs the low, -1752s) | fill +2s     155.5 +9s     155.6 | worst within 10 min of the +9s fill -10.03% | net after fees from the +9s fill: 30s -0.28% 120s +0.24% 300s -1.37% 900s -6.44%
+   00:45:50 signal at     153.9 (+17.12% vs the low, -1442s) | fill +2s     153.9 +9s     153.1 | worst within 10 min of the +9s fill -8.56% | net after fees from the +9s fill: 30s -1.00% 120s -4.85% 300s -5.04% 900s -4.65%
+   00:47:26 signal at     146.8 (+11.72% vs the low, -1346s) | fill +2s     147.3 +9s     145.7 | worst within 10 min of the +9s fill -3.91% | net after fees from the +9s fill: 30s +0.60% 120s -3.44% 300s +0.60% 900s +0.12%
+   00:48:45 signal at     142.5 (+8.45% vs the low, -1267s) | fill +2s     142.4 +9s     141.5 | worst within 10 min of the +9s fill -1.06% | net after fees from the +9s fill: 30s -0.15% 120s +2.81% 300s +3.10% 900s +2.81%
+   00:51:06 signal at     145.9 (+11.04% vs the low, -1126s) | fill +2s     146.2 +9s     146.7 | worst within 10 min of the +9s fill -1.36% | net after fees from the +9s fill: 30s -0.15% 120s -0.90% 300s -0.83% 900s -2.33%
+   01:00:56 signal at     145.9 (+11.04% vs the low,  -536s) | fill +2s     146.1 +9s     146.4 | worst within 10 min of the +9s fill -10.25% | net after fees from the +9s fill: 30s +0.46% 120s -0.49% 300s -1.72% 900s -4.79%
+   01:02:29 signal at     146.4 (+11.42% vs the low,  -443s) | fill +2s     146.6 +9s     146.2 | worst within 10 min of the +9s fill -10.12% | net after fees from the +9s fill: 30s -0.56% 120s -1.04% 300s -5.27% 900s -2.61%
+   01:07:38 signal at     138.8 (+5.63% vs the low,  -134s) | fill +2s       139 +9s     138.4 | worst within 10 min of the +9s fill -5.06% | net after fees from the +9s fill: 30s +1.00% 120s -5.20% 300s +1.37% 900s +3.31%
+   01:09:23 signal at     135.1 (+2.82% vs the low,   -29s) | fill +2s     135.1 +9s     133.6 | worst within 10 min of the +9s fill -1.65% | net after fees from the +9s fill: 30s +0.37% 120s +3.51% 300s +4.63% 900s +7.92%
+
+short_turn (top 0.1%): 5m speed still hugely down, 30s already rising and accelerating up -- 10 signals
+   00:40:54 signal at     155.4 (+18.26% vs the low, -1738s) | fill +2s     155.5 +9s     155.8 | worst within 10 min of the +9s fill -10.14% | net after fees from the +9s fill: 30s -0.02% 120s +0.04% 300s -1.82% 900s -6.56%
+   00:45:56 signal at     153.3 (+16.67% vs the low, -1436s) | fill +2s     153.1 +9s     153.5 | worst within 10 min of the +9s fill -8.79% | net after fees from the +9s fill: 30s -1.52% 120s -4.51% 300s -4.90% 900s -4.70%
+   00:46:56 signal at     151.5 (+15.30% vs the low, -1376s) | fill +2s       151 +9s     150.2 | worst within 10 min of the +9s fill -6.79% | net after fees from the +9s fill: 30s -3.01% 120s -6.40% 300s -2.88% 900s -2.34%
+   00:47:56 signal at     146.9 (+11.80% vs the low, -1316s) | fill +2s     147.4 +9s     146.3 | worst within 10 min of the +9s fill -4.31% | net after fees from the +9s fill: 30s -3.56% 120s -1.17% 300s -0.01% 900s -0.42%
+   00:48:56 signal at     142.1 (+8.14% vs the low, -1256s) | fill +2s     142.4 +9s     140.5 | worst within 10 min of the +9s fill -0.36% | net after fees from the +9s fill: 30s +0.13% 120s +3.90% 300s +4.11% 900s +3.33%
+   00:49:56 signal at     142.6 (+8.52% vs the low, -1196s) | fill +2s     142.9 +9s     145.7 | worst within 10 min of the +9s fill -1.03% | net after fees from the +9s fill: 30s +0.06% 120s +0.12% 300s -0.01% 900s -0.63%
+   00:53:40 signal at     146.3 (+11.34% vs the low,  -972s) | fill +2s     146.4 +9s     146.7 | worst within 10 min of the +9s fill -1.36% | net after fees from the +9s fill: 30s -0.29% 120s -0.76% 300s -0.97% 900s -5.12%
+   00:54:47 signal at     145.8 (+10.96% vs the low,  -905s) | fill +2s     145.8 +9s     145.1 | worst within 10 min of the +9s fill -0.28% | net after fees from the +9s fill: 30s +0.26% 120s +0.40% 300s +0.88% 900s -8.34%
+   01:07:40 signal at     138.9 (+5.71% vs the low,  -132s) | fill +2s     139.2 +9s     138.2 | worst within 10 min of the +9s fill -4.92% | net after fees from the +9s fill: 30s +1.44% 120s -4.99% 300s +1.15% 900s +3.39%
+   01:09:26 signal at       135 (+2.74% vs the low,   -26s) | fill +2s     134.7 +9s       133 | worst within 10 min of the +9s fill -1.20% | net after fees from the +9s fill: 30s +1.05% 120s +3.98% 300s +5.11% 900s +8.78%
+
+climax_absorb (top 0.1%): huge 2m drop, volume climax, takers still net selling but price no longer falling -- 6 signals
+   00:40:39 signal at       155 (+17.96% vs the low, -1753s) | fill +2s     155.4 +9s     155.6 | worst within 10 min of the +9s fill -10.03% | net after fees from the +9s fill: 30s -0.34% 120s +0.17% 300s -1.30% 900s -6.44%
+   00:45:51 signal at     153.8 (+17.05% vs the low, -1441s) | fill +2s     153.8 +9s       153 | worst within 10 min of the +9s fill -8.50% | net after fees from the +9s fill: 30s -1.39% 120s -4.78% 300s -4.98% 900s -4.52%
+   00:47:27 signal at     147.1 (+11.95% vs the low, -1345s) | fill +2s     147.2 +9s     146.3 | worst within 10 min of the +9s fill -4.31% | net after fees from the +9s fill: 30s +0.12% 120s -3.77% 300s -0.01% 900s -0.29%
+   00:48:57 signal at     142.1 (+8.14% vs the low, -1255s) | fill +2s     142.4 +9s     140.4 | worst within 10 min of the +9s fill -0.28% | net after fees from the +9s fill: 30s +0.28% 120s +4.05% 300s +4.19% 900s +3.41%
+   01:07:38 signal at     138.8 (+5.63% vs the low,  -134s) | fill +2s       139 +9s     138.4 | worst within 10 min of the +9s fill -5.06% | net after fees from the +9s fill: 30s +1.00% 120s -5.20% 300s +1.37% 900s +3.31%
+   01:09:22 signal at     134.8 (+2.59% vs the low,   -30s) | fill +2s     135.3 +9s     133.5 | worst within 10 min of the +9s fill -1.57% | net after fees from the +9s fill: 30s +0.52% 120s +3.66% 300s +4.79% 900s +8.00%
+
+round_touch (top 0.1%): huge 2m drop into a round price level -- 4 signals
+   00:47:01 signal at       150 (+14.16% vs the low, -1371s) | fill +2s     150.2 +9s     149.3 | worst within 10 min of the +9s fill -6.23% | net after fees from the +9s fill: 30s -3.03% 120s -5.77% 300s -2.22% 900s -1.89%
+   00:49:05 signal at     140.5 (+6.93% vs the low, -1247s) | fill +2s     140.4 +9s     141.1 | worst within 10 min of the +9s fill -0.71% | net after fees from the +9s fill: 30s +0.13% 120s +4.10% 300s +3.39% 900s +2.68%
+   01:07:12 signal at     140.2 (+6.70% vs the low,  -160s) | fill +2s     140.4 +9s     140.1 | worst within 10 min of the +9s fill -6.21% | net after fees from the +9s fill: 30s -1.22% 120s -4.00% 300s -1.08% 900s +1.63%
+   01:08:24 signal at     140.4 (+6.85% vs the low,   -88s) | fill +2s     140.5 +9s     140.4 | worst within 10 min of the +9s fill -6.41% | net after fees from the +9s fill: 30s -2.50% 120s -3.28% 300s -0.51% 900s +2.05%
+
+big_drop_120 (top 0.1%): plain magnitude: huge 2m drop -- 11 signals
+   00:40:28 signal at     155.3 (+18.19% vs the low, -1764s) | fill +2s     155.3 +9s     154.4 | worst within 10 min of the +9s fill -9.33% | net after fees from the +9s fill: 30s +0.63% 120s +1.21% 300s -0.93% 900s -5.65%
+   00:41:28 signal at     155.4 (+18.26% vs the low, -1704s) | fill +2s     155.5 +9s     155.9 | worst within 10 min of the +9s fill -10.20% | net after fees from the +9s fill: 30s -0.02% 120s -0.02% 300s -2.84% 900s -6.49%
+   00:45:39 signal at     153.5 (+16.82% vs the low, -1453s) | fill +2s     153.3 +9s       154 | worst within 10 min of the +9s fill -9.09% | net after fees from the +9s fill: 30s -0.80% 120s -4.75% 300s -5.27% 900s -5.34%
+   00:46:39 signal at     151.4 (+15.22% vs the low, -1393s) | fill +2s     151.7 +9s     152.1 | worst within 10 min of the +9s fill -7.96% | net after fees from the +9s fill: 30s -4.15% 120s -7.70% 300s -3.63% 900s -3.24%
+   00:47:39 signal at     146.2 (+11.26% vs the low, -1333s) | fill +2s     146.5 +9s     146.4 | worst within 10 min of the +9s fill -4.37% | net after fees from the +9s fill: 30s -1.10% 120s -3.15% 300s -0.35% 900s -0.56%
+   00:48:39 signal at     141.5 (+7.69% vs the low, -1273s) | fill +2s     141.9 +9s     141.9 | worst within 10 min of the +9s fill -1.34% | net after fees from the +9s fill: 30s -0.71% 120s +2.81% 300s +2.95% 900s +2.66%
+   00:49:39 signal at     141.2 (+7.46% vs the low, -1213s) | fill +2s     141.2 +9s     141.6 | worst within 10 min of the +9s fill -0.14% | net after fees from the +9s fill: 30s +2.11% 120s +3.52% 300s +2.32% 900s +2.32%
+   01:06:48 signal at     142.8 (+8.68% vs the low,  -184s) | fill +2s     142.7 +9s     141.9 | worst within 10 min of the +9s fill -7.40% | net after fees from the +9s fill: 30s -3.18% 120s -2.68% 300s -2.19% 900s +0.06%
+   01:07:48 signal at     138.2 (+5.18% vs the low,  -124s) | fill +2s     138.7 +9s     138.7 | worst within 10 min of the +9s fill -5.26% | net after fees from the +9s fill: 30s +0.93% 120s -3.82% 300s +0.57% 900s +2.95%
+   01:08:48 signal at     139.9 (+6.47% vs the low,   -64s) | fill +2s     139.8 +9s     139.4 | worst within 10 min of the +9s fill -5.74% | net after fees from the +9s fill: 30s -4.73% 120s -2.30% 300s +0.64% 900s +2.93%
+   01:09:48 signal at     132.9 (+1.14% vs the low,    -4s) | fill +2s     132.9 +9s     132.8 | worst within 10 min of the +9s fill -0.45% | net after fees from the +9s fill: 30s +1.35% 120s +4.51% 300s +4.74% 900s +8.42%
+
+big_drop_300 (top 0.1%): plain magnitude: huge 5m drop -- 12 signals
+   00:40:28 signal at     155.3 (+18.19% vs the low, -1764s) | fill +2s     155.3 +9s     154.4 | worst within 10 min of the +9s fill -9.33% | net after fees from the +9s fill: 30s +0.63% 120s +1.21% 300s -0.93% 900s -5.65%
+   00:46:03 signal at     152.8 (+16.29% vs the low, -1429s) | fill +2s     153.5 +9s     153.4 | worst within 10 min of the +9s fill -8.74% | net after fees from the +9s fill: 30s -1.00% 120s -4.64% 300s -4.38% 900s -4.58%
+   00:47:03 signal at     150.2 (+14.31% vs the low, -1369s) | fill +2s     150.2 +9s     148.3 | worst within 10 min of the +9s fill -5.60% | net after fees from the +9s fill: 30s -2.17% 120s -5.54% 300s -1.56% 900s -1.23%
+   00:48:03 signal at     146.1 (+11.19% vs the low, -1309s) | fill +2s     146.3 +9s     146.9 | worst within 10 min of the +9s fill -4.70% | net after fees from the +9s fill: 30s -3.75% 120s -1.37% 300s -0.90% 900s -0.83%
+   00:49:03 signal at     141.2 (+7.46% vs the low, -1249s) | fill +2s     140.5 +9s     141.4 | worst within 10 min of the +9s fill -0.92% | net after fees from the +9s fill: 30s -0.15% 120s +3.73% 300s +3.17% 900s +2.53%
+   00:50:03 signal at     145.1 (+10.43% vs the low, -1189s) | fill +2s     145.7 +9s     145.5 | worst within 10 min of the +9s fill -0.82% | net after fees from the +9s fill: 30s +0.19% 120s +0.33% 300s +0.19% 900s -0.56%
+   00:51:03 signal at     145.7 (+10.88% vs the low, -1129s) | fill +2s     145.7 +9s     146.7 | worst within 10 min of the +9s fill -1.36% | net after fees from the +9s fill: 30s +0.05% 120s -0.76% 300s -0.97% 900s -2.26%
+   00:52:03 signal at     146.9 (+11.80% vs the low, -1069s) | fill +2s     146.7 +9s     147.1 | worst within 10 min of the +9s fill -1.63% | net after fees from the +9s fill: 30s -0.76% 120s -0.83% 300s -1.10% 900s -4.97%
+   01:06:11 signal at     143.9 (+9.51% vs the low,  -221s) | fill +2s     143.8 +9s     143.6 | worst within 10 min of the +9s fill -8.50% | net after fees from the +9s fill: 30s -1.54% 120s -2.51% 300s -4.46% 900s -1.12%
+   01:07:11 signal at     140.2 (+6.70% vs the low,  -161s) | fill +2s     140.3 +9s     140.1 | worst within 10 min of the +9s fill -6.21% | net after fees from the +9s fill: 30s -0.93% 120s -4.07% 300s -0.86% 900s +1.56%
+   01:08:11 signal at     139.5 (+6.16% vs the low,  -101s) | fill +2s     139.9 +9s     140.2 | worst within 10 min of the +9s fill -6.28% | net after fees from the +9s fill: 30s -0.79% 120s -4.07% 300s -0.36% 900s +2.41%
+   01:09:11 signal at     136.5 (+3.88% vs the low,   -41s) | fill +2s     134.3 +9s     134.6 | worst within 10 min of the +9s fill -2.38% | net after fees from the +9s fill: 30s -2.45% 120s +1.93% 300s +3.93% 900s +6.90%
+
+resting bid, 4x the usual 5-minute move below the 30s-old price: 8 fills
+   00:40:26 filled at   155.979 (+18.71% vs the low, -1766s) | worst within 10 min -10.24% | net after fees: 30s -0.52% 120s +0.12% 300s -0.46% 900s -6.73%
+   00:45:39 filled at   153.706 (+16.98% vs the low, -1453s) | worst within 10 min -8.92% | net after fees: 30s -0.22% 120s -5.55% 300s -5.16% 900s -5.03%
+   00:46:39 filled at   151.433 (+15.25% vs the low, -1393s) | worst within 10 min -7.55% | net after fees: 30s -3.07% 120s -6.37% 300s -3.14% 900s -2.87%
+   00:47:39 filled at   148.171 (+12.76% vs the low, -1333s) | worst within 10 min -5.51% | net after fees: 30s -1.07% 120s -5.05% 300s -1.48% 900s -1.61%
+   00:48:39 filled at   144.711 (+10.13% vs the low, -1273s) | worst within 10 min -3.26% | net after fees: 30s -2.85% 120s +0.74% 300s +1.02% 900s +0.60%
+   01:06:55 filled at   141.647 (+7.80% vs the low,  -177s) | worst within 10 min -7.23% | net after fees: 30s -2.86% 120s -2.23% 300s -1.95% 900s +0.17%
+   01:08:59 filled at   138.879 (+5.69% vs the low,   -53s) | worst within 10 min -5.39% | net after fees: 30s -4.52% 120s -1.57% 300s +1.02% 900s +3.32%
+   01:09:59 filled at   133.047 (+1.25% vs the low,    +7s) | worst within 10 min -0.04% | net after fees: 30s +1.69% 120s +4.02% 300s +4.99% 900s +8.37%
+
+resting bid, 6x the usual 5-minute move below the 30s-old price: 6 fills
+   00:40:29 filled at   154.873 (+17.86% vs the low, -1763s) | worst within 10 min -9.60% | net after fees: 30s +0.51% 120s +0.83% 300s -0.33% 900s -6.00%
+   00:45:59 filled at   152.809 (+16.29% vs the low, -1433s) | worst within 10 min -8.38% | net after fees: 30s -0.81% 120s -4.66% 300s -4.86% 900s -4.47%
+   00:47:11 filled at   148.878 (+13.30% vs the low, -1361s) | worst within 10 min -5.96% | net after fees: 30s -2.75% 120s -5.90% 300s -1.95% 900s -1.61%
+   00:48:27 filled at   144.358 (+9.86% vs the low, -1285s) | worst within 10 min -3.02% | net after fees: 30s -2.47% 120s -0.19% 300s +1.19% 900s +1.12%
+   01:07:08 filled at   140.918 (+7.24% vs the low,  -164s) | worst within 10 min -6.75% | net after fees: 30s -1.72% 120s -4.98% 300s -1.15% 900s +0.90%
+   01:09:03 filled at    137.97 (+5.00% vs the low,   -49s) | worst within 10 min -4.76% | net after fees: 30s -4.47% 120s -0.78% 300s +1.68% 900s +3.92%
+
+resting bid, 8x the usual 5-minute move below the 30s-old price: 4 fills
+   00:47:12 filled at     148.2 (+12.79% vs the low, -1360s) | worst within 10 min -5.53% | net after fees: 30s -2.10% 120s -5.47% 300s -1.50% 900s -1.16%
+   00:48:30 filled at   143.901 (+9.51% vs the low, -1282s) | worst within 10 min -2.71% | net after fees: 30s -2.86% 120s +0.75% 300s +1.24% 900s +1.45%
+   01:07:11 filled at   140.287 (+6.76% vs the low,  -161s) | worst within 10 min -6.33% | net after fees: 30s -1.49% 120s -4.62% 300s -0.99% 900s +1.28%
+   01:09:11 filled at   136.672 (+4.01% vs the low,   -41s) | worst within 10 min -3.86% | net after fees: 30s -2.47% 120s -0.20% 300s +2.50% 900s +5.13%
+
+resting bid, 12x the usual 5-minute move below the 30s-old price: 3 fills
+   00:47:16 filled at   147.029 (+11.89% vs the low, -1356s) | worst within 10 min -4.78% | net after fees: 30s -0.17% 120s -4.65% 300s -0.37% 900s -0.51%
+   00:48:40 filled at   141.719 (+7.85% vs the low, -1272s) | worst within 10 min -1.21% | net after fees: 30s -0.73% 120s +2.80% 300s +3.22% 900s +2.73%
+   01:09:12 filled at   134.768 (+2.56% vs the low,   -40s) | worst within 10 min -2.50% | net after fees: 30s -1.61% 120s +1.21% 300s +3.95% 900s +6.54%
+
+armed bid at the next round level, armed by a 2-minute drop in the top 0.1%: 2 fills
+   00:47:01 filled at    150.03 (+14.18% vs the low, -1371s) | worst within 10 min -6.69% | net after fees: 30s -3.16% 120s -6.76% 300s -2.50% 900s -2.10%
+   01:07:12 filled at   140.028 (+6.57% vs the low,  -160s) | worst within 10 min -6.16% | net after fees: 30s -1.45% 120s -4.45% 300s -0.81% 900s +1.54%
+
+armed bid at the next round level, armed by a 2-minute drop in the top 0.01%: 2 fills
+   00:47:01 filled at    150.03 (+14.18% vs the low, -1371s) | worst within 10 min -6.69% | net after fees: 30s -3.16% 120s -6.76% 300s -2.50% 900s -2.10%
+   01:07:12 filled at   140.028 (+6.57% vs the low,  -160s) | worst within 10 min -6.16% | net after fees: 30s -1.45% 120s -4.45% 300s -0.81% 900s +1.54%
