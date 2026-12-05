@@ -2589,6 +2589,25 @@ def test_xstock_canonical_case_coalescing_adopted_ipo_pnl_and_ob_mid_rounding(tm
     assert k_cyc["subcycle_realized_pnl_usd"] == pytest.approx(17.34)
 
 
+def test_microstructure_history_retention_is_24h_time_based():
+    """Retention derives to 24h from the executor cadence anchor; max_points=0 keeps it purely time-based."""
+    from intelligence.macro_sentiment_ssot import resolve_derived_telemetry_intervals
+    from state_stores.microstructure_cycle_history import _merge_symbol_history_series
+
+    derived = resolve_derived_telemetry_intervals()
+    assert derived["microstructure_history_retention_sec"] == pytest.approx(86400.0)  # 240 x 360s
+
+    now = 1_800_000_000.0
+    rows = [{"ts": now - i * 60.0, "v": i} for i in range(2000)]  # ~33h of 1-min cycles
+    # No count cap (max_points=0): the 24h age window governs, keeping ~1440 points, not the old 90.
+    kept = _merge_symbol_history_series([], rows, max_age_sec=86400.0, max_points=0, now_ts=now)
+    assert len(kept) == 1441
+    assert kept[0]["ts"] >= now - 86400.0
+    # Legacy count cap still binds when explicitly requested.
+    capped = _merge_symbol_history_series([], rows, max_age_sec=86400.0, max_points=90, now_ts=now)
+    assert len(capped) == 90
+
+
 def test_live_cycle_avoids_start_ts_backdating_and_fast_microstructure_deltas(tmp_path, monkeypatch):
     """Verify live run_cycle(now=None) stamps real step wall-clock timestamps and update_venue_balances skips 24h/7d archive I/O."""
     from intelligence.macro import daemon_ssot as ds_mod

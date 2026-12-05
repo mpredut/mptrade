@@ -142,7 +142,8 @@ class MicrostructureCycleHistoryStore(StateStoreBase):
                             prev_rows_acc,
                             rows,
                             max_age_sec=safe_pos_float(max_age_sec, default=14400.0) or 14400.0,
-                            max_points=safe_pos_int(max_points, default=90) or 90,
+                            # max_points<=0 means "no count cap": retention is governed purely by max_age_sec.
+                            max_points=safe_pos_int(max_points, default=0),
                             now_ts=now_ts,
                         )
                 else:

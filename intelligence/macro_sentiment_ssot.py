@@ -737,6 +737,7 @@ def resolve_derived_telemetry_intervals(
             6,
         ),
         "unfilled_order_cancel_grace_sec": _sec("unfilled_order_cancel_grace_mult", 5.0 / 3.0),
+        "microstructure_history_retention_sec": _sec("microstructure_history_retention_mult", 240.0),
         "default_sentiment_interval_sec": _sec("default_sentiment_interval_mult", 30.0, "default_sentiment_interval_sec"),
         "min_dynamic_sentiment_interval_sec": _sec("min_dynamic_sentiment_interval_mult", 5.0, "min_dynamic_sentiment_interval_sec"),
         "peak_overlap_sentiment_interval_sec": _sec("peak_overlap_sentiment_interval_mult", 3.0, "peak_overlap_sentiment_interval_sec"),
@@ -1618,7 +1619,15 @@ def save_microstructure_cycle_history(
     if not mhist_path:
         return False
     try:
-        return MicrostructureCycleHistoryStore.upsert_history_locked(mhist_path, history, indent=2, now_ts=now_ts)
+        # Retention is time-based (24h derived from the executor cadence anchor), so OI/CVD/whale/taker/
+        # funding/orderbook leading indicators stay auditable well beyond the old ~90min count-capped window.
+        retention_sec = safe_pos_float(
+            resolve_derived_telemetry_intervals().get("microstructure_history_retention_sec"), default=86400.0
+        ) or 86400.0
+        return MicrostructureCycleHistoryStore.upsert_history_locked(
+            mhist_path, history, indent=2, now_ts=now_ts,
+            max_age_sec=retention_sec, max_points=0,
+        )
     except Exception:
         return False
 
