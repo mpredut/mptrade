@@ -320,6 +320,21 @@ def get_margin_cfg(provider_name):
     return _venue_cfg(provider_name)
 
 
+def is_resting_bid(provider_name, side: str, price: float, spot_price: Optional[float]) -> bool:
+    """Return True for a BUY at least the venue profit margin under ``spot_price``.
+
+    Such a bid fills only on a further drop, so the short-trend gate (GT_S), which judges an order that
+    can execute now, does not apply to it. An unknown price or spot never qualifies.
+    """
+    px, spot = safe_pos_float(price, default=None), safe_pos_float(spot_price, default=None)
+    return (
+        normalize_side(side) == "BUY"
+        and px is not None
+        and spot is not None
+        and profit_diff_pct("BUY", px, spot) >= get_margin_cfg(provider_name)
+    )
+
+
 def _trend_matches_sides(side: str, trend: Any, buy_trend: str, sell_trend: str) -> bool:
     side_u = normalize_side(side)
     trend_l = trend.strip().lower() if isinstance(trend, str) else ""

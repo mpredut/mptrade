@@ -47,7 +47,6 @@ from botcore import (
     lru_dict_put,
     normalize_side,
     obj_attr,
-    profit_diff_pct,
     resolve_patched_attr,
     safe_float,
     safe_nonneg_float,
@@ -1623,8 +1622,7 @@ class Instrument:
         if not side_u or px is None:
             return "invalid_order"
         margin_pct = order_guard.get_margin_cfg(self._provider.name)
-        spot = safe_pos_float(spot_price, default=None)
-        resting = spot is not None and profit_diff_pct(side_u, px, spot) >= margin_pct
+        resting = order_guard.is_resting_bid(self._provider.name, side_u, px, spot_price)
         if side_u == "BUY" and not resting and pw.should_wait_short_trend(
             ct.get_short_trend_manager(),
             side_u,

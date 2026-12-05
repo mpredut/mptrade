@@ -3,7 +3,7 @@
 Evidence (offline/research/v_patterns, five years of 1-minute data): after a sharp fall, a
 resting bid placed under the trigger price and held one day paid on BTC, and the deeper the bid
 the better the outcome. Existing bots exit the position in profit. Every order passes the guards
-of ``Instrument.place()`` except the three in ``BYPASS_GUARDS``: they refuse or shrink a BUY exactly
+of ``Instrument.place()`` except those in ``BYPASS_GUARDS``: they refuse or shrink a BUY exactly
 in the heavy-selling context this bid is built for, and the module carries its own hard cap.
 """
 from __future__ import annotations
@@ -19,7 +19,6 @@ import numpy as np
 import order_guard
 from botcore import (
     load_root_config,
-    profit_diff_pct,
     require_pos_float,
     required_env,
     required_float_env,
@@ -49,7 +48,9 @@ MODULE = "fallbuyer"
 # G_QLIMIT1: the trend-weighted 24h budget sits at its floor during a fall. GI_WHALE and GLLM1 scale down
 # or veto a BUY under net taker selling, yet on five years of data the heavier the selling before the
 # trigger, the better the bid paid (BTC: 80-88% positive under a 0.85 buy/sell ratio, 68% above it).
-BYPASS_GUARDS = frozenset({"G_QLIMIT1", "GI_WHALE", "GLLM1"})
+# GI_OBOOK reads the book within 1.5% of the price; the bid rests under that band and fills only after
+# a further drop, when the book is a different one (owner decision, no order-book history to test it).
+BYPASS_GUARDS = frozenset({"G_QLIMIT1", "GI_WHALE", "GLLM1", "GI_OBOOK"})
 BUDGET_KEY = "fallbuyer.budget_usd"
 FALL_PCT_KEY = "fallbuyer.fall_pct"
 REQUIRED_CONFIG_KEYS = (
@@ -155,9 +156,8 @@ def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, r
         return False
     bid_price = fall["bid_price"]
     qty = min(budget_usd, free_cash * MAX_FREE_CASH_RATIO) / bid_price
-    # The short-trend gate (GT_S) judges a BUY that can execute now. A bid at least the venue profit margin
-    # under the price fills only on a further drop and is exempt: the same rule as Instrument.probe_entry_gates.
-    resting = profit_diff_pct("BUY", bid_price, fall["price"]) >= order_guard.get_margin_cfg(pname)
+    # The short-trend gate (GT_S) judges a BUY that can execute now; a resting bid is exempt from it.
+    resting = order_guard.is_resting_bid(pname, "BUY", bid_price, fall["price"])
     # One client order ID per episode: a refused attempt is retried under the same ID.
     cid = "FB_" + hashlib.sha256(f"{MODULE}:{symbol}:{math.trunc(episode_ts)}".encode("utf-8")).hexdigest()[:28]
     lifecycle = _lifecycle(symbol, fall["validity_sec"])

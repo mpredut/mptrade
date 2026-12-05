@@ -142,7 +142,7 @@ def test_one_bid_per_episode_capped_by_budget_and_free_cash(venue):
     (order,) = venue.places
     cid = order["client_order_id"]
     assert order["side"] == "BUY" and order["module"] == fb.MODULE
-    assert order["bypass_guards"] == fb.BYPASS_GUARDS == {"G_QLIMIT1", "GI_WHALE", "GLLM1"}
+    assert order["bypass_guards"] == fb.BYPASS_GUARDS == {"G_QLIMIT1", "GI_WHALE", "GLLM1", "GI_OBOOK"}
     # The bid rests 3.75% under the price, more than the venue profit margin: the short-trend gate is not asked.
     assert order["wait_for_trend"] is False
     # Free cash is 200: the bid takes the reserve share of it, since the 500 budget is larger.
@@ -222,6 +222,16 @@ def test_a_submit_the_venue_never_saw_reopens_the_episode_only_after_clean_misse
     assert "pending" in root["BTCUSDC"]
     venue.step(root)
     assert "pending" not in root["BTCUSDC"] and "bid_episode_ts" not in root["BTCUSDC"]
+
+
+def test_the_resting_bid_rule_is_the_one_the_instrument_probe_uses():
+    margin_pct = order_guard.get_margin_cfg("binance")
+    deep, shallow = 100.0 * (1 - (margin_pct + 0.5) / 100.0), 100.0 * (1 - (margin_pct - 0.5) / 100.0)
+    assert order_guard.is_resting_bid("binance", "BUY", deep, 100.0)
+    assert not order_guard.is_resting_bid("binance", "BUY", shallow, 100.0)
+    assert not order_guard.is_resting_bid("binance", "SELL", deep, 100.0)
+    assert not order_guard.is_resting_bid("binance", "BUY", deep, None)
+    assert not order_guard.is_resting_bid("binance", "BUY", 0.0, 100.0)
 
 
 def test_only_opted_in_instruments_are_traded():

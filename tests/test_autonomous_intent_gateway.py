@@ -7168,8 +7168,8 @@ def test_ai_stop_loss_deferral_pure_entry_grace_and_sharp_fall():
     # An owner with a longer grace: its BUY five hours ago still holds the stop-loss, another bot's does not
     held = dict(owner_buys={"fallbuyer": {"ts": now - 5 * 3600.0}}, owner_entry_grace_min={"fallbuyer": 1440.0})
     ok, rsn, m = evaluate_ai_stop_loss_deferral(recent_bot_buy=None, bot_entry_grace_min=60.0, **held, **base)
-    assert not ok and rsn == "ai_stop_loss_bot_entry_grace(TAOUSDC@binance: bot BUY 300.0m ago < 1440m)"
-    assert m == {"bot_buy_age_min": 300.0, "bot_entry_grace_min": 1440.0}
+    assert not ok and rsn == "ai_stop_loss_bot_entry_grace(TAOUSDC@binance: fallbuyer BUY 300.0m ago < 1440m)"
+    assert m == {"bot_buy_age_min": 300.0, "bot_entry_grace_min": 1440.0, "bot_buy_owner": "fallbuyer"}
     assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 5 * 3600.0}, bot_entry_grace_min=60.0, **base)[0]
     assert evaluate_ai_stop_loss_deferral(
         owner_buys={"fallbuyer": {"ts": now - 25 * 3600.0}}, owner_entry_grace_min={"fallbuyer": 1440.0}, **base
@@ -7270,7 +7270,7 @@ def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_sharp_fall(tem
     assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"fallbuyer"}))
     rec = _stop_loss(50050.0)
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
-    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: bot BUY 300.")
+    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: fallbuyer BUY 300.")
     assert rec["circuit_breaker_reason"].endswith("< 1440m)")
     inst.place.assert_not_called()
     inst._provider.get_trade_orders.return_value = _old_buy("TA_OR_abfb8031ae8c436d9259")

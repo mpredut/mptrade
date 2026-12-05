@@ -867,21 +867,23 @@ def evaluate_ai_stop_loss_deferral(
     Missing or stale inputs never defer: an exit is not blocked by a failed read.
     """
     metrics: dict[str, Any] = {}
-    graces = [(recent_bot_buy, safe_nonneg_float(bot_entry_grace_min, default=DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN))]
+    graces = [(None, recent_bot_buy, safe_nonneg_float(bot_entry_grace_min, default=DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN))]
     graces += [
-        (buy, safe_nonneg_float((owner_entry_grace_min or {}).get(owner), default=0.0))
+        (owner, buy, safe_nonneg_float((owner_entry_grace_min or {}).get(owner), default=0.0))
         for owner, buy in (owner_buys or {}).items()
     ]
-    for buy, grace_min in graces:
+    for owner, buy, grace_min in graces:
         if not grace_min > 0.0 or not isinstance(buy, Mapping):
             continue
         buy_ts = parse_pos_epoch_s(buy.get("ts")) or 0.0
         age_min = (resolve_now_ts(now_ts) - buy_ts) / 60.0
         if buy_ts > 0.0 and 0.0 <= age_min < grace_min:
             metrics.update(bot_buy_age_min=round(age_min, 1), bot_entry_grace_min=grace_min)
+            if owner is not None:
+                metrics["bot_buy_owner"] = owner
             return (
                 False,
-                f"ai_stop_loss_bot_entry_grace({symbol}@{venue}: bot BUY {age_min:.1f}m ago < {grace_min:g}m)",
+                f"ai_stop_loss_bot_entry_grace({symbol}@{venue}: {owner or 'bot'} BUY {age_min:.1f}m ago < {grace_min:g}m)",
                 metrics,
             )
     vel = safe_float(vel_5m, default=None)
