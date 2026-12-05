@@ -934,15 +934,32 @@ class Instrument:
                 ):
                     ctx.price = px_f
 
+    def _short_trend_defers(self, side_u: str) -> bool:
+        """Raw GT_S read: True while the short trend says an order of ``side_u`` should wait."""
+        return pw.should_wait_short_trend(
+            ct.get_short_trend_manager(),
+            side_u,
+            self.symbol,
+            short_trend_cls=ct.CacheShortTrendManager,
+        )
+
+    def _is_resting_limit(self, ctx: _PlaceContext) -> bool:
+        """A limit BUY resting at least the profit margin under the live price (``order_guard.is_resting_bid``).
+
+        GT_S judges an order that can execute now, so such a bid is exempt. The live price is read only when
+        the trend would defer, and an unread price never lifts the gate.
+        """
+        if ctx.is_market:
+            return False
+        try:
+            return order_guard.is_resting_bid(self._provider.name, ctx.side_u, ctx.price, self.price())
+        except Exception:  # noqa: BLE001 -- Fail closed: the order stays deferred.
+            return False
+
     def _precheck_trend_deferral(self, ctx: _PlaceContext) -> Optional[str]:
         if ctx.wait_for_trend:
             try:
-                if pw.should_wait_short_trend(
-                    ct.get_short_trend_manager(),
-                    ctx.side_u,
-                    self.symbol,
-                    short_trend_cls=ct.CacheShortTrendManager,
-                ):
+                if self._short_trend_defers(ctx.side_u) and not self._is_resting_limit(ctx):
                     return "trend_deferred"
             except Exception:
                 pass
@@ -1228,12 +1245,7 @@ class Instrument:
         # 2 & 2b: Short Trend Gate (GT_S) & Medium-Term Trend Gate (GT_M).
         if not ctx.reason and ctx.wait_for_trend:
             try:
-                if pw.should_wait_short_trend(
-                    ct.get_short_trend_manager(),
-                    ctx.side_u,
-                    self.symbol,
-                    short_trend_cls=ct.CacheShortTrendManager,
-                ):
+                if self._short_trend_defers(ctx.side_u) and not self._is_resting_limit(ctx):
                     retry_note = (
                         "caller owns retry"
                         if ctx.caller_owns_retry
@@ -1614,8 +1626,9 @@ class Instrument:
 
         Returns ``trend_deferred`` or ``profit_guard`` (the trend verdict first, since callers treat it as final)
         or None when the order would pass. The trend gate judges a BUY that can execute now: a resting bid at
-        least the venue profit margin below ``spot_price`` fills only on a further drop and is exempt. No sizing,
-        no venue call and no side effects; guard read errors propagate so callers can fail closed.
+        least the venue profit margin below ``spot_price`` fills only on a further drop and is exempt, the
+        same rule ``place()`` applies. No sizing, no venue call and no side effects; guard read errors
+        propagate so callers can fail closed.
         """
         side_u = normalize_side(side)
         px = safe_pos_float(price, default=None)
@@ -1623,12 +1636,7 @@ class Instrument:
             return "invalid_order"
         margin_pct = order_guard.get_margin_cfg(self._provider.name)
         resting = order_guard.is_resting_bid(self._provider.name, side_u, px, spot_price)
-        if side_u == "BUY" and not resting and pw.should_wait_short_trend(
-            ct.get_short_trend_manager(),
-            side_u,
-            self.symbol,
-            short_trend_cls=ct.CacheShortTrendManager,
-        ):
+        if side_u == "BUY" and not resting and self._short_trend_defers(side_u):
             return "trend_deferred"
         regime_ctx = self._resolve_regime_context()
         if order_guard.get_profit_guard_mode_cfg(self._provider.name, side_u) != "off":

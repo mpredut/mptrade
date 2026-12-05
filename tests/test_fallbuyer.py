@@ -52,7 +52,7 @@ def test_a_gap_at_the_window_start_or_a_bad_price_never_triggers():
     assert fb.evaluate_fall(*_series([(300, 100.0), (0, 90.0)]), NOW, ANCHOR_PCT) is None
     # Non-finite and non-positive prices are dropped, so the last good sample is the reference.
     fall = fb.evaluate_fall(*_series([(61, 100.0), (60.5, float("nan")), (60.2, 0.0), (0, 95.0)]), NOW, ANCHOR_PCT)
-    assert fall["fall_pct"] == pytest.approx(5.0) and fall["price"] == pytest.approx(95.0)
+    assert fall["fall_pct"] == pytest.approx(5.0) and fall["bid_price"] == pytest.approx(95.0 * (1 - fb.BID_DEPTH_RATIO * 0.05))
 
 
 def test_widest_triggered_window_wins():
@@ -143,8 +143,8 @@ def test_one_bid_per_episode_capped_by_budget_and_free_cash(venue):
     cid = order["client_order_id"]
     assert order["side"] == "BUY" and order["module"] == fb.MODULE
     assert order["bypass_guards"] == fb.BYPASS_GUARDS == {"G_QLIMIT1", "GI_WHALE", "GLLM1", "GI_OBOOK"}
-    # The bid rests 3.75% under the price, more than the venue profit margin: the short-trend gate is not asked.
-    assert order["wait_for_trend"] is False
+    # The short-trend gate is left to Instrument.place(), which exempts a resting bid by one shared rule.
+    assert order["wait_for_trend"] is True
     # Free cash is 200: the bid takes the reserve share of it, since the 500 budget is larger.
     assert order["qty"] * order["price"] == pytest.approx(200.0 * fb.MAX_FREE_CASH_RATIO)
     assert order["price"] == pytest.approx(95.0 * (1 - fb.BID_DEPTH_RATIO * 0.05))
@@ -197,12 +197,6 @@ def test_an_unfilled_bid_is_cancelled_after_its_validity_and_spends_the_episode(
     assert venue.cancelled == ["777"] and "pending" not in root["BTCUSDC"]
     venue.step(root)
     assert len(venue.places) == 1
-
-
-def test_a_bid_inside_the_profit_margin_still_waits_for_the_short_trend(venue, monkeypatch):
-    monkeypatch.setattr(fb, "BID_DEPTH_RATIO", 0.1)  # 0.5% under the price: it could execute almost at once.
-    venue.step({})
-    assert venue.places[0]["wait_for_trend"] is True
 
 
 def test_a_submit_the_venue_never_saw_reopens_the_episode_only_after_clean_misses(venue):

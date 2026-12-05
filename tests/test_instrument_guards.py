@@ -1411,6 +1411,38 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             self.assertNotIn("applied_scale", stdout_text)
             self.assertEqual(oq.load_all(), [])
 
+    def test_gt_s_exempts_a_resting_limit_bid_inside_place(self):
+        """A limit BUY at least the profit margin under the live price fills only on a further drop, so
+        Instrument.place() does not defer it on the short trend: the rule probe_entry_gates applies too."""
+        self._clear_state()
+        p = _FakeProvider(price=100.0)
+        inst = self._inst(p)
+        margin_pct = order_guard.get_margin_cfg(p.name)
+        deep = 100.0 * (1.0 - (margin_pct + 0.5) / 100.0)
+        shallow = 100.0 * (1.0 - (margin_pct - 0.5) / 100.0)
+        fake_stm = MagicMock()
+        fake_stm.should_wait.return_value = True
+
+        def _reason(side, price, **kwargs):
+            out = {}
+            inst.place(side, price, 1.0, smart=False, caller_owns_retry=True, _outcome_context=out, **kwargs)
+            return out.get("reason")
+
+        with patch("cacheManager.get_short_trend_manager", return_value=fake_stm), \
+             patch("order_guard.daily_limit_guard", return_value=(True, None)), \
+             patch("order_guard.profit_guard", return_value=True):
+            self.assertEqual(_reason("BUY", shallow), "trend_deferred")
+            self.assertNotEqual(_reason("BUY", deep), "trend_deferred")
+            # Only a BUY rests under the price; a market order executes now; the caller can still opt out.
+            self.assertEqual(_reason("SELL", 100.0 * (1.0 + (margin_pct + 0.5) / 100.0)), "trend_deferred")
+            self.assertEqual(_reason("BUY", deep, market=True), "trend_deferred")
+            self.assertNotEqual(_reason("BUY", shallow, wait_for_trend=False), "trend_deferred")
+            # An unread live price never lifts the gate.
+            with patch.object(inst, "price", side_effect=RuntimeError("price feed down")):
+                self.assertEqual(_reason("BUY", deep), "trend_deferred")
+            with patch.object(inst, "price", return_value=None):
+                self.assertEqual(_reason("BUY", deep), "trend_deferred")
+
     def test_gt_s_ignores_bypass_guards_and_stop_loss_module_owns_timer(self):
         """GT_S cannot be bypassed by bypass_guards ('GT_S' or 'all') in Instrument.place,
         and Instrument.place contains no is_stop timer logic (managed by PositionExitManager)."""

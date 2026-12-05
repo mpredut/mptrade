@@ -16,7 +16,6 @@ import time
 
 import numpy as np
 
-import order_guard
 from botcore import (
     load_root_config,
     require_pos_float,
@@ -50,6 +49,7 @@ MODULE = "fallbuyer"
 # trigger, the better the bid paid (BTC: 80-88% positive under a 0.85 buy/sell ratio, 68% above it).
 # GI_OBOOK reads the book within 1.5% of the price; the bid rests under that band and fills only after
 # a further drop, when the book is a different one (owner decision, no order-book history to test it).
+# The short-trend gate (GT_S) is not bypassed here: Instrument.place() exempts every resting bid from it.
 BYPASS_GUARDS = frozenset({"G_QLIMIT1", "GI_WHALE", "GLLM1", "GI_OBOOK"})
 BUDGET_KEY = "fallbuyer.budget_usd"
 FALL_PCT_KEY = "fallbuyer.fall_pct"
@@ -102,7 +102,6 @@ def evaluate_fall(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
         if fall_pct >= window_trigger_pct(anchor_pct, window_min):
             return {
                 "window_min": window_min,
-                "price": last,
                 "fall_pct": fall_pct,
                 "bid_price": last * (1.0 - BID_DEPTH_RATIO * fall_pct / 100.0),
                 "validity_sec": BID_VALIDITY_WINDOWS * window_min * 60.0,
@@ -156,8 +155,6 @@ def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, r
         return False
     bid_price = fall["bid_price"]
     qty = min(budget_usd, free_cash * MAX_FREE_CASH_RATIO) / bid_price
-    # The short-trend gate (GT_S) judges a BUY that can execute now; a resting bid is exempt from it.
-    resting = order_guard.is_resting_bid(pname, "BUY", bid_price, fall["price"])
     # One client order ID per episode: a refused attempt is retried under the same ID.
     cid = "FB_" + hashlib.sha256(f"{MODULE}:{symbol}:{math.trunc(episode_ts)}".encode("utf-8")).hexdigest()[:28]
     lifecycle = _lifecycle(symbol, fall["validity_sec"])
@@ -170,7 +167,7 @@ def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, r
     def _submit():
         resp = mkt.place(
             symbol, "BUY", bid_price, qty, force=False, smart=False, caller_owns_retry=True,
-            bypass_guards=set(BYPASS_GUARDS), module=MODULE, wait_for_trend=not resting, client_order_id=cid,
+            bypass_guards=set(BYPASS_GUARDS), module=MODULE, wait_for_trend=True, client_order_id=cid,
             motivation="fallbuyer_deep_bid", _outcome_context=_LAST_SUBMIT_OUTCOME,
         )
         return propagate_submission_refusal(resp, _LAST_SUBMIT_OUTCOME)
