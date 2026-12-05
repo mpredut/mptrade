@@ -1,6 +1,6 @@
 [
   {
-    "ts": "2026-12-05T01:07:11+00:00",
+    "ts": "2026-12-05T01:20:05+00:00",
     "full_key": "BINANCE_BTC.mt.gain",
     "section": "BINANCE_BTC",
     "key": "mt.gain",
@@ -11,10 +11,10 @@
       "half1": 95.74,
       "half2": 127.28
     },
-    "dev_commit": "310904a7"
+    "dev_commit": "84dbcb5d"
   },
   {
-    "ts": "2026-12-05T01:07:11+00:00",
+    "ts": "2026-12-05T01:20:05+00:00",
     "full_key": "BINANCE_TAO.mt.maxage_days",
     "section": "BINANCE_TAO",
     "key": "mt.maxage_days",
@@ -25,6 +25,6 @@
       "half1": 508.49,
       "half2": 428.24
     },
-    "dev_commit": "310904a7"
+    "dev_commit": "84dbcb5d"
   }
 ]
