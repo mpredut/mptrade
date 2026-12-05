@@ -1674,14 +1674,14 @@ def test_bybitliquidationcollector_hardening_marketbreadthcollector_parse_ticker
 
 
     # 3. SentimentAdvisor & GeopoliticalThreatAnalyzer non-dict LLM response & enum sanitization
-    fake_gemini_list = SimpleNamespace(query_json=lambda *a, **kw: ["unexpected", "list"])
+    fake_llm_list = SimpleNamespace(query_json=lambda *a, **kw: ["unexpected", "list"])
     advisor = SentimentAdvisor(
-        gemini_client=fake_gemini_list,
+        llm_client=fake_llm_list,
         cache_file=str(tmp_path / "sentiment_eval.json"),
     )
     assert advisor.review(force_refresh=True, now_ts=float("nan")) is None
 
-    fake_gemini_bad_enums = SimpleNamespace(
+    fake_llm_bad_enums = SimpleNamespace(
         query_json=lambda *a, **kw: {
             "threat_level": "APOCALYPSE",
             "risk_score": 0.8,
@@ -1690,7 +1690,7 @@ def test_bybitliquidationcollector_hardening_marketbreadthcollector_parse_ticker
         }
     )
     geo = GeopoliticalThreatAnalyzer(
-        gemini_client=fake_gemini_bad_enums,
+        llm_client=fake_llm_bad_enums,
         cache_ttl_sec=60.0,
         fallback_retry_ttl_sec=10.0,
         state_file=str(tmp_path / "geo_eval.json"),

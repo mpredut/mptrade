@@ -187,7 +187,7 @@ class TestTopics:
         with pytest.raises(KeyError):
             prepare_topic_session("not_a_topic", compact_steps=6)
 
-    def test_gemini_client_compacts_after_prompt_preserving_json_decision(self, tmp_path):
+    def test_llm_client_compacts_after_prompt_preserving_json_decision(self, tmp_path):
         fake_bin = tmp_path / "agy-bot"
         fake_bin.write_text("#!/bin/sh\n")
         client = gc.LlmClient(cli_path=str(fake_bin))
@@ -374,7 +374,7 @@ class TestMirrorTopicThreadToUi:
         assert header.startswith(TOPIC_SPECS["guard_high_stake"].title)
         assert "ntfy-guard:" not in header
 
-    def test_gemini_client_one_off_fallback_injects_rolling_topic_history(self, tmp_path, monkeypatch):
+    def test_llm_client_one_off_fallback_injects_rolling_topic_history(self, tmp_path, monkeypatch):
 
         cli_base = str(tmp_path / "cli")
         os.makedirs(os.path.join(cli_base, "conversations"), exist_ok=True)
@@ -879,7 +879,7 @@ def test_prune_llm_threads__parse_bool_flag_and_missing_db_path_with_string_flag
     assert prune_old_cli_threads(cli_base=str(tmp_path), dry_run="false", all_threads_in_project="false", exclude_cids="cid1, cid2") == (0, 0)
 
 
-def test_gemini_client_escalated_high_timeout_steps_down_and_bounds_detached_budget(tmp_path, monkeypatch):
+def test_llm_client_escalated_high_timeout_steps_down_and_bounds_detached_budget(tmp_path, monkeypatch):
     cli_base = str(tmp_path / "cli")
     os.makedirs(os.path.join(cli_base, "conversations"), exist_ok=True)
     db_path = os.path.join(cli_base, "conversation_summaries.db")

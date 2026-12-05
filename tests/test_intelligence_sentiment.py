@@ -615,7 +615,7 @@ class TestSentimentAdvisor:
             "recommended_action": "ACCUMULATE",
         })
         cache_file = str(tmp_path / "sentiment_advisor.json")
-        advisor = SentimentAdvisor(gemini_client=client, cache_file=cache_file, cache_ttl_sec=300.0)
+        advisor = SentimentAdvisor(llm_client=client, cache_file=cache_file, cache_ttl_sec=300.0)
 
         assessment = advisor.review(force_refresh=True)
         assert assessment is not None
@@ -633,7 +633,7 @@ class TestHighStakeGuard:
 
     def test_sub_threshold_bypasses_llm(self):
         client = DummyLlmClient()
-        guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
+        guard = HighStakeGuard(llm_client=client, min_notional_eur=1000.0)
 
         # 500 EUR order -> instant pass
         dec = guard.check("BTCUSDT", "BUY", price=50000.0, qty=0.01, notional_eur=500.0)
@@ -643,7 +643,7 @@ class TestHighStakeGuard:
 
     def test_high_stake_approved(self):
         client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Healthy trend and low funding"})
-        guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
+        guard = HighStakeGuard(llm_client=client, min_notional_eur=1000.0)
 
         dec = guard.check("BTCUSDT", "BUY", price=60000.0, qty=0.025, notional_eur=1500.0)
         assert "1,500.00 EUR" in client.last_prompt
@@ -653,7 +653,7 @@ class TestHighStakeGuard:
 
     def test_high_stake_vetoed(self):
         client = DummyLlmClient({"decision": "REJECTED", "suggested_scale": 0.0, "reason": "Massive whale sell wall and euphoric top"})
-        guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
+        guard = HighStakeGuard(llm_client=client, min_notional_eur=1000.0)
 
         dec = guard.check("BTCUSDT", "BUY", price=70000.0, qty=0.03, notional_eur=2100.0)
         assert dec.allowed is False
@@ -662,7 +662,7 @@ class TestHighStakeGuard:
 
     def test_high_stake_downscaled(self):
         client = DummyLlmClient({"decision": "DOWNSCALE", "suggested_scale": 0.35, "reason": "Caution: funding is elevated"})
-        guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
+        guard = HighStakeGuard(llm_client=client, min_notional_eur=1000.0)
 
         dec = guard.check("BTCUSDT", "BUY", price=60000.0, qty=0.02, notional_eur=1200.0)
         assert dec.allowed is True
@@ -671,7 +671,7 @@ class TestHighStakeGuard:
 
     def test_high_stake_downscaled_percentage_scale(self):
         client = DummyLlmClient({"decision": "DOWNSCALE", "suggested_scale": 25, "reason": "Scale to 25%"})
-        guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
+        guard = HighStakeGuard(llm_client=client, min_notional_eur=1000.0)
 
         dec = guard.check("BTCUSDT", "BUY", price=60000.0, qty=0.02, notional_eur=1200.0)
         assert dec.allowed is True
@@ -700,7 +700,7 @@ class TestOrderGuardWithGemini:
 
 
         mock_guard = HighStakeGuard(
-            gemini_client=DummyLlmClient({"decision": "REJECTED", "suggested_scale": 0.0, "reason": "Risky market"}),
+            llm_client=DummyLlmClient({"decision": "REJECTED", "suggested_scale": 0.0, "reason": "Risky market"}),
             min_notional_eur=1000.0,
         )
 
@@ -771,7 +771,7 @@ class TestOrderGuardWithGemini:
 
         called_notionals = []
         mock_guard = HighStakeGuard(
-            gemini_client=DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Good trade"}),
+            llm_client=DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Good trade"}),
             min_notional_eur=1000.0,
         )
         orig_check = mock_guard.check
@@ -899,7 +899,7 @@ class TestEnrichedPretradeTelemetry:
     def test_high_stake_prompt_includes_multi_pillar_telemetry(self, monkeypatch):
 
         client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Telemetry looks solid"})
-        guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
+        guard = HighStakeGuard(llm_client=client, min_notional_eur=1000.0)
 
         explicit_telemetry = {
             "Orderbook Depth Imbalance": "0.85 (85% bids vs 15% asks)",
@@ -919,7 +919,7 @@ class TestEnrichedPretradeTelemetry:
         assert "Technical Trend Regime: bull (gradient=+0.0012, epsilon=0.0004)" in prompt
         assert "€1,500.00 EUR" in prompt
 
-    def test_gemini_client_fallback_chain_and_non_gemini_rest(self, tmp_path, monkeypatch):
+    def test_llm_client_fallback_chain_and_non_gemini_rest(self, tmp_path, monkeypatch):
         monkeypatch.delenv("OPENAI_COMPAT_FALLBACK_URL", raising=False)
         monkeypatch.delenv("OPENAI_COMPAT_FALLBACK_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_COMPAT_FALLBACK_MODEL", raising=False)
@@ -1214,7 +1214,7 @@ def test_conversation_state_snapshot_and_rollback_and_cache_empty_dict_skip(tmp_
     assert w_snap == {"long_ratio": 0.64}
 
 
-def test_gemini_client_pre_call_quota_filter_and_dynamic_topup_restoration(tmp_path, monkeypatch):
+def test_llm_client_pre_call_quota_filter_and_dynamic_topup_restoration(tmp_path, monkeypatch):
     """Verify low-latency pre-call quota check skips 0-credit models and dynamically restores primary on top-up."""
 
     cli_bin = tmp_path / "agy-bot"
@@ -1333,7 +1333,7 @@ def test_gemini_client_pre_call_quota_filter_and_dynamic_topup_restoration(tmp_p
     ]
 
 
-def test_gemini_client_low_quota_error_ntfy_alert_and_cooldown(tmp_path, monkeypatch):
+def test_llm_client_low_quota_error_ntfy_alert_and_cooldown(tmp_path, monkeypatch):
     """Verify NTFY_TOPIC_ERROR alert fires when Neon quota is near zero (<=10%) and resets on top-up."""
 
     quota_state_file = tmp_path / "llm_quota_alert.json"
@@ -1500,7 +1500,7 @@ def test_pretrade_guard_cross_mode_cache_isolation_and_high_stake_mode():
     sell_ts = time.time() - 60.0
 
     # 1. Enforce guard caches VETO; subsequent shadow guard on same stop must NOT block
-    g_enforce = PostStopReentryGuard(gemini_client=client, mode="enforce", notify_enabled=False, cache_ttl_sec=60.0)
+    g_enforce = PostStopReentryGuard(llm_client=client, mode="enforce", notify_enabled=False, cache_ttl_sec=60.0)
     d_enf = g_enforce.check(
         "ETHUSDC",
         current_price=2010.0,
@@ -1515,7 +1515,7 @@ def test_pretrade_guard_cross_mode_cache_isolation_and_high_stake_mode():
     assert d_enf.allowed is False
     assert client.call_count == 1
 
-    g_shadow = PostStopReentryGuard(gemini_client=client, mode="shadow", notify_enabled=False, cache_ttl_sec=60.0)
+    g_shadow = PostStopReentryGuard(llm_client=client, mode="shadow", notify_enabled=False, cache_ttl_sec=60.0)
     d_shd = g_shadow.check(
         "ETHUSDC",
         current_price=2010.0,
@@ -1536,7 +1536,7 @@ def test_pretrade_guard_cross_mode_cache_isolation_and_high_stake_mode():
     # 2. Reverse: Shadow guard populates cache first; subsequent enforce guard must enforce the underlying VETO
     hsg_mod._HIGH_STAKE_DECISION_CACHE.clear()
     hs_shadow = HighStakeGuard(
-        min_notional_eur=500.0, gemini_client=client, mode="shadow", notify_enabled=False, cache_ttl_sec=60.0
+        min_notional_eur=500.0, llm_client=client, mode="shadow", notify_enabled=False, cache_ttl_sec=60.0
     )
     hs_d_shd = hs_shadow.check("BTCUSDC", "BUY", 85000.0, 0.02, notional_eur=1200.0, telemetry={})
     assert client.call_count == 2
@@ -1544,7 +1544,7 @@ def test_pretrade_guard_cross_mode_cache_isolation_and_high_stake_mode():
     assert hs_d_shd.shadow_decision is not None and hs_d_shd.shadow_decision.allowed is False
 
     hs_enforce = HighStakeGuard(
-        min_notional_eur=500.0, gemini_client=client, mode="enforce", notify_enabled=False, cache_ttl_sec=60.0
+        min_notional_eur=500.0, llm_client=client, mode="enforce", notify_enabled=False, cache_ttl_sec=60.0
     )
     hs_d_enf = hs_enforce.check("BTCUSDC", "BUY", 85000.0, 0.02, notional_eur=1200.0, telemetry={})
     assert client.call_count == 2  # Served from cache
@@ -1552,7 +1552,7 @@ def test_pretrade_guard_cross_mode_cache_isolation_and_high_stake_mode():
     assert "Momentum downward" in hs_d_enf.reason
 
     # 3. HighStakeGuard(mode="off") immediately allows without calling Gemini
-    hs_off = HighStakeGuard(min_notional_eur=500.0, gemini_client=client, mode="off", notify_enabled=False)
+    hs_off = HighStakeGuard(min_notional_eur=500.0, llm_client=client, mode="off", notify_enabled=False)
     hs_d_off = hs_off.check("BTCUSDC", "BUY", 85000.0, 0.02, notional_eur=1200.0, telemetry={})
     assert hs_d_off.allowed is True
     assert hs_d_off.reason == "high_stake_guard_disabled"
@@ -3143,7 +3143,7 @@ def test_sentiment_advisor_subdomain_cache_dir_pretrade_walls_fills_and_tracebac
         json.dumps({"items": {"BTCUSDC": btc_pts}}),
         encoding="utf-8",
     )
-    dummy_gemini = DummyLlmClient({
+    dummy_llm = DummyLlmClient({
         "market_bias": "NEUTRAL",
         "risk_level": "MODERATE",
         "confidence": 0.7,
@@ -3152,12 +3152,12 @@ def test_sentiment_advisor_subdomain_cache_dir_pretrade_walls_fills_and_tracebac
         "recommended_action": "HOLD",
     })
     adv = SentimentAdvisor(
-        gemini_client=dummy_gemini,
+        llm_client=dummy_llm,
         cache_file=str(c_root / "macro" / "sentiment_eval.json"),
     )
     assert adv._effective_cache_dir() == str(c_root)
     adv.review(force_refresh=True, now_ts=1_793_751_600.0)
-    assert dummy_gemini.last_prompt and "- BTC Intraday Structure:" in dummy_gemini.last_prompt
+    assert dummy_llm.last_prompt and "- BTC Intraday Structure:" in dummy_llm.last_prompt
 
     # 2. Bug 9: enrich_sentiment_advisor_live_flow_divergence runs before equities scope clears microstructure
     sa_dict = {
@@ -5223,8 +5223,8 @@ def test_bugs_21_to_26_tape5m_geodeescalation_advisor_lows_whale_str_and_taousdc
         encoding="utf-8",
     )
     captured_prompts: list[str] = []
-    dummy_gemini = SimpleNamespace(query_json=lambda prompt, **kw: (captured_prompts.append(prompt) or None))
-    sa = SentimentAdvisor(gemini_client=dummy_gemini, cache_file=str(cdir / "macro" / "sentiment_eval.json"))
+    dummy_llm = SimpleNamespace(query_json=lambda prompt, **kw: (captured_prompts.append(prompt) or None))
+    sa = SentimentAdvisor(llm_client=dummy_llm, cache_file=str(cdir / "macro" / "sentiment_eval.json"))
     sa.review(fear_greed=None, breadth=None, whale_telemetry=w_snap, force_refresh=True)
     assert captured_prompts
     assert "prior_6h_low=$0.00" not in captured_prompts[0]
@@ -9388,7 +9388,7 @@ def test_highstakeguard_check_honors_now_and_caches_timeout_fallback_iter16_s4(m
         call_count["n"] += 1
         return None  # simulates LLM query timeout
 
-    monkeypatch.setattr(guard.gemini_client, "query_json", _timeout_query_json)
+    monkeypatch.setattr(guard.llm_client, "query_json", _timeout_query_json)
     monkeypatch.setattr(hsg_mod, "HighStakeGuard", lambda **kw: guard)
     margins_hs = {
         "intelligence_guards_mode": "enforce",
@@ -9488,7 +9488,7 @@ def test_highstakeguard_helpers_nan_bool_resilience_iter31_s3(monkeypatch):
         return {"decision": "DOWNSCALE", "suggested_scale": 0.5, "reason": "test"}
 
     hs = HighStakeGuard(
-        gemini_client=SimpleNamespace(query_json=_fake_query),
+        llm_client=SimpleNamespace(query_json=_fake_query),
         min_notional_usd=700.0,
         cache_ttl_sec=600.0,
     )
@@ -9996,7 +9996,7 @@ def test_ai_data_coherence_and_quota_fingerprint_fixes(tmp_path, monkeypatch):
         "intelligence.sentiment.guards.high_stake_guard.query_topic_json",
         lambda client, topic_key, prompt, **kw: spy_hs.query_json(prompt),
     )
-    hs_usd = HighStakeGuard(gemini_client=spy_hs, min_notional_eur=700.0, min_notional_usd=700.0)
+    hs_usd = HighStakeGuard(llm_client=spy_hs, min_notional_eur=700.0, min_notional_usd=700.0)
     hs_usd.check("SOLUSDC", "BUY", price=143.51, qty=8.0, notional_eur=1148.09, telemetry={"Price": "$143.51"}, now=now_s)
     assert "$1,148.09 USDC" in spy_hs.last_prompt
     assert "$700.00 USDC" in spy_hs.last_prompt
@@ -13190,7 +13190,7 @@ def test_sentiment_advisor_quantitative_prompt_enrichment_geopolitical_context_a
         }
     )
     ma = MacroAnalyzer(cache_dir=str(cdir), symbols=["BTCUSDC"])
-    ma.sentiment_advisor.gemini_client = dummy_client
+    ma.sentiment_advisor.llm_client = dummy_client
     ma.gemini_advisor = ma.sentiment_advisor
     assert ma.assess_market_advisor(force=True, now=now_s) is True
 
@@ -13252,7 +13252,7 @@ def test_sentiment_advisor_quantitative_prompt_enrichment_geopolitical_context_a
             "recommended_brake": "NONE",
         }
     )
-    geo = GeopoliticalThreatAnalyzer(gemini_client=geo_client, state_file=str(cdir / "macro" / "geo_test.json"))
+    geo = GeopoliticalThreatAnalyzer(llm_client=geo_client, state_file=str(cdir / "macro" / "geo_test.json"))
     geo.assess(
         {
             "headlines": [
@@ -15900,7 +15900,7 @@ def test_faza3b_spot_etf_flows_collector_parser_pretrade_and_prompt(tmp_path, mo
             }
 
     adv = SentimentAdvisor(
-        gemini_client=_FakeGemini(),
+        llm_client=_FakeGemini(),
         cache_file=str(cdir / cachepaths.CACHE_SENTIMENT_EVAL_FILENAME),
     )
     adv.review(force_refresh=True, now_ts=t_now + 7260.0, allow_llm=True)

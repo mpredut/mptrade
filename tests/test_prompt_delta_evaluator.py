@@ -612,7 +612,7 @@ def test_reconciler_persists_warm_vs_fallback_and_preserves_state_on_failure(tmp
     assert reconciler._last_prompt_delta_state == {}
 
 
-def test_gemini_client_warm_resume_flag_and_topic_thread_state(tmp_path) -> None:
+def test_llm_client_warm_resume_flag_and_topic_thread_state(tmp_path) -> None:
     """Verify LlmClient initializes/resets last_used_warm_resume and get_topic_thread_state handles empty/unknown topics."""
     client = LlmClient(model="gemini-test", custom_runner=lambda p, m, t: '{"ok": true}')
     assert client.last_used_warm_resume is False

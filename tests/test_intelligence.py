@@ -986,7 +986,7 @@ def test_high_stake_guard_sell_uses_sell_label():
         "suggested_scale": 0.0,
         "reason": "dumping into whale support",
     }
-    guard = HighStakeGuard(min_notional_eur=1000.0, gemini_client=mock_client, cache_ttl_sec=0.0)
+    guard = HighStakeGuard(min_notional_eur=1000.0, llm_client=mock_client, cache_ttl_sec=0.0)
     dec = guard.check("BTCUSDC", "SELL", 85000.0, 0.02, notional_eur=1700.0, telemetry={"flow": 1.2})
     assert dec.allowed is False
     assert "Gemini vetoed high-stake SELL: dumping into whale support" in dec.reason
@@ -1414,7 +1414,7 @@ def test_iter47_lazy_intelligence_imports_monkeypatch_forwarding_and_strict_int_
             seen_prompts.append((topic, prompt)) or {"decision": "DOWNSCALE", "suggested_scale": 0.4, "reason": "cautious"}
         ),
     )
-    guard = psrg.PostStopReentryGuard(gemini_client=object(), notify_enabled=False, cache_ttl_sec=0.0)
+    guard = psrg.PostStopReentryGuard(llm_client=object(), notify_enabled=False, cache_ttl_sec=0.0)
     dec = guard.check("TAOUSDC", current_price=410.0, last_sell_price=400.0, trough=380.0, bounce_pct=0.05)
     assert len(seen_prompts) == 1
     assert seen_prompts[0][0] == "guard_post_stop"
@@ -1552,7 +1552,7 @@ def test_iter49_lazy_sentiment_subpackages_gemini_quota_monkeypatch_and_evaluato
     vol_without_np = pw.calculate_volatility_1h(prices_sample, 60.0)
     assert vol_with_np is not None and vol_without_np == vol_with_np
 
-    # 2. LlmClient.probe_live_model_quota and query_text (REST fallback) respect monkeypatches on gemini_client
+    # 2. LlmClient.probe_live_model_quota and query_text (REST fallback) respect monkeypatches on llm_client
     cli_dir = tmp_path / "cli_base"
     cli_dir.mkdir(parents=True, exist_ok=True)
     state_file = tmp_path / "llm_quota_status.json"
@@ -2134,7 +2134,7 @@ def test_iter55_geopolitical_fallback_lexicon_dir_guard_cache_notional_and_news_
 
     monkeypatch.setattr(hsg_mod, "query_topic_json", fake_guard_query, raising=False)
     hsg = hsg_mod.HighStakeGuard(
-        gemini_client=object(),
+        llm_client=object(),
         min_notional_eur=500.0,
         mode="enforce",
         notify_enabled=False,
@@ -2147,7 +2147,7 @@ def test_iter55_geopolitical_fallback_lexicon_dir_guard_cache_notional_and_news_
     assert d2.metadata["notional_eur"] == pytest.approx(545.0)
 
     psg = PostStopReentryGuard(
-        gemini_client=object(),
+        llm_client=object(),
         mode="enforce",
         notify_enabled=False,
         cache_ttl_sec=300,
@@ -2897,7 +2897,7 @@ def test_iter63_microstructure_archive_sorting_post_stop_ms_and_news_iso_dates(m
     captured_prompts = []
     monkeypatch.setattr(psrg, "collect_pretrade_telemetry", lambda *a, **kw: {})
     monkeypatch.setattr(psrg, "query_topic_json", lambda client, topic, prompt, **kw: captured_prompts.append(prompt) or {"decision": "APPROVED"})
-    ps_guard = psrg.PostStopReentryGuard(gemini_client=object(), notify_enabled=False, cache_ttl_sec=600.0)
+    ps_guard = psrg.PostStopReentryGuard(llm_client=object(), notify_enabled=False, cache_ttl_sec=600.0)
     dec1 = ps_guard.check(
         "BTCUSDC",
         current_price=102.5,
@@ -3043,11 +3043,11 @@ def test_iter64_breadth_rotation_fields_taxonomy_spaces_and_ms_timestamps(tmp_pa
     assert sent_eval["ts"] == pytest.approx(1700000000.0)
 
     # 5. GeopoliticalThreatAnalyzer and SentimentAdvisor load ms timestamps and integer percent scores from disk
-    ga = GeopoliticalThreatAnalyzer(gemini_client=object(), state_file=str(tmp_path / "geopolitical_eval.json"))
+    ga = GeopoliticalThreatAnalyzer(llm_client=object(), state_file=str(tmp_path / "geopolitical_eval.json"))
     assert ga._last_eval_ts == pytest.approx(1700000000.0)
     assert ga._cached_assessment is not None and ga._cached_assessment.risk_score == pytest.approx(0.85)
 
-    sa = SentimentAdvisor(gemini_client=object(), cache_file=str(tmp_path / "sentiment_eval.json"))
+    sa = SentimentAdvisor(llm_client=object(), cache_file=str(tmp_path / "sentiment_eval.json"))
     assert sa._last_eval_ts == pytest.approx(1700000000.0)
     assert sa._cached_assessment is not None and sa._cached_assessment.confidence == pytest.approx(0.80)
 

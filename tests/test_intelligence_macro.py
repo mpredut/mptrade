@@ -245,7 +245,7 @@ class TestGeopoliticalThreatAnalyzer:
             raise AssertionError("LLM should not be called when news is calm")
 
         client = LlmClient(custom_runner=failing_runner)
-        analyzer = GeopoliticalThreatAnalyzer(gemini_client=client)
+        analyzer = GeopoliticalThreatAnalyzer(llm_client=client)
 
         calm_snapshot = NewsFeedCollector.parse_rss_xml(SAMPLE_RSS_XML_CALM)
         assessment = analyzer.assess(calm_snapshot, force_refresh=True)
@@ -262,7 +262,7 @@ class TestGeopoliticalThreatAnalyzer:
             "recommended_brake": "HARD_VETO_NEW_BUYS",
         })
         state_file = str(tmp_path / "geopolitical_state.json")
-        analyzer = GeopoliticalThreatAnalyzer(gemini_client=client, state_file=state_file)
+        analyzer = GeopoliticalThreatAnalyzer(llm_client=client, state_file=state_file)
 
         war_snapshot = NewsFeedCollector.parse_rss_xml(SAMPLE_RSS_XML_WAR)
         assessment = analyzer.assess(war_snapshot, force_refresh=True)
@@ -282,7 +282,7 @@ class TestGeopoliticalThreatAnalyzer:
         })
         state_file = str(tmp_path / "geopolitical_state.json")
         analyzer = GeopoliticalThreatAnalyzer(
-            gemini_client=client,
+            llm_client=client,
             cache_ttl_sec=7200.0,
             state_file=state_file,
         )
@@ -337,7 +337,7 @@ class TestGeopoliticalThreatAnalyzer:
         client = LlmClient(custom_runner=timeout_then_recover)
         state_file = str(tmp_path / "geopolitical_state.json")
         analyzer = GeopoliticalThreatAnalyzer(
-            gemini_client=client,
+            llm_client=client,
             cache_ttl_sec=16200.0,
             fallback_retry_ttl_sec=120.0,
             state_file=state_file,
@@ -416,7 +416,7 @@ class TestGeopoliticalThreatAnalyzer:
 
         client = LlmClient(custom_runner=scripted_runner)
         analyzer = GeopoliticalThreatAnalyzer(
-            gemini_client=client,
+            llm_client=client,
             cache_ttl_sec=16200.0,
             fallback_retry_ttl_sec=120.0,
             state_file=str(tmp_path / "geo_sustained_outage.json"),
@@ -898,7 +898,7 @@ class TestMacroSentimentSSOTAndDynamicIntervals:
 
         client = LlmClient(custom_runner=mock_runner)
         analyzer = GeopoliticalThreatAnalyzer(
-            gemini_client=client,
+            llm_client=client,
             cache_ttl_sec=16200.0,
             state_file=str(tmp_path / "geo_escalate.json"),
         )
@@ -1144,7 +1144,7 @@ class TestMacroSentimentSSOTAndDynamicIntervals:
         assert "iran war" in get_active_acute_shock_phrases(cache_dir=str(tmp_path), now_ts=1_700_000_010.0)
 
         analyzer = GeopoliticalThreatAnalyzer(
-            gemini_client=DummyLlmClient({
+            llm_client=DummyLlmClient({
                 "threat_level": "NORMAL",
                 "risk_score": 0.25,
                 "summary": "Ongoing rhetoric without fresh systemic escalation.",
@@ -1220,7 +1220,7 @@ class TestMacroSentimentSSOTAndDynamicIntervals:
             "recommended_brake": "NONE",
         })
         analyzer = GeopoliticalThreatAnalyzer(
-            gemini_client=counting_client,
+            llm_client=counting_client,
             cache_ttl_sec=16200.0,
             state_file=str(tmp_path / "geo_digest_preserve.json"),
         )
@@ -1800,7 +1800,7 @@ def test_cross_asset_regime_vix_and_symmetric_ai_telemetry(tmp_path):
         }
     )
     sa = SentimentAdvisor(
-        gemini_client=sa_client,
+        llm_client=sa_client,
         cache_file=str(cdir / "sentiment_eval.json"),
         cache_ttl_sec=300.0,
     )
@@ -1898,7 +1898,7 @@ def test_cross_asset_regime_vix_and_symmetric_ai_telemetry(tmp_path):
     assert "live_flow_divergence" not in sa_already_cited
 
     # 6. Pre-Trade Guards (HighStakeGuard BUY/SELL & PostStopReentryGuard) & Executor Prompt Policy Symmetry
-    hsg = HighStakeGuard(gemini_client=sa_client)
+    hsg = HighStakeGuard(llm_client=sa_client)
     hsg_buy_prompt = hsg._build_high_stake_prompt("BUY", 1200.0, f"- Equity & Macro Regime: {eq_macro_line}")
     hsg_sell_prompt = hsg._build_high_stake_prompt("SELL", 1200.0, f"- Equity & Macro Regime: {eq_macro_line}")
     psg_prompt = PostStopReentryGuard._build_post_stop_prompt("BTCUSDC", f"- Equity & Macro Regime: {eq_macro_line}")
@@ -2122,7 +2122,7 @@ def test_cross_asset_regime_vix_and_symmetric_ai_telemetry(tmp_path):
         "recommended_brake": "DOWNSCALE_50",
     })
     geo_agent = GeopoliticalThreatAnalyzer(
-        gemini_client=geo_client,
+        llm_client=geo_client,
         state_file=str(cdir / "geopolitical_eval.json"),
     )
     war_snap = NewsFeedCollector.parse_rss_xml(SAMPLE_RSS_XML_WAR)
@@ -2422,7 +2422,7 @@ def test_lexicon_semantic_stem_deduplication_and_utc_timestamp_context(tmp_path,
         }
     )
     analyzer = GeopoliticalThreatAnalyzer(
-        gemini_client=geo_client,
+        llm_client=geo_client,
         state_file=str(state_file),
         cache_ttl_sec=16200.0,
     )
@@ -2524,7 +2524,7 @@ def test_sentimentadvisor_and_geopoliticalthreatanalyzer_invalidate_cache_when__
     sa._last_eval_ts = now_ts + 5000.0
     called_sa = {"count": 0}
     monkeypatch.setattr(
-        sa.gemini_client,
+        sa.llm_client,
         "query_json",
         lambda *_a, **_kw: (
             called_sa.__setitem__("count", called_sa["count"] + 1)
@@ -2831,7 +2831,7 @@ def test_geopoliticalthreatanalyzer_assess_accepts_dict_news_snapshot_and_dict_h
     """[ITER175 #3] GeopoliticalThreatAnalyzer.assess accepts dict news_snapshot and dict headlines & SentimentAdvisor.review accepts dict fear_greed and dict breadth."""
     # 3. GeopoliticalThreatAnalyzer.assess accepts dict news_snapshot and dict headlines
     captured_prompts = []
-    fake_gemini = SimpleNamespace(
+    fake_llm = SimpleNamespace(
         query_json=lambda prompt, **kw: (
             captured_prompts.append(prompt)
             or {
@@ -2843,7 +2843,7 @@ def test_geopoliticalthreatanalyzer_assess_accepts_dict_news_snapshot_and_dict_h
         )
     )
     geo_analyzer = GeopoliticalThreatAnalyzer(
-        gemini_client=fake_gemini,
+        llm_client=fake_llm,
         state_file=str(tmp_path / "geo_eval.json"),
     )
     geo_res = geo_analyzer.assess(
@@ -2859,7 +2859,7 @@ def test_geopoliticalthreatanalyzer_assess_accepts_dict_news_snapshot_and_dict_h
 
     # 4. SentimentAdvisor.review accepts dict fear_greed and dict breadth
     sa_prompts = []
-    sa_gemini = SimpleNamespace(
+    sa_llm = SimpleNamespace(
         query_json=lambda prompt, **kw: (
             sa_prompts.append(prompt)
             or {
@@ -2872,7 +2872,7 @@ def test_geopoliticalthreatanalyzer_assess_accepts_dict_news_snapshot_and_dict_h
             }
         )
     )
-    sa = SentimentAdvisor(gemini_client=sa_gemini, cache_file=str(tmp_path / "sa_eval.json"))
+    sa = SentimentAdvisor(llm_client=sa_llm, cache_file=str(tmp_path / "sa_eval.json"))
     sa_res = sa.review(
         fear_greed={"value": 18, "classification": "Extreme Fear", "trend_7d_change": -12},
         breadth={"advance_ratio": 0.22, "median_change_pct": -3.4, "regime": "BEARISH"},
@@ -3195,7 +3195,7 @@ def test_pass7_us_holiday_session_coherence_and_since_close_prompt(tmp_path) -> 
         }
     )
     SentimentAdvisor(
-        gemini_client=sa_cap,
+        llm_client=sa_cap,
         cache_file=str(tmp_path / "macro" / "sentiment_eval.json"),
         start_sync=False,
     ).review(now_ts=tg_ts, force_refresh=True, allow_llm=True)
@@ -3212,7 +3212,7 @@ def test_pass7_us_holiday_session_coherence_and_since_close_prompt(tmp_path) -> 
         }
     )
     GeopoliticalThreatAnalyzer(
-        gemini_client=geo_cap,
+        llm_client=geo_cap,
         state_file=str(tmp_path / "macro" / "geopolitical_eval.json"),
         start_sync=False,
     ).assess(
@@ -3294,7 +3294,7 @@ def test_pass8_post_early_close_benchmarks_skew_sign_trimmed_breadth_and_holiday
 
     geo_cap = _Cap({"threat_level": "NORMAL", "risk_score": 0.2, "summary": "Calm.", "recommended_brake": "NONE"})
     GeopoliticalThreatAnalyzer(
-        gemini_client=geo_cap,
+        llm_client=geo_cap,
         state_file=str(tmp_path / "macro" / "geopolitical_eval.json"),
         start_sync=False,
     ).assess(
@@ -3307,7 +3307,7 @@ def test_pass8_post_early_close_benchmarks_skew_sign_trimmed_breadth_and_holiday
 
     sa_cap = _Cap({"market_bias": "NEUTRAL", "risk_level": "MODERATE", "confidence": 0.7, "summary": "Balanced.", "key_risks": [], "recommended_action": "HOLD"})
     SentimentAdvisor(
-        gemini_client=sa_cap,
+        llm_client=sa_cap,
         cache_file=str(tmp_path / "macro" / "sentiment_eval.json"),
         start_sync=False,
     ).review(now_ts=bf_closed_ts, force_refresh=True, allow_llm=True)

@@ -777,7 +777,7 @@ def test_intent_gateway_and_advisors_reject_nan_bool_and_null_json_fields(temp_e
         }
     )
     geo = GeopoliticalThreatAnalyzer(
-        gemini_client=null_resp_client,
+        llm_client=null_resp_client,
         state_file=str(tmp_path / "geo.json"),
     )
     snap = NewsFeedSnapshot(
@@ -801,7 +801,7 @@ def test_intent_gateway_and_advisors_reject_nan_bool_and_null_json_fields(temp_e
     assert geo_res.risk_score == 0.5
     assert geo_res.recommended_brake == "NONE"
 
-    adv = SentimentAdvisor(gemini_client=null_resp_client, cache_file=str(tmp_path / "sent.json"))
+    adv = SentimentAdvisor(llm_client=null_resp_client, cache_file=str(tmp_path / "sent.json"))
     adv_res = adv.review(force_refresh=True, now_ts=100.0)
     assert adv_res is not None
     assert adv_res.market_bias == "NEUTRAL"
@@ -5533,7 +5533,7 @@ def test_all_ai_agent_modules_propagate_6h_bottom_smt_and_contrarian_rules(tmp_p
     # 1. HighStakeGuard (BUY & SELL)
     hs_buy_client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Verified 6h double bottom"})
     hs_guard = HighStakeGuard(
-        gemini_client=hs_buy_client,
+        llm_client=hs_buy_client,
         min_notional_eur=100.0,
         cache_ttl_sec=0.0,
     )
@@ -5543,7 +5543,7 @@ def test_all_ai_agent_modules_propagate_6h_bottom_smt_and_contrarian_rules(tmp_p
 
     hs_sell_client = DummyLlmClient({"decision": "REJECTED", "suggested_scale": 0.0, "reason": "Do not sell into 6h double bottom"})
     hs_sell_guard = HighStakeGuard(
-        gemini_client=hs_sell_client,
+        llm_client=hs_sell_client,
         min_notional_eur=100.0,
         cache_ttl_sec=0.0,
     )
@@ -5553,7 +5553,7 @@ def test_all_ai_agent_modules_propagate_6h_bottom_smt_and_contrarian_rules(tmp_p
     # 2. PostStopReentryGuard
     ps_client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Confirmed 6h higher low"})
     ps_guard = PostStopReentryGuard(
-        gemini_client=ps_client,
+        llm_client=ps_client,
         notify_enabled=False,
         cache_ttl_sec=0.0,
     )
@@ -5582,7 +5582,7 @@ def test_all_ai_agent_modules_propagate_6h_bottom_smt_and_contrarian_rules(tmp_p
         }
     )
     advisor = SentimentAdvisor(
-        gemini_client=sent_client,
+        llm_client=sent_client,
         cache_file=str(tmp_path / "sentiment_eval.json"),
     )
     advisor.review(
@@ -5611,7 +5611,7 @@ def test_all_ai_agent_modules_propagate_6h_bottom_smt_and_contrarian_rules(tmp_p
         }
     )
     geo = GeopoliticalThreatAnalyzer(
-        gemini_client=geo_client,
+        llm_client=geo_client,
         state_file=str(tmp_path / "geopolitical_threat_eval.json"),
     )
     geo.assess(
@@ -5716,8 +5716,8 @@ def test_per_topic_neon_high_vs_medium_vs_low_routing_and_120s_timeouts():
     assert observed["model"] == cfg_med
     assert observed["timeout"] == 90.0
 
-    assert HighStakeGuard(gemini_client=client).timeout_sec == 240.0
-    assert PostStopReentryGuard(gemini_client=client, notify_enabled=False).timeout_sec == 240.0
+    assert HighStakeGuard(llm_client=client).timeout_sec == 240.0
+    assert PostStopReentryGuard(llm_client=client, notify_enabled=False).timeout_sec == 240.0
 
 
 def test_config_only_llm_model_migration_and_catalog_audit_auto_update(tmp_path, monkeypatch):

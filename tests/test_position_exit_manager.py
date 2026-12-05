@@ -1105,11 +1105,11 @@ def test_get_post_stop_reentry_guard_honors_llm_guard_mode_and_intelligence_guar
     # 1. get_post_stop_reentry_guard honors llm_guard_mode and intelligence_guards_mode
     base_m = dict(order_guard._load_margins())
     m_llm_off = {**base_m, "post_stop_reentry_mode": "enforce", "llm_guard_mode": "off"}
-    g_off = get_post_stop_reentry_guard(margins=m_llm_off, gemini_client=object())
+    g_off = get_post_stop_reentry_guard(margins=m_llm_off, llm_client=object())
     assert g_off.mode == "off"
 
     m_llm_shadow = {**base_m, "post_stop_reentry_mode": "enforce", "llm_guard_mode": "shadow"}
-    g_shadow = get_post_stop_reentry_guard(margins=m_llm_shadow, gemini_client=object())
+    g_shadow = get_post_stop_reentry_guard(margins=m_llm_shadow, llm_client=object())
     assert g_shadow.mode == "shadow"
 
 

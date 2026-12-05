@@ -589,14 +589,14 @@ def test_smartstoplossguard__load_grace_state_symbol_normalization_none_snapshot
 
     # 2. PostStopReentryGuard.check handles NaN last_sell_time_s and matches TAO/USD with TAOUSD in cache
     clear_post_stop_reentry_cache()
-    fake_gemini = MagicMock()
-    fake_gemini.query_json.return_value = {
+    fake_llm = MagicMock()
+    fake_llm.query_json.return_value = {
         "decision": "APPROVED",
         "suggested_scale": 1.0,
         "reason": "clean accumulation",
     }
     ps_guard = PostStopReentryGuard(
-        gemini_client=fake_gemini,
+        llm_client=fake_llm,
         mode="enforce",
         notify_enabled=False,
         cache_ttl_sec=600.0,
@@ -616,7 +616,7 @@ def test_smartstoplossguard__load_grace_state_symbol_normalization_none_snapshot
         now=now_curr,
     )
     assert dec1.allowed is True
-    assert fake_gemini.query_json.call_count == 1
+    assert fake_llm.query_json.call_count == 1
     dec2 = ps_guard.check(
         "TAOUSD",
         current_price=405.0,
@@ -628,7 +628,7 @@ def test_smartstoplossguard__load_grace_state_symbol_normalization_none_snapshot
         now=now_curr + 1.0,
     )
     assert dec2.allowed is True
-    assert fake_gemini.query_json.call_count == 1  # served from cache
+    assert fake_llm.query_json.call_count == 1  # served from cache
 
 
     # 3. Internal, Sentiment, and Cascade guards tolerate None / bool / NaN / Inf inputs

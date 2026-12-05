@@ -455,7 +455,7 @@ def test_wave4_p3_five_secondary_ai_prompts(tmp_path):
         "emerging_crisis_terms": ["red sea blockade"],
     })
     geo = GeopoliticalThreatAnalyzer(
-        gemini_client=geo_client,
+        llm_client=geo_client,
         state_file=str(tmp_path / "geo.json"),
     )
     headlines = [
@@ -482,7 +482,7 @@ def test_wave4_p3_five_secondary_ai_prompts(tmp_path):
         "key_risks": ["Macro event risk"],
         "recommended_action": "HOLD",
     })
-    advisor = SentimentAdvisor(gemini_client=sa_client, cache_file=str(tmp_path / "sent.json"))
+    advisor = SentimentAdvisor(llm_client=sa_client, cache_file=str(tmp_path / "sent.json"))
     advisor.review(
         fear_greed=SimpleNamespace(value=50, classification="Neutral"),
         breadth=SimpleNamespace(advance_ratio=0.50, mean_change_pct=0.1, regime="NEUTRAL"),
@@ -501,7 +501,7 @@ def test_wave4_p3_five_secondary_ai_prompts(tmp_path):
     assert "spread_bps=12.5" in fmt_nested and "walls(bid=100.0)" in fmt_nested
 
     hsg_client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Strong RTH flow"})
-    hsg = HighStakeGuard(gemini_client=hsg_client, min_notional_usd=500.0, notify_enabled=False)
+    hsg = HighStakeGuard(llm_client=hsg_client, min_notional_usd=500.0, notify_enabled=False)
     hsg.check(
         "NVDA_US_EQ",
         "BUY",
@@ -531,7 +531,7 @@ def test_wave4_p3_five_secondary_ai_prompts(tmp_path):
 
     # 4. PostStopReentryGuard: currency resolution + equities persona/policies + stale rule
     psg_client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Confirmed reclaim"})
-    psg = PostStopReentryGuard(gemini_client=psg_client, notify_enabled=False)
+    psg = PostStopReentryGuard(llm_client=psg_client, notify_enabled=False)
     psg.check(
         symbol="SPCX_US_EQ",
         current_price=132.0,

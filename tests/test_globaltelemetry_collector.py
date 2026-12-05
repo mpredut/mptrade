@@ -639,7 +639,7 @@ def test_pretrade_telemetry_read_write_separation_and_explicit_snapshot_contract
         lambda client, topic, prompt, **kw: prompts_seen.append(prompt)
         or {"decision": "APPROVED", "suggested_scale": 1.0, "reason": "ok"},
     )
-    hs_guard = HighStakeGuard(gemini_client=object(), min_notional_eur=500.0, cache_ttl_sec=0.0)
+    hs_guard = HighStakeGuard(llm_client=object(), min_notional_eur=500.0, cache_ttl_sec=0.0)
     dec_hs = hs_guard.check("NVDA_US_EQ", "BUY", price=135.50, qty=10.0, snapshot=snap, now=now_ts)
     assert dec_hs.allowed is True
     assert dec_hs.metadata["telemetry_symbol"] == "NVDAUSEQ"
@@ -671,7 +671,7 @@ def test_pretrade_telemetry_read_write_separation_and_explicit_snapshot_contract
         ("veto", "shadow", True, BrakeAction.NONE, 1.0),
     ):
         g_hs = HighStakeGuard(
-            gemini_client=object(),
+            llm_client=object(),
             min_notional_eur=500.0,
             fallback_action=fb_action,
             mode=mode_val,
@@ -689,7 +689,7 @@ def test_pretrade_telemetry_read_write_separation_and_explicit_snapshot_contract
             assert d_hs.shadow_decision.brake_action == BrakeAction.HARD_VETO
 
         g_ps = PostStopReentryGuard(
-            gemini_client=object(),
+            llm_client=object(),
             fallback_action=fb_action,
             mode=mode_val,
             notify_enabled=False,
@@ -1182,7 +1182,7 @@ def test_telemetry_collector_factory_and_topic_agents_start_sync_contract(temp_c
     assert snap_t1.age_sec == 125.0
 
     guard = HighStakeGuard(
-        gemini_client=MagicMock(),
+        llm_client=MagicMock(),
         min_notional_eur=500.0,
         fallback_action="veto",
         mode="enforce",
@@ -1639,7 +1639,7 @@ def test_pretrade_telemetry_per_source_ages_expose_stale_derivatives_and_whale_w
         lambda client, topic, prompt, **kw: prompts_seen.append(prompt)
         or {"decision": "APPROVED", "suggested_scale": 1.0, "reason": "ok"},
     )
-    ps_guard = PostStopReentryGuard(gemini_client=object(), notify_enabled=False, cache_ttl_sec=0.0)
+    ps_guard = PostStopReentryGuard(llm_client=object(), notify_enabled=False, cache_ttl_sec=0.0)
     dec_ps = ps_guard.check(
         "BTCUSDC",
         current_price=68000.0,

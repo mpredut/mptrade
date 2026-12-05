@@ -246,7 +246,7 @@ _POST_STOP_GUARD_INSTANCE: Optional[PostStopReentryGuard] = None
 
 def get_post_stop_reentry_guard(
     margins: Optional[Dict[str, Any]] = None,
-    gemini_client: Optional[LlmClient] = None,
+    llm_client: Optional[LlmClient] = None,
 ) -> PostStopReentryGuard:
     """Factory retrieving or initializing the singleton PostStopReentryGuard."""
     global _POST_STOP_GUARD_INSTANCE
@@ -270,8 +270,8 @@ def get_post_stop_reentry_guard(
             m.get("post_stop_reentry_cache_ttl_sec"), default=DEFAULT_LLM_GUARD_CACHE_TTL_SEC
         ),
     }
-    if gemini_client is not None:
-        return PostStopReentryGuard(gemini_client=gemini_client, **cfg)
+    if llm_client is not None:
+        return PostStopReentryGuard(llm_client=llm_client, **cfg)
     if _POST_STOP_GUARD_INSTANCE is None:
         _POST_STOP_GUARD_INSTANCE = PostStopReentryGuard(**cfg)
     else:

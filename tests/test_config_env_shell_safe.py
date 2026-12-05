@@ -829,7 +829,7 @@ def test_persistence_survival_and_triggers_hardening():
     assert sig == "CONTRARIAN_BUY" and ev_s is not None
 
 
-def test_collectors_and_gemini_client_hardening():
+def test_collectors_and_llm_client_hardening():
     # 1. WhalePositioningCollector.fetch handles price_1h_change_pct=None/NaN/bool without TypeError
     w_col = WhalePositioningCollector(cache_dir=None)
     assert w_col.fetch("BTCUSDC", price_1h_change_pct=None, allow_network=False, now=0.0) is None
@@ -856,13 +856,13 @@ def test_collectors_and_gemini_client_hardening():
 
 
 def test_geopolitical_sentiment_advisor_and_high_stake_hardening(tmp_path):
-    dummy_gemini = DummyLlmClient(
+    dummy_llm = DummyLlmClient(
         {"market_bias": "NEUTRAL", "risk_level": "LOW", "confidence": 0.8, "summary": "ok"}
     )
 
     # 1. GeopoliticalThreatAnalyzer sanitizes non-finite TTLs
     ga = GeopoliticalThreatAnalyzer(
-        gemini_client=dummy_gemini,
+        llm_client=dummy_llm,
         cache_ttl_sec=float("nan"),
         fallback_retry_ttl_sec=True,
         state_file=str(tmp_path / "geo.json"),
@@ -872,7 +872,7 @@ def test_geopolitical_sentiment_advisor_and_high_stake_hardening(tmp_path):
 
     # 2. SentimentAdvisor.review handles float/None trend_7d_change and advance_ratio without ValueError/TypeError
     sa = SentimentAdvisor(
-        gemini_client=dummy_gemini,
+        llm_client=dummy_llm,
         cache_ttl_sec=float("nan"),
         cache_file=str(tmp_path / "adv.json"),
     )
@@ -884,10 +884,10 @@ def test_geopolitical_sentiment_advisor_and_high_stake_hardening(tmp_path):
     # 3. collect_pretrade_telemetry and HighStakeGuard/PostStopReentryGuard handle non-finite/bool params
     tel = collect_pretrade_telemetry("BTCUSDC", dur_sec=float("inf"), cachedb_dir=str(tmp_path))
     assert "Trend Duration" not in tel
-    hsg = HighStakeGuard(gemini_client=dummy_gemini, min_notional_eur=float("nan"), timeout_sec=True)
+    hsg = HighStakeGuard(llm_client=dummy_llm, min_notional_eur=float("nan"), timeout_sec=True)
     assert math.isfinite(hsg.min_notional_eur) and hsg.min_notional_eur > 0
     assert hsg.timeout_sec == 240.0
-    psg = PostStopReentryGuard(gemini_client=dummy_gemini, timeout_sec=float("nan"), cache_ttl_sec=float("inf"))
+    psg = PostStopReentryGuard(llm_client=dummy_llm, timeout_sec=float("nan"), cache_ttl_sec=float("inf"))
     assert psg.timeout_sec == 240.0 and psg.cache_ttl_sec == 0.0
 
 

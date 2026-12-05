@@ -2278,7 +2278,7 @@ def test_pass6_sentiment_advisor_real_vol_vp_and_geo_shield_macro_delta(tmp_path
 
     cap = _CaptureClient()
     adv = SentimentAdvisor(
-        gemini_client=cap,
+        llm_client=cap,
         cache_file=str(tmp_path / "macro" / "sentiment_eval.json"),
         start_sync=False,
     )

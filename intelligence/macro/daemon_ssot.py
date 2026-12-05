@@ -1021,14 +1021,14 @@ class CachedTopicAssessmentAgent(SyncModeMixin):
     AGENT_LABEL: str = "assessment"
     _logger: logging.Logger = logger
 
-    gemini_client: Any
+    llm_client: Any
     cache_ttl_sec: float
     _cached_assessment: Optional[Any]
     _last_eval_ts: float
 
     def _init_topic_agent_state(
         self,
-        gemini_client: Any,
+        llm_client: Any,
         cache_ttl_sec: Optional[float],
         default_ttl_sec: float,
         state_file: str,
@@ -1036,7 +1036,7 @@ class CachedTopicAssessmentAgent(SyncModeMixin):
         start_sync: Optional[bool] = None,
     ) -> None:
         self._init_sync_mode(start_sync)
-        self.gemini_client = gemini_client
+        self.llm_client = llm_client
         self.cache_ttl_sec = safe_nonneg_float(cache_ttl_sec, default=default_ttl_sec)
         setattr(self, self.STATE_FILE_ATTR, state_file)
         self._cached_assessment = None
@@ -1100,7 +1100,7 @@ class CachedTopicAssessmentAgent(SyncModeMixin):
             "query_topic_json", _default_query_topic_json, _default_query_topic_json, self.__class__.__module__
         )
         return _query_fn(
-            self.gemini_client,
+            self.llm_client,
             self.TOPIC_KEY,
             prompt,
             subtitle=subtitle,

@@ -168,12 +168,12 @@ def evaluate_llm_guard_response(
 
 
 def resolve_llm_guard_cache_ttl(
-    cache_ttl_sec: Any, explicit_client: bool, gemini_client: Any, default_ttl_sec: float
+    cache_ttl_sec: Any, explicit_client: bool, llm_client: Any, default_ttl_sec: float
 ) -> float:
     """Resolve effective LLM guard decision cache TTL (0.0 when custom client/runner is injected)."""
     if cache_ttl_sec is not None and not isinstance(cache_ttl_sec, bool):
         return safe_nonneg_float(cache_ttl_sec, default=0.0)
-    return default_ttl_sec if (not explicit_client and getattr(gemini_client, "_custom_runner", None) is None) else 0.0
+    return default_ttl_sec if (not explicit_client and getattr(llm_client, "_custom_runner", None) is None) else 0.0
 
 
 class PreTradeLLMGuardBase(OrderGuardEvaluatorBase, ABC):
@@ -188,7 +188,7 @@ class PreTradeLLMGuardBase(OrderGuardEvaluatorBase, ABC):
 
     def __init__(
         self,
-        gemini_client: Optional[LlmClient] = None,
+        llm_client: Optional[LlmClient] = None,
         timeout_sec: Optional[float] = None,
         fallback_action: str = "allow",
         mode: str = "enforce",
@@ -199,15 +199,15 @@ class PreTradeLLMGuardBase(OrderGuardEvaluatorBase, ABC):
         if type(self) is PreTradeLLMGuardBase:
             raise TypeError("Cannot instantiate abstract class PreTradeLLMGuardBase")
         super().__init__()
-        self._explicit_client = gemini_client is not None
-        self.gemini_client = gemini_client or LlmClient()
+        self._explicit_client = llm_client is not None
+        self.llm_client = llm_client or LlmClient()
         default_to = topic_spec(self.TOPIC_KEY).default_timeout_sec if self.TOPIC_KEY else self.DEFAULT_TIMEOUT_SEC
         self.timeout_sec = safe_pos_float(timeout_sec, default_to)
         self.fallback_action = str(fallback_action or self.DEFAULT_FALLBACK).strip().lower()
         self.mode = normalize_guard_mode(mode, default="enforce")
         self.notify_enabled = _parse_bool_flag(notify_enabled)
         self.cache_ttl_sec = resolve_llm_guard_cache_ttl(
-            cache_ttl_sec, self._explicit_client, self.gemini_client, self.DEFAULT_CACHE_TTL_SEC
+            cache_ttl_sec, self._explicit_client, self.llm_client, self.DEFAULT_CACHE_TTL_SEC
         )
         self.max_telemetry_age_sec: Optional[float] = (
             safe_pos_float(max_telemetry_age_sec, default=None)
@@ -496,7 +496,7 @@ class PreTradeLLMGuardBase(OrderGuardEvaluatorBase, ABC):
 
         prompt = f"{build_prompt_fn(context_str)}\n\n{LLM_GUARD_JSON_SCHEMA_FOOTER}"
         valid_resp = _query_fn(
-            self.gemini_client,
+            self.llm_client,
             self.TOPIC_KEY,
             prompt,
             subtitle=subtitle,
@@ -562,7 +562,7 @@ class HighStakeGuard(PreTradeLLMGuardBase):
 
     def __init__(
         self,
-        gemini_client: Optional[LlmClient] = None,
+        llm_client: Optional[LlmClient] = None,
         min_notional_eur: Optional[float] = None,
         min_notional_usd: Optional[float] = None,
         timeout_sec: Optional[float] = None,
@@ -573,7 +573,7 @@ class HighStakeGuard(PreTradeLLMGuardBase):
         max_telemetry_age_sec: Optional[float] = None,
     ) -> None:
         super().__init__(
-            gemini_client=gemini_client,
+            llm_client=llm_client,
             timeout_sec=timeout_sec,
             fallback_action=fallback_action,
             mode=mode,

@@ -2165,7 +2165,7 @@ def test_composite_and_macro_advisor_robustness(tmp_path):
             "post_stop_reentry_notify": "false",
             "post_stop_reentry_cache_ttl_sec": "600",
         },
-        gemini_client=SimpleNamespace(_custom_runner=None),
+        llm_client=SimpleNamespace(_custom_runner=None),
     )
     assert psg_cfg.mode == "shadow" and psg_cfg.notify_enabled is False
 
@@ -3147,7 +3147,7 @@ def test_batch16_orchestrator_os_watchdogs_and_telemetry_daemons_hardening(monke
     assert agy_store_fix._parse_bool_flag("false", True) is False
 
 
-def test_batch17_intelligence_daemon_gemini_client_advisor_and_cli_hardening(capsys, tmp_path):
+def test_batch17_intelligence_daemon_llm_client_advisor_and_cli_hardening(capsys, tmp_path):
 
     # 1. IntelligenceTelemetryDaemon._parse_bool_flag rejects NaN and write_heartbeat sanitizes NaN/None status
     assert idaemon._parse_bool_flag(float("nan")) is False
@@ -5290,10 +5290,10 @@ def test_batch45_intelligence_guards_and_triggers_hardening(tmp_path, monkeypatc
     assert fills["last_buy"]["price"] == 100.0
     assert fills["last_sell"]["price"] == 110.0
 
-    dummy_gemini = DummyLlmClient(
+    dummy_llm = DummyLlmClient(
         {"decision": "DOWNSCALE", "suggested_scale": 0.4, "reason": "test_downscale"}
     )
-    hsg = HighStakeGuard(gemini_client=dummy_gemini, min_notional_eur=500.0, cache_ttl_sec=0.0)  # type: ignore[arg-type]
+    hsg = HighStakeGuard(llm_client=dummy_llm, min_notional_eur=500.0, cache_ttl_sec=0.0)  # type: ignore[arg-type]
     dec_hsg = hsg.check("BTCUSDC", "BUY", price=100.0, qty=10.0, notional_eur=0.0, telemetry={"k": "v"})
     assert dec_hsg.suggested_scale == 0.4
 
@@ -5301,7 +5301,7 @@ def test_batch45_intelligence_guards_and_triggers_hardening(tmp_path, monkeypatc
     assert _parse_bool_flag("0.0", default=True) is False
     assert _parse_bool_flag("1.0", default=False) is True
     assert _parse_bool_flag("unknown_token", default=False) is False
-    ps_guard = get_post_stop_reentry_guard(margins={"post_stop_reentry_mode": "off"}, gemini_client=dummy_gemini)  # type: ignore[arg-type]
+    ps_guard = get_post_stop_reentry_guard(margins={"post_stop_reentry_mode": "off"}, llm_client=dummy_llm)  # type: ignore[arg-type]
     assert ps_guard.mode == "off"
 
 

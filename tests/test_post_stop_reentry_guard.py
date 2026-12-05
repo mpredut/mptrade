@@ -33,7 +33,7 @@ from tests.conftest import DummyLlmClient as FakeLlmClient
 
 def test_disabled_mode_allows():
     client = FakeLlmClient(response_dict={"decision": "REJECTED", "reason": "Trap"})
-    guard = PostStopReentryGuard(gemini_client=client, mode="off", notify_enabled=False)
+    guard = PostStopReentryGuard(llm_client=client, mode="off", notify_enabled=False)
     dec = guard.check(
         symbol="TAOUSDC",
         current_price=264.0,
@@ -52,7 +52,7 @@ def test_gemini_approved_allows_full_reentry():
         "suggested_scale": 1.0,
         "reason": "Strong whale accumulation with rising Open Interest",
     })
-    guard = PostStopReentryGuard(gemini_client=client, mode="enforce", notify_enabled=False)
+    guard = PostStopReentryGuard(llm_client=client, mode="enforce", notify_enabled=False)
     dec = guard.check(
         symbol="TAOUSDC",
         current_price=264.0,
@@ -76,7 +76,7 @@ def test_gemini_rejected_vetoes_reentry():
         "suggested_scale": 0.0,
         "reason": "Whale taker flow is 0.62 net selling; bounce is a short-covering fakeout",
     })
-    guard = PostStopReentryGuard(gemini_client=client, mode="enforce", notify_enabled=False)
+    guard = PostStopReentryGuard(llm_client=client, mode="enforce", notify_enabled=False)
     dec = guard.check(
         symbol="TAOUSDC",
         current_price=264.0,
@@ -98,7 +98,7 @@ def test_gemini_downscaled_reduces_scale():
         "suggested_scale": 0.5,
         "reason": "Uncertain bounce momentum, whale flow neutral",
     })
-    guard = PostStopReentryGuard(gemini_client=client, mode="enforce", notify_enabled=False)
+    guard = PostStopReentryGuard(llm_client=client, mode="enforce", notify_enabled=False)
     dec = guard.check(
         symbol="TAOUSDC",
         current_price=264.0,
@@ -119,7 +119,7 @@ def test_shadow_mode_logs_without_blocking():
         "suggested_scale": 0.0,
         "reason": "Suspected dead-cat bounce",
     })
-    guard = PostStopReentryGuard(gemini_client=client, mode="shadow", notify_enabled=False)
+    guard = PostStopReentryGuard(llm_client=client, mode="shadow", notify_enabled=False)
     dec = guard.check(
         symbol="TAOUSDC",
         current_price=264.0,
@@ -135,19 +135,19 @@ def test_shadow_mode_logs_without_blocking():
 def test_fallback_handling_on_timeout():
     # Fallback allow
     client = FakeLlmClient(raises_timeout=True)
-    guard_allow = PostStopReentryGuard(gemini_client=client, fallback_action="allow", notify_enabled=False)
+    guard_allow = PostStopReentryGuard(llm_client=client, fallback_action="allow", notify_enabled=False)
     dec_allow = guard_allow.check(symbol="TAOUSDC", current_price=264.0, last_sell_price=260.0, trough=258.0, bounce_pct=0.023)
     assert dec_allow.allowed is True
     assert dec_allow.reason == "llm_query_timeout_fallback_allowed"
 
     # Fallback veto
-    guard_veto = PostStopReentryGuard(gemini_client=client, fallback_action="veto", notify_enabled=False)
+    guard_veto = PostStopReentryGuard(llm_client=client, fallback_action="veto", notify_enabled=False)
     dec_veto = guard_veto.check(symbol="TAOUSDC", current_price=264.0, last_sell_price=260.0, trough=258.0, bounce_pct=0.023)
     assert dec_veto.allowed is False
     assert dec_veto.reason == "llm_query_timeout_fail_closed"
 
     # Fallback downscale
-    guard_down = PostStopReentryGuard(gemini_client=client, fallback_action="downscale", notify_enabled=False)
+    guard_down = PostStopReentryGuard(llm_client=client, fallback_action="downscale", notify_enabled=False)
     dec_down = guard_down.check(symbol="TAOUSDC", current_price=264.0, last_sell_price=260.0, trough=258.0, bounce_pct=0.023)
     assert dec_down.allowed is True
     assert dec_down.brake_action == BrakeAction.DOWNSCALE_QTY
@@ -156,7 +156,7 @@ def test_fallback_handling_on_timeout():
 
 def test_telemetry_prompt_context():
     client = FakeLlmClient(response_dict={"decision": "APPROVED", "reason": "ok"})
-    guard = PostStopReentryGuard(gemini_client=client, notify_enabled=False)
+    guard = PostStopReentryGuard(llm_client=client, notify_enabled=False)
     custom_telemetry = {
         "Whale Taker Flow": "Buyer/Seller ratio: 1.45 (regime: accumulation)",
         "Whale Positioning": "72.5% Top Traders Long",
@@ -278,7 +278,7 @@ def test_decision_caching_and_notify_cooldown():
         "reason": "Whale accumulation confirmed",
     })
     guard = PostStopReentryGuard(
-        gemini_client=client,
+        llm_client=client,
         mode="enforce",
         notify_enabled=True,
         cache_ttl_sec=600.0,
@@ -567,7 +567,7 @@ def test_post_stop_reentry_shadow_mode_on_timeout_and_null_suggested_scale():
     timeout_client = MagicMock()
     timeout_client.query_json.return_value = None
     shadow_guard = PostStopReentryGuard(
-        gemini_client=timeout_client,
+        llm_client=timeout_client,
         fallback_action="veto",
         mode="shadow",
         notify_enabled=False,
@@ -595,7 +595,7 @@ def test_post_stop_reentry_shadow_mode_on_timeout_and_null_suggested_scale():
         "reason": "Whale taker flow is negative",
     }
     enforce_guard = PostStopReentryGuard(
-        gemini_client=null_scale_client,
+        llm_client=null_scale_client,
         mode="enforce",
         notify_enabled=False,
     )
@@ -625,12 +625,12 @@ def test_post_stop_reentry_shadow_mode_on_timeout_and_null_suggested_scale():
     assert dec_below.allowed is True
     assert dec_below.reason == "below_last_sell_price"
 
-    hs_guard = HighStakeGuard(gemini_client=null_scale_client, min_notional_eur=1000.0, cache_ttl_sec=0.0)
+    hs_guard = HighStakeGuard(llm_client=null_scale_client, min_notional_eur=1000.0, cache_ttl_sec=0.0)
     hs_dec = hs_guard.check("ETHUSDC", "BUY", 2000.0, 1.0, notional_eur=2000.0, telemetry={})
     assert hs_dec.allowed is False
 
     # 3. fallback_action='block' (order_guard.conf canonical value) must fail-closed on timeout
-    block_guard = HighStakeGuard(gemini_client=timeout_client, min_notional_eur=1000.0, fallback_action="block", cache_ttl_sec=0.0)
+    block_guard = HighStakeGuard(llm_client=timeout_client, min_notional_eur=1000.0, fallback_action="block", cache_ttl_sec=0.0)
     block_dec = block_guard.check("ETHUSDC", "BUY", 2000.0, 1.0, notional_eur=2000.0, telemetry={})
     assert block_dec.allowed is False
     assert block_dec.reason == "llm_query_timeout_fail_closed"
@@ -643,7 +643,7 @@ def test_post_stop_reentry_shadow_mode_on_timeout_and_null_suggested_scale():
             "suggested_scale": bad_scale,
             "reason": "Mixed flow",
         }
-        ds_guard = HighStakeGuard(gemini_client=ds_client, min_notional_eur=1000.0, cache_ttl_sec=0.0)
+        ds_guard = HighStakeGuard(llm_client=ds_client, min_notional_eur=1000.0, cache_ttl_sec=0.0)
         ds_dec = ds_guard.check("ETHUSDC", "BUY", 2000.0, 1.0, notional_eur=2000.0, telemetry={})
         assert ds_dec.allowed is True
         assert ds_dec.brake_action == BrakeAction.DOWNSCALE_QTY
@@ -683,7 +683,7 @@ def test_poststopreentryguard_string_none_nan_input_formatting_safety_iter31_s4(
     # 4. PostStopReentryGuard string/None/NaN input formatting safety
     clear_post_stop_reentry_cache()
     ps_guard = PostStopReentryGuard(
-        gemini_client=SimpleNamespace(query_json=lambda *a, **kw: ["not-a-dict"]),
+        llm_client=SimpleNamespace(query_json=lambda *a, **kw: ["not-a-dict"]),
         fallback_action="downscale",
         notify_enabled=False,
         cache_ttl_sec=60.0,
@@ -715,7 +715,7 @@ def test_poststopreentryguard_mode_false_sets_mode_off_instead_of_iter125_s6():
             "post_stop_reentry_notify": False,
             "post_stop_reentry_cache_ttl_sec": 60.0,
         },
-        gemini_client=FakeLlmClient(),
+        llm_client=FakeLlmClient(),
     )
     assert psr_fac.mode == "off"
 
@@ -724,7 +724,7 @@ def test_get_post_stop_reentry_guard_tolerates_partial_margins_dict_without_post
     # 1. get_post_stop_reentry_guard tolerates partial margins dict without 'post_stop_reentry_mode'
     ps_guard = get_post_stop_reentry_guard(
         margins={"llm_guard_mode": "shadow"},
-        gemini_client=FakeLlmClient({"decision": "APPROVED", "reason": "ok"}),
+        llm_client=FakeLlmClient({"decision": "APPROVED", "reason": "ok"}),
     )
     assert ps_guard.mode == "shadow"
 
@@ -732,7 +732,7 @@ def test_poststopreentryguard_highstakeguard_tolerate_none_bool_cache_timestamps
     """[ITER180 #2] PostStopReentryGuard & HighStakeGuard tolerate None/bool cache timestamps."""
     # 2. PostStopReentryGuard & HighStakeGuard tolerate None/bool cache timestamps
     ps_enforced = PostStopReentryGuard(
-        gemini_client=FakeLlmClient({"decision": "REJECTED", "reason": "trap"}),
+        llm_client=FakeLlmClient({"decision": "REJECTED", "reason": "trap"}),
         cache_ttl_sec=60.0,
         notify_enabled=False,
     )
@@ -741,7 +741,7 @@ def test_poststopreentryguard_highstakeguard_tolerate_none_bool_cache_timestamps
     assert ps_dec.allowed is False
 
     hs_guard = HighStakeGuard(
-        gemini_client=FakeLlmClient({"decision": "REJECTED", "reason": "risk"}),
+        llm_client=FakeLlmClient({"decision": "REJECTED", "reason": "risk"}),
         cache_ttl_sec=60.0,
     )
     _HIGH_STAKE_DECISION_CACHE[("BTCUSDC", "BUY")] = (True, None)
@@ -774,7 +774,7 @@ def test_pass11_llm_guard_timeout_backoff_and_regime_context_crosscheck(monkeypa
         return responses[idx] if idx < len(responses) else responses[-1]
 
     hs = HighStakeGuard(
-        gemini_client=SimpleNamespace(query_json=_seq_query),
+        llm_client=SimpleNamespace(query_json=_seq_query),
         min_notional_usd=700.0,
         fallback_action="allow",
         cache_ttl_sec=600.0,
@@ -808,10 +808,10 @@ def test_pass11_llm_guard_timeout_backoff_and_regime_context_crosscheck(monkeypa
     ps_calls = {"n": 0}
     timeout_cli = SimpleNamespace(query_json=lambda *_a, **_kw: (ps_calls.__setitem__("n", ps_calls["n"] + 1) or None))
     ps_allow = PostStopReentryGuard(
-        gemini_client=timeout_cli, fallback_action="allow", cache_ttl_sec=600.0, notify_enabled=False
+        llm_client=timeout_cli, fallback_action="allow", cache_ttl_sec=600.0, notify_enabled=False
     )
     ps_veto = PostStopReentryGuard(
-        gemini_client=timeout_cli, fallback_action="veto", cache_ttl_sec=600.0, notify_enabled=False
+        llm_client=timeout_cli, fallback_action="veto", cache_ttl_sec=600.0, notify_enabled=False
     )
     da = ps_allow.check("TAOUSDC", 264.0, 260.0, 255.0, 0.035, last_sell_time_s=t0 - 120.0, telemetry={"flow": 1.0}, now=t0)
     assert da.allowed is True
@@ -841,7 +841,7 @@ def test_pass11_llm_guard_timeout_backoff_and_regime_context_crosscheck(monkeypa
         hsg_mod,
         "HighStakeGuard",
         lambda **kw: HighStakeGuard(
-            gemini_client=SimpleNamespace(query_json=_fake_topic_query),
+            llm_client=SimpleNamespace(query_json=_fake_topic_query),
             min_notional_usd=kw.get("min_notional_usd", 700.0),
             timeout_sec=kw.get("timeout_sec", 5.0),
             fallback_action=kw.get("fallback_action", "allow"),

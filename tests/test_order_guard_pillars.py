@@ -677,7 +677,7 @@ def test_pillars_fail_fast_on_missing_config_keys():
         check_geopolitical_order_guards("BTCUSDC", "BUY", margins={})
 
     with pytest.raises(KeyError):
-        get_post_stop_reentry_guard(margins={}, gemini_client=object())
+        get_post_stop_reentry_guard(margins={}, llm_client=object())
 
 
 def test_weibull_does_not_overlap_gaussian_horizon_and_computes_weibull_survival(monkeypatch):

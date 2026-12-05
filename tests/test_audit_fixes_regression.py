@@ -1728,8 +1728,8 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
     assert resolve_derived_telemetry_intervals(executor_interval_sec=360.0)["ai_impulse_exec_timeout_sec"] >= 960.0
     observed_to = []
     dummy_cli = LlmClient(custom_runner=lambda _p, _m, t: (observed_to.append(t), '{"ok": true}')[1])
-    assert HighStakeGuard(gemini_client=dummy_cli).timeout_sec == pytest.approx(300.0)
-    assert PostStopReentryGuard(gemini_client=dummy_cli, notify_enabled=False).timeout_sec == pytest.approx(300.0)
+    assert HighStakeGuard(llm_client=dummy_cli).timeout_sec == pytest.approx(300.0)
+    assert PostStopReentryGuard(llm_client=dummy_cli, notify_enabled=False).timeout_sec == pytest.approx(300.0)
     query_topic_json(dummy_cli, "macro_sentiment", "ping")
     assert observed_to == [pytest.approx(300.0)]
     monkeypatch.delenv("LLM_TOPIC_TIMEOUT_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
@@ -2053,7 +2053,7 @@ def test_subject1_flow_unifications_order_guard_auto_timeout_4h_cadence_and_shar
     assert str(margins.get("post_stop_reentry_timeout_sec")).strip().lower() == "auto"
     monkeypatch.setenv("LLM_DEFAULT_TIMEOUT_SEC", "310")
     psg = get_post_stop_reentry_guard(
-        gemini_client=LlmClient(custom_runner=lambda *_a: '{"decision": "APPROVED"}'),
+        llm_client=LlmClient(custom_runner=lambda *_a: '{"decision": "APPROVED"}'),
         margins=margins,
     )
     assert psg.timeout_sec == pytest.approx(310.0)

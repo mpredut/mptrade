@@ -86,7 +86,7 @@ def _setup_gemini_notional_check(
     calls = []
     box = result_box or [GuardDecision.allow("Gemini approved")]
 
-    def fake_gemini_check(self, symbol, side, price, qty, notional_eur=None, **kw):
+    def fake_llm_check(self, symbol, side, price, qty, notional_eur=None, **kw):
         calls.append(notional_eur)
         return box[0]
 
@@ -100,7 +100,7 @@ def _setup_gemini_notional_check(
         ))
     monkeypatch.setattr(
         "intelligence.sentiment.guards.high_stake_guard.HighStakeGuard.check",
-        fake_gemini_check,
+        fake_llm_check,
     )
     return calls
 
@@ -1405,7 +1405,7 @@ class TestBatch6IntelligenceAndRoutingFixes:
         """HighStakeGuard prompt and telemetry must be symmetric for BUY and SELL."""
         client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "ok"})
         guard = HighStakeGuard(
-            gemini_client=client,
+            llm_client=client,
             min_notional_eur=1000.0,
             timeout_sec=1.0,
             fallback_action="allow",

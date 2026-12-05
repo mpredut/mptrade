@@ -2281,9 +2281,9 @@ def test_autonomousaireconciler_synthesize_and_diagnose_handles_none_bool_nan_in
     # 4. AutonomousAIReconciler.synthesize_and_diagnose handles None/bool/NaN in prices_and_trends, microstructure, and portfolio_summary
     (tmp_path / "order_guard.conf").write_text("supervisor_mode = shadow\nsupervisor_notify = 0\n", encoding="utf-8")
     (tmp_path / "config.env").write_text("NTFY_TOPIC_GUARD=test-guard\n", encoding="utf-8")
-    mock_gemini = MagicMock()
-    mock_gemini.query_json.return_value = {"summary": "OK", "market_trading_decisions": []}
-    rec = AutonomousAIReconciler(workspace_dir=str(tmp_path), gemini_auditor=mock_gemini)
+    mock_llm = MagicMock()
+    mock_llm.query_json.return_value = {"summary": "OK", "market_trading_decisions": []}
+    rec = AutonomousAIReconciler(workspace_dir=str(tmp_path), gemini_auditor=mock_llm)
     snap = TelemetrySensorSnapshot(
         prices_and_trends={
             "BTCUSDC": {

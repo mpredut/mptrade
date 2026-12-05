@@ -333,14 +333,14 @@ class SentimentAdvisor(CachedTopicAssessmentAgent):
 
     def __init__(
         self,
-        gemini_client: Optional[LlmClient] = None,
+        llm_client: Optional[LlmClient] = None,
         cache_ttl_sec: float = DEFAULT_SENTIMENT_INTERVAL_SEC,
         cache_file: str = DEFAULT_CACHE_FILE,
         *,
         start_sync: Optional[bool] = None,
     ) -> None:
         self._init_topic_agent_state(
-            gemini_client or LlmClient(),
+            llm_client or LlmClient(),
             cache_ttl_sec,
             DEFAULT_SENTIMENT_INTERVAL_SEC,
             cache_file,

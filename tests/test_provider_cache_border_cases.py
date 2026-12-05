@@ -1913,7 +1913,7 @@ def test_expired_orders_sync_mode_trailing_status_and_runtime_flag_border_cases(
     # 2. SyncModeMixin string boolean flags ("false"/"0") and non-timestamp TTL durations (>= 1e11)
     dummy_llm = DummyLlmClient({"market_bias": "NEUTRAL"})
     adv = SentimentAdvisor(
-        gemini_client=dummy_llm,  # type: ignore[arg-type]
+        llm_client=dummy_llm,  # type: ignore[arg-type]
         cache_ttl_sec=2e11,
         cache_file=str(tmp_path / "sentiment_eval.json"),
         start_sync="false",  # type: ignore[arg-type]
@@ -1924,7 +1924,7 @@ def test_expired_orders_sync_mode_trailing_status_and_runtime_flag_border_cases(
     assert dummy_llm.call_count == 0
 
     adv_default = SentimentAdvisor(
-        gemini_client=dummy_llm,  # type: ignore[arg-type]
+        llm_client=dummy_llm,  # type: ignore[arg-type]
         cache_file=str(tmp_path / "sentiment_eval2.json"),
     )
     assert adv_default.review(now_ts=1_700_000_000.0, allow_llm="0") is None  # type: ignore[arg-type]

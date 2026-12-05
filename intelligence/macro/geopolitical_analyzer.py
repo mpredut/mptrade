@@ -93,7 +93,7 @@ class GeopoliticalThreatAnalyzer(CachedTopicAssessmentAgent):
 
     def __init__(
         self,
-        gemini_client: Optional[LlmClient] = None,
+        llm_client: Optional[LlmClient] = None,
         cache_ttl_sec: Optional[float] = None,
         fallback_retry_ttl_sec: Optional[float] = None,
         state_file: str = DEFAULT_STATE_FILE,
@@ -105,7 +105,7 @@ class GeopoliticalThreatAnalyzer(CachedTopicAssessmentAgent):
         )
         self._last_headlines_digest: str = ""
         self._init_topic_agent_state(
-            gemini_client or LlmClient(),
+            llm_client or LlmClient(),
             cache_ttl_sec,
             required_float_env("MACRO_LLM_INTERVAL_SEC"),
             state_file,
