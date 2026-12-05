@@ -1343,18 +1343,9 @@ def _record_profit_context(side: str, px_val: float, prof_pct: float, diff: floa
 
 
 def clear_last_profit_guard_block_reason() -> None:
-    """Clear the thread-local refusal reason, profit context and intelligence scale recorded by ``profit_guard``."""
+    """Clear the thread-local refusal reason and profit context recorded by ``profit_guard``."""
     _PROFIT_GUARD_LOCAL.last_block_reason = None
     _PROFIT_GUARD_LOCAL.last_profit_context = None
-    _PROFIT_GUARD_LOCAL.last_intel_scale = None
-
-
-def get_last_profit_intel_scale(side: str) -> Optional[float]:
-    """Intelligence scale from the last ``profit_guard`` call on this thread for ``side`` (None if none)."""
-    rec = getattr(_PROFIT_GUARD_LOCAL, "last_intel_scale", None)
-    if isinstance(rec, dict) and rec.get("side") == normalize_side(side):
-        return rec.get("scale")
-    return None
 
 
 def get_last_profit_guard_block_reason(default: str = "profit_guard") -> str:
@@ -1388,7 +1379,8 @@ def profit_guard(
       and Geopolitical shock shield only on mathematically cleared orders when
       evaluate_intelligence=True.
     """
-    clear_last_profit_guard_block_reason()
+    _PROFIT_GUARD_LOCAL.last_block_reason = None
+    _PROFIT_GUARD_LOCAL.last_profit_context = None
     bypassed = normalize_bypassed_guards(bypass_guards=bypass_guards)
     if is_master_bypass(bypassed):
         return True
@@ -1434,8 +1426,6 @@ def profit_guard(
         return False
 
     s_scale = clean_scale(suggested_scale, default=1.0)
-    # Kept on the thread even without a regime context, so the late scale in Instrument still applies it.
-    _PROFIT_GUARD_LOCAL.last_intel_scale = {"side": normalize_side(order_type), "scale": s_scale}
     if regime_context is not None and s_scale < 1.0:
         _record_context_suggested_scale(
             regime_context,

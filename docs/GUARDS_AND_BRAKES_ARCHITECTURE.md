@@ -205,6 +205,12 @@ Canonical definition in [`intelligence/internal/guards/guard_decision.py`](file:
    $$\text{Final Scale} = \min(\text{Scale}_{\text{P1}}, \text{Scale}_{\text{P2}}, \text{Scale}_{\text{P3}})$$
 3. **Transient Deferral:** `DEFER_WAIT` routes the order into [`order_retry.py`](file:///home/predut/mptrade/order_retry.py), re-checking micro conditions on each cycle rather than discarding intent permanently.
 
+### Known Gap: Profit-Release Scale Is Lost Without a Regime Context
+* **Symptom:** when `regime_context` is `None` (new symbol, trend cache unavailable), a deep-profit `SELL` (`profit_depth >= profit_release_diff_mult`) gets the release scale (`profit_release_scale = 0.50`) from `check_intelligence_guards`, but `profit_guard` stores it only on the regime context (`if regime_context is not None`). `Instrument._apply_late_intelligence_scale` returns early without a regime context, so the `SELL` executes at 100% instead of 50%.
+* **Why not fixed:** the only way to carry the scale without a regime context is a per-thread side channel (a thread-local written by `profit_guard` and read by the late scale). That adds cross-call state for a rare case, so the gap is documented instead.
+* **Impact:** only the release path is affected; GI_WHALE/GI_OBOOK vetoes still hold for shallow-profit `SELL`s. Regimes exist for the usual symbols, so the case is rare.
+* **Revisit when:** `regime_context` becomes mandatory for `SELL` orders, or the scale is returned explicitly by `profit_guard` instead of through shared state.
+
 ---
 
 ## 5. Telemetry & Cache Storage Standard (`cachedb/`)
