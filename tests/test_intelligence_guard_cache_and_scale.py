@@ -1226,6 +1226,76 @@ class TestBatch6IntelligenceAndRoutingFixes:
         assert "short_crowding_extreme" in reason_enf
         assert scale_enf == 0.0
 
+    def test_profit_depth_release_downgrades_whale_and_wall_sell_vetoes(self, monkeypatch):
+        """A deep-profit SELL (diff >= profit_release_diff_mult x margin) downgrades the GI_WHALE/GI_OBOOK
+        DEFER_WAIT veto to a partial exit at profit_release_scale; shallow profit, BUY side, and
+        GI_FUNDING vetoes stay fully blocked (SELL-only, profit-only release)."""
+        whale_snap = WhalePositioningSnapshot(
+            symbol="HYPEUSDC", top_traders_long_ratio=2.5, top_traders_long_pct=0.72,
+            taker_buy_sell_ratio=1.00, taker_buy_vol_usd=1_000_000.0, taker_sell_vol_usd=1_000_000.0,
+            open_interest_usd=5_000_000_000.0, open_interest_1h_change_pct=2.0,
+            divergence_regime="accumulation", ts=time.time(), taker_ratio_5m=1.30, taker_ratio_1h=1.00,
+        )
+        whale_collector = MagicMock()
+        whale_collector.fetch.return_value = whale_snap
+        monkeypatch.setattr(external_order_guard, "get_whale_collector", lambda: whale_collector)
+        whale_margins = _margins(whale_guard_mode="enforce")
+
+        ok, reason, scale = external_order_guard.check_external_order_guards(
+            "HYPEUSDC", "SELL", 66.0, margins=whale_margins)
+        assert ok is False and scale == 0.0
+        assert "whale_squeeze_or_accumulation_active" in reason
+
+        ok_shallow, _, scale_shallow = external_order_guard.check_external_order_guards(
+            "HYPEUSDC", "SELL", 66.0, margins=whale_margins, profit_depth=2.99)
+        assert ok_shallow is False and scale_shallow == 0.0
+
+        ok_deep, reason_deep, scale_deep = external_order_guard.check_external_order_guards(
+            "HYPEUSDC", "SELL", 66.0, margins=whale_margins, profit_depth=3.0)
+        assert ok_deep is True and scale_deep == pytest.approx(0.50)
+        assert "profit_release" in reason_deep
+
+        # GI_OBOOK DEFER_WAIT is released the same way.
+        monkeypatch.setattr(
+            OrderbookWallGuard, "check",
+            lambda self, sym, side, snapshot=None, **kw: GuardDecision.defer(
+                "OrderbookWallGuard", "whale_buy_wall_supporting (test)"),
+        )
+        ob_margins = _margins(whale_guard_mode="off", orderbook_wall_guard_mode="enforce", funding_guard_mode="off")
+        ok_ob, _, scale_ob = external_order_guard.check_external_order_guards(
+            "HYPEUSDC", "SELL", 66.0, margins=ob_margins, profit_depth=4.0)
+        assert ok_ob is True and scale_ob == pytest.approx(0.50)
+        ok_ob_shallow, _, scale_ob_shallow = external_order_guard.check_external_order_guards(
+            "HYPEUSDC", "SELL", 66.0, margins=ob_margins, profit_depth=1.5)
+        assert ok_ob_shallow is False and scale_ob_shallow == 0.0
+
+        # BUY veto is never released (release is SELL profit-taking only).
+        whale_collector.fetch.return_value = WhalePositioningSnapshot(
+            symbol="HYPEUSDC", top_traders_long_ratio=1.2, top_traders_long_pct=0.55,
+            taker_buy_sell_ratio=1.00, taker_buy_vol_usd=1_000_000.0, taker_sell_vol_usd=1_000_000.0,
+            open_interest_usd=5_000_000_000.0, open_interest_1h_change_pct=-3.0,
+            divergence_regime="short_covering", ts=time.time(),
+        )
+        ok_buy, _, scale_buy = external_order_guard.check_external_order_guards(
+            "HYPEUSDC", "BUY", 66.0, margins=whale_margins, profit_depth=9.0)
+        assert ok_buy is False and scale_buy == 0.0
+
+        # GI_FUNDING veto is not in the release set.
+        fund_collector = MagicMock()
+        fund_collector.fetch.return_value = DerivativesTelemetry(
+            symbol="HYPEUSDC", funding_rate=-0.0003, predicted_funding_rate=-0.0003,
+            open_interest=1000.0, open_interest_usd=80_000_000.0, ts=time.time(),
+        )
+        monkeypatch.setattr(external_order_guard, "get_derivatives_collector", lambda: fund_collector)
+        fund_margins = _margins(
+            whale_guard_mode="off", orderbook_wall_guard_mode="off", funding_guard_mode="enforce",
+            funding_min_short_rate=-0.0002, funding_crowding_policy="defer",
+        )
+        ok_fund, reason_fund, scale_fund = external_order_guard.check_external_order_guards(
+            "HYPEUSDC", "SELL", 66.0, margins=fund_margins, profit_depth=9.0)
+        assert ok_fund is False and scale_fund == 0.0
+        assert "short_crowding_extreme" in reason_fund
+
     def test_batch6_geopolitical_string_shadow_notify_no_crash(self, monkeypatch):
         """llm_order_guard must parse shadow_notify='true'/'false' without raising ValueError."""
 

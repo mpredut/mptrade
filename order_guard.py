@@ -915,6 +915,7 @@ def check_intelligence_guards(
     notional_eur: Optional[float] = None,
     now: Optional[float] = None,
     bypass_guards: Optional[set[str]] = None,
+    profit_depth: Optional[float] = None,
 ) -> tuple[bool, str, float]:
     """Evaluate intelligence guards across all active pillars.
 
@@ -997,6 +998,7 @@ def check_intelligence_guards(
             notional_eur=computed_notional,
             now=now,
             bypass_guards=raw_bypass,
+            profit_depth=profit_depth,
         )
         if valid_context:
             _update_context_intel_cache(
@@ -1094,6 +1096,7 @@ def _evaluate_intelligence_guards_raw(
     notional_eur: Optional[float] = None,
     now: Optional[float] = None,
     bypass_guards: Optional[set[str]] = None,
+    profit_depth: Optional[float] = None,
 ) -> tuple[bool, str, float]:
     if (early := (pre := _preflight_intelligence_guards_with_qlimit2(order_type, bypass_guards))[0]) is not None:
         return early
@@ -1125,6 +1128,7 @@ def _evaluate_intelligence_guards_raw(
             margins=m,
             now=now,
             bypass_guards=bypassed,
+            profit_depth=profit_depth,
         )
         if not ext_ok:
             return False, ext_reason, 0.0
@@ -1292,6 +1296,9 @@ def check_math_profit_reference(
     if ref is None:
         return True
     diff = profit_diff_pct(side, px_val, ref)
+    _PROFIT_GUARD_LOCAL.last_profit_context = {
+        "side": side, "price": px_val, "diff_pct": diff, "threshold_pct": prof_pct,
+    }
     src = "the window" if window_ref is not None else "the provider"
     print(f"[GUARD] {side} {symbol} (mode={mode}): ref {ref} ({src}), price {px_val}, "
           f"diff {diff:.2f}%, threshold {prof_pct}%")
@@ -1325,8 +1332,9 @@ _PROFIT_GUARD_LOCAL = threading.local()
 
 
 def clear_last_profit_guard_block_reason() -> None:
-    """Clear the thread-local refusal reason recorded by ``profit_guard``."""
+    """Clear the thread-local refusal reason and profit context recorded by ``profit_guard``."""
     _PROFIT_GUARD_LOCAL.last_block_reason = None
+    _PROFIT_GUARD_LOCAL.last_profit_context = None
 
 
 def get_last_profit_guard_block_reason(default: str = "profit_guard") -> str:
@@ -1361,6 +1369,7 @@ def profit_guard(
       evaluate_intelligence=True.
     """
     _PROFIT_GUARD_LOCAL.last_block_reason = None
+    _PROFIT_GUARD_LOCAL.last_profit_context = None
     bypassed = normalize_bypassed_guards(bypass_guards=bypass_guards)
     if is_master_bypass(bypassed):
         return True
@@ -1384,10 +1393,21 @@ def profit_guard(
     if not _parse_bool_flag(evaluate_intelligence, True) or (not has_valid_qty and not has_valid_notional):
         return True
 
+    # Profit depth (diff / margin threshold) from the Stage-1 reference, reused by the external
+    # guards to downgrade a deep-profit SELL veto to a partial exit. None when G_PROF was bypassed,
+    # off, or used a reference path that does not record a diff (fail-closed: no release).
+    profit_depth = None
+    prof_ctx = getattr(_PROFIT_GUARD_LOCAL, "last_profit_context", None)
+    if isinstance(prof_ctx, dict) and prof_ctx.get("side") == normalize_side(order_type):
+        ctx_thr = safe_pos_float(prof_ctx.get("threshold_pct"), default=None)
+        ctx_diff = safe_float(prof_ctx.get("diff_pct"), default=None)
+        if ctx_thr is not None and ctx_diff is not None and safe_pos_float(price, default=None) == prof_ctx.get("price"):
+            profit_depth = ctx_diff / ctx_thr
+
     # Stage 2: Intelligence, Macro & Sentiment Guards
     intel_ok, intel_reason, suggested_scale = check_intelligence_guards(
         provider, symbol, order_type, price, regime_context=regime_context, qty=qty, notional_eur=notional_eur,
-        bypass_guards=bypassed,
+        bypass_guards=bypassed, profit_depth=profit_depth,
     )
     if not intel_ok:
         _PROFIT_GUARD_LOCAL.last_block_reason = "intelligence_guard"
@@ -1463,6 +1483,7 @@ class IntelligenceMacroSentimentGuardEvaluator(OrderGuardEvaluatorBase):
         qty: Optional[float] = None,
         notional_eur: Optional[float] = None,
         bypass_guards: Optional[set[str]] = None,
+        profit_depth: Optional[float] = None,
     ) -> Tuple[bool, str, float]:
         return check_intelligence_guards(
             provider,
@@ -1473,6 +1494,7 @@ class IntelligenceMacroSentimentGuardEvaluator(OrderGuardEvaluatorBase):
             qty=qty,
             notional_eur=notional_eur,
             bypass_guards=bypass_guards,
+            profit_depth=profit_depth,
         )
 
 

@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional, Tuple
 from botcore import (
     _parse_bool_flag,
     check_cooldown_gate,
+    clean_scale,
     clean_scalar_str,
     format_notify_price,
     normalize_side,
@@ -65,8 +66,13 @@ def check_external_order_guards(
     margins: Optional[Dict[str, Any]] = None,
     now: Optional[float] = None,
     bypass_guards: Optional[set[str]] = None,
+    profit_depth: Optional[float] = None,
 ) -> Tuple[bool, str, float]:
     """Evaluate external orderbook depth (GI_OBOOK), whale positioning (GI_WHALE), and funding (GI_FUNDING).
+
+    ``profit_depth`` is the SELL profit diff divided by the G_PROF margin threshold (resolved by
+    ``profit_guard``). When it reaches ``profit_release_diff_mult``, a GI_WHALE/GI_OBOOK DEFER_WAIT
+    veto is downgraded to a partial exit at ``profit_release_scale`` instead of a full block.
 
     Returns:
         (allowed: bool, reason: str, suggested_scale: float)
@@ -89,6 +95,17 @@ def check_external_order_guards(
     effective_scale, active_reason = 1.0, "ok"
     now_ts = resolve_now_ts(now)
     shadow_notify_enabled = _parse_bool_flag(m.get("shadow_notify"), False)
+
+    release_mult = safe_pos_float(m.get("profit_release_diff_mult"), default=None)
+    release_scale = clean_scale(m.get("profit_release_scale"), default=None, min_positive=True)
+    depth_f = safe_pos_float(profit_depth, default=None)
+    profit_release_active = (
+        order_side == "SELL"
+        and depth_f is not None
+        and release_mult is not None and release_mult > 1.0
+        and release_scale is not None
+        and depth_f >= release_mult
+    )
 
     def _eval_ext_guard(
         mode_key: str,
@@ -141,6 +158,21 @@ def check_external_order_guards(
                             pass
                 if g_mode == "enforce":
                     if not d_allowed or d_scale <= 0.0:
+                        if (
+                            profit_release_active
+                            and guard_id in ("GI_WHALE", "GI_OBOOK")
+                            and d_brake == BrakeAction.DEFER_WAIT
+                        ):
+                            print(
+                                f"[{log_tag}_GUARD_PROFIT_RELEASE] {order_side} {symbol}: {d_reason} "
+                                f"-> partial exit scale={release_scale} "
+                                f"(profit_depth={depth_f:.2f}x >= {release_mult:.2f}x)"
+                            )
+                            effective_scale, active_reason = merge_guard_scale(
+                                effective_scale, active_reason, release_scale,
+                                f"{d_reason} (profit_release)",
+                            )
+                            return None
                         return False, d_reason, 0.0
                     effective_scale, active_reason = merge_guard_scale(effective_scale, active_reason, d_scale, d_reason)
             return None
@@ -304,6 +336,7 @@ class ExternalOrderGuardsEvaluator(OrderGuardEvaluatorBase):
         margins: Optional[Dict[str, Any]] = None,
         now: Optional[float] = None,
         bypass_guards: Optional[set[str]] = None,
+        profit_depth: Optional[float] = None,
     ) -> Tuple[bool, str, float]:
         return check_external_order_guards(
             symbol,
@@ -312,6 +345,7 @@ class ExternalOrderGuardsEvaluator(OrderGuardEvaluatorBase):
             margins=margins,
             now=now,
             bypass_guards=bypass_guards,
+            profit_depth=profit_depth,
         )
 
 

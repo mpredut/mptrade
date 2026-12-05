@@ -53,6 +53,34 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             self.assertTrue(order_guard.profit_guard(
                 provider, "TAOUSDC", "SELL", 290.0, 1.15, window_ref=276.0))
 
+    def test_profit_guard_passes_profit_depth_to_intelligence(self):
+        """Stage 1 reuses its resolved profit diff to hand Stage 2 a profit_depth (diff / margin)."""
+        captured = {}
+
+        def spy(provider, symbol, order_type, price, **kw):
+            captured["depth"] = kw.get("profit_depth")
+            return True, "ok", 1.0
+
+        with patch.object(order_guard, "_MARGINS", _margins()), \
+             patch.object(order_guard, "check_intelligence_guards", spy):
+            provider = _Provider("binance")
+            # Deep profit: (66.0 - 62.1) / 62.1 = 6.28% -> 5.46x the 1.15% margin.
+            self.assertTrue(order_guard.profit_guard(
+                provider, "HYPEUSDC", "SELL", 66.0, 1.15, window_ref=62.1, qty=1.0))
+            self.assertIsNotNone(captured["depth"])
+            self.assertGreaterEqual(captured["depth"], 3.0)
+            # Shallow profit still clears Stage 1 but carries a sub-release depth.
+            captured.clear()
+            self.assertTrue(order_guard.profit_guard(
+                provider, "HYPEUSDC", "SELL", 63.0, 1.15, window_ref=62.1, qty=1.0))
+            self.assertIsNotNone(captured["depth"])
+            self.assertLess(captured["depth"], 3.0)
+            # Below the margin: Stage 1 blocks, Stage 2 (and the depth) is never reached.
+            captured.clear()
+            self.assertFalse(order_guard.profit_guard(
+                provider, "HYPEUSDC", "SELL", 62.5, 1.15, window_ref=62.1, qty=1.0))
+            self.assertNotIn("depth", captured)
+
     def test_other_venues_keep_the_buy_reference(self):
         with patch.object(order_guard, "_MARGINS", _margins(binance_buy_reference="off")):
             self.assertFalse(order_guard.profit_guard(

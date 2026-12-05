@@ -588,6 +588,7 @@ _REQUIRED_ORDER_GUARD_KEYS = frozenset(
         "whale_wall_usd_limit", "min_buy_imbalance", "max_sell_imbalance",
         "high_stake_min_notional_usd", "funding_guard_mode", "funding_max_long_rate",
         "funding_min_short_rate", "funding_crowding_policy", "funding_crowded_scale",
+        "profit_release_diff_mult", "profit_release_scale",
         # Pillar 2 Sub-Module: Smart Stop-Loss
         "smart_sl_mode", "smart_sl_max_threshold_pct", "smart_sl_grace_seconds",
         "smart_sl_disaster_buffer_pct", "smart_sl_min_whale_long_pct", "smart_sl_min_taker_ratio",
@@ -772,6 +773,17 @@ def _validate_margins_cfg(m: Dict[str, Any], path: str) -> None:
         raise ValueError(
             f"Invalid funding rate bounds in {path}: require funding_min_short_rate ({min_short_rate}) "
             f"< 0 < funding_max_long_rate ({max_long_rate})"
+        )
+
+    release_mult = safe_pos_float(m.get("profit_release_diff_mult"), default=None)
+    release_scale = safe_pos_float(m.get("profit_release_scale"), default=None)
+    if release_mult is None or release_mult <= 1.0:
+        raise ValueError(
+            f"Invalid profit_release_diff_mult {m.get('profit_release_diff_mult')!r} in {path}; must be > 1.0"
+        )
+    if release_scale is None or release_scale > 1.0:
+        raise ValueError(
+            f"Invalid profit_release_scale {m.get('profit_release_scale')!r} in {path}; must be in (0, 1.0]"
         )
 
 
