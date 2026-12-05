@@ -3,8 +3,8 @@
 Evidence (offline/research/v_patterns, five years of 1-minute data): after a sharp fall, a
 resting bid placed under the trigger price and held one day paid on BTC, and the deeper the bid
 the better the outcome. Existing bots exit the position in profit. Every order passes the guards
-of ``Instrument.place()`` except the trend-weighted 24h quantity budget: that budget is at its
-minimum exactly during a fall, and the module carries its own hard cap (one capped bid per episode).
+of ``Instrument.place()`` except the three in ``BYPASS_GUARDS``: they refuse or shrink a BUY exactly
+in the heavy-selling context this bid is built for, and the module carries its own hard cap.
 """
 from __future__ import annotations
 
@@ -44,11 +44,16 @@ from state_stores.fallbuyer_state import FallbuyerStateStore
 load_root_config()
 
 MODULE = "fallbuyer"
+# G_QLIMIT1: the trend-weighted 24h budget sits at its floor during a fall. GI_WHALE and GLLM1 scale down
+# or veto a BUY under net taker selling, yet on five years of data the heavier the selling before the
+# trigger, the better the bid paid (BTC: 80-88% positive under a 0.85 buy/sell ratio, 68% above it).
+BYPASS_GUARDS = frozenset({"G_QLIMIT1", "GI_WHALE", "GLLM1"})
 BUDGET_KEY = "fallbuyer.budget_usd"
 FALL_PCT_KEY = "fallbuyer.fall_pct"
 REQUIRED_CONFIG_KEYS = (
     "FB_CHECK_INTERVAL_SEC", "FB_FALL_ANCHOR_WINDOW_MIN", "FB_FALL_WINDOWS_MIN",
     "FB_BID_DEPTH_RATIO", "FB_BID_VALIDITY_WINDOWS", "FB_EPISODE_COOLDOWN_MIN", "FB_ORDER_MISSING_CONFIRMATIONS",
+    "FB_MAX_FREE_CASH_RATIO",
 )
 validate_required_env_keys(REQUIRED_CONFIG_KEYS, label="FallBuyer")
 CHECK_INTERVAL_SECONDS = required_float_env("FB_CHECK_INTERVAL_SEC")
@@ -60,8 +65,11 @@ BID_DEPTH_RATIO = required_float_env("FB_BID_DEPTH_RATIO")
 BID_VALIDITY_WINDOWS = required_float_env("FB_BID_VALIDITY_WINDOWS")
 EPISODE_COOLDOWN_SECONDS = required_float_env("FB_EPISODE_COOLDOWN_MIN") * 60.0
 ORDER_MISSING_CONFIRMATIONS = required_int_env("FB_ORDER_MISSING_CONFIRMATIONS")
-if not FALL_WINDOWS_MIN or not 0.0 < BID_DEPTH_RATIO < 1.0:
-    raise ValueError("FallBuyer: FB_FALL_WINDOWS_MIN must be set and FB_BID_DEPTH_RATIO must be in (0, 1)")
+MAX_FREE_CASH_RATIO = required_float_env("FB_MAX_FREE_CASH_RATIO")
+if not FALL_WINDOWS_MIN or not 0.0 < BID_DEPTH_RATIO < 1.0 or not 0.0 < MAX_FREE_CASH_RATIO <= 1.0:
+    raise ValueError(
+        "FallBuyer: FB_FALL_WINDOWS_MIN must be set, FB_BID_DEPTH_RATIO in (0, 1) and FB_MAX_FREE_CASH_RATIO in (0, 1]"
+    )
 
 _STOP_EVENT = threading.Event()
 _LAST_SUBMIT_OUTCOME: dict = {}
@@ -138,7 +146,7 @@ def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, r
         print(f"[{symbol}] fall {fall['fall_pct']:.2f}% in {fall['window_min']:g}m but no free {quote_asset}; skip.")
         return False
     bid_price = fall["bid_price"]
-    qty = min(budget_usd, free_cash) / bid_price
+    qty = min(budget_usd, free_cash * MAX_FREE_CASH_RATIO) / bid_price
     # One client order ID per episode: a refused attempt is retried under the same ID.
     cid = "FB_" + hashlib.sha256(f"{MODULE}:{symbol}:{math.trunc(episode_ts)}".encode("utf-8")).hexdigest()[:28]
     lifecycle = _lifecycle(symbol, fall["validity_sec"])
@@ -151,7 +159,7 @@ def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, r
     def _submit():
         resp = mkt.place(
             symbol, "BUY", bid_price, qty, force=False, smart=False, caller_owns_retry=True,
-            bypass_guards={"G_QLIMIT1"}, module=MODULE, wait_for_trend=True, client_order_id=cid,
+            bypass_guards=set(BYPASS_GUARDS), module=MODULE, wait_for_trend=True, client_order_id=cid,
             motivation="fallbuyer_deep_bid", _outcome_context=_LAST_SUBMIT_OUTCOME,
         )
         return propagate_submission_refusal(resp, _LAST_SUBMIT_OUTCOME)

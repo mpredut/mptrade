@@ -850,6 +850,8 @@ def evaluate_ai_stop_loss_deferral(
     now_ts: float,
     recent_bot_buy: Optional[Mapping[str, Any]] = None,
     bot_entry_grace_min: float = DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
+    owner_buys: Optional[Mapping[str, Optional[Mapping[str, Any]]]] = None,
+    owner_entry_grace_min: Optional[Mapping[str, float]] = None,
     vel_5m: Optional[float] = None,
     margin_pct: Optional[float] = None,
 ) -> tuple[bool, str, dict[str, Any]]:
@@ -857,15 +859,23 @@ def evaluate_ai_stop_loss_deferral(
 
     - Bot-entry grace: a position a bot bought less than ``bot_entry_grace_min`` ago is the bot's to manage.
       Right after a drawdown buy "structure broken" is always true, so an immediate stop only sells the low.
+      ``owner_buys`` holds the latest BUY of each bot owner with its own grace in ``owner_entry_grace_min``
+      (an entry that needs longer, such as a deep bid held through its tested horizon).
     - Sharp fall: while the price is falling by at least one profit margin per kinematic window, selling loses
       on average against holding. On 2021-2026 one-minute data (BTC, ETH, SOL, TAO, ARB) selling into such a
       fall and buying back 20 minutes later lost in every symbol; acceleration and braking added nothing.
     Missing or stale inputs never defer: an exit is not blocked by a failed read.
     """
     metrics: dict[str, Any] = {}
-    grace_min = safe_nonneg_float(bot_entry_grace_min, default=DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN)
-    if grace_min > 0.0 and isinstance(recent_bot_buy, Mapping):
-        buy_ts = parse_pos_epoch_s(recent_bot_buy.get("ts")) or 0.0
+    graces = [(recent_bot_buy, safe_nonneg_float(bot_entry_grace_min, default=DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN))]
+    graces += [
+        (buy, safe_nonneg_float((owner_entry_grace_min or {}).get(owner), default=0.0))
+        for owner, buy in (owner_buys or {}).items()
+    ]
+    for buy, grace_min in graces:
+        if not grace_min > 0.0 or not isinstance(buy, Mapping):
+            continue
+        buy_ts = parse_pos_epoch_s(buy.get("ts")) or 0.0
         age_min = (resolve_now_ts(now_ts) - buy_ts) / 60.0
         if buy_ts > 0.0 and 0.0 <= age_min < grace_min:
             metrics.update(bot_buy_age_min=round(age_min, 1), bot_entry_grace_min=grace_min)

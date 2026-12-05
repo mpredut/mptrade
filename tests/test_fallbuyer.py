@@ -130,8 +130,10 @@ def test_one_bid_per_episode_capped_by_budget_and_free_cash(venue):
     venue.step(root)
     (order,) = venue.places
     cid = order["client_order_id"]
-    assert order["side"] == "BUY" and order["module"] == fb.MODULE and order["bypass_guards"] == {"G_QLIMIT1"}
-    assert order["qty"] * order["price"] == pytest.approx(200.0)
+    assert order["side"] == "BUY" and order["module"] == fb.MODULE
+    assert order["bypass_guards"] == fb.BYPASS_GUARDS == {"G_QLIMIT1", "GI_WHALE", "GLLM1"}
+    # Free cash is 200: the bid takes the reserve share of it, since the 500 budget is larger.
+    assert order["qty"] * order["price"] == pytest.approx(200.0 * fb.MAX_FREE_CASH_RATIO)
     assert order["price"] == pytest.approx(95.0 * (1 - fb.BID_DEPTH_RATIO * 0.05))
     assert cid.startswith("FB_") and order_id_context.resolve_order_owner(cid) == "fallbuyer"
     assert not order_id_context.is_order_repriceable_by_monitororder(cid)
@@ -145,6 +147,13 @@ def test_one_bid_per_episode_capped_by_budget_and_free_cash(venue):
     assert "pending" not in root["BTCUSDC"]
     venue.step(root)
     assert len(venue.places) == 1
+
+
+def test_the_budget_caps_the_bid_when_free_cash_is_plentiful(venue):
+    venue.now += 60.0
+    fb.evaluate_symbol("BTCUSDC", 40.0, ANCHOR_PCT, ["BTCUSDC"], {}, STATE, venue.now)
+    (order,) = venue.places
+    assert order["qty"] * order["price"] == pytest.approx(40.0)
 
 
 def test_a_refused_attempt_leaves_the_episode_open_and_is_retried_under_the_same_id(venue):

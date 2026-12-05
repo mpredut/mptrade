@@ -6,6 +6,7 @@ executed independently from the gateway, backtests, audits, or CLI tools.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 from botcore import (
@@ -76,6 +77,11 @@ def normalize_advisory_mode(raw: Any, default: str = DEFAULT_ADVISORY_MODE) -> s
     return default if default in _VALID_ADVISORY_MODES else DEFAULT_ADVISORY_MODE
 
 
+# ``autonomous_trading_stop_loss_<owner>_entry_grace_min``: the stop-loss grace after a BUY of one bot
+# owner; ``bot`` is the default that covers every bot and operator BUY.
+_OWNER_ENTRY_GRACE_KEY_RE = re.compile(r"^autonomous_trading_stop_loss_(?P<owner>[a-z0-9_]+)_entry_grace_min$")
+
+
 def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
     """Parse optional asymmetric ``by=AI`` circuit-breaker and survival guard parameters from ``order_guard.conf``."""
     cfg = conf if isinstance(conf, dict) else {}
@@ -136,6 +142,13 @@ def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
             cfg.get("autonomous_trading_stop_loss_bot_entry_grace_min"),
             default=DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
         ),
+        "stop_loss_owner_entry_grace_min": {
+            key_match.group("owner"): owner_grace
+            for key, raw_grace in cfg.items()
+            if (key_match := _OWNER_ENTRY_GRACE_KEY_RE.match(str(key)))
+            and key_match.group("owner") != "bot"
+            and (owner_grace := safe_pos_float(raw_grace, default=None)) is not None
+        },
         "scorecard_window_trades": safe_nonneg_int(
             cfg.get("autonomous_trading_scorecard_window_trades"),
             default=DEFAULT_SCORECARD_WINDOW_TRADES,

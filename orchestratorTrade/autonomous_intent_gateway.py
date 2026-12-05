@@ -167,7 +167,12 @@ from providers.intent_telemetry import (
     TERMINAL_TRADE_PLAN_STATUSES,
     extract_frozen_trade_plan_status,
 )
-from providers.order_id_context import ScopedOrderIdSet, extract_client_order_id, resolve_order_actor
+from providers.order_id_context import (
+    ScopedOrderIdSet,
+    extract_client_order_id,
+    resolve_order_actor,
+    resolve_order_owner,
+)
 from providers.order_ohlc_utils import extract_executed_qty, extract_remaining_qty
 from providers.order_status_ssot import NON_FILL_ORDER_STATUSES
 from providers.portfolio_state_store import resolve_kraken_trade_cache_position
@@ -245,6 +250,7 @@ class AutonomousIntentGateway:
         self.guard_override_min_confidence: float = cb_cfg["guard_override_min_confidence"]
         self.risk_budget_nav_pct: float = cb_cfg["risk_budget_nav_pct"]
         self.stop_loss_bot_entry_grace_min: float = cb_cfg["stop_loss_bot_entry_grace_min"]
+        self.stop_loss_owner_entry_grace_min: Dict[str, float] = cb_cfg["stop_loss_owner_entry_grace_min"]
         self.scorecard_window_trades: int = cb_cfg["scorecard_window_trades"]
         self.scorecard_max_loss_streak: int = cb_cfg["scorecard_max_loss_streak"]
         self.scorecard_cooldown_hours: float = cb_cfg["scorecard_cooldown_hours"]
@@ -612,8 +618,13 @@ class AutonomousIntentGateway:
         all_intents: List[Dict[str, Any]],
         window_sec: float = 1800.0,
         actors: Tuple[str, ...] = ("BOT",),
+        *,
+        owners: Optional[frozenset] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Return latest opposite-side fill by ``actors`` in the last ``window_sec`` from local provider order cache (mock-safe)."""
+        """Return latest opposite-side fill by ``actors`` (and bot ``owners``, when given) in the last ``window_sec``.
+
+        Reads the local provider order cache (mock-safe).
+        """
         opp = opposite_side(decision)
         if opp not in ("BUY", "SELL"):
             return None
@@ -649,6 +660,8 @@ class AutonomousIntentGateway:
                 continue
             actor = resolve_order_actor(ord_item, known_ai_order_ids=known_ai_oids, venue=inst_venue, symbol=inst.symbol)
             if actor not in actors:
+                continue
+            if owners is not None and resolve_order_owner(extract_client_order_id(ord_item, default="")) not in owners:
                 continue
             ts_s = extract_timestamp_s(ord_item, default=0.0) or 0.0
             px_f = extract_order_price(ord_item, default=0.0) or 0.0
@@ -1302,6 +1315,7 @@ class AutonomousIntentGateway:
                     margin_pct = get_margin_cfg(venue)
                 except Exception:
                     margin_pct = None
+                owner_grace_min = getattr(self, "stop_loss_owner_entry_grace_min", {})
                 sl_ok, sl_reason, sl_metrics = evaluate_ai_stop_loss_deferral(
                     symbol=symbol,
                     venue=venue,
@@ -1314,6 +1328,13 @@ class AutonomousIntentGateway:
                         else None
                     ),
                     bot_entry_grace_min=grace_min,
+                    owner_buys={
+                        owner: self._resolve_recent_bot_opposite_fill(
+                            inst, decision, now_ts, all_intents, owner_min * 60.0, owners=frozenset({owner})
+                        )
+                        for owner, owner_min in owner_grace_min.items()
+                    },
+                    owner_entry_grace_min=owner_grace_min,
                     vel_5m=vel_5m,
                     margin_pct=margin_pct,
                 )
