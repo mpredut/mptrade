@@ -516,6 +516,7 @@ class AutonomousIntentGateway:
         symbol: str = "",
         venue: str = "",
         confidence: float = 0.0,
+        all_intents: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Per-symbol 24h add budget from every buyer's fills, resting bids and the live unified NAV (None = unavailable).
 
@@ -539,11 +540,13 @@ class AutonomousIntentGateway:
                 own = _parse_bool_flag(intent.get("replace_open_orders"), False)
                 bots = _parse_bool_flag(intent.get("cancel_bot_open_orders"), False)
                 may_preempt = self._build_non_ai_cancel_filter(symbol, venue, "BUY", price, confidence, "NORMAL")
+                # Venues that rewrite the client order ID (Hyperliquid, Kraken) identify an AI order by its order ID.
+                known_ai_oids = collect_known_ai_order_ids(all_intents or [], venue=venue, symbol=symbol)
                 for o in open_buys:
                     is_named = bool(
                         {str(extract_order_id(o, default="")), str(extract_client_order_id(o, default=""))} & named
                     )
-                    if resolve_order_actor(o) == "AI":
+                    if resolve_order_actor(o, known_ai_order_ids=known_ai_oids, venue=venue, symbol=symbol) == "AI":
                         if is_named or own:
                             replaced_buys.append(o)
                     elif (is_named or bots) and (may_preempt is None or may_preempt(o, "BUY")):
@@ -1282,7 +1285,8 @@ class AutonomousIntentGateway:
                 ),
                 risk_budget=(
                     self._resolve_symbol_risk_budget(
-                        inst, price, now_ts, intent=intent, symbol=symbol, venue=venue, confidence=confidence
+                        inst, price, now_ts, intent=intent, symbol=symbol, venue=venue, confidence=confidence,
+                        all_intents=all_intents,
                     )
                     if budget_on
                     else None

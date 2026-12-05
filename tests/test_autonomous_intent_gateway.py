@@ -7415,6 +7415,18 @@ def test_risk_budget_does_not_count_the_resting_bids_an_ai_buy_replaces(temp_wor
     own = _budget({"decision": "BUY", "replace_open_orders": True}, 0.86)
     assert own["replaced_usd"] == pytest.approx(300.0) and own["used_usd"] == pytest.approx(6869.55)
     assert _budget({"decision": "BUY", "cancel_order_ids": ["ai_old"]}, 0.86)["replaced_usd"] == pytest.approx(300.0)
+    # A venue that rewrites the client order ID (Hyperliquid, Kraken): the AI's own bid is known by its order ID
+    venue_bid = {"orderId": "9001", "cloid": "0xa7d198fd0b704ae4af78c2a1b6e5d4f3", "side": "BUY", "price": "150.0", "origQty": "2.0"}
+    swap_intent = {"decision": "BUY", "replace_open_orders": True}
+    ai_history = [{"symbol": "TAOUSDC", "venue": "binance", "execution_payload": {"orderId": "9001"}}]
+    for known_intents, credited in ((None, 0.0), (ai_history, 300.0)):
+        inst.open_orders.return_value = [dict(venue_bid)]
+        with nav:
+            venue_budget = gw._resolve_symbol_risk_budget(
+                inst, 140.1, time.time(), intent=swap_intent, symbol="TAOUSDC", venue="binance", confidence=0.86,
+                all_intents=known_intents,
+            )
+        assert venue_budget["replaced_usd"] == pytest.approx(credited)
     # A bot bid is never the AI's to replace, at any confidence or price, so it always counts as used
     for intent, conf, px in (
         ({"decision": "BUY", "cancel_order_ids": ["733775933"]}, 0.95, 140.1),

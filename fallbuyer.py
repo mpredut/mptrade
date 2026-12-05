@@ -16,8 +16,10 @@ import time
 
 import numpy as np
 
+import order_guard
 from botcore import (
     load_root_config,
+    profit_diff_pct,
     require_pos_float,
     required_env,
     required_float_env,
@@ -84,17 +86,22 @@ def window_trigger_pct(anchor_pct: float, window_min: float) -> float:
 def evaluate_fall(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
     """Pure: return the widest triggered window as ``{window_min, fall_pct, bid_price, validity_sec}``."""
     ts_arr, px_arr = np.asarray(ts_sec, dtype=np.float64), np.asarray(px, dtype=np.float64)
-    if not ts_arr.size or now_ts - ts_arr[-1] > PRICE_24_SYNC_INTERVAL_SEC + CHECK_INTERVAL_SECONDS:
+    valid = np.isfinite(px_arr) & (px_arr > 0.0)
+    ts_arr, px_arr = ts_arr[valid], px_arr[valid]
+    max_gap_sec = PRICE_24_SYNC_INTERVAL_SEC + CHECK_INTERVAL_SECONDS
+    if not ts_arr.size or now_ts - ts_arr[-1] > max_gap_sec:
         return None
     last = px_arr[-1]
     for window_min in sorted(FALL_WINDOWS_MIN, reverse=True):
-        idx = np.searchsorted(ts_arr, now_ts - window_min * 60.0, side="right") - 1
-        if idx < 0:
+        window_start = now_ts - window_min * 60.0
+        idx = np.searchsorted(ts_arr, window_start, side="right") - 1
+        if idx < 0 or window_start - ts_arr[idx] > max_gap_sec:  # A gap in the series would stretch the window.
             continue
         fall_pct = (1.0 - last / px_arr[idx]) * 100.0
         if fall_pct >= window_trigger_pct(anchor_pct, window_min):
             return {
                 "window_min": window_min,
+                "price": last,
                 "fall_pct": fall_pct,
                 "bid_price": last * (1.0 - BID_DEPTH_RATIO * fall_pct / 100.0),
                 "validity_sec": BID_VALIDITY_WINDOWS * window_min * 60.0,
@@ -117,7 +124,7 @@ def _lifecycle(symbol: str, validity_sec: float):
     if key not in _LIFECYCLES:
         _LIFECYCLES[key] = mkt.tracked_order_lifecycle(
             provider_name=pname, venue=pname.capitalize(), missing_confirmations=ORDER_MISSING_CONFIRMATIONS,
-            retry_on_lookup_error=True, max_age_seconds=validity_sec, audit=ExecutionAudit(),
+            retry_on_lookup_error=False, max_age_seconds=validity_sec, audit=ExecutionAudit(),
         )
     return _LIFECYCLES[key]
 
@@ -141,12 +148,16 @@ def _persistor(root: dict, path: str, symbol: str):
 def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, root: dict, path: str) -> bool:
     """Submit the bid of one episode; return True once the venue may hold it (accepted or ambiguous)."""
     _, quote_asset = resolve_assets(symbol)
-    free_cash = safe_pos_float(mkt.provider_by_name(mkt.provider_name_for(symbol)).free_balance(quote_asset), default=None)
+    pname = mkt.provider_name_for(symbol)
+    free_cash = safe_pos_float(mkt.provider_by_name(pname).free_balance(quote_asset), default=None)
     if free_cash is None:
         print(f"[{symbol}] fall {fall['fall_pct']:.2f}% in {fall['window_min']:g}m but no free {quote_asset}; skip.")
         return False
     bid_price = fall["bid_price"]
     qty = min(budget_usd, free_cash * MAX_FREE_CASH_RATIO) / bid_price
+    # The short-trend gate (GT_S) judges a BUY that can execute now. A bid at least the venue profit margin
+    # under the price fills only on a further drop and is exempt: the same rule as Instrument.probe_entry_gates.
+    resting = profit_diff_pct("BUY", bid_price, fall["price"]) >= order_guard.get_margin_cfg(pname)
     # One client order ID per episode: a refused attempt is retried under the same ID.
     cid = "FB_" + hashlib.sha256(f"{MODULE}:{symbol}:{math.trunc(episode_ts)}".encode("utf-8")).hexdigest()[:28]
     lifecycle = _lifecycle(symbol, fall["validity_sec"])
@@ -159,7 +170,7 @@ def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, r
     def _submit():
         resp = mkt.place(
             symbol, "BUY", bid_price, qty, force=False, smart=False, caller_owns_retry=True,
-            bypass_guards=set(BYPASS_GUARDS), module=MODULE, wait_for_trend=True, client_order_id=cid,
+            bypass_guards=set(BYPASS_GUARDS), module=MODULE, wait_for_trend=not resting, client_order_id=cid,
             motivation="fallbuyer_deep_bid", _outcome_context=_LAST_SUBMIT_OUTCOME,
         )
         return propagate_submission_refusal(resp, _LAST_SUBMIT_OUTCOME)

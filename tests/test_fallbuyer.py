@@ -47,6 +47,14 @@ def test_bid_depth_scales_with_the_observed_fall():
     assert fall["validity_sec"] == pytest.approx(fb.BID_VALIDITY_WINDOWS * 3600.0)
 
 
+def test_a_gap_at_the_window_start_or_a_bad_price_never_triggers():
+    # No sample near the start of either window: an old price must not stand in for it.
+    assert fb.evaluate_fall(*_series([(300, 100.0), (0, 90.0)]), NOW, ANCHOR_PCT) is None
+    # Non-finite and non-positive prices are dropped, so the last good sample is the reference.
+    fall = fb.evaluate_fall(*_series([(61, 100.0), (60.5, float("nan")), (60.2, 0.0), (0, 95.0)]), NOW, ANCHOR_PCT)
+    assert fall["fall_pct"] == pytest.approx(5.0) and fall["price"] == pytest.approx(95.0)
+
+
 def test_widest_triggered_window_wins():
     fall = fb.evaluate_fall(*_series([(241, 100.0), (61, 95.0), (0, 90.0)]), NOW, ANCHOR_PCT)
     assert fall["window_min"] == 240 and fall["fall_pct"] == pytest.approx(10.0)
@@ -72,6 +80,7 @@ class _Venue:
         self.now = NOW
         self.refuse_reason = None
         self.ambiguous = False
+        self.lookup_error = False
         self.places = []
         self.cancelled = []
         self.status = OrderStatus("open", 0.0, 0.0, 0.0)
@@ -87,6 +96,8 @@ class _Venue:
         return {"orderId": "777", "status": "NEW", "price": price, "origQty": qty}
 
     def order_by_client_id(self, symbol, client_order_id, *, provider_name=None):
+        if self.lookup_error:
+            raise ConnectionError("venue lookup timed out")
         return None
 
     def order_status(self, symbol, order_id, *, provider_name=None):
@@ -114,7 +125,7 @@ def venue(monkeypatch):
         fb, "_lifecycle",
         lambda symbol, validity_sec: TrackedOrderLifecycle(
             v, provider_name="binance", missing_confirmations=fb.ORDER_MISSING_CONFIRMATIONS,
-            retry_on_lookup_error=True, max_age_seconds=validity_sec, clock=lambda: v.now,
+            retry_on_lookup_error=False, max_age_seconds=validity_sec, clock=lambda: v.now,
         ),
     )
     monkeypatch.setattr(fb.FallbuyerStateStore, "save_state", lambda root, path: None)
@@ -132,6 +143,8 @@ def test_one_bid_per_episode_capped_by_budget_and_free_cash(venue):
     cid = order["client_order_id"]
     assert order["side"] == "BUY" and order["module"] == fb.MODULE
     assert order["bypass_guards"] == fb.BYPASS_GUARDS == {"G_QLIMIT1", "GI_WHALE", "GLLM1"}
+    # The bid rests 3.75% under the price, more than the venue profit margin: the short-trend gate is not asked.
+    assert order["wait_for_trend"] is False
     # Free cash is 200: the bid takes the reserve share of it, since the 500 budget is larger.
     assert order["qty"] * order["price"] == pytest.approx(200.0 * fb.MAX_FREE_CASH_RATIO)
     assert order["price"] == pytest.approx(95.0 * (1 - fb.BID_DEPTH_RATIO * 0.05))
@@ -186,12 +199,28 @@ def test_an_unfilled_bid_is_cancelled_after_its_validity_and_spends_the_episode(
     assert len(venue.places) == 1
 
 
-def test_a_submit_the_venue_never_saw_reopens_the_episode(venue):
+def test_a_bid_inside_the_profit_margin_still_waits_for_the_short_trend(venue, monkeypatch):
+    monkeypatch.setattr(fb, "BID_DEPTH_RATIO", 0.1)  # 0.5% under the price: it could execute almost at once.
+    venue.step({})
+    assert venue.places[0]["wait_for_trend"] is True
+
+
+def test_a_submit_the_venue_never_saw_reopens_the_episode_only_after_clean_misses(venue):
     root = {}
     venue.ambiguous = True
     venue.step(root)
     assert root["BTCUSDC"]["bid_episode_ts"] == root["BTCUSDC"]["episode_ts"]
-    venue.step(root)  # Lookup by client order ID misses: confirmed absent.
+    # A failed lookup proves nothing: the bid stays tracked and is not submitted again.
+    venue.lookup_error = True
+    for _ in range(fb.ORDER_MISSING_CONFIRMATIONS + 2):
+        venue.step(root)
+    assert "pending" in root["BTCUSDC"] and len(venue.places) == 1
+    # Clean "not found" answers, one per cycle, confirm the venue never held it.
+    venue.lookup_error = False
+    for _ in range(fb.ORDER_MISSING_CONFIRMATIONS - 1):
+        venue.step(root)
+    assert "pending" in root["BTCUSDC"]
+    venue.step(root)
     assert "pending" not in root["BTCUSDC"] and "bid_episode_ts" not in root["BTCUSDC"]
 
 
