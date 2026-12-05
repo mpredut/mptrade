@@ -40,7 +40,7 @@ from orchestratorOS.supervisor.prompt_sections import (
 )
 
 
-from tests.conftest import DummyGeminiClient
+from tests.conftest import DummyLlmClient
 
 
 def test_wave3_p2_1_prompt_reframing_tca_rubric_and_size_bounds():
@@ -447,7 +447,7 @@ def test_wave4_p3_five_secondary_ai_prompts(tmp_path):
     now_ts = time.time()
 
     # 1. GeopoliticalThreatAnalyzer: emerging_crisis_terms + <=220 chars + risk_score anchors
-    geo_client = DummyGeminiClient({
+    geo_client = DummyLlmClient({
         "threat_level": "ELEVATED",
         "risk_score": 0.52,
         "summary": "Escalating Red Sea shipping strikes lifted Brent while ES=F dipped modestly.",
@@ -474,7 +474,7 @@ def test_wave4_p3_five_secondary_ai_prompts(tmp_path):
     assert "NORMAL 0.0-0.35, ELEVATED 0.36-0.69, CRITICAL_SHOCK 0.70-1.0" in geo_client.last_prompt
 
     # 2. SentimentAdvisor: hysteresis rule against intraday chop
-    sa_client = DummyGeminiClient({
+    sa_client = DummyLlmClient({
         "market_bias": "NEUTRAL",
         "risk_level": "MODERATE",
         "confidence": 0.80,
@@ -500,7 +500,7 @@ def test_wave4_p3_five_secondary_ai_prompts(tmp_path):
     assert "'" not in fmt_nested and "{" not in fmt_nested
     assert "spread_bps=12.5" in fmt_nested and "walls(bid=100.0)" in fmt_nested
 
-    hsg_client = DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Strong RTH flow"})
+    hsg_client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Strong RTH flow"})
     hsg = HighStakeGuard(gemini_client=hsg_client, min_notional_usd=500.0, notify_enabled=False)
     hsg.check(
         "NVDA_US_EQ",
@@ -530,7 +530,7 @@ def test_wave4_p3_five_secondary_ai_prompts(tmp_path):
     assert "STALE TELEMETRY POLICY" in p_cr_buy
 
     # 4. PostStopReentryGuard: currency resolution + equities persona/policies + stale rule
-    psg_client = DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Confirmed reclaim"})
+    psg_client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Confirmed reclaim"})
     psg = PostStopReentryGuard(gemini_client=psg_client, notify_enabled=False)
     psg.check(
         symbol="SPCX_US_EQ",

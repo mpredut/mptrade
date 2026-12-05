@@ -63,7 +63,7 @@ from providers.market_api import BinanceProvider, MarketApi
 from providers.quantity import QuantityDecision, decide_quantity
 from providers.strategy_executor import OrderReconciliationCapabilities, OrderStatus, ProviderError
 from qlimit_order_guard import check_qlimit2_order_guards
-from tests.conftest import DummyGeminiClient, DummySpotExecutionProvider, make_test_margins, make_test_regime_context
+from tests.conftest import DummyLlmClient, DummySpotExecutionProvider, make_test_margins, make_test_regime_context
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -1403,7 +1403,7 @@ class TestBatch6IntelligenceAndRoutingFixes:
 
     def test_batch7_high_stake_guard_symmetric_buy_sell_prompt_and_telemetry(self):
         """HighStakeGuard prompt and telemetry must be symmetric for BUY and SELL."""
-        client = DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "ok"})
+        client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "ok"})
         guard = HighStakeGuard(
             gemini_client=client,
             min_notional_eur=1000.0,

@@ -370,9 +370,9 @@ def test_cycle5_backfill_boundary_day_preserves_live_byte_offsets(tmp_path):
 
 def test_cycle5_gemini_cli_timeout_returns_unhandled_for_rest_fallback(monkeypatch):
     import subprocess
-    from intelligence.sentiment import gemini_client as gc
+    from intelligence.sentiment import llm_client as gc
 
-    cli = gc.GeminiClient.__new__(gc.GeminiClient)
+    cli = gc.LlmClient.__new__(gc.LlmClient)
     cli._cli_runner = "agy"
     cli._model = "gemini-2.5-pro"
     cli._JSON_MODE_LOCAL = SimpleNamespace(include_repo_rules=False)

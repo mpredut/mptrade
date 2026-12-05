@@ -28,11 +28,11 @@ from intelligence.sentiment.guards.post_stop_reentry_guard import (
 )
 import monitortrades as mt
 from providers.quantity import QuantityDecision
-from tests.conftest import DummyGeminiClient as FakeGeminiClient
+from tests.conftest import DummyLlmClient as FakeLlmClient
 
 
 def test_disabled_mode_allows():
-    client = FakeGeminiClient(response_dict={"decision": "REJECTED", "reason": "Trap"})
+    client = FakeLlmClient(response_dict={"decision": "REJECTED", "reason": "Trap"})
     guard = PostStopReentryGuard(gemini_client=client, mode="off", notify_enabled=False)
     dec = guard.check(
         symbol="TAOUSDC",
@@ -47,7 +47,7 @@ def test_disabled_mode_allows():
 
 
 def test_gemini_approved_allows_full_reentry():
-    client = FakeGeminiClient(response_dict={
+    client = FakeLlmClient(response_dict={
         "decision": "APPROVED",
         "suggested_scale": 1.0,
         "reason": "Strong whale accumulation with rising Open Interest",
@@ -71,7 +71,7 @@ def test_gemini_approved_allows_full_reentry():
 
 
 def test_gemini_rejected_vetoes_reentry():
-    client = FakeGeminiClient(response_dict={
+    client = FakeLlmClient(response_dict={
         "decision": "REJECTED",
         "suggested_scale": 0.0,
         "reason": "Whale taker flow is 0.62 net selling; bounce is a short-covering fakeout",
@@ -93,7 +93,7 @@ def test_gemini_rejected_vetoes_reentry():
 
 
 def test_gemini_downscaled_reduces_scale():
-    client = FakeGeminiClient(response_dict={
+    client = FakeLlmClient(response_dict={
         "decision": "DOWNSCALE",
         "suggested_scale": 0.5,
         "reason": "Uncertain bounce momentum, whale flow neutral",
@@ -114,7 +114,7 @@ def test_gemini_downscaled_reduces_scale():
 
 
 def test_shadow_mode_logs_without_blocking():
-    client = FakeGeminiClient(response_dict={
+    client = FakeLlmClient(response_dict={
         "decision": "REJECTED",
         "suggested_scale": 0.0,
         "reason": "Suspected dead-cat bounce",
@@ -134,7 +134,7 @@ def test_shadow_mode_logs_without_blocking():
 
 def test_fallback_handling_on_timeout():
     # Fallback allow
-    client = FakeGeminiClient(raises_timeout=True)
+    client = FakeLlmClient(raises_timeout=True)
     guard_allow = PostStopReentryGuard(gemini_client=client, fallback_action="allow", notify_enabled=False)
     dec_allow = guard_allow.check(symbol="TAOUSDC", current_price=264.0, last_sell_price=260.0, trough=258.0, bounce_pct=0.023)
     assert dec_allow.allowed is True
@@ -155,7 +155,7 @@ def test_fallback_handling_on_timeout():
 
 
 def test_telemetry_prompt_context():
-    client = FakeGeminiClient(response_dict={"decision": "APPROVED", "reason": "ok"})
+    client = FakeLlmClient(response_dict={"decision": "APPROVED", "reason": "ok"})
     guard = PostStopReentryGuard(gemini_client=client, notify_enabled=False)
     custom_telemetry = {
         "Whale Taker Flow": "Buyer/Seller ratio: 1.45 (regime: accumulation)",
@@ -272,7 +272,7 @@ def test_decision_caching_and_notify_cooldown():
     and suppress duplicate ntfy alerts within cache_ttl_sec."""
 
     clear_post_stop_reentry_cache()
-    client = FakeGeminiClient(response_dict={
+    client = FakeLlmClient(response_dict={
         "decision": "APPROVED",
         "suggested_scale": 1.0,
         "reason": "Whale accumulation confirmed",
@@ -715,7 +715,7 @@ def test_poststopreentryguard_mode_false_sets_mode_off_instead_of_iter125_s6():
             "post_stop_reentry_notify": False,
             "post_stop_reentry_cache_ttl_sec": 60.0,
         },
-        gemini_client=FakeGeminiClient(),
+        gemini_client=FakeLlmClient(),
     )
     assert psr_fac.mode == "off"
 
@@ -724,7 +724,7 @@ def test_get_post_stop_reentry_guard_tolerates_partial_margins_dict_without_post
     # 1. get_post_stop_reentry_guard tolerates partial margins dict without 'post_stop_reentry_mode'
     ps_guard = get_post_stop_reentry_guard(
         margins={"llm_guard_mode": "shadow"},
-        gemini_client=FakeGeminiClient({"decision": "APPROVED", "reason": "ok"}),
+        gemini_client=FakeLlmClient({"decision": "APPROVED", "reason": "ok"}),
     )
     assert ps_guard.mode == "shadow"
 
@@ -732,7 +732,7 @@ def test_poststopreentryguard_highstakeguard_tolerate_none_bool_cache_timestamps
     """[ITER180 #2] PostStopReentryGuard & HighStakeGuard tolerate None/bool cache timestamps."""
     # 2. PostStopReentryGuard & HighStakeGuard tolerate None/bool cache timestamps
     ps_enforced = PostStopReentryGuard(
-        gemini_client=FakeGeminiClient({"decision": "REJECTED", "reason": "trap"}),
+        gemini_client=FakeLlmClient({"decision": "REJECTED", "reason": "trap"}),
         cache_ttl_sec=60.0,
         notify_enabled=False,
     )
@@ -741,7 +741,7 @@ def test_poststopreentryguard_highstakeguard_tolerate_none_bool_cache_timestamps
     assert ps_dec.allowed is False
 
     hs_guard = HighStakeGuard(
-        gemini_client=FakeGeminiClient({"decision": "REJECTED", "reason": "risk"}),
+        gemini_client=FakeLlmClient({"decision": "REJECTED", "reason": "risk"}),
         cache_ttl_sec=60.0,
     )
     _HIGH_STAKE_DECISION_CACHE[("BTCUSDC", "BUY")] = (True, None)

@@ -13,13 +13,14 @@ import logging
 from typing import Any, Callable, Optional
 
 from botcore import clean_scalar_str, optional_env
-from intelligence.sentiment.llm_cli_common import (
+from intelligence.sentiment.llm_transport_base import (
+    HeadlessCliTransportBase,
     extract_cli_dict_payload,
     extract_cli_result_event,
     resolve_headless_cli_config,
     run_headless_cli_chat,
+    strip_think_blocks,
 )
-from intelligence.sentiment.openai_compat_rest import strip_think_blocks
 from state_io import parse_json_payload
 
 logger = logging.getLogger("intelligence.sentiment.qwen_cli_runner")
@@ -107,6 +108,17 @@ QWEN_CLI_MODEL_UNAVAILABLE_TOKENS: tuple[str, ...] = (
     "not recognized as a known model",
     "invalid model selection",
 )
+QWEN_CLI_QUOTA_EXHAUSTED_TOKENS: tuple[str, ...] = (
+    "used up your weekly credits",
+    "weekly credits",
+    "credits are expected to reset",
+    "out of credits",
+    "credit limit",
+    "quota exceeded",
+    "usage limit",
+    "daily credits",
+    "monthly credits",
+)
 QWEN_CLI_TRANSIENT_FAILURE_TOKENS: tuple[str, ...] = (
     "429",
     "too many requests",
@@ -121,20 +133,6 @@ QWEN_CLI_TRANSIENT_FAILURE_TOKENS: tuple[str, ...] = (
 )
 
 
-def classify_qwen_cli_failure(detail: Any) -> str:
-    """Classify a Qwen CLI failure detail as ``auth_expired``, ``model_unavailable``, ``transient``, or ``""``."""
-    txt = (clean_scalar_str(detail) or "").lower()
-    if not txt:
-        return ""
-    if any(tok in txt for tok in QWEN_CLI_AUTH_FAILURE_TOKENS):
-        return "auth_expired"
-    if any(tok in txt for tok in QWEN_CLI_MODEL_UNAVAILABLE_TOKENS):
-        return "model_unavailable"
-    if any(tok in txt for tok in QWEN_CLI_TRANSIENT_FAILURE_TOKENS):
-        return "transient"
-    return ""
-
-
 @dataclass(frozen=True)
 class QwenCliConfig:
     """Resolved runtime configuration for the headless Qwen Code CLI runner."""
@@ -143,60 +141,6 @@ class QwenCliConfig:
     models: tuple[str, ...]
     auth_type: str = DEFAULT_QWEN_CLI_AUTH_TYPE
     primary_topics: tuple[str, ...] = ()
-
-
-def strip_qwen_cli_prefix(model_name: Any) -> tuple[bool, str]:
-    """Return ``(is_qwen_cli, stripped_model_slug)`` while preserving model slug case."""
-    txt = clean_scalar_str(model_name) or ""
-    if not txt:
-        return False, ""
-    if txt.lower().startswith(QWEN_CLI_MODEL_PREFIX):
-        return True, txt[len(QWEN_CLI_MODEL_PREFIX) :].strip()
-    return False, txt
-
-
-def format_qwen_cli_model_id(model_slug: Any) -> str:
-    """Return canonical attribution identifier ``qwen_cli:<model_slug>``."""
-    _, slug = strip_qwen_cli_prefix(model_slug)
-    return f"{QWEN_CLI_MODEL_PREFIX}{slug}" if slug else ""
-
-
-def resolve_qwen_cli_config(
-    *,
-    bin_path: Optional[str] = None,
-    models: Optional[str | tuple[str, ...] | list[str]] = None,
-    auth_type: Optional[str] = None,
-    primary_topics: Optional[str | tuple[str, ...] | list[str]] = None,
-    require_executable: bool = True,
-    allow_empty_models: bool = False,
-) -> Optional[QwenCliConfig]:
-    """Resolve headless Qwen CLI configuration from explicit args or optional environment variables."""
-    resolved = resolve_headless_cli_config(
-        env_prefix="QWEN_CLI",
-        strip_fn=strip_qwen_cli_prefix,
-        bin_path=bin_path,
-        models=models,
-        primary_topics=primary_topics,
-        require_executable=require_executable,
-        allow_empty_models=allow_empty_models,
-    )
-    if resolved is None:
-        return None
-    eff_bin, eff_models, eff_topics = resolved
-    eff_auth = (
-        clean_scalar_str(
-            auth_type
-            if (isinstance(auth_type, str) and auth_type.strip())
-            else optional_env("QWEN_CLI_AUTH_TYPE", DEFAULT_QWEN_CLI_AUTH_TYPE)
-        )
-        or DEFAULT_QWEN_CLI_AUTH_TYPE
-    )
-    return QwenCliConfig(
-        bin_path=eff_bin,
-        models=eff_models,
-        auth_type=eff_auth,
-        primary_topics=eff_topics,
-    )
 
 
 def _extract_assistant_event_text(events: list[Any]) -> str:
@@ -219,28 +163,6 @@ def _extract_assistant_event_text(events: list[Any]) -> str:
     return ""
 
 
-def extract_qwen_cli_text(raw_stdout: Any) -> tuple[Optional[str], Optional[str]]:
-    """Extract final response text or error reason from ``qwen --output-format json`` stdout."""
-    raw = str(raw_stdout or "").strip()
-    if not raw:
-        return None, None
-    payload = parse_json_payload(raw, default=None)
-    if isinstance(payload, list):
-        for item in reversed(payload):
-            if isinstance(item, dict) and item.get("type") == "result":
-                text_out, err_msg = extract_cli_result_event(item, error_label="qwen_cli_error")
-                if err_msg:
-                    return None, err_msg
-                if text_out:
-                    return text_out, None
-                break
-        fallback_txt = _extract_assistant_event_text(payload)
-        return (fallback_txt or None), None
-    if isinstance(payload, dict):
-        return extract_cli_dict_payload(payload, error_label="qwen_cli_error")
-    return strip_think_blocks(raw) or None, None
-
-
 def is_hallucinated_tool_call_payload(parsed: Any) -> bool:
     """Return True when a parsed JSON dict looks like a fake CLI tool-call payload (e.g. ``{"command": ...}``)."""
     if not isinstance(parsed, dict) or not parsed:
@@ -249,25 +171,131 @@ def is_hallucinated_tool_call_payload(parsed: Any) -> bool:
     return bool(keys) and keys.issubset(_HALLUCINATED_TOOL_CALL_KEYS)
 
 
-def _reject_hallucinated_tool_call(model_slug: str, parsed_obj: Any) -> bool:
-    if not is_hallucinated_tool_call_payload(parsed_obj):
-        return False
-    logger.warning(
-        "Qwen CLI model '%s' returned hallucinated tool-call JSON (%s); trying next.",
-        model_slug,
-        ",".join(sorted(str(k) for k in parsed_obj)),
+class QwenCliTransport(HeadlessCliTransportBase):
+    """Level 3 concrete headless Qwen Code CLI transport."""
+
+    name: str = "qwen_cli"
+    prefix: str = QWEN_CLI_MODEL_PREFIX
+    is_external: bool = True
+    env_prefix: str = "QWEN_CLI"
+    transport_label: str = "Qwen CLI"
+    auth_failure_tokens: tuple[str, ...] = QWEN_CLI_AUTH_FAILURE_TOKENS
+    model_unavailable_tokens: tuple[str, ...] = QWEN_CLI_MODEL_UNAVAILABLE_TOKENS
+    quota_exhausted_tokens: tuple[str, ...] = QWEN_CLI_QUOTA_EXHAUSTED_TOKENS
+    transient_failure_tokens: tuple[str, ...] = QWEN_CLI_TRANSIENT_FAILURE_TOKENS
+    auth_remediation: str = (
+        "Re-authenticate the headless Qwen CLI on the trading host "
+        "(run `qwen`, then `/auth`, choose qwen-subscription)."
     )
-    return True
+    model_remediation: str = "Verify `QWEN_CLI_MODELS` via `qwen` `/model` and sign-in via `/auth`."
+    quota_remediation: str = (
+        "Qwen subscription credits are exhausted; routing automatically skips Qwen CLI until reset "
+        "and falls back to Claude Code / agy."
+    )
 
+    @classmethod
+    def resolve_config(
+        cls,
+        *,
+        bin_path: Optional[str] = None,
+        models: Optional[str | tuple[str, ...] | list[str]] = None,
+        auth_type: Optional[str] = None,
+        primary_topics: Optional[str | tuple[str, ...] | list[str]] = None,
+        require_executable: bool = True,
+        allow_empty_models: bool = False,
+    ) -> Optional[QwenCliConfig]:
+        resolved = resolve_headless_cli_config(
+            env_prefix=cls.env_prefix,
+            strip_fn=cls.strip_prefix,
+            bin_path=bin_path,
+            models=models,
+            primary_topics=primary_topics,
+            require_executable=require_executable,
+            allow_empty_models=allow_empty_models,
+        )
+        if resolved is None:
+            return None
+        eff_bin, eff_models, eff_topics = resolved
+        eff_auth = (
+            clean_scalar_str(
+                auth_type
+                if (isinstance(auth_type, str) and auth_type.strip())
+                else optional_env("QWEN_CLI_AUTH_TYPE", DEFAULT_QWEN_CLI_AUTH_TYPE)
+            )
+            or DEFAULT_QWEN_CLI_AUTH_TYPE
+        )
+        return QwenCliConfig(
+            bin_path=eff_bin,
+            models=eff_models,
+            auth_type=eff_auth,
+            primary_topics=eff_topics,
+        )
 
-def build_qwen_cli_command(
-    config: QwenCliConfig,
-    model_slug: str,
-    *,
-    allow_readonly_tools: bool = False,
-) -> list[str]:
-    """Build deterministic ``qwen`` CLI invocation flags (strictly headless by default, or read-only SRE mode)."""
-    if allow_readonly_tools:
+    @classmethod
+    def resolve_explicit_config(cls) -> Optional[QwenCliConfig]:
+        return cls.resolve_config(allow_empty_models=True)
+
+    @classmethod
+    def extract_text(cls, raw_stdout: Any) -> tuple[Optional[str], Optional[str]]:
+        raw = str(raw_stdout or "").strip()
+        if not raw:
+            return None, None
+        payload = parse_json_payload(raw, default=None)
+        if isinstance(payload, list):
+            for item in reversed(payload):
+                if isinstance(item, dict) and item.get("type") == "result":
+                    text_out, err_msg = extract_cli_result_event(item, error_label="qwen_cli_error")
+                    if err_msg:
+                        return None, err_msg
+                    if text_out:
+                        return text_out, None
+                    break
+            fallback_txt = _extract_assistant_event_text(payload)
+            return (fallback_txt or None), None
+        if isinstance(payload, dict):
+            return extract_cli_dict_payload(payload, error_label="qwen_cli_error")
+        return strip_think_blocks(raw) or None, None
+
+    @classmethod
+    def reject_json_payload(cls, model_slug: str, parsed_obj: Any) -> bool:
+        if not is_hallucinated_tool_call_payload(parsed_obj):
+            return False
+        logger.warning(
+            "Qwen CLI model '%s' returned hallucinated tool-call JSON (%s); trying next.",
+            model_slug,
+            ",".join(sorted(str(k) for k in parsed_obj)),
+        )
+        return True
+
+    @classmethod
+    def build_command(
+        cls,
+        config: QwenCliConfig,
+        model_slug: str,
+        *,
+        allow_readonly_tools: bool = False,
+    ) -> list[str]:
+        if allow_readonly_tools:
+            return [
+                config.bin_path,
+                "--bare",
+                "--auth-type",
+                config.auth_type,
+                "--chat-recording",
+                "false",
+                "--output-format",
+                "json",
+                "--approval-mode",
+                "plan",
+                "--max-tool-calls",
+                str(QWEN_CLI_READONLY_MAX_TOOL_CALLS),
+                f"--allowed-tools={','.join(QWEN_CLI_READONLY_TOOLS)}",
+                f"--exclude-tools={','.join(QWEN_CLI_READONLY_EXCLUDED_TOOLS)}",
+                "--system-prompt",
+                QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT,
+                "-m",
+                model_slug,
+            ]
         return [
             config.bin_path,
             "--bare",
@@ -277,34 +305,22 @@ def build_qwen_cli_command(
             "false",
             "--output-format",
             "json",
-            "--approval-mode",
-            "plan",
             "--max-tool-calls",
-            str(QWEN_CLI_READONLY_MAX_TOOL_CALLS),
-            f"--allowed-tools={','.join(QWEN_CLI_READONLY_TOOLS)}",
-            f"--exclude-tools={','.join(QWEN_CLI_READONLY_EXCLUDED_TOOLS)}",
+            "0",
+            f"--exclude-tools={','.join(QWEN_CLI_EXCLUDED_TOOLS)}",
             "--system-prompt",
-            QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT,
+            QWEN_CLI_HEADLESS_SYSTEM_PROMPT,
             "-m",
             model_slug,
         ]
-    return [
-        config.bin_path,
-        "--bare",
-        "--auth-type",
-        config.auth_type,
-        "--chat-recording",
-        "false",
-        "--output-format",
-        "json",
-        "--max-tool-calls",
-        "0",
-        f"--exclude-tools={','.join(QWEN_CLI_EXCLUDED_TOOLS)}",
-        "--system-prompt",
-        QWEN_CLI_HEADLESS_SYSTEM_PROMPT,
-        "-m",
-        model_slug,
-    ]
+
+
+classify_qwen_cli_failure = QwenCliTransport.classify_failure
+strip_qwen_cli_prefix = QwenCliTransport.strip_prefix
+format_qwen_cli_model_id = QwenCliTransport.format_model_id
+resolve_qwen_cli_config = QwenCliTransport.resolve_config
+extract_qwen_cli_text = QwenCliTransport.extract_text
+build_qwen_cli_command = QwenCliTransport.build_command
 
 
 def query_qwen_cli_chat(
@@ -319,12 +335,7 @@ def query_qwen_cli_chat(
     run_fn: Optional[Callable[..., Any]] = None,
     failure_sink: Optional[Callable[[str, str], None]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
-    """Query Qwen Code CLI across candidate models via stdin (headless by default, or read-only SRE mode).
-
-    Returns ``(response_text, canonical_model_used)`` on success or ``(None, None)`` on failure.
-    ``failure_sink(model_slug, detail)`` is invoked for each failed transport attempt (not for
-    non-JSON/hallucinated content rejections) so callers can persist transport health cooldowns.
-    """
+    """Query Qwen Code CLI across candidate models via stdin (headless by default, or read-only SRE mode)."""
     if config is None:
         return None, None
     return run_headless_cli_chat(
@@ -332,18 +343,20 @@ def query_qwen_cli_chat(
         bin_path=config.bin_path,
         explicit_model=explicit_model,
         config_models=config.models,
-        strip_fn=strip_qwen_cli_prefix,
-        build_command=lambda slug: build_qwen_cli_command(config, slug, allow_readonly_tools=allow_readonly_tools),
-        extract_text=extract_qwen_cli_text,
-        format_model_id=format_qwen_cli_model_id,
-        transport_label="Qwen CLI",
+        strip_fn=QwenCliTransport.strip_prefix,
+        build_command=lambda slug: QwenCliTransport.build_command(
+            config, slug, allow_readonly_tools=allow_readonly_tools
+        ),
+        extract_text=QwenCliTransport.extract_text,
+        format_model_id=QwenCliTransport.format_model_id,
+        transport_label=QwenCliTransport.transport_label,
         logger=logger,
         timeout_sec=timeout_sec,
         require_json=require_json,
         exec_cwd=exec_cwd,
         run_fn=run_fn,
         failure_sink=failure_sink,
-        reject_json_payload=_reject_hallucinated_tool_call,
+        reject_json_payload=QwenCliTransport.reject_json_payload,
     )
 
 
@@ -352,11 +365,13 @@ __all__ = [
     "QWEN_CLI_EXCLUDED_TOOLS",
     "QWEN_CLI_HEADLESS_SYSTEM_PROMPT",
     "QWEN_CLI_MODEL_PREFIX",
+    "QWEN_CLI_QUOTA_EXHAUSTED_TOKENS",
     "QWEN_CLI_READONLY_EXCLUDED_TOOLS",
     "QWEN_CLI_READONLY_MAX_TOOL_CALLS",
     "QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT",
     "QWEN_CLI_READONLY_TOOLS",
     "QwenCliConfig",
+    "QwenCliTransport",
     "build_qwen_cli_command",
     "classify_qwen_cli_failure",
     "extract_qwen_cli_text",

@@ -1,4 +1,4 @@
-"""LLM quota probing, credit accounting, and dynamic model routing for GeminiClient."""
+"""LLM quota probing, credit accounting, and dynamic model routing for LlmClient."""
 from __future__ import annotations
 
 import contextlib
@@ -36,24 +36,26 @@ from core.llm_topics import (
     topic_spec,
 )
 from intelligence.sentiment.claude_code_runner import (
-    CLAUDE_CODE_MODEL_PREFIX,
-    classify_claude_code_failure,
+    ClaudeCodeTransport,
     format_claude_code_model_id,
     resolve_claude_code_config,
-    strip_claude_code_prefix,
+)
+from intelligence.sentiment.llm_transport_base import (
+    LlmTransportBase,
+    ROUTING_GATING_FAILURE_REASONS,
+    format_duration_human,
+    parse_quota_reset_cooldown_sec,
 )
 from intelligence.sentiment.openai_compat_rest import (
-    OPENAI_COMPAT_MODEL_PREFIX,
+    OpenAiCompatTransport,
     format_openai_compat_model_id,
     resolve_openai_compat_config,
     strip_openai_compat_prefix,
 )
 from intelligence.sentiment.qwen_cli_runner import (
-    QWEN_CLI_MODEL_PREFIX,
-    classify_qwen_cli_failure,
+    QwenCliTransport,
     format_qwen_cli_model_id,
     resolve_qwen_cli_config,
-    strip_qwen_cli_prefix,
 )
 from state_io import read_json_dict, save_json_state
 from state_stores.llm_quota_status import LlmQuotaStatusStore
@@ -61,13 +63,13 @@ from state_stores.llm_quota_status import LlmQuotaStatusStore
 _agy_paths = importlib.import_module("orchestratorOS.agy.paths")
 resolve_bot_cli_base = _agy_paths.resolve_bot_cli_base
 
-logger = logging.getLogger("intelligence.sentiment.gemini_client")
+logger = logging.getLogger("intelligence.sentiment.llm_client")
 
 QUOTA_API_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota"
 LOAD_ASSIST_API_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
 AGY_QUOTA_USER_AGENT = "antigravity/1.4.12"
 
-_ORIG_GC_DEFAULTS: Dict[str, Any] = {
+_ORIG_LLM_DEFAULTS: Dict[str, Any] = {
     "cache_path": cache_path,
     "read_json_dict": read_json_dict,
     "save_json_state": save_json_state,
@@ -78,14 +80,14 @@ _ORIG_GC_DEFAULTS: Dict[str, Any] = {
 }
 
 
-def _gc_attr(attr_name: str, current_val: Any) -> Any:
-    orig = _ORIG_GC_DEFAULTS.get(attr_name, current_val)
+def _llm_attr(attr_name: str, current_val: Any) -> Any:
+    orig = _ORIG_LLM_DEFAULTS.get(attr_name, current_val)
     return resolve_patched_attr(
         attr_name,
         orig,
         local_val=current_val,
         defaults=(orig,),
-        modules=("intelligence.sentiment.gemini_client", __name__),
+        modules=("intelligence.sentiment.llm_client", __name__),
     )
 
 
@@ -99,64 +101,13 @@ VALID_QUOTA_ALERT_SCOPES: tuple[str, ...] = (
     "off",
 )
 
-
-@dataclass(frozen=True)
-class ExternalTransportSpec:
-    """Declarative registry entry for a non-agy LLM transport backend."""
-
-    name: str
-    prefix: str
-    strip_fn: Callable[[Any], tuple[bool, str]]
-    format_fn: Callable[[Any], str]
-    config_resolver: Callable[[], Any]
-    explicit_config_resolver: Optional[Callable[[], Any]] = None
-
-
-def _resolve_qwen_cli_explicit_config() -> Any:
-    return resolve_qwen_cli_config(allow_empty_models=True)
-
-
-EXTERNAL_TRANSPORT_SPECS: tuple[ExternalTransportSpec, ...] = (
-    ExternalTransportSpec(
-        name="qwen_cli",
-        prefix=QWEN_CLI_MODEL_PREFIX,
-        strip_fn=strip_qwen_cli_prefix,
-        format_fn=format_qwen_cli_model_id,
-        config_resolver=resolve_qwen_cli_config,
-        explicit_config_resolver=_resolve_qwen_cli_explicit_config,
-    ),
-    ExternalTransportSpec(
-        name="openai_compat",
-        prefix=OPENAI_COMPAT_MODEL_PREFIX,
-        strip_fn=strip_openai_compat_prefix,
-        format_fn=format_openai_compat_model_id,
-        config_resolver=resolve_openai_compat_config,
-    ),
-    ExternalTransportSpec(
-        name="claude_code",
-        prefix=CLAUDE_CODE_MODEL_PREFIX,
-        strip_fn=strip_claude_code_prefix,
-        format_fn=format_claude_code_model_id,
-        config_resolver=resolve_claude_code_config,
-    ),
+EXTERNAL_TRANSPORTS: tuple[type[LlmTransportBase], ...] = (
+    QwenCliTransport,
+    OpenAiCompatTransport,
+    ClaudeCodeTransport,
 )
-EXTERNAL_TRANSPORT_BY_NAME: dict[str, ExternalTransportSpec] = {
-    spec.name: spec for spec in EXTERNAL_TRANSPORT_SPECS
-}
-_TRANSPORT_FAILURE_CLASSIFIERS: dict[str, Callable[[Any], str]] = {
-    "qwen_cli": classify_qwen_cli_failure,
-    "claude_code": classify_claude_code_failure,
-}
-_TRANSPORT_REMEDIATION: dict[str, tuple[str, str]] = {
-    "qwen_cli": (
-        "Re-authenticate the headless Qwen CLI on the trading host "
-        "(run `qwen`, then `/auth`, choose qwen-subscription).",
-        "Verify `QWEN_CLI_MODELS` via `qwen` `/model` and sign-in via `/auth`.",
-    ),
-    "claude_code": (
-        "Re-authenticate the headless Claude Code CLI on the trading host (run `claude`, then `/login`).",
-        "Verify `CLAUDE_CODE_MODELS` against the Claude Code catalog (`claude` `/model`).",
-    ),
+EXTERNAL_TRANSPORT_BY_NAME: dict[str, type[LlmTransportBase]] = {
+    transport_cls.name: transport_cls for transport_cls in EXTERNAL_TRANSPORTS
 }
 
 
@@ -177,10 +128,10 @@ def parse_model_transport(model_name: Any) -> tuple[str, str, bool]:
     cleaned = model_name.strip() if isinstance(model_name, str) else ""
     if not cleaned:
         return "", "", False
-    for spec in EXTERNAL_TRANSPORT_SPECS:
-        matched, slug = spec.strip_fn(cleaned)
+    for transport_cls in EXTERNAL_TRANSPORTS:
+        matched, slug = transport_cls.strip_prefix(cleaned)
         if matched:
-            return spec.name, slug, True
+            return transport_cls.name, slug, True
     return AGY_TRANSPORT_NAME, cleaned, False
 
 
@@ -252,36 +203,33 @@ def _first_eligible_transport_model(
     return ""
 
 
-def _resolve_transport_spec(transport_name: str) -> Optional[ExternalTransportSpec]:
+def _resolve_transport_cls(transport_name: str) -> Optional[type[LlmTransportBase]]:
     key = transport_name.strip().lower() if isinstance(transport_name, str) else ""
     return EXTERNAL_TRANSPORT_BY_NAME.get(key)
 
 
 def _is_external_transport_ready(
-    spec: ExternalTransportSpec,
+    transport_cls: type[LlmTransportBase],
     *,
     explicit_slug: str = "",
     allow_degraded: bool = False,
     cfg: Any = None,
 ) -> tuple[bool, str]:
-    """Return ``(is_ready, formatted_model_id)`` for an external transport spec."""
+    """Return ``(is_ready, formatted_model_id)`` for a registered external transport class."""
     if cfg is None:
-        resolver = (
-            spec.explicit_config_resolver
-            if (explicit_slug and spec.explicit_config_resolver is not None)
-            else spec.config_resolver
-        )
-        cfg = resolver()
+        cfg = transport_cls.resolve_explicit_config() if explicit_slug else transport_cls.resolve_config()
     if cfg is None:
         return False, ""
     if explicit_slug:
-        formatted = str(spec.format_fn(explicit_slug) or "")
+        formatted = str(transport_cls.format_model_id(explicit_slug) or "")
         ready, model_id = bool(formatted), formatted
     else:
         models = getattr(cfg, "models", ()) or ()
-        model_id = _first_eligible_transport_model(models, spec.format_fn, allow_degraded=allow_degraded)
+        model_id = _first_eligible_transport_model(
+            models, transport_cls.format_model_id, allow_degraded=allow_degraded
+        )
         ready = bool(model_id)
-    if ready and GeminiQuotaRouterMixin.external_transport_failure_active(spec.name):
+    if ready and LlmQuotaRouterMixin.external_transport_failure_active(transport_cls.name):
         return False, ""
     return ready, model_id
 
@@ -331,7 +279,7 @@ def resolve_claude_code_fallback_model() -> str:
     cfg = resolve_claude_code_config()
     if cfg is None or not cfg.models:
         return ""
-    if GeminiQuotaRouterMixin.external_transport_failure_active("claude_code"):
+    if LlmQuotaRouterMixin.external_transport_failure_active("claude_code"):
         return ""
     return _first_eligible_transport_model(cfg.models, format_claude_code_model_id)
 
@@ -383,10 +331,10 @@ def resolve_topic_primary_route(
         if ov_val:
             t_name, slug, is_ext = parse_model_transport(ov_val)
             if is_ext:
-                ext_spec = _resolve_transport_spec(t_name)
+                ext_cls = _resolve_transport_cls(t_name)
                 ready, fmt = (
-                    _is_external_transport_ready(ext_spec, explicit_slug=slug, allow_degraded=allow_degraded)
-                    if ext_spec is not None
+                    _is_external_transport_ready(ext_cls, explicit_slug=slug, allow_degraded=allow_degraded)
+                    if ext_cls is not None
                     else (False, "")
                 )
                 return TopicPrimaryRoute(
@@ -407,18 +355,18 @@ def resolve_topic_primary_route(
             )
 
     if resolved:
-        for ext_spec in EXTERNAL_TRANSPORT_SPECS:
-            cfg = ext_spec.config_resolver()
+        for ext_cls in EXTERNAL_TRANSPORTS:
+            cfg = ext_cls.resolve_config()
             if cfg is None:
                 continue
             p_topics = getattr(cfg, "primary_topics", ()) or ()
             if resolved not in p_topics:
                 continue
-            ready, model_id = _is_external_transport_ready(ext_spec, allow_degraded=allow_degraded, cfg=cfg)
+            ready, model_id = _is_external_transport_ready(ext_cls, allow_degraded=allow_degraded, cfg=cfg)
             if ready and model_id:
                 return TopicPrimaryRoute(
                     topic_key=resolved,
-                    transport=ext_spec.name,
+                    transport=ext_cls.name,
                     model=model_id,
                     source="transport_primary_topics",
                     is_external=True,
@@ -433,10 +381,10 @@ def resolve_topic_primary_route(
 
     t_name, slug, is_ext = parse_model_transport(pref_model)
     if is_ext:
-        ext_spec = _resolve_transport_spec(t_name)
+        ext_cls = _resolve_transport_cls(t_name)
         ready, fmt = (
-            _is_external_transport_ready(ext_spec, explicit_slug=slug, allow_degraded=allow_degraded)
-            if ext_spec is not None
+            _is_external_transport_ready(ext_cls, explicit_slug=slug, allow_degraded=allow_degraded)
+            if ext_cls is not None
             else (False, "")
         )
         return TopicPrimaryRoute(
@@ -716,7 +664,7 @@ def summarize_llm_providers_status(
 ) -> Dict[str, Any]:
     """Build a unified, model-agnostic health & routing summary across agy and all external transports."""
     warn_thr = resolve_quota_low_warn_fraction(default=0.10)
-    paid_gemini_models, flash_gemini_models, claude_models = GeminiQuotaRouterMixin._resolve_model_pools()
+    paid_gemini_models, flash_gemini_models, claude_models = LlmQuotaRouterMixin._resolve_model_pools()
     primary_agy_models = resolve_primary_agy_models() or paid_gemini_models
     pool_rem = summarize_quota_pool_remaining(
         quota_snapshot,
@@ -751,19 +699,23 @@ def summarize_llm_providers_status(
         }
     }
     health_map = quota_snapshot.get("external_transport_health") if isinstance(quota_snapshot, Mapping) else None
-    for ext_spec in EXTERNAL_TRANSPORT_SPECS:
-        cfg = ext_spec.config_resolver()
+    t_quotas = quota_snapshot.get("transport_quotas") if isinstance(quota_snapshot, Mapping) else None
+    now_ts = time.time()
+    for ext_cls in EXTERNAL_TRANSPORTS:
+        cfg = ext_cls.resolve_config()
         models = list(getattr(cfg, "models", ()) or ()) if cfg is not None else []
         p_topics = list(getattr(cfg, "primary_topics", ()) or ()) if cfg is not None else []
-        ready, first_model = _is_external_transport_ready(ext_spec, cfg=cfg) if cfg is not None else (False, "")
-        failure = _active_transport_failure(health_map, ext_spec.name, time.time())
-        transports[ext_spec.name] = {
+        ready, first_model = _is_external_transport_ready(ext_cls, cfg=cfg) if cfg is not None else (False, "")
+        failure = _active_transport_failure(health_map, ext_cls.name, now_ts)
+        q_info = t_quotas.get(ext_cls.name) if isinstance(t_quotas, Mapping) else None
+        transports[ext_cls.name] = {
             "configured": cfg is not None,
             "ready": ready,
             "primary_model": first_model,
             "models": models,
             "primary_topics": p_topics,
             "failure_reason": str(failure.get("reason") or "") if failure else "",
+            "quota": dict(q_info) if isinstance(q_info, Mapping) else None,
         }
 
     trading_topics = resolve_primary_trading_topics()
@@ -1028,8 +980,8 @@ def canonical_rest_model(model_name: str) -> str:
     return "gemini-2.5-flash"
 
 
-class GeminiQuotaRouterMixin:
-    """Mixin providing Cloud Code quota/credit probing, alert dispatch, and config-driven model routing."""
+class LlmQuotaRouterMixin:
+    """Mixin providing unified LLM transport quota probing, credit accounting, and config-driven routing."""
 
     _QUOTA_LOCK = threading.Lock()
     _QUOTA_MEM_CACHE: Dict[str, Any] = {}
@@ -1141,7 +1093,7 @@ class GeminiQuotaRouterMixin:
     @staticmethod
     def _get_quota_state_path() -> str:
         """Return shared SSOT cache path for live LLM model quota & credit status."""
-        return _gc_attr("cache_path", cache_path)(LLM_QUOTA_STATUS_FILENAME)
+        return _llm_attr("cache_path", cache_path)(LLM_QUOTA_STATUS_FILENAME)
 
     @staticmethod
     def _extract_available_credits(load_assist_payload: Any) -> float:
@@ -1209,12 +1161,12 @@ class GeminiQuotaRouterMixin:
         now = time.time()
         ttl_sec = max(5.0, float_env("LLM_QUOTA_CACHE_TTL_SEC", default=30.0) or 30.0)
         state_path = cls._get_quota_state_path()
-        _read_json_dict = _gc_attr("read_json_dict", read_json_dict)
-        _save_json_state = _gc_attr("save_json_state", save_json_state)
-        _fetch_json_post = _gc_attr("fetch_json_post", fetch_json_post)
-        _resolve_bot_cli_base = _gc_attr("resolve_bot_cli_base", resolve_bot_cli_base)
-        _quota_api_url = _gc_attr("QUOTA_API_URL", QUOTA_API_URL)
-        _load_assist_api_url = _gc_attr("LOAD_ASSIST_API_URL", LOAD_ASSIST_API_URL)
+        _read_json_dict = _llm_attr("read_json_dict", read_json_dict)
+        _save_json_state = _llm_attr("save_json_state", save_json_state)
+        _fetch_json_post = _llm_attr("fetch_json_post", fetch_json_post)
+        _resolve_bot_cli_base = _llm_attr("resolve_bot_cli_base", resolve_bot_cli_base)
+        _quota_api_url = _llm_attr("QUOTA_API_URL", QUOTA_API_URL)
+        _load_assist_api_url = _llm_attr("LOAD_ASSIST_API_URL", LOAD_ASSIST_API_URL)
 
         # Read strictly from the bot's own isolated CLI store so a separate human Web UI
         # account can never bleed its quota/credits into autonomous bot routing.
@@ -1236,7 +1188,9 @@ class GeminiQuotaRouterMixin:
                 exp_ts = (
                     first_epoch_sec(
                         nested_tok.get("expiry_timestamp"),
+                        nested_tok.get("expiry"),
                         tok_dict.get("expiry_timestamp"),
+                        tok_dict.get("expiry"),
                         default=0.0,
                         allow_iso=True,
                     )
@@ -1287,6 +1241,7 @@ class GeminiQuotaRouterMixin:
             logger.debug("Live LLM loadCodeAssist credit check failed (non-fatal): %s", exc)
 
         buckets: Dict[str, float] = {}
+        bucket_resets: Dict[str, str] = {}
         try:
             if companion_project:
                 quota_payload = _fetch_json_post(
@@ -1307,6 +1262,9 @@ class GeminiQuotaRouterMixin:
                     continue
                 rem = max(0.0, safe_float(b.get("remainingFraction"), 0.0))
                 buckets[mid] = rem
+                rt = b.get("resetTime")
+                if isinstance(rt, str) and rt.strip():
+                    bucket_resets[mid] = rt.strip()
             # Cloud Code retrieveUserQuota may report paid Gemini and Flash Gemini buckets separately
             # or as a single shared Flash/Pro pool. Compute paid and Flash pools independently so a
             # 100% Flash bucket never masks an exhausted paid Gemini bucket, while preserving shared
@@ -1368,7 +1326,7 @@ class GeminiQuotaRouterMixin:
                     if exp_ts > now:
                         runtime_exhausted[str(m_name)] = exp_ts
 
-            # External transport health is independent of the agy OAuth account: preserve active cooldowns.
+            # External transport health & quotas are independent of the agy OAuth account: preserve active state.
             transport_health: Dict[str, Dict[str, Any]] = {}
             prev_health = prev.get("external_transport_health")
             if isinstance(prev_health, dict):
@@ -1377,6 +1335,36 @@ class GeminiQuotaRouterMixin:
                         continue
                     if (_normalize_expiry_ts(info.get("cooldown_until_ts")) or 0.0) > now:
                         transport_health[t_name.strip().lower()] = dict(info)
+
+            transport_quotas: Dict[str, Dict[str, Any]] = {}
+            prev_t_quotas = prev.get("transport_quotas")
+            if isinstance(prev_t_quotas, dict):
+                for t_name, q_info in prev_t_quotas.items():
+                    if not isinstance(t_name, str) or not t_name.strip() or not isinstance(q_info, dict):
+                        continue
+                    ex_until = _normalize_expiry_ts(q_info.get("exhausted_until_ts")) or 0.0
+                    if q_info.get("source") == "runtime_error" and ex_until <= now:
+                        continue
+                    transport_quotas[t_name.strip().lower()] = dict(q_info)
+
+            paid_gemini_models, flash_gemini_models, claude_models = cls._resolve_model_pools()
+            agy_pool_rem = summarize_quota_pool_remaining(
+                {"buckets": buckets, "available_credits": available_credits},
+                paid_gemini_models=paid_gemini_models,
+                flash_gemini_models=flash_gemini_models,
+                claude_models=claude_models,
+                primary_models=resolve_primary_agy_models() or paid_gemini_models,
+            )
+            transport_quotas[AGY_TRANSPORT_NAME] = {
+                "checked_ts": now,
+                "source": "cloudcode_retrieve_user_quota",
+                "tier_id": tier_id,
+                "available_credits": available_credits,
+                "primary_rem": round(agy_pool_rem["primary_rem"], 4),
+                "claude_rem": round(agy_pool_rem["claude_rem"], 4),
+                "flash_rem": round(agy_pool_rem["flash_rem"], 4),
+                "remaining_fraction": round(agy_pool_rem["primary_rem"], 4),
+            }
 
             latency_demoted: Dict[str, Dict[str, Any]] = {}
             expired_demoted: list[tuple[str, Dict[str, Any]]] = []
@@ -1415,16 +1403,85 @@ class GeminiQuotaRouterMixin:
                 "last_alert_ts": prev_alert_ts,
                 "last_alert_tier": str(prev.get("last_alert_tier") or "ok") if same_oauth_account else "ok",
             }
+            if bucket_resets:
+                snapshot["bucket_resets"] = bucket_resets
             if latency_demoted:
                 snapshot["latency_demoted_models"] = latency_demoted
             if transport_health:
                 snapshot["external_transport_health"] = transport_health
+            if transport_quotas:
+                snapshot["transport_quotas"] = transport_quotas
             cls._cache_and_save_quota_state_locked(state_path, snapshot, _save_json_state)
 
         if expired_demoted:
             cls._finalize_restored_latency_demotions(expired_demoted, notify=True)
         cls._maybe_notify_low_quota(snapshot)
         return snapshot
+
+    @classmethod
+    def probe_external_transports_quota(
+        cls,
+        *,
+        now_ts: Optional[float] = None,
+        transports: Optional[Iterable[type[LlmTransportBase]]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Probe live quotas for all configured external transports (e.g. Claude Code OAuth usage) and persist to ``llm_quota_status.json``."""
+        now = safe_pos_float(now_ts, default=None) or time.time()
+        target_transports = tuple(transports) if transports is not None else EXTERNAL_TRANSPORTS
+        probed: Dict[str, Dict[str, Any]] = {}
+        for transport_cls in target_transports:
+            if transport_cls.resolve_config() is None:
+                continue
+            q_data = transport_cls.probe_quota(now_ts=now)
+            if isinstance(q_data, dict) and q_data:
+                probed[transport_cls.name] = dict(q_data)
+        if not probed:
+            return {}
+
+        state_path, _read_json_dict, _save_json_state = (
+            cls._get_quota_state_path(),
+            _llm_attr("read_json_dict", read_json_dict),
+            _llm_attr("save_json_state", save_json_state),
+        )
+        with cls._quota_state_rmw_lock(state_path, _save_json_state):
+            data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
+            if not isinstance(data, dict):
+                data = {}
+            t_quotas = dict(data.get("transport_quotas")) if isinstance(data.get("transport_quotas"), dict) else {}
+            health = (
+                dict(data.get("external_transport_health"))
+                if isinstance(data.get("external_transport_health"), dict)
+                else {}
+            )
+            for t_name, q_info in probed.items():
+                t_quotas[t_name] = dict(q_info)
+                ex_until = _normalize_expiry_ts(q_info.get("exhausted_until_ts")) or 0.0
+                rem_frac = safe_float(q_info.get("remaining_fraction"), default=None)
+                if ex_until > now:
+                    existing = health.get(t_name) if isinstance(health.get(t_name), dict) else {}
+                    existing_until = _normalize_expiry_ts(existing.get("cooldown_until_ts")) or 0.0
+                    eff_until = max(ex_until, existing_until)
+                    health[t_name] = {
+                        "reason": "quota_exhausted",
+                        "detail": f"Probed {t_name} subscription window exhausted (0% remaining)",
+                        "model": str(existing.get("model") or ""),
+                        "failed_ts": now,
+                        "cooldown_until_ts": eff_until,
+                        "reset_eta": format_duration_human(eff_until - now),
+                        "consecutive_failures": max(1, safe_nonneg_int(existing.get("consecutive_failures"), 0)),
+                    }
+                elif rem_frac is not None and rem_frac > 0.0:
+                    existing = health.get(t_name)
+                    if isinstance(existing, dict) and str(existing.get("reason") or "") == "quota_exhausted":
+                        health.pop(t_name, None)
+            data["transport_quotas"] = t_quotas
+            if health:
+                data["external_transport_health"] = health
+            else:
+                data.pop("external_transport_health", None)
+            data.setdefault("checked_ts", now)
+            cls._cache_and_save_quota_state_locked(state_path, data, _save_json_state)
+        return probed
 
     @classmethod
     def _read_quota_state_path(cls, state_path: str, read_fn: Any, *, default: Any = None) -> Any:
@@ -1590,8 +1647,8 @@ class GeminiQuotaRouterMixin:
         )
         state_path, _read_json_dict, _save_json_state = (
             cls._get_quota_state_path(),
-            _gc_attr("read_json_dict", read_json_dict),
-            _gc_attr("save_json_state", save_json_state),
+            _llm_attr("read_json_dict", read_json_dict),
+            _llm_attr("save_json_state", save_json_state),
         )
         already_active = False
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
@@ -1644,7 +1701,7 @@ class GeminiQuotaRouterMixin:
         *,
         now_ts: Optional[float] = None,
     ) -> bool:
-        """Return True when ``transport_name`` is inside a persistent (auth/model-unavailable) failure cooldown.
+        """Return True when ``transport_name`` is inside a routing-gating cooldown (auth/model-unavailable/quota-exhausted).
 
         Transient failures (429/timeout) are recorded for observability but never gate routing, so a
         last-resort external fallback can still rescue a cycle after a brief rate-limit blip.
@@ -1654,15 +1711,28 @@ class GeminiQuotaRouterMixin:
             return False
         now = safe_pos_float(now_ts, default=None) or time.time()
         cand = cls._QUOTA_MEM_CACHE
-        # The memcache may belong to a different class in the hierarchy (mixin vs GeminiClient)
-        # or predate a cross-process failure record: fall back to disk whenever it lacks the key.
-        if not isinstance(cand, dict) or "external_transport_health" not in cand:
+        # The memcache may belong to a different class in the hierarchy (mixin vs LlmClient)
+        # or predate a cross-process failure/quota record: fall back to disk whenever it lacks both keys.
+        if not isinstance(cand, dict) or (
+            "external_transport_health" not in cand and "transport_quotas" not in cand
+        ):
             state_path = cls._get_quota_state_path()
-            _read_json_dict = _gc_attr("read_json_dict", read_json_dict)
+            _read_json_dict = _llm_attr("read_json_dict", read_json_dict)
             cand = cls._read_quota_state_path(state_path, _read_json_dict, default={})
-        health = cand.get("external_transport_health") if isinstance(cand, dict) else None
+        if not isinstance(cand, dict):
+            return False
+        health = cand.get("external_transport_health")
         entry = _active_transport_failure(health, t_name, now)
-        return entry is not None and str(entry.get("reason") or "") in ("auth_expired", "model_unavailable")
+        if entry is not None and str(entry.get("reason") or "") in ROUTING_GATING_FAILURE_REASONS:
+            return True
+        t_quotas = cand.get("transport_quotas")
+        if isinstance(t_quotas, Mapping):
+            q_info = t_quotas.get(t_name)
+            if isinstance(q_info, Mapping):
+                ex_until = _normalize_expiry_ts(q_info.get("exhausted_until_ts")) or 0.0
+                if ex_until > now:
+                    return True
+        return False
 
     @classmethod
     def record_external_transport_failure(
@@ -1673,28 +1743,36 @@ class GeminiQuotaRouterMixin:
         *,
         now_ts: Optional[float] = None,
     ) -> bool:
-        """Persist an external transport failure cooldown and alert the operator on auth/model-unavailable failures.
+        """Persist an external transport failure cooldown and alert the operator on auth/model/quota failures.
 
         Auth and model-unavailable failures cool down for ``LLM_TRANSPORT_FAILURE_COOLDOWN_SEC``;
-        transient/unclassified failures cool down for 1/10 of that value (min 60s). While a cooldown
-        is active the transport reports ``transport_ready=False``, so primary routing skips it and
-        agy low-quota alert suppression is lifted automatically.
+        quota-exhausted failures honor the reset duration parsed from the API error (falling back to
+        ``LLM_TRANSPORT_FAILURE_COOLDOWN_SEC`` when no reset hint is present) and mirror status into
+        ``transport_quotas``; transient/unclassified failures cool down for 1/10 of that value (min 60s).
+        While a routing-gating cooldown is active the transport reports ``transport_ready=False``, so
+        primary routing skips it without subprocess delay and agy low-quota alert suppression is lifted.
         """
         t_name = transport_name.strip().lower() if isinstance(transport_name, str) else ""
-        if t_name not in EXTERNAL_TRANSPORT_BY_NAME:
+        transport_cls = EXTERNAL_TRANSPORT_BY_NAME.get(t_name)
+        if transport_cls is None:
             return False
         cleaned_model = model_name.strip() if isinstance(model_name, str) else ""
         clean_detail = (detail.strip() if isinstance(detail, str) else "")[:200]
-        classifier = _TRANSPORT_FAILURE_CLASSIFIERS.get(t_name)
-        reason = classifier(clean_detail) if classifier else ""
-        cooldown_sec = resolve_transport_failure_cooldown_sec()
-        persistent = reason in ("auth_expired", "model_unavailable")
-        eff_ttl = cooldown_sec if persistent else max(60.0, cooldown_sec / 10.0)
         now = safe_pos_float(now_ts, default=None) or time.time()
+        reason = transport_cls.classify_failure(clean_detail)
+        cooldown_sec = resolve_transport_failure_cooldown_sec()
+        gating = reason in ROUTING_GATING_FAILURE_REASONS
+        if reason == "quota_exhausted":
+            parsed_reset = parse_quota_reset_cooldown_sec(clean_detail, now_ts=now)
+            eff_ttl = parsed_reset if parsed_reset is not None else cooldown_sec
+        elif gating:
+            eff_ttl = cooldown_sec
+        else:
+            eff_ttl = max(60.0, cooldown_sec / 10.0)
         state_path, _read_json_dict, _save_json_state = (
             cls._get_quota_state_path(),
-            _gc_attr("read_json_dict", read_json_dict),
-            _gc_attr("save_json_state", save_json_state),
+            _llm_attr("read_json_dict", read_json_dict),
+            _llm_attr("save_json_state", save_json_state),
         )
         already_active = False
         failures = 1
@@ -1703,6 +1781,7 @@ class GeminiQuotaRouterMixin:
         alert_cooldown = max(
             300.0, safe_float(float_env("LLM_QUOTA_ALERT_COOLDOWN_SEC", default=alert_default_cd), alert_default_cd)
         )
+        reset_eta = format_duration_human(eff_ttl)
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
             data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
             if not isinstance(data, dict):
@@ -1716,20 +1795,23 @@ class GeminiQuotaRouterMixin:
             prev_alert_ts = 0.0
             if isinstance(existing, dict):
                 prev_until = _normalize_expiry_ts(existing.get("cooldown_until_ts")) or 0.0
-                already_active = prev_until > now
+                already_active = prev_until > now and str(existing.get("reason") or "") == (reason or "transient")
                 prev_alert_ts = normalize_epoch_sec(existing.get("last_alert_ts"), default=0.0) or 0.0
                 if prev_until > now - eff_ttl:
                     failures = safe_nonneg_int(existing.get("consecutive_failures"), 0) + 1
+            cooldown_until = now + eff_ttl
             entry: Dict[str, Any] = {
                 "reason": reason or "transient",
                 "detail": clean_detail,
                 "model": cleaned_model,
                 "failed_ts": now,
-                "cooldown_until_ts": now + eff_ttl,
+                "cooldown_until_ts": cooldown_until,
                 "consecutive_failures": failures,
             }
+            if reason == "quota_exhausted":
+                entry["reset_eta"] = reset_eta
             send_alert = (
-                persistent
+                gating
                 and not already_active
                 and (prev_alert_ts <= 0.0 or now - prev_alert_ts >= alert_cooldown)
             )
@@ -1739,31 +1821,44 @@ class GeminiQuotaRouterMixin:
                 entry["last_alert_ts"] = prev_alert_ts
             health[t_name] = entry
             data["external_transport_health"] = health
+            if reason == "quota_exhausted":
+                t_quotas = (
+                    dict(data.get("transport_quotas"))
+                    if isinstance(data.get("transport_quotas"), dict)
+                    else {}
+                )
+                t_quotas[t_name] = {
+                    "checked_ts": now,
+                    "source": "runtime_error",
+                    "remaining_fraction": 0.0,
+                    "exhausted_until_ts": cooldown_until,
+                    "reset_eta": reset_eta,
+                    "model": cleaned_model,
+                }
+                data["transport_quotas"] = t_quotas
             data.setdefault("checked_ts", now)
             cls._cache_and_save_quota_state_locked(state_path, data, _save_json_state)
 
         logger.warning(
-            "External LLM transport '%s' failure recorded (model=%s, reason=%s, consecutive=%d); cooldown %.0fs.",
-            t_name, cleaned_model, reason or "transient", failures, eff_ttl,
+            "External LLM transport '%s' failure recorded (model=%s, reason=%s, consecutive=%d); cooldown %.0fs (%s).",
+            t_name, cleaned_model, reason or "transient", failures, eff_ttl, reset_eta,
         )
         if send_alert:
-            auth_fix, model_fix = _TRANSPORT_REMEDIATION.get(
-                t_name,
-                (f"Re-authenticate the headless '{t_name}' CLI on the trading host.", f"Verify the configured '{t_name}' model slugs."),
-            )
+            fix = transport_cls.remediation_for(reason)
             if reason == "auth_expired":
                 title = f"\U0001f6d1 AI LLM {t_name} Subscription Session Expired"
-                fix = auth_fix
+            elif reason == "quota_exhausted":
+                title = f"\u26a0\ufe0f AI LLM {t_name} Quota Exhausted (reset ~{reset_eta})"
             else:
                 title = f"\u26a0\ufe0f AI LLM {t_name} Model Unavailable"
                 fix = (
                     "Model slug missing from the subscription catalog (or the session expired and the catalog "
-                    f"could not load). {model_fix}"
+                    f"could not load). {fix}"
                 )
             msg = (
                 f"Primary transport '{t_name}' model '{cleaned_model}' failed ({failures} consecutive): "
                 f"{clean_detail or 'unknown error'}. {fix} "
-                f"Routing falls back to agy CLI during a {eff_ttl / 60.0:.0f} min cooldown; "
+                f"Routing skips '{t_name}' for {reset_eta} and falls back automatically; "
                 f"agy low-quota alerts are re-enabled while the external primary is down."
             )
             cls._send_llm_routing_ntfy(title, msg, topic_env_key="NTFY_TOPIC_ERROR")
@@ -1778,31 +1873,53 @@ class GeminiQuotaRouterMixin:
         cand = cls._QUOTA_MEM_CACHE
         if isinstance(cand, dict) and cand:
             health = cand.get("external_transport_health")
-            if not isinstance(health, dict) or t_name not in health:
+            t_quotas = cand.get("transport_quotas")
+            has_health = isinstance(health, dict) and t_name in health
+            has_rt_quota = (
+                isinstance(t_quotas, dict)
+                and isinstance(t_quotas.get(t_name), dict)
+                and t_quotas[t_name].get("source") == "runtime_error"
+            )
+            if not has_health and not has_rt_quota:
                 return False
         state_path, _read_json_dict, _save_json_state = (
             cls._get_quota_state_path(),
-            _gc_attr("read_json_dict", read_json_dict),
-            _gc_attr("save_json_state", save_json_state),
+            _llm_attr("read_json_dict", read_json_dict),
+            _llm_attr("save_json_state", save_json_state),
         )
         removed: Optional[Dict[str, Any]] = None
+        cleared_any = False
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
             data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
             if not isinstance(data, dict):
                 return False
             health = data.get("external_transport_health")
-            if not isinstance(health, dict) or t_name not in health:
+            if isinstance(health, dict) and t_name in health:
+                entry = health.pop(t_name)
+                removed = dict(entry) if isinstance(entry, dict) else {}
+                cleared_any = True
+                if health:
+                    data["external_transport_health"] = health
+                else:
+                    data.pop("external_transport_health", None)
+            t_quotas = data.get("transport_quotas")
+            if (
+                isinstance(t_quotas, dict)
+                and isinstance(t_quotas.get(t_name), dict)
+                and t_quotas[t_name].get("source") == "runtime_error"
+            ):
+                t_quotas.pop(t_name, None)
+                cleared_any = True
+                if t_quotas:
+                    data["transport_quotas"] = t_quotas
+                else:
+                    data.pop("transport_quotas", None)
+            if not cleared_any:
                 return False
-            entry = health.pop(t_name)
-            removed = dict(entry) if isinstance(entry, dict) else {}
-            if health:
-                data["external_transport_health"] = health
-            else:
-                data.pop("external_transport_health", None)
             cls._cache_and_save_quota_state_locked(state_path, data, _save_json_state)
 
         logger.info("External LLM transport '%s' recovered; failure cooldown cleared.", t_name)
-        if str((removed or {}).get("reason") or "") in ("auth_expired", "model_unavailable"):
+        if str((removed or {}).get("reason") or "") in ROUTING_GATING_FAILURE_REASONS:
             cls._send_llm_routing_ntfy(
                 f"\u2705 AI LLM {t_name} Primary Restored",
                 f"Transport '{t_name}' answered successfully after "
@@ -1861,8 +1978,8 @@ class GeminiQuotaRouterMixin:
         warn_thr = resolve_quota_low_warn_fraction(default=0.10)
         state_path, _read_json_dict, _save_json_state = (
             cls._get_quota_state_path(),
-            _gc_attr("read_json_dict", read_json_dict),
-            _gc_attr("save_json_state", save_json_state),
+            _llm_attr("read_json_dict", read_json_dict),
+            _llm_attr("save_json_state", save_json_state),
         )
         restored_items: list[tuple[str, Dict[str, Any]]] = []
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
@@ -1928,8 +2045,8 @@ class GeminiQuotaRouterMixin:
         exp_until = now + max(15.0, eff_ttl)
         state_path, _read_json_dict, _save_json_state = (
             cls._get_quota_state_path(),
-            _gc_attr("read_json_dict", read_json_dict),
-            _gc_attr("save_json_state", save_json_state),
+            _llm_attr("read_json_dict", read_json_dict),
+            _llm_attr("save_json_state", save_json_state),
         )
         snapshot: Optional[Dict[str, Any]] = None
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
@@ -2076,8 +2193,8 @@ class GeminiQuotaRouterMixin:
         if alert_updates:
             state_path = cls._get_quota_state_path()
             _read_json_dict, _save_json_state = (
-                _gc_attr("read_json_dict", read_json_dict),
-                _gc_attr("save_json_state", save_json_state),
+                _llm_attr("read_json_dict", read_json_dict),
+                _llm_attr("save_json_state", save_json_state),
             )
             with cls._quota_state_rmw_lock(state_path, _save_json_state):
                 cur = cls._read_quota_state_path(state_path, _read_json_dict, default=None)

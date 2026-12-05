@@ -325,8 +325,8 @@ class TestPruneCliThreads:
         assert os.path.exists(os.path.join(cli_base, "conversations", "inflight-nulllmt-4.db"))
 
     def test_cleanup_orphan_threads_protects_concurrent_active_and_locked_threads(self, tmp_path, monkeypatch):
-        """GeminiClient._cleanup_orphan_threads must never delete another process's active topic or presence-locked thread."""
-        from intelligence.sentiment import gemini_client as gc_mod
+        """LlmClient._cleanup_orphan_threads must never delete another process's active topic or presence-locked thread."""
+        from intelligence.sentiment import llm_client as gc_mod
 
         cli_base = str(tmp_path / "bot_cli")
         os.makedirs(os.path.join(cli_base, "conversations"), exist_ok=True)
@@ -341,7 +341,7 @@ class TestPruneCliThreads:
             fh.write("lock")
 
         monkeypatch.setattr(gc_mod, "get_active_topic_cids", lambda: {cid_active})
-        client = gc_mod.GeminiClient.__new__(gc_mod.GeminiClient)
+        client = gc_mod.LlmClient.__new__(gc_mod.LlmClient)
         client._cleanup_orphan_threads(cli_base, pre_cids=set(), keep_cid=None)
 
         assert os.path.exists(os.path.join(cli_base, "conversations", f"{cid_active}.db"))

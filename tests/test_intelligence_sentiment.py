@@ -3,7 +3,7 @@ import ast
 import cacheManager as cm
 import external_order_guard as eog
 import intelligence.sentiment.collectors.pretrade_telemetry_collector as ptc_mod
-import intelligence.sentiment.gemini_client as gc_mod
+import intelligence.sentiment.llm_client as gc_mod
 import json
 import llm_order_guard
 import math
@@ -142,7 +142,7 @@ from intelligence.sentiment.evaluators.tca_risk_evaluator import (
     compute_enterprise_portfolio_risk_metrics,
     enrich_open_limit_orders_tca,
 )
-from intelligence.sentiment.gemini_client import GeminiClient, query_topic_json
+from intelligence.sentiment.llm_client import LlmClient, query_topic_json
 from intelligence.sentiment.guards import high_stake_guard as hsg_mod, post_stop_reentry_guard as psg_mod
 from intelligence.sentiment.guards.extreme_greed_guard import ExtremeGreedGuard
 from intelligence.sentiment.guards.high_stake_guard import (
@@ -207,7 +207,7 @@ from providers.order_ohlc_utils import (
 )
 from providers.quantity import extract_regime_buy_scale
 from state_io import write_meta_json
-from tests.conftest import DummyGeminiClient, MockHttpResponse, load_venue_modules
+from tests.conftest import DummyLlmClient, MockHttpResponse, load_venue_modules
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -580,11 +580,11 @@ class TestCompositeWithSentiment:
         assert evaluation.can_execute is False
 
 
-class TestGeminiClient:
-    """Tests for GeminiClient wrapper with mocked runner and JSON decoding."""
+class TestLlmClient:
+    """Tests for LlmClient wrapper with mocked runner and JSON decoding."""
 
     def test_query_json_clean(self):
-        client = GeminiClient(
+        client = LlmClient(
             custom_runner=lambda *_: '{"decision": "APPROVED", "suggested_scale": 1.0, "reason": "All metrics green"}'
         )
         res = client.query_json("Test prompt")
@@ -593,7 +593,7 @@ class TestGeminiClient:
         assert res["suggested_scale"] == 1.0
 
     def test_query_json_markdown_wrapped(self):
-        client = GeminiClient(
+        client = LlmClient(
             custom_runner=lambda *_: '```json\n{\n  "decision": "DOWNSCALE",\n  "suggested_scale": 0.5,\n  "reason": "Overleveraged"\n}\n```'
         )
         res = client.query_json("Test prompt")
@@ -606,7 +606,7 @@ class TestSentimentAdvisor:
     """Tests for periodic SentimentAdvisor macro evaluations."""
 
     def test_advisor_review_and_caching(self, tmp_path):
-        client = DummyGeminiClient({
+        client = DummyLlmClient({
             "market_bias": "BULLISH",
             "risk_level": "MODERATE",
             "confidence": 0.85,
@@ -632,7 +632,7 @@ class TestHighStakeGuard:
     """Tests for HighStakeGuard order vetting for >= 1000 EUR."""
 
     def test_sub_threshold_bypasses_llm(self):
-        client = DummyGeminiClient()
+        client = DummyLlmClient()
         guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
 
         # 500 EUR order -> instant pass
@@ -642,7 +642,7 @@ class TestHighStakeGuard:
         assert client.call_count == 0
 
     def test_high_stake_approved(self):
-        client = DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Healthy trend and low funding"})
+        client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Healthy trend and low funding"})
         guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
 
         dec = guard.check("BTCUSDT", "BUY", price=60000.0, qty=0.025, notional_eur=1500.0)
@@ -652,7 +652,7 @@ class TestHighStakeGuard:
         assert "Gemini approved" in dec.reason
 
     def test_high_stake_vetoed(self):
-        client = DummyGeminiClient({"decision": "REJECTED", "suggested_scale": 0.0, "reason": "Massive whale sell wall and euphoric top"})
+        client = DummyLlmClient({"decision": "REJECTED", "suggested_scale": 0.0, "reason": "Massive whale sell wall and euphoric top"})
         guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
 
         dec = guard.check("BTCUSDT", "BUY", price=70000.0, qty=0.03, notional_eur=2100.0)
@@ -661,7 +661,7 @@ class TestHighStakeGuard:
         assert "Gemini vetoed" in dec.reason
 
     def test_high_stake_downscaled(self):
-        client = DummyGeminiClient({"decision": "DOWNSCALE", "suggested_scale": 0.35, "reason": "Caution: funding is elevated"})
+        client = DummyLlmClient({"decision": "DOWNSCALE", "suggested_scale": 0.35, "reason": "Caution: funding is elevated"})
         guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
 
         dec = guard.check("BTCUSDT", "BUY", price=60000.0, qty=0.02, notional_eur=1200.0)
@@ -670,7 +670,7 @@ class TestHighStakeGuard:
         assert dec.suggested_scale == 0.35
 
     def test_high_stake_downscaled_percentage_scale(self):
-        client = DummyGeminiClient({"decision": "DOWNSCALE", "suggested_scale": 25, "reason": "Scale to 25%"})
+        client = DummyLlmClient({"decision": "DOWNSCALE", "suggested_scale": 25, "reason": "Scale to 25%"})
         guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
 
         dec = guard.check("BTCUSDT", "BUY", price=60000.0, qty=0.02, notional_eur=1200.0)
@@ -700,7 +700,7 @@ class TestOrderGuardWithGemini:
 
 
         mock_guard = HighStakeGuard(
-            gemini_client=DummyGeminiClient({"decision": "REJECTED", "suggested_scale": 0.0, "reason": "Risky market"}),
+            gemini_client=DummyLlmClient({"decision": "REJECTED", "suggested_scale": 0.0, "reason": "Risky market"}),
             min_notional_eur=1000.0,
         )
 
@@ -771,7 +771,7 @@ class TestOrderGuardWithGemini:
 
         called_notionals = []
         mock_guard = HighStakeGuard(
-            gemini_client=DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Good trade"}),
+            gemini_client=DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Good trade"}),
             min_notional_eur=1000.0,
         )
         orig_check = mock_guard.check
@@ -898,7 +898,7 @@ class TestEnrichedPretradeTelemetry:
 
     def test_high_stake_prompt_includes_multi_pillar_telemetry(self, monkeypatch):
 
-        client = DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Telemetry looks solid"})
+        client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Telemetry looks solid"})
         guard = HighStakeGuard(gemini_client=client, min_notional_eur=1000.0)
 
         explicit_telemetry = {
@@ -925,7 +925,7 @@ class TestEnrichedPretradeTelemetry:
         monkeypatch.delenv("OPENAI_COMPAT_FALLBACK_MODEL", raising=False)
 
         # 1. Test fallback models initialization across Flash tiers
-        client = GeminiClient(
+        client = LlmClient(
             model="primary-failing-model",
             fallback_models=["gemini-3.8-flash-medium", "gemini-3.8-flash-low"],
             api_key=None,
@@ -943,7 +943,7 @@ class TestEnrichedPretradeTelemetry:
         orig_urlopen = urllib.request.urlopen
         try:
             urllib.request.urlopen = mock_open
-            rest_client = GeminiClient(
+            rest_client = LlmClient(
                 model="claude-sonnet-5-5-medium",
                 api_key="test-api-key",
                 cli_path="/nonexistent/path/to/cli",
@@ -971,7 +971,7 @@ class TestEnrichedPretradeTelemetry:
         orig_run = subprocess.run
         try:
             subprocess.run = mock_run
-            cli_client = GeminiClient(
+            cli_client = LlmClient(
                 model="failing-model",
                 fallback_models=["gemini-3.8-flash-medium", "gemini-3.8-flash-low"],
                 cli_path=__file__,
@@ -1049,16 +1049,16 @@ class TestEnrichedPretradeTelemetry:
                 )
 
             subprocess.run = MagicMock(side_effect=mock_subproc_unrecognized)
-            tier_client = GeminiClient(
+            tier_client = LlmClient(
                 model="gemini-4-neon-medium",
                 fallback_models=["gemini-3.8-flash-medium", "gemini-3.8-flash-low"],
                 cli_path=__file__,
                 api_key=None,
             )
             q_file = str(tmp_path / "quota_unrec.json")
-            GeminiClient._QUOTA_MEM_CACHE = {}
-            with patch.object(GeminiClient, "_get_quota_state_path", staticmethod(lambda: q_file)), \
-                 patch.object(GeminiClient, "probe_live_model_quota", return_value=None):
+            LlmClient._QUOTA_MEM_CACHE = {}
+            with patch.object(LlmClient, "_get_quota_state_path", staticmethod(lambda: q_file)), \
+                 patch.object(LlmClient, "probe_live_model_quota", return_value=None):
                 res4 = tier_client.query_text("sample prompt 4")
             assert res4 == "success from gemini-3.8-flash-medium"
             assert unrec_invocations == ["gemini-4-neon-medium", "gemini-3.8-flash-medium"]
@@ -1231,8 +1231,8 @@ def test_gemini_client_pre_call_quota_filter_and_dynamic_topup_restoration(tmp_p
             }
         )
     )
-    monkeypatch.setattr(GeminiClient, "_get_quota_state_path", staticmethod(lambda: str(quota_state_file)))
-    GeminiClient._QUOTA_MEM_CACHE = {}
+    monkeypatch.setattr(LlmClient, "_get_quota_state_path", staticmethod(lambda: str(quota_state_file)))
+    LlmClient._QUOTA_MEM_CACHE = {}
 
     # Phase 1: Neon models exhausted (absent from buckets, 0 availableCredits), Claude has 100% quota
     api_state = {
@@ -1275,13 +1275,13 @@ def test_gemini_client_pre_call_quota_filter_and_dynamic_topup_restoration(tmp_p
     )
     monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
 
-    snap1 = GeminiClient.probe_live_model_quota(bot_cli_base=str(bot_cli_base), force_refresh=True)
+    snap1 = LlmClient.probe_live_model_quota(bot_cli_base=str(bot_cli_base), force_refresh=True)
     assert snap1 is not None
     assert snap1["available_credits"] == 0.0
 
-    client = GeminiClient(cli_path=str(cli_bin))
+    client = LlmClient(cli_path=str(cli_bin))
     med_candidates = client.get_model_candidates("gemini-4-neon-medium")
-    filtered_med = GeminiClient.filter_models_with_confirmed_credits(med_candidates, snap1)
+    filtered_med = LlmClient.filter_models_with_confirmed_credits(med_candidates, snap1)
     # Neon models (0% quota) are skipped immediately; paid claude-sonnet-5-5-medium is first!
     assert filtered_med == [
         "claude-sonnet-5-5-medium",
@@ -1289,15 +1289,15 @@ def test_gemini_client_pre_call_quota_filter_and_dynamic_topup_restoration(tmp_p
     ]
 
     low_candidates = client.get_model_candidates("gemini-4-neon-low")
-    filtered_low = GeminiClient.filter_models_with_confirmed_credits(low_candidates, snap1)
+    filtered_low = LlmClient.filter_models_with_confirmed_credits(low_candidates, snap1)
     assert filtered_low[0] == "claude-sonnet-5-5-low"
 
     # Phase 2: User tops up paid credits (or 5h window resets) -> Neon dynamically restored on next probe!
     api_state["availableCredits"] = [{"creditAmount": 25.0}]
-    snap2 = GeminiClient.probe_live_model_quota(bot_cli_base=str(bot_cli_base), force_refresh=True)
+    snap2 = LlmClient.probe_live_model_quota(bot_cli_base=str(bot_cli_base), force_refresh=True)
     assert snap2 is not None
     assert snap2["available_credits"] == 25.0
-    restored_med = GeminiClient.filter_models_with_confirmed_credits(med_candidates, snap2)
+    restored_med = LlmClient.filter_models_with_confirmed_credits(med_candidates, snap2)
     assert restored_med[0] == "gemini-4-neon-medium"
 
     # Phase 3: Consumer free-tier passes cloudaicompanionProject to retrieveUserQuota and routes directly to gemini-3.8-flash-*
@@ -1308,25 +1308,25 @@ def test_gemini_client_pre_call_quota_filter_and_dynamic_topup_restoration(tmp_p
         {"modelId": "gemini-3.8-flash-tiered", "remainingFraction": 0.83},
     ]
     quota_req_bodies.clear()
-    snap3 = GeminiClient.probe_live_model_quota(bot_cli_base=str(bot_cli_base), force_refresh=True)
+    snap3 = LlmClient.probe_live_model_quota(bot_cli_base=str(bot_cli_base), force_refresh=True)
     assert snap3 is not None
     assert quota_req_bodies == [{"project": "aicode-consumers"}]
     assert snap3["buckets"]["gemini-4-neon-medium"] == 0.0
     assert snap3["buckets"]["gemini-4-neon-xhigh"] == 0.0
     assert snap3["buckets"]["gemini-3.8-flash-medium"] == 0.83
     assert snap3["buckets"]["gemini-3.8-flash-high"] == 0.83
-    assert GeminiClient.filter_models_with_confirmed_credits(med_candidates, snap3) == [
+    assert LlmClient.filter_models_with_confirmed_credits(med_candidates, snap3) == [
         "gemini-3.8-flash-medium",
         "gemini-3.8-flash-low",
     ]
     high_candidates = client.get_model_candidates("gemini-4-neon-high")
-    assert GeminiClient.filter_models_with_confirmed_credits(high_candidates, snap3) == [
+    assert LlmClient.filter_models_with_confirmed_credits(high_candidates, snap3) == [
         "gemini-3.8-flash-high",
         "gemini-3.8-flash-medium",
         "gemini-3.8-flash-low",
     ]
     xhigh_candidates = client.get_model_candidates("gemini-4-neon-xhigh")
-    assert GeminiClient.filter_models_with_confirmed_credits(xhigh_candidates, snap3) == [
+    assert LlmClient.filter_models_with_confirmed_credits(xhigh_candidates, snap3) == [
         "gemini-3.8-flash-high",
         "gemini-3.8-flash-medium",
         "gemini-3.8-flash-low",
@@ -1337,8 +1337,8 @@ def test_gemini_client_low_quota_error_ntfy_alert_and_cooldown(tmp_path, monkeyp
     """Verify NTFY_TOPIC_ERROR alert fires when Neon quota is near zero (<=10%) and resets on top-up."""
 
     quota_state_file = tmp_path / "llm_quota_alert.json"
-    monkeypatch.setattr(GeminiClient, "_get_quota_state_path", staticmethod(lambda: str(quota_state_file)))
-    GeminiClient._QUOTA_MEM_CACHE = {}
+    monkeypatch.setattr(LlmClient, "_get_quota_state_path", staticmethod(lambda: str(quota_state_file)))
+    LlmClient._QUOTA_MEM_CACHE = {}
 
     alerts = []
 
@@ -1366,24 +1366,24 @@ def test_gemini_client_low_quota_error_ntfy_alert_and_cooldown(tmp_path, monkeyp
         "last_alert_ts": 0.0,
         "last_alert_tier": "ok",
     }
-    GeminiClient._maybe_notify_low_quota(snap_low)
+    LlmClient._maybe_notify_low_quota(snap_low)
     assert len(alerts) == 1
     assert "0%" in alerts[0]["title"]
     assert snap_low["last_alert_tier"] == "primary_low"
 
     # 2. Repeated check within 4h cooldown at same severity does NOT spam
-    GeminiClient._maybe_notify_low_quota(snap_low)
+    LlmClient._maybe_notify_low_quota(snap_low)
     assert len(alerts) == 1
 
     # 3. Escalation: Claude also drops to 5% (<= 10%) -> alerts immediately despite cooldown
     snap_low["buckets"]["claude-sonnet-5-5-medium"] = 0.05
-    GeminiClient._maybe_notify_low_quota(snap_low)
+    LlmClient._maybe_notify_low_quota(snap_low)
     assert len(alerts) == 2
     assert snap_low["last_alert_tier"] == "all_paid_low"
 
     # 4. User tops up credits -> alert tier resets to "ok"
     snap_low["available_credits"] = 50.0
-    GeminiClient._maybe_notify_low_quota(snap_low)
+    LlmClient._maybe_notify_low_quota(snap_low)
     assert snap_low["last_alert_tier"] == "ok"
 
     # 5. _extract_available_credits does not double-count identical tier IDs in paidTier and currentTier
@@ -1391,7 +1391,7 @@ def test_gemini_client_low_quota_error_ntfy_alert_and_cooldown(tmp_path, monkeyp
         "paidTier": {"id": "g1-ultra-tier", "availableCredits": [{"creditAmount": 25.0}]},
         "currentTier": {"id": "g1-ultra-tier", "availableCredits": [{"creditAmount": 25.0}]},
     }
-    assert GeminiClient._extract_available_credits(dup_tier_payload) == 25.0
+    assert LlmClient._extract_available_credits(dup_tier_payload) == 25.0
 
     # 6. Runtime credit exhaustion on gemini-4-neon-medium clears shared Gemini/Neon pool buckets & available_credits,
     # whereas an unrecognized model slug marks only that single model without poisoning Flash or available_credits.
@@ -1414,19 +1414,19 @@ def test_gemini_client_low_quota_error_ntfy_alert_and_cooldown(tmp_path, monkeyp
         encoding="utf-8",
     )
     alerts.clear()
-    GeminiClient._record_model_quota_exhausted("gemini-4-neon-medium", model_unrecognized=True)
+    LlmClient._record_model_quota_exhausted("gemini-4-neon-medium", model_unrecognized=True)
     assert len(alerts) == 0
-    assert GeminiClient._QUOTA_MEM_CACHE["available_credits"] == 10.0
-    assert GeminiClient._QUOTA_MEM_CACHE["buckets"]["gemini-4-neon-medium"] == 0.0
-    assert GeminiClient._QUOTA_MEM_CACHE["buckets"]["gemini-3.8-flash-medium"] == 0.8
-    assert "gemini-3.8-flash-medium" not in GeminiClient._QUOTA_MEM_CACHE["runtime_exhausted"]
+    assert LlmClient._QUOTA_MEM_CACHE["available_credits"] == 10.0
+    assert LlmClient._QUOTA_MEM_CACHE["buckets"]["gemini-4-neon-medium"] == 0.0
+    assert LlmClient._QUOTA_MEM_CACHE["buckets"]["gemini-3.8-flash-medium"] == 0.8
+    assert "gemini-3.8-flash-medium" not in LlmClient._QUOTA_MEM_CACHE["runtime_exhausted"]
 
-    GeminiClient._record_model_quota_exhausted("gemini-4-neon-medium")
+    LlmClient._record_model_quota_exhausted("gemini-4-neon-medium")
     assert len(alerts) == 1
-    assert GeminiClient._QUOTA_MEM_CACHE["available_credits"] == 0.0
-    assert GeminiClient._QUOTA_MEM_CACHE["buckets"]["gemini-4-neon-low"] == 0.0
-    assert GeminiClient._QUOTA_MEM_CACHE["buckets"]["gemini-4-neon-high"] == 0.0
-    assert GeminiClient._QUOTA_MEM_CACHE["buckets"]["gemini-4-neon-xhigh"] == 0.0
+    assert LlmClient._QUOTA_MEM_CACHE["available_credits"] == 0.0
+    assert LlmClient._QUOTA_MEM_CACHE["buckets"]["gemini-4-neon-low"] == 0.0
+    assert LlmClient._QUOTA_MEM_CACHE["buckets"]["gemini-4-neon-high"] == 0.0
+    assert LlmClient._QUOTA_MEM_CACHE["buckets"]["gemini-4-neon-xhigh"] == 0.0
 
     # 7. filter_models_with_confirmed_credits never returns an empty list if all buckets report 0.0
     all_zero_snap = {
@@ -1436,7 +1436,7 @@ def test_gemini_client_low_quota_error_ntfy_alert_and_cooldown(tmp_path, monkeyp
         "runtime_exhausted": {},
     }
     cands = ["claude-sonnet-5-5-medium", "gemini-3.8-flash-low"]
-    assert GeminiClient.filter_models_with_confirmed_credits(cands, all_zero_snap) == cands
+    assert LlmClient.filter_models_with_confirmed_credits(cands, all_zero_snap) == cands
 
     # 8. Interrupted CLI process (SIGTERM / "error: interrupted") is never mistaken for quota exhaustion
     # even when stdout contains buffered prompt/context text mentioning "rate limit"
@@ -1448,23 +1448,23 @@ def test_gemini_client_low_quota_error_ntfy_alert_and_cooldown(tmp_path, monkeyp
         stdout="Context: T212 rate limit spacing is 10s",
         stderr="error: interrupted\n",
     )
-    assert GeminiClient._is_cli_interrupted(interrupted_proc) is True
-    assert GeminiClient._is_quota_or_credit_error(interrupted_proc) is False
+    assert LlmClient._is_cli_interrupted(interrupted_proc) is True
+    assert LlmClient._is_quota_or_credit_error(interrupted_proc) is False
     sigterm_proc = subprocess.CompletedProcess(
         ["agy"],
         returncode=-15,
         stdout="RESOURCE_EXHAUSTED in prompt example",
         stderr="",
     )
-    assert GeminiClient._is_cli_interrupted(sigterm_proc) is True
-    assert GeminiClient._is_quota_or_credit_error(sigterm_proc) is False
+    assert LlmClient._is_cli_interrupted(sigterm_proc) is True
+    assert LlmClient._is_quota_or_credit_error(sigterm_proc) is False
     non_quota_err_proc = subprocess.CompletedProcess(
         ["agy"],
         returncode=1,
         stdout="Prompt text mentioning rate limit and quota exceeded",
         stderr="error: connection reset by peer",
     )
-    assert GeminiClient._is_quota_or_credit_error(non_quota_err_proc) is False
+    assert LlmClient._is_quota_or_credit_error(non_quota_err_proc) is False
 
 
 def test_unified_ai_agent_base_classes_and_query_topic_json():
@@ -1475,7 +1475,7 @@ def test_unified_ai_agent_base_classes_and_query_topic_json():
     assert issubclass(GeopoliticalThreatAnalyzer, CachedTopicAssessmentAgent)
     assert issubclass(SentimentAdvisor, CachedTopicAssessmentAgent)
 
-    spy = DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "ok"})
+    spy = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "ok"})
     res = spy.query_topic_json("guard_high_stake", "Evaluate BUY", subtitle="BUY BTCUSDC €1,000.00")
     assert res == {"decision": "APPROVED", "suggested_scale": 1.0, "reason": "ok"}
     assert len(spy.calls) == 1
@@ -1492,7 +1492,7 @@ def test_pretrade_guard_cross_mode_cache_isolation_and_high_stake_mode():
     psg_mod._POST_STOP_DECISION_CACHE.clear()
     hsg_mod._HIGH_STAKE_DECISION_CACHE.clear()
 
-    client = DummyGeminiClient({
+    client = DummyLlmClient({
         "decision": "REJECTED",
         "suggested_scale": 0.0,
         "reason": "Momentum downward",
@@ -1641,7 +1641,7 @@ def test_orderbook_depth_collector_uses_eur_endpoints_for_eur_pairs(monkeypatch,
 def test_compact_model_candidates_skips_failed_attempts_and_runtime_exhausted(monkeypatch):
     """Verify get_compact_model_candidates excludes models from earlier failed attempts and runtime-exhausted pools."""
 
-    client = GeminiClient()
+    client = LlmClient()
     models_to_try = [
         "gemini-4-neon-medium",
         "gemini-4-neon-low",
@@ -1650,7 +1650,7 @@ def test_compact_model_candidates_skips_failed_attempts_and_runtime_exhausted(mo
     ]
     # Suppose attempt_idx=2 (gemini-4-neon-medium failed at idx 0, gemini-4-neon-low quota-exhausted at idx 1)
     monkeypatch.setattr(
-        GeminiClient,
+        LlmClient,
         "_QUOTA_MEM_CACHE",
         {
             "runtime_exhausted": {
@@ -3143,7 +3143,7 @@ def test_sentiment_advisor_subdomain_cache_dir_pretrade_walls_fills_and_tracebac
         json.dumps({"items": {"BTCUSDC": btc_pts}}),
         encoding="utf-8",
     )
-    dummy_gemini = DummyGeminiClient({
+    dummy_gemini = DummyLlmClient({
         "market_bias": "NEUTRAL",
         "risk_level": "MODERATE",
         "confidence": 0.7,
@@ -9658,14 +9658,14 @@ def test_sentimentadvisor_filters_boolean_blank_key_risks_and_boolean_summary_it
     assert adv._cached_assessment.key_risks == ["Valid risk"]
 
 def test_geminiclient__remove_detached_thread_blocks_path_traversal_cids_iter123_s5(tmp_path):
-    """[ITER123 #5] GeminiClient._remove_detached_thread blocks path traversal cids."""
-    # 5. GeminiClient._remove_detached_thread blocks path traversal cids
+    """[ITER123 #5] LlmClient._remove_detached_thread blocks path traversal cids."""
+    # 5. LlmClient._remove_detached_thread blocks path traversal cids
     brain_dir = tmp_path / "brain" / "keep_me"
     brain_dir.mkdir(parents=True)
-    GeminiClient._remove_detached_thread(str(tmp_path), "../brain")
-    GeminiClient._remove_detached_thread(str(tmp_path), "keep_me/..")
+    LlmClient._remove_detached_thread(str(tmp_path), "../brain")
+    LlmClient._remove_detached_thread(str(tmp_path), "keep_me/..")
     assert brain_dir.exists()
-    GeminiClient._remove_detached_thread(str(tmp_path), "keep_me")
+    LlmClient._remove_detached_thread(str(tmp_path), "keep_me")
     assert not brain_dir.exists()
 
 def test_extremegreedguard_clamps_downscale_threshold_hard_veto_threshold_iter125_s3():
@@ -9733,9 +9733,9 @@ def test_extremegreedguard_and_panicwashoutguard_accept_bid_long_and_dict_iter17
     assert pw_dec.allowed is False and "defer_accelerating_panic_capitulation" in pw_dec.reason
 
 def test_geminiclient_query_text_tolerates_malformed_none_timestamp_in__cache_iter179_s2():
-    """[ITER179 #2] GeminiClient.query_text tolerates malformed/None timestamp in _cache."""
-    # 2. GeminiClient.query_text tolerates malformed/None timestamp in _cache
-    client = GeminiClient(custom_runner=lambda p, m, t: "fresh_response")
+    """[ITER179 #2] LlmClient.query_text tolerates malformed/None timestamp in _cache."""
+    # 2. LlmClient.query_text tolerates malformed/None timestamp in _cache
+    client = LlmClient(custom_runner=lambda p, m, t: "fresh_response")
     client._cache["test_prompt"] = (None, "stale")
     assert client.query_text("test_prompt", cache_ttl_sec=60.0) == "fresh_response"
 
@@ -10047,9 +10047,9 @@ def test_ai_data_coherence_and_quota_fingerprint_fixes(tmp_path, monkeypatch):
         json.dumps({"token": {"access_token": "acct-A-tok", "expiry_timestamp": int((time.time() + 3600) * 1000)}}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(GeminiClient, "_get_quota_state_path", staticmethod(lambda: str(q_state_file)))
+    monkeypatch.setattr(LlmClient, "_get_quota_state_path", staticmethod(lambda: str(q_state_file)))
     monkeypatch.setattr("intelligence.sentiment.llm_quota_router.resolve_bot_cli_base", lambda: str(q_dir))
-    GeminiClient._QUOTA_MEM_CACHE = {}
+    LlmClient._QUOTA_MEM_CACHE = {}
 
     acct_tier = {"id": "free-tier", "frac": 0.0, "seen_tokens": []}
 
@@ -10061,9 +10061,9 @@ def test_ai_data_coherence_and_quota_fingerprint_fixes(tmp_path, monkeypatch):
         return {"buckets": [{"modelId": "gemini-3.8-flash-tiered", "remainingFraction": acct_tier["frac"]}]}
 
     monkeypatch.setattr("intelligence.sentiment.llm_quota_router.fetch_json_post", _mock_post)
-    s_a = GeminiClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
+    s_a = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
     assert s_a is not None and s_a["tier_id"] == "free-tier"
-    GeminiClient._record_model_quota_exhausted("gemini-4-neon-medium", ttl_sec=120.0)
+    LlmClient._record_model_quota_exhausted("gemini-4-neon-medium", ttl_sec=120.0)
 
     # Switch OAuth token WITHOUT force_refresh -> must bypass 30s cache in 0ms and clear old runtime_exhausted!
     tok_file.write_text(
@@ -10072,7 +10072,7 @@ def test_ai_data_coherence_and_quota_fingerprint_fixes(tmp_path, monkeypatch):
     )
     acct_tier["id"] = "g1-ultra-tier"
     acct_tier["frac"] = 1.0
-    s_b = GeminiClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=False)
+    s_b = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=False)
     assert s_b is not None
     assert s_b["tier_id"] == "g1-ultra-tier"
     cfg_def = os.environ["LLM_DEFAULT_MODEL"].strip()
@@ -13179,7 +13179,7 @@ def test_sentiment_advisor_quantitative_prompt_enrichment_geopolitical_context_a
     assert loaded_deriv["perp_spot_basis_bps"] == pytest.approx(-4.31)
     assert loaded_deriv["funding_annualized_pct"] == pytest.approx(-0.2)
 
-    dummy_client = DummyGeminiClient(
+    dummy_client = DummyLlmClient(
         {
             "market_bias": "CAUTION",
             "risk_level": "HIGH",
@@ -13244,7 +13244,7 @@ def test_sentiment_advisor_quantitative_prompt_enrichment_geopolitical_context_a
         assert stale_tok not in prompt
 
     # 6. GeopoliticalThreatAnalyzer prompt also avoids stale heuristic cross-asset regime labels
-    geo_client = DummyGeminiClient(
+    geo_client = DummyLlmClient(
         {
             "threat_level": "NORMAL",
             "risk_score": 0.15,
@@ -13778,7 +13778,7 @@ def test_audit_fixes_equity_post_rth_vwap_atr_and_ohlc_hlo_disk_fallback(tmp_pat
 def test_openai_compat_rest_adapter_resilience_and_direct_ab_routing(monkeypatch):
     """Verify decoupled OpenAI-compatible REST adapter: URL/prefix normalization, reasoning strip, resilience fallback, and direct A/B routing."""
     from types import SimpleNamespace
-    import intelligence.sentiment.gemini_client as gc_mod
+    import intelligence.sentiment.llm_client as gc_mod
     from intelligence.sentiment.openai_compat_rest import (
         extract_openai_compat_text,
         format_openai_compat_model_id,
@@ -13827,13 +13827,13 @@ def test_openai_compat_rest_adapter_resilience_and_direct_ab_routing(monkeypatch
         cli_invocations.append((args, kwargs))
         return SimpleNamespace(returncode=1, stdout="", stderr="quota exhausted")
 
-    client = gc_mod.GeminiClient(
+    client = gc_mod.LlmClient(
         model="gemini-4-neon-medium",
         api_key="google-rest-key",
         cli_path="/bin/sh",
         project_id="mptrade",
     )
-    monkeypatch.setattr(client, "_execute_cli", _fail_cli.__get__(client, gc_mod.GeminiClient))
+    monkeypatch.setattr(client, "_execute_cli", _fail_cli.__get__(client, gc_mod.LlmClient))
 
     direct_res = client.query_json("Analyze BTC", model="openai_compat:glm-5.3", timeout_sec=20.0)
     assert direct_res == {"decision": "HOLD", "via": "glm-5.3"}
@@ -13868,8 +13868,8 @@ def test_openai_compat_rest_adapter_resilience_and_direct_ab_routing(monkeypatch
 
 
 def test_root_cause_normalizations_ohlc_rth_anchors_and_model_cache_isolation():
-    """Verify SSOT normalizations: build/normalize_ohlc_row invariants, override_series_tail_close, restore_rth_metric_anchors, model-scoped GeminiClient._cache, and degraded model prefix strip."""
-    from intelligence.sentiment.gemini_client import GeminiClient
+    """Verify SSOT normalizations: build/normalize_ohlc_row invariants, override_series_tail_close, restore_rth_metric_anchors, model-scoped LlmClient._cache, and degraded model prefix strip."""
+    from intelligence.sentiment.llm_client import LlmClient
     from intelligence.sentiment.llm_quota_router import is_degraded_trading_model
     from intelligence.sentiment.evaluators.price_series_evaluator import (
         override_series_tail_close,
@@ -13904,9 +13904,9 @@ def test_root_cause_normalizations_ohlc_rth_anchors_and_model_cache_isolation():
     assert m24_mut["session_vwap_z"] == pytest.approx(3.0)
     assert m24_mut["atr_15m_pct"] == 0.45 and m24_mut["atr_4h_pct"] == 1.75
 
-    # 4. GeminiClient._cache isolates distinct models for the same prompt (A/B safe) & degraded classifier strips openai_compat:
+    # 4. LlmClient._cache isolates distinct models for the same prompt (A/B safe) & degraded classifier strips openai_compat:
     runner_calls = []
-    gc = GeminiClient(
+    gc = LlmClient(
         model="gemini-4-neon-medium",
         custom_runner=lambda p, m, t: (runner_calls.append(m) or f'{{"model":"{m}"}}'),
     )
@@ -16804,16 +16804,16 @@ def test_iter9_prune_superseded_open_lots_after_partial_sell_reconciles_active_l
 def test_oauth_access_token_refresh_preserves_alert_cooldown_and_runtime_exhausted(tmp_path, monkeypatch):
     """Hourly OAuth access_token rotation on the same account must not reset alert cooldown or runtime_exhausted."""
     import orchestratorOS.lib.watchdog_common as wc_mod
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
 
     q_dir = tmp_path / "q_refresh"
     q_dir.mkdir(parents=True, exist_ok=True)
     tok_file = q_dir / "antigravity-oauth-token"
     q_state_file = q_dir / "llm_quota_status.json"
-    monkeypatch.setattr(GeminiClient, "_get_quota_state_path", staticmethod(lambda: str(q_state_file)))
+    monkeypatch.setattr(LlmClient, "_get_quota_state_path", staticmethod(lambda: str(q_state_file)))
     monkeypatch.setattr("intelligence.sentiment.llm_quota_router.resolve_bot_cli_base", lambda: str(q_dir))
     monkeypatch.setenv("LLM_QUOTA_ALERT_COOLDOWN_SEC", "14400")
-    GeminiClient._QUOTA_MEM_CACHE = {}
+    LlmClient._QUOTA_MEM_CACHE = {}
 
     alerts = []
     monkeypatch.setattr(wc_mod, "send_ntfy", lambda title, msg, **kw: alerts.append((title, msg)))
@@ -16849,7 +16849,7 @@ def test_oauth_access_token_refresh_preserves_alert_cooldown_and_runtime_exhaust
         }),
         encoding="utf-8",
     )
-    snap1 = GeminiClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
+    snap1 = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
     assert snap1 is not None
     assert len(alerts) == 1
     assert snap1["last_alert_tier"] == "primary_low"
@@ -16857,7 +16857,7 @@ def test_oauth_access_token_refresh_preserves_alert_cooldown_and_runtime_exhaust
     alert_ts_1 = snap1["last_alert_ts"]
     assert alert_ts_1 > 0.0
 
-    GeminiClient._record_model_quota_exhausted(paid_model, ttl_sec=600.0)
+    LlmClient._record_model_quota_exhausted(paid_model, ttl_sec=600.0)
 
     # 2. Routine hourly access_token refresh on the SAME account must preserve fp, cooldown, and runtime_exhausted
     tok_file.write_text(
@@ -16871,7 +16871,7 @@ def test_oauth_access_token_refresh_preserves_alert_cooldown_and_runtime_exhaust
         }),
         encoding="utf-8",
     )
-    snap2 = GeminiClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
+    snap2 = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
     assert snap2 is not None
     assert snap2["oauth_token_fp"] == fp_a
     assert snap2["last_alert_ts"] == pytest.approx(alert_ts_1, abs=1e-6)
@@ -16884,19 +16884,19 @@ def test_oauth_access_token_refresh_preserves_alert_cooldown_and_runtime_exhaust
         json.dumps({"token": {"access_token": "ya29.rt-hour1", "refresh_token": "1//stable-rt"}}),
         encoding="utf-8",
     )
-    snap_rt1 = GeminiClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
+    snap_rt1 = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
     assert snap_rt1 is not None
     tok_file.write_text(
         json.dumps({"token": {"access_token": "ya29.rt-hour2", "refresh_token": "1//stable-rt"}}),
         encoding="utf-8",
     )
-    snap_rt2 = GeminiClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
+    snap_rt2 = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
     assert snap_rt2 is not None
     assert snap_rt2["oauth_token_fp"] == snap_rt1["oauth_token_fp"]
     assert len(alerts) == 2  # One alert for the account change to rt-only, zero for its hourly refresh
 
     # 4. Genuine account switch (different id_token_email) invalidates cache immediately and clears runtime_exhausted
-    GeminiClient._record_model_quota_exhausted(paid_model, ttl_sec=600.0)
+    LlmClient._record_model_quota_exhausted(paid_model, ttl_sec=600.0)
     mock_state["paid_frac"] = 1.0
     mock_state["tier"] = "g1-ultra-tier"
     tok_file.write_text(
@@ -16910,7 +16910,7 @@ def test_oauth_access_token_refresh_preserves_alert_cooldown_and_runtime_exhaust
         }),
         encoding="utf-8",
     )
-    snap_b = GeminiClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=False)
+    snap_b = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=False)
     assert snap_b is not None
     assert snap_b["oauth_token_fp"] != snap_rt2["oauth_token_fp"]
     assert snap_b["tier_id"] == "g1-ultra-tier"
@@ -17376,7 +17376,7 @@ def test_disabled_registry_symbols_xstock_longterm_cost_and_partial_24h_vp(tmp_p
 def test_openai_compat_soft_conserve_stateless_topics_reversible_fallback_and_memory(tmp_path, monkeypatch):
     """Verify <=25% stateless-topic GLM routing, auto_technical_repair exclusion, reversible agy fallback, and rolling_history continuity."""
     from types import SimpleNamespace
-    import intelligence.sentiment.gemini_client as gc_mod
+    import intelligence.sentiment.llm_client as gc_mod
     from intelligence.sentiment.openai_compat_rest import extract_openai_compat_text
     from orchestratorOS.agy.topics import load_topic_registry, prepare_topic_session, record_topic_turn
 
@@ -17443,8 +17443,8 @@ def test_openai_compat_soft_conserve_stateless_topics_reversible_fallback_and_me
         )
 
     monkeypatch.setattr(gc_mod, "fetch_json_post", _fake_post)
-    client = gc_mod.GeminiClient(cli_path="/bin/sh", project_id="mptrade")
-    monkeypatch.setattr(client, "_execute_cli", _fake_cli.__get__(client, gc_mod.GeminiClient))
+    client = gc_mod.LlmClient(cli_path="/bin/sh", project_id="mptrade")
+    monkeypatch.setattr(client, "_execute_cli", _fake_cli.__get__(client, gc_mod.LlmClient))
     monkeypatch.setattr(
         client,
         "probe_live_model_quota",
@@ -17502,7 +17502,7 @@ def test_openai_compat_soft_conserve_stateless_topics_reversible_fallback_and_me
     assert len(cli_calls) == 1
 
     # 4. Reversible safety net: when Z.ai fails transiently on allow_cli_fallback=True (executor soft-conserve)
-    #    OR on stateless topic soft-conserve, GeminiClient falls back cleanly to agy CLI without double-hitting Z.ai
+    #    OR on stateless topic soft-conserve, LlmClient falls back cleanly to agy CLI without double-hitting Z.ai
     oai_should_fail["flag"] = True
     posted.clear()
     cli_calls.clear()
@@ -19890,7 +19890,7 @@ def test_qwen_cli_runner_and_variant3_fallback(tmp_path, monkeypatch):
     """Verify headless Qwen Code CLI adapter, JSON/error extraction, and Variant 3 agy fallback."""
     import subprocess
     from types import SimpleNamespace
-    import intelligence.sentiment.gemini_client as gc_mod
+    import intelligence.sentiment.llm_client as gc_mod
     from intelligence.sentiment.llm_quota_router import (
         is_degraded_trading_model,
         resolve_configured_qwen_cli_model,
@@ -19984,8 +19984,8 @@ def test_qwen_cli_runner_and_variant3_fallback(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(gc_mod.subprocess, "run", _fake_subproc)
-    client = gc_mod.GeminiClient(cli_path="/bin/sh", project_id="autonommptrade")
-    monkeypatch.setattr(client, "_execute_cli", _fake_agy_cli.__get__(client, gc_mod.GeminiClient))
+    client = gc_mod.LlmClient(cli_path="/bin/sh", project_id="autonommptrade")
+    monkeypatch.setattr(client, "_execute_cli", _fake_agy_cli.__get__(client, gc_mod.LlmClient))
     monkeypatch.setattr(
         client,
         "probe_live_model_quota",
@@ -20090,7 +20090,7 @@ def test_qwen_cli_runner_and_variant3_fallback(tmp_path, monkeypatch):
 
 def test_low_quota_alert_suppressed_when_qwen_cli_primary_active(tmp_path, monkeypatch):
     """When Qwen Code CLI is configured and executable for primary topics, zero agy credits must not trigger false low-quota alerts."""
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
     from intelligence.sentiment.llm_quota_router import has_active_qwen_cli_primary
 
     fake_bin = tmp_path / "qwen"
@@ -20099,7 +20099,7 @@ def test_low_quota_alert_suppressed_when_qwen_cli_primary_active(tmp_path, monke
 
     quota_state_file = tmp_path / "llm_quota_status.json"
     monkeypatch.setattr(
-        "intelligence.sentiment.gemini_client.cache_path",
+        "intelligence.sentiment.llm_client.cache_path",
         lambda name: str(quota_state_file) if name == "llm_quota_status.json" else str(tmp_path / name),
     )
     alerts = []
@@ -20125,7 +20125,7 @@ def test_low_quota_alert_suppressed_when_qwen_cli_primary_active(tmp_path, monke
         "last_alert_ts": 0.0,
         "last_alert_tier": "all_exhausted",
     }
-    GeminiClient._maybe_notify_low_quota(snap_zero_agy)
+    LlmClient._maybe_notify_low_quota(snap_zero_agy)
     assert alerts == []
     assert snap_zero_agy["last_alert_tier"] == "ok"
 
@@ -20194,7 +20194,7 @@ def test_generic_transport_routing_and_configurable_alert_scope(tmp_path, monkey
 
 def test_monitor_llm_models_provider_status_schema_and_explicit_qwen_override(tmp_path, monkeypatch, capsys):
     """Verify monitor_llm_models derives compat keys, CLI log suffix, catalog_audit, quota_ok, and explicit qwen_cli override readiness."""
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
     from intelligence.sentiment.llm_quota_router import resolve_topic_primary_route
     from orchestratorOS.admin import monitor_llm_models
 
@@ -20211,7 +20211,7 @@ def test_monitor_llm_models_provider_status_schema_and_explicit_qwen_override(tm
     monkeypatch.setenv("LLM_QUOTA_ALERT_SCOPE", "active_primary")
     monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
 
-    monkeypatch.setattr(GeminiClient, "probe_live_model_quota", classmethod(lambda cls, **_kw: None))
+    monkeypatch.setattr(LlmClient, "probe_live_model_quota", classmethod(lambda cls, **_kw: None))
     monkeypatch.setattr(
         monitor_llm_models,
         "audit_llm_model_catalog_and_binaries",
@@ -20260,7 +20260,7 @@ def test_monitor_llm_models_provider_status_schema_and_explicit_qwen_override(tm
 def test_qwen_cli_all_topics_wildcard_and_agy_fallback_across_services(tmp_path, monkeypatch):
     """Verify QWEN_CLI_PRIMARY_TOPICS=all routes every TOPIC_SPECS service to Qwen CLI first with agy CLI fallback."""
     from core.llm_topics import TOPIC_SPECS, parse_topic_list
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
     from intelligence.sentiment.llm_quota_router import resolve_topic_primary_route
     from intelligence.sentiment.qwen_cli_runner import extract_qwen_cli_text
 
@@ -20294,7 +20294,7 @@ def test_qwen_cli_all_topics_wildcard_and_agy_fallback_across_services(tmp_path,
         assert route.transport_ready is True
 
     # 4. Non-executor service (macro_sentiment) uses Qwen CLI first and falls back to agy CLI on failure
-    client = GeminiClient(
+    client = LlmClient(
         cli_path="/bin/sh",
         model="gemini-4-neon-medium",
         fallback_models=("gemini-4-neon-medium", "claude-sonnet-5-5-medium"),
@@ -20305,7 +20305,7 @@ def test_qwen_cli_all_topics_wildcard_and_agy_fallback_across_services(tmp_path,
     agy_attempts = []
 
     monkeypatch.setattr(
-        "intelligence.sentiment.gemini_client.query_qwen_cli_chat",
+        "intelligence.sentiment.llm_client.query_qwen_cli_chat",
         lambda prompt, cfg, **kw: (qwen_attempts.append(kw.get("explicit_model")), ("{\"ok\": true}", "qwen_cli:qwen4-max"))[1],
     )
     monkeypatch.setattr(
@@ -20323,7 +20323,7 @@ def test_qwen_cli_all_topics_wildcard_and_agy_fallback_across_services(tmp_path,
 
     # Now simulate Qwen CLI failure -> automatic fallback to Antigravity (agy) CLI
     monkeypatch.setattr(
-        "intelligence.sentiment.gemini_client.query_qwen_cli_chat",
+        "intelligence.sentiment.llm_client.query_qwen_cli_chat",
         lambda prompt, cfg, **kw: (qwen_attempts.append(kw.get("explicit_model")), (None, None))[1],
     )
     res_fb = client.query_text("macro check 2", topic_key="macro_sentiment")
@@ -20411,7 +20411,7 @@ def test_qwen_cli_system_prompt_and_hallucinated_tool_call_rejection(tmp_path):
 
 def test_llm_trace_archival_retention_and_repair_xhigh_agy_fallback(tmp_path, monkeypatch):
     """Verify full prompt+response trace archival under logs/llm_traces/<topic>/, ring-buffer pruning, and xhigh agy fallback for auto_technical_repair."""
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
 
     fake_bin = tmp_path / "qwen"
     fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -20428,11 +20428,11 @@ def test_llm_trace_archival_retention_and_repair_xhigh_agy_fallback(tmp_path, mo
     monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
 
     monkeypatch.setattr(
-        "intelligence.sentiment.gemini_client.format_topic_history_prefix",
+        "intelligence.sentiment.llm_client.format_topic_history_prefix",
         lambda tk: "[TOPIC MEMORY]\n- prev HOLD\n\n",
     )
 
-    client = GeminiClient(
+    client = LlmClient(
         cli_path="/bin/sh",
         model="gemini-4-neon-medium",
         fallback_models=("gemini-4-neon-medium", "claude-sonnet-5-5-medium"),
@@ -20454,7 +20454,7 @@ def test_llm_trace_archival_retention_and_repair_xhigh_agy_fallback(tmp_path, mo
 
     # 1. Three Qwen turns for auto_cryptotrade_executor -> ring buffer keeps only latest 2 traces with [TOPIC MEMORY] + response
     monkeypatch.setattr(
-        "intelligence.sentiment.gemini_client.query_qwen_cli_chat",
+        "intelligence.sentiment.llm_client.query_qwen_cli_chat",
         lambda prompt, cfg, **kw: ('{"summary": "qwen ok"}', "qwen_cli:qwen4-max"),
     )
     for idx in range(3):
@@ -20476,7 +20476,7 @@ def test_llm_trace_archival_retention_and_repair_xhigh_agy_fallback(tmp_path, mo
     # 2. auto_technical_repair: Qwen fails -> agy fallback automatically escalates to gemini-4-neon-xhigh and logs FALLBACK_OK trace
     agy_models_called = []
     monkeypatch.setattr(
-        "intelligence.sentiment.gemini_client.query_qwen_cli_chat",
+        "intelligence.sentiment.llm_client.query_qwen_cli_chat",
         lambda prompt, cfg, **kw: (None, None),
     )
     monkeypatch.setattr(

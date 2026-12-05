@@ -45,7 +45,7 @@ _macro_tel_eval = importlib.import_module("intelligence.sentiment.evaluators.mac
 _macro_tel_col = importlib.import_module("intelligence.sentiment.collectors.macro_telemetry_collector")
 format_equity_macro_regime_line = _macro_tel_eval.format_equity_macro_regime_line
 load_cached_macro_benchmarks = _macro_tel_col.load_cached_macro_benchmarks
-GeminiClient = importlib.import_module("intelligence.sentiment.gemini_client").GeminiClient
+LlmClient = importlib.import_module("intelligence.sentiment.llm_client").LlmClient
 
 load_dotenv()
 
@@ -93,7 +93,7 @@ class GeopoliticalThreatAnalyzer(CachedTopicAssessmentAgent):
 
     def __init__(
         self,
-        gemini_client: Optional[GeminiClient] = None,
+        gemini_client: Optional[LlmClient] = None,
         cache_ttl_sec: Optional[float] = None,
         fallback_retry_ttl_sec: Optional[float] = None,
         state_file: str = DEFAULT_STATE_FILE,
@@ -105,7 +105,7 @@ class GeopoliticalThreatAnalyzer(CachedTopicAssessmentAgent):
         )
         self._last_headlines_digest: str = ""
         self._init_topic_agent_state(
-            gemini_client or GeminiClient(),
+            gemini_client or LlmClient(),
             cache_ttl_sec,
             required_float_env("MACRO_LLM_INTERVAL_SEC"),
             state_file,

@@ -45,7 +45,7 @@ from intelligence.sentiment.evaluators.macro_telemetry_evaluator import (
     format_equity_macro_regime_line,
     format_etf_flows_summary_line,
 )
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 import intelligence.sentiment.collectors.microstructure_collector as _mc
 from intelligence.sentiment.collectors.microstructure_collector import load_symbol_price_series
 from intelligence.sentiment.evaluators.price_series_evaluator import compute_24h_price_metrics
@@ -333,14 +333,14 @@ class SentimentAdvisor(CachedTopicAssessmentAgent):
 
     def __init__(
         self,
-        gemini_client: Optional[GeminiClient] = None,
+        gemini_client: Optional[LlmClient] = None,
         cache_ttl_sec: float = DEFAULT_SENTIMENT_INTERVAL_SEC,
         cache_file: str = DEFAULT_CACHE_FILE,
         *,
         start_sync: Optional[bool] = None,
     ) -> None:
         self._init_topic_agent_state(
-            gemini_client or GeminiClient(),
+            gemini_client or LlmClient(),
             cache_ttl_sec,
             DEFAULT_SENTIMENT_INTERVAL_SEC,
             cache_file,

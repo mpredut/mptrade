@@ -122,7 +122,7 @@ from intelligence.sentiment.collectors.fear_greed_collector import FearGreedColl
 from intelligence.sentiment.collectors.market_breadth_collector import MarketBreadthCollector
 from intelligence.sentiment.evaluators.portfolio_evaluator import extract_symbol_recent_fills
 from intelligence.sentiment.evaluators.price_series_evaluator import compute_24h_price_metrics
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 from intelligence.sentiment.guards import high_stake_guard as hsg
 from intelligence.sentiment.guards.extreme_greed_guard import ExtremeGreedGuard
 from intelligence.sentiment.guards.high_stake_guard import (
@@ -289,7 +289,7 @@ from strategies.position_exit_manager import (
 from strategies.rtrade_pair import OrderTicket, PairCoordinator, PairPolicy, anchored_exit_price, quote_prices
 from strategies.spot_engine import StratParams, Strategy, _parse_tranches
 from strategies.spot_replay import align_spot_interval_params, make_spot_replay_adapter, prewarm_trend_series
-from tests.conftest import DummyGeminiClient, DummySpotExecutionProvider, MockHttpResponse, load_venue_modules
+from tests.conftest import DummyLlmClient, DummySpotExecutionProvider, MockHttpResponse, load_venue_modules
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from verify_tools import (
@@ -667,14 +667,14 @@ def test_tradeall_backtest_window_constants_and_run(tmp_path, monkeypatch):
 def test_backtest_suppresses_real_gemini_and_notifications(monkeypatch):
     """Backtest/replay modes strictly block real Gemini CLI/REST calls and external notifications."""
 
-    # 1. GeminiClient must not invoke subprocess.run or urlopen when BACKTEST_MODE/REPLAY_MODE/DISABLE_GEMINI_LLM is set
+    # 1. LlmClient must not invoke subprocess.run or urlopen when BACKTEST_MODE/REPLAY_MODE/DISABLE_GEMINI_LLM is set
     monkeypatch.setattr(
         subprocess, "run", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Real CLI call attempted!"))
     )
     monkeypatch.setattr(
         urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Real REST call attempted!"))
     )
-    client = GeminiClient(api_key="fake-key", cli_path=__file__)
+    client = LlmClient(api_key="fake-key", cli_path=__file__)
     for env_key in ("BACKTEST_MODE", "REPLAY_MODE", "DISABLE_GEMINI_LLM"):
         monkeypatch.setenv(env_key, "1")
         assert client.query_text("test prompt") is None
@@ -3164,9 +3164,9 @@ def test_batch17_intelligence_daemon_gemini_client_advisor_and_cli_hardening(cap
     assert math.isfinite(dm_hb["ts"]) and dm_hb["ts"] > 0
     assert dm_hb["last_run"]["extra"] is None
 
-    # 2. GeminiClient rejects blank/non-string prompts without calling custom_runner and sanitizes blank model/api_key
+    # 2. LlmClient rejects blank/non-string prompts without calling custom_runner and sanitizes blank model/api_key
     calls = []
-    gc = GeminiClient(model="   ", api_key="   ", project_id="   ", custom_runner=lambda p, m, t: (calls.append((p, m, t)), "ok")[1])
+    gc = LlmClient(model="   ", api_key="   ", project_id="   ", custom_runner=lambda p, m, t: (calls.append((p, m, t)), "ok")[1])
     assert gc.api_key is None
     assert gc.model != ""
     assert gc.project_id != ""
@@ -3942,11 +3942,11 @@ def test_batch31_intelligence_macro_gemini_parabolic_and_verify_tools_hardening(
     assert captured_fg["snap"].is_extreme_fear is False
     assert captured_fg["snap"].is_extreme_greed is False
 
-    # 2. GeminiClient REST fallback handles empty candidates/parts/text without raising or caching empty strings
+    # 2. LlmClient REST fallback handles empty candidates/parts/text without raising or caching empty strings
     monkeypatch.setenv("DISABLE_GEMINI_LLM", "0")
     monkeypatch.setenv("BACKTEST_MODE", "0")
     monkeypatch.setenv("REPLAY_MODE", "0")
-    gc = GeminiClient(api_key="fake-key", cli_path="/nonexistent/agy")
+    gc = LlmClient(api_key="fake-key", cli_path="/nonexistent/agy")
 
     def _fake_urlopen_empty(_req, timeout=None):
         return io.BytesIO(b'{"candidates": []}')
@@ -5290,7 +5290,7 @@ def test_batch45_intelligence_guards_and_triggers_hardening(tmp_path, monkeypatc
     assert fills["last_buy"]["price"] == 100.0
     assert fills["last_sell"]["price"] == 110.0
 
-    dummy_gemini = DummyGeminiClient(
+    dummy_gemini = DummyLlmClient(
         {"decision": "DOWNSCALE", "suggested_scale": 0.4, "reason": "test_downscale"}
     )
     hsg = HighStakeGuard(gemini_client=dummy_gemini, min_notional_eur=500.0, cache_ttl_sec=0.0)  # type: ignore[arg-type]

@@ -1,4 +1,4 @@
-"""Google Gemini client providing LLM reasoning via authenticated CLI or REST API."""
+"""Unified multi-transport LLM client (Qwen CLI, Claude Code, Antigravity CLI, OpenAI-compat REST)."""
 from __future__ import annotations
 
 import importlib
@@ -43,7 +43,7 @@ from intelligence.sentiment.claude_code_runner import (
 from intelligence.sentiment.llm_quota_router import (
     LOAD_ASSIST_API_URL,  # noqa: F401
     QUOTA_API_URL,  # noqa: F401
-    GeminiQuotaRouterMixin,
+    LlmQuotaRouterMixin,
     _is_model_runtime_exhausted,
     canonical_rest_model,
     is_degraded_trading_model,
@@ -100,7 +100,7 @@ record_topic_turn = _agy_topics.record_topic_turn
 _ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 load_dotenv()
 
-logger = logging.getLogger("intelligence.sentiment.gemini_client")
+logger = logging.getLogger("intelligence.sentiment.llm_client")
 
 DEFAULT_MODEL = required_env("LLM_DEFAULT_MODEL")
 FALLBACK_MODELS_RAW = required_env("LLM_FALLBACK_MODELS")
@@ -117,16 +117,12 @@ _ORIG_FORMAT_TOPIC_HISTORY_PREFIX = format_topic_history_prefix
 _ORIG_QUERY_QWEN_CLI_CHAT = query_qwen_cli_chat
 _ORIG_QUERY_CLAUDE_CODE_CHAT = query_claude_code_chat
 _ORIG_PROBE_LIVE_MODEL_QUOTA_FUNC = getattr(
-    GeminiQuotaRouterMixin.probe_live_model_quota, "__func__", GeminiQuotaRouterMixin.probe_live_model_quota
+    LlmQuotaRouterMixin.probe_live_model_quota, "__func__", LlmQuotaRouterMixin.probe_live_model_quota
 )
 
 
-class GeminiClient(GeminiQuotaRouterMixin):
-    """Wrapper for querying LLM models.
-
-    Prefers the local authenticated `agy` CLI (leveraging active user subscription)
-    with fallback to Google AI Studio REST API if an API key is configured.
-    """
+class LlmClient(LlmQuotaRouterMixin):
+    """Multi-transport wrapper for querying autonomous LLM agents across Qwen CLI, Claude Code, AGY CLI, and REST."""
 
     _TOPIC_LOCKS: Dict[str, threading.Lock] = {}
     _TOPIC_LOCKS_GUARD = threading.Lock()
@@ -1201,6 +1197,9 @@ class GeminiClient(GeminiQuotaRouterMixin):
         require_json: bool,
     ) -> Optional[str]:
         """Query an optional OpenAI-compatible Chat Completions endpoint for resilience or A/B benchmarking."""
+        if self.external_transport_failure_active("openai_compat"):
+            logger.info("OpenAI-compatible REST transport in failure cooldown; skipping external route.")
+            return None
         cfg = resolve_openai_compat_config(
             url=self._openai_compat_url,
             api_key=self._openai_compat_api_key,
@@ -1215,9 +1214,11 @@ class GeminiClient(GeminiQuotaRouterMixin):
             timeout_sec=timeout_sec,
             require_json=require_json,
             post_fn=fetch_json_post,
+            failure_sink=lambda slug, detail: self.record_external_transport_failure("openai_compat", slug, detail),
         )
         if not text:
             return None
+        self.record_external_transport_success("openai_compat")
         self.last_model_used = model_id
         self._cache_put(
             selected_model or model_id or "",
@@ -1746,7 +1747,7 @@ class GeminiClient(GeminiQuotaRouterMixin):
             or subprocess.run is not _ORIG_SUBPROCESS_RUN
             or hasattr(self._execute_cli, "_mock_name")
             or "_execute_cli" in self.__dict__
-            or getattr(type(self), "_execute_cli", None) is not GeminiClient._execute_cli
+            or getattr(type(self), "_execute_cli", None) is not LlmClient._execute_cli
         )
         rest_mocked = (
             hasattr(urllib.request.urlopen, "_mock_name")

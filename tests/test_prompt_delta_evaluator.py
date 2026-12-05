@@ -14,7 +14,7 @@ from intelligence.sentiment.evaluators.prompt_delta_evaluator import (
     PROMPT_DELTA_GROUP_CADENCES,
     evaluate_prompt_delta_plan,
 )
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 from orchestratorOS.agy.topics import get_topic_thread_state
 from orchestratorOS.lib.technical_repair_ssot import LogEventSummary
 from orchestratorOS.supervisor.autonomous_ai_reconciler import AutonomousAIReconciler
@@ -613,8 +613,8 @@ def test_reconciler_persists_warm_vs_fallback_and_preserves_state_on_failure(tmp
 
 
 def test_gemini_client_warm_resume_flag_and_topic_thread_state(tmp_path) -> None:
-    """Verify GeminiClient initializes/resets last_used_warm_resume and get_topic_thread_state handles empty/unknown topics."""
-    client = GeminiClient(model="gemini-test", custom_runner=lambda p, m, t: '{"ok": true}')
+    """Verify LlmClient initializes/resets last_used_warm_resume and get_topic_thread_state handles empty/unknown topics."""
+    client = LlmClient(model="gemini-test", custom_runner=lambda p, m, t: '{"ok": true}')
     assert client.last_used_warm_resume is False
     client.last_used_warm_resume = True
     out = client.query_text("hello", cache_ttl_sec=0.0)

@@ -38,7 +38,7 @@ from intelligence.internal.guards.guard_decision import (
     unpack_guard_decision,
 )
 from cachepaths import clean_symbol_key, has_equity_suffix
-from intelligence.sentiment.gemini_client import GeminiClient, query_topic_json
+from intelligence.sentiment.llm_client import LlmClient, query_topic_json
 from intelligence.sentiment.collectors.pretrade_telemetry_collector import (
     PretradeTelemetrySnapshot,
 )
@@ -246,7 +246,7 @@ _POST_STOP_GUARD_INSTANCE: Optional[PostStopReentryGuard] = None
 
 def get_post_stop_reentry_guard(
     margins: Optional[Dict[str, Any]] = None,
-    gemini_client: Optional[GeminiClient] = None,
+    gemini_client: Optional[LlmClient] = None,
 ) -> PostStopReentryGuard:
     """Factory retrieving or initializing the singleton PostStopReentryGuard."""
     global _POST_STOP_GUARD_INSTANCE

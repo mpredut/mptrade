@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from intelligence.macro_sentiment_ssot import FearGreedSnapshot, MarketBreadthSnapshot
     from intelligence.sentiment.collectors.fear_greed_collector import FearGreedCollector
     from intelligence.sentiment.collectors.market_breadth_collector import MarketBreadthCollector
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
     from intelligence.sentiment.guards.extreme_greed_guard import ExtremeGreedGuard
     from intelligence.sentiment.guards.high_stake_guard import HighStakeGuard
     from intelligence.sentiment.guards.panic_washout_guard import PanicWashoutGuard
@@ -94,7 +94,7 @@ _LAZY_IMPORTS: dict[str, str] = {
     "OrderbookWallGuard": "intelligence.external.guards.orderbook_wall_guard",
     "SmartStopLossGuard": "intelligence.external.guards.smart_stop_loss_guard",
     # Pillar 3: Sentiment & LLM telemetry
-    "GeminiClient": "intelligence.sentiment.gemini_client",
+    "LlmClient": "intelligence.sentiment.llm_client",
     "FearGreedCollector": "intelligence.sentiment.collectors.fear_greed_collector",
     "FearGreedSnapshot": "intelligence.macro_sentiment_ssot",
     "MarketBreadthCollector": "intelligence.sentiment.collectors.market_breadth_collector",

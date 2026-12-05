@@ -1,7 +1,7 @@
 """Autonomous AI supervisor running the cron-driven LLM topic threads.
 
 - Ingests passive telemetry, sensors, spot wallet balances, cycle states, and fills from cachedb/, kraken/, and logs/.
-- Reasons on the topic's permanent Antigravity thread (orchestratorOS.agy.topics) via GeminiClient/agy-bot.
+- Reasons on the topic's permanent Antigravity thread (orchestratorOS.agy.topics) via LlmClient/agy-bot.
 - Each topic's TopicSpec bounds its side effects:
   * auto_technical_repair: diagnostics + verified self-healing code patches (never trades);
   * auto_trade_executor: multi-coin market/portfolio evaluation + symmetric BUY/SELL trade decisions submitted to AutonomousIntentGateway (no fleet/log audit, never patches code).
@@ -58,7 +58,7 @@ from intelligence.macro_sentiment_ssot import (
     TelemetrySensorSnapshot,
     resolve_derived_telemetry_intervals,
 )
-from intelligence.sentiment.gemini_client import GeminiClient, query_topic_json
+from intelligence.sentiment.llm_client import LlmClient, query_topic_json
 from intelligence.sentiment.llm_quota_router import (
     derive_xhigh_model_from_high,
     is_external_transport_model,
@@ -166,7 +166,7 @@ class AutonomousAIReconciler:
         workspace_dir: Optional[str] = None,
         cache_dir: str = "cachedb",
         logs_dirs: Optional[List[str]] = None,
-        gemini_auditor: Optional[GeminiClient] = None,
+        gemini_auditor: Optional[LlmClient] = None,
         notify_enabled: Optional[bool] = None,
         lookback_hours: float = 24.0,
         intent_gateway: Optional[Any] = None,
@@ -178,7 +178,7 @@ class AutonomousAIReconciler:
             raise ValueError("lookback_hours must be a positive finite number")
         self.lookback_hours = lb
         self.logs_dirs = [os.path.join(self.workspace_dir, d) for d in (logs_dirs or ["logs", "logger"])]
-        self.gemini_auditor = gemini_auditor or GeminiClient()
+        self.gemini_auditor = gemini_auditor or LlmClient()
         self._intent_gateway = intent_gateway
         self._last_model_used: str = ""
         self._last_query_succeeded: bool = False

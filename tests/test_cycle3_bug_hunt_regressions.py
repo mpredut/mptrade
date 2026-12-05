@@ -698,19 +698,19 @@ def test_clean_guard_symbol_key_and_pretrade_xstock_refresh(tmp_path, monkeypatc
 
 def test_llm_quota_router_filters_unrecognized_model_with_paid_credits(tmp_path, monkeypatch):
     """Unrecognized/dead models must be filtered out even when available_credits > 0."""
-    from intelligence.sentiment.llm_quota_router import GeminiQuotaRouterMixin
+    from intelligence.sentiment.llm_quota_router import LlmQuotaRouterMixin
 
     q_file = tmp_path / "llm_quota_status.json"
     q_file.write_text(
         json.dumps({"available_credits": 25.0, "buckets": {"gemini-4-dead": 1.0, "gemini-4-ok": 1.0}}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(GeminiQuotaRouterMixin, "_get_quota_state_path", classmethod(lambda cls: str(q_file)))
-    GeminiQuotaRouterMixin._record_model_quota_exhausted("gemini-4-dead", ttl_sec=3600.0, model_unrecognized=True)
+    monkeypatch.setattr(LlmQuotaRouterMixin, "_get_quota_state_path", classmethod(lambda cls: str(q_file)))
+    LlmQuotaRouterMixin._record_model_quota_exhausted("gemini-4-dead", ttl_sec=3600.0, model_unrecognized=True)
 
     snap = json.loads(q_file.read_text(encoding="utf-8"))
     assert snap["available_credits"] == pytest.approx(25.0)
-    filtered = GeminiQuotaRouterMixin.filter_models_with_confirmed_credits(
+    filtered = LlmQuotaRouterMixin.filter_models_with_confirmed_credits(
         ["gemini-4-dead", "gemini-4-ok"], snap
     )
     assert filtered == ["gemini-4-ok"]

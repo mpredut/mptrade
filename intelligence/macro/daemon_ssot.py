@@ -1094,7 +1094,7 @@ class CachedTopicAssessmentAgent(SyncModeMixin):
         subtitle: Optional[str] = None,
         timeout_sec: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
-        _default_query_topic_json = importlib.import_module("intelligence.sentiment.gemini_client").query_topic_json
+        _default_query_topic_json = importlib.import_module("intelligence.sentiment.llm_client").query_topic_json
 
         _query_fn = _resolve_daemon_helper(
             "query_topic_json", _default_query_topic_json, _default_query_topic_json, self.__class__.__module__

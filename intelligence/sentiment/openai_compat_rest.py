@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-import re
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 from botcore import (
@@ -20,9 +19,13 @@ from botcore import (
     safe_nonneg_float,
     safe_pos_float,
     safe_pos_int,
-    split_csv,
 )
 from core.llm_topics import parse_topic_list
+from intelligence.sentiment.llm_transport_base import (
+    LlmTransportBase,
+    normalize_prefixed_model_slugs,
+    strip_think_blocks,
+)
 from state_io import extract_json_object
 
 logger = logging.getLogger("intelligence.sentiment.openai_compat_rest")
@@ -30,8 +33,38 @@ logger = logging.getLogger("intelligence.sentiment.openai_compat_rest")
 OPENAI_COMPAT_MODEL_PREFIX: str = "openai_compat:"
 DEFAULT_OPENAI_COMPAT_MAX_TOKENS: int = 4096
 DEFAULT_OPENAI_COMPAT_TEMPERATURE: float = 0.2
-_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
-_UNCLOSED_THINK_RE = re.compile(r"<think>.*$", re.DOTALL | re.IGNORECASE)
+
+OPENAI_COMPAT_AUTH_FAILURE_TOKENS: tuple[str, ...] = (
+    "401",
+    "unauthorized",
+    "invalid api key",
+    "incorrect api key",
+    "authentication",
+)
+OPENAI_COMPAT_MODEL_UNAVAILABLE_TOKENS: tuple[str, ...] = (
+    "model not found",
+    "does not exist",
+    "unknown model",
+    "invalid model",
+)
+OPENAI_COMPAT_QUOTA_EXHAUSTED_TOKENS: tuple[str, ...] = (
+    "insufficient_quota",
+    "insufficient balance",
+    "quota exceeded",
+    "credit balance",
+    "out of credits",
+)
+OPENAI_COMPAT_TRANSIENT_FAILURE_TOKENS: tuple[str, ...] = (
+    "429",
+    "rate limit",
+    "too many requests",
+    "timeout",
+    "timed out",
+    "overloaded",
+    "500",
+    "502",
+    "503",
+)
 
 
 @dataclass(frozen=True)
@@ -61,48 +94,6 @@ def normalize_openai_compat_url(raw_url: Any) -> str:
     return f"{trimmed}/chat/completions"
 
 
-def strip_openai_compat_prefix(model_name: Any) -> tuple[bool, str]:
-    """Return ``(is_openai_compat, stripped_model_slug)`` while preserving model slug case."""
-    txt = clean_scalar_str(model_name) or ""
-    if not txt:
-        return False, ""
-    if txt.lower().startswith(OPENAI_COMPAT_MODEL_PREFIX):
-        return True, txt[len(OPENAI_COMPAT_MODEL_PREFIX) :].strip()
-    return False, txt
-
-
-def format_openai_compat_model_id(model_slug: Any) -> str:
-    """Return canonical attribution identifier ``openai_compat:<model_slug>``."""
-    _, slug = strip_openai_compat_prefix(model_slug)
-    return f"{OPENAI_COMPAT_MODEL_PREFIX}{slug}" if slug else ""
-
-
-def normalize_prefixed_model_slugs(
-    raw_models: Any,
-    strip_fn: Callable[[Any], tuple[bool, str]] = strip_openai_compat_prefix,
-) -> tuple[str, ...]:
-    """Normalize CSV or sequence of model names, stripping an optional transport prefix and preserving order."""
-    items: Iterable[Any]
-    if isinstance(raw_models, str):
-        items = split_csv(raw_models)
-    elif isinstance(raw_models, (list, tuple)):
-        items = raw_models
-    else:
-        return ()
-    out: list[str] = []
-    seen: set[str] = set()
-    for item in items:
-        _, slug = strip_fn(item)
-        if slug and slug not in seen:
-            seen.add(slug)
-            out.append(slug)
-    return tuple(out)
-
-
-def _normalize_models_tuple(raw_models: Any) -> tuple[str, ...]:
-    return normalize_prefixed_model_slugs(raw_models, strip_openai_compat_prefix)
-
-
 def _is_local_openai_compat_url(url: str) -> bool:
     """Return True for loopback endpoints (e.g. local Ollama/vLLM) that may operate without an API key."""
     try:
@@ -112,70 +103,83 @@ def _is_local_openai_compat_url(url: str) -> bool:
     return host in ("localhost", "127.0.0.1", "::1")
 
 
-def resolve_openai_compat_config(
-    *,
-    url: Optional[str] = None,
-    api_key: Optional[str] = None,
-    models: Optional[str | tuple[str, ...] | list[str]] = None,
-    max_tokens: Optional[int] = None,
-    temperature: Optional[float] = None,
-    json_mode: Optional[bool] = None,
-    primary_topics: Optional[str | tuple[str, ...] | list[str]] = None,
-) -> Optional[OpenAICompatConfig]:
-    """Resolve OpenAI-compatible REST configuration from explicit args or optional environment variables."""
-    eff_url = normalize_openai_compat_url(
-        url if (isinstance(url, str) and url.strip()) else optional_env("OPENAI_COMPAT_FALLBACK_URL", "")
-    )
-    if not eff_url:
-        return None
-    raw_key = (
-        api_key
-        if (isinstance(api_key, str) and api_key.strip())
-        else optional_env("OPENAI_COMPAT_FALLBACK_API_KEY", "")
-    )
-    eff_key = clean_scalar_str(raw_key) or None
-    if not eff_key and not _is_local_openai_compat_url(eff_url):
-        return None
-    eff_models = _normalize_models_tuple(
-        models if models is not None else optional_env("OPENAI_COMPAT_FALLBACK_MODEL", "")
-    )
-    eff_max_tokens = (
-        safe_pos_int(
-            max_tokens if max_tokens is not None else optional_env("OPENAI_COMPAT_FALLBACK_MAX_TOKENS", ""),
-            default=DEFAULT_OPENAI_COMPAT_MAX_TOKENS,
+class OpenAiCompatTransport(LlmTransportBase):
+    """Level 3 concrete OpenAI-compatible Chat Completions REST transport."""
+
+    name: str = "openai_compat"
+    prefix: str = OPENAI_COMPAT_MODEL_PREFIX
+    is_external: bool = True
+    auth_failure_tokens: tuple[str, ...] = OPENAI_COMPAT_AUTH_FAILURE_TOKENS
+    model_unavailable_tokens: tuple[str, ...] = OPENAI_COMPAT_MODEL_UNAVAILABLE_TOKENS
+    quota_exhausted_tokens: tuple[str, ...] = OPENAI_COMPAT_QUOTA_EXHAUSTED_TOKENS
+    transient_failure_tokens: tuple[str, ...] = OPENAI_COMPAT_TRANSIENT_FAILURE_TOKENS
+    auth_remediation: str = "Verify `OPENAI_COMPAT_FALLBACK_API_KEY` in `.env`."
+    model_remediation: str = "Verify `OPENAI_COMPAT_FALLBACK_MODEL` against the REST provider catalog."
+    quota_remediation: str = "Top up credits or wait for quota reset on the configured OpenAI-compatible endpoint."
+
+    @classmethod
+    def resolve_config(
+        cls,
+        *,
+        url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        models: Optional[str | tuple[str, ...] | list[str]] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        json_mode: Optional[bool] = None,
+        primary_topics: Optional[str | tuple[str, ...] | list[str]] = None,
+    ) -> Optional[OpenAICompatConfig]:
+        eff_url = normalize_openai_compat_url(
+            url if (isinstance(url, str) and url.strip()) else optional_env("OPENAI_COMPAT_FALLBACK_URL", "")
         )
-        or DEFAULT_OPENAI_COMPAT_MAX_TOKENS
-    )
-    eff_temp = safe_nonneg_float(
-        temperature if temperature is not None else optional_env("OPENAI_COMPAT_FALLBACK_TEMPERATURE", ""),
-        default=DEFAULT_OPENAI_COMPAT_TEMPERATURE,
-    )
-    eff_json_mode = (
-        bool(json_mode)
-        if json_mode is not None
-        else _parse_bool_flag(optional_env("OPENAI_COMPAT_FALLBACK_JSON_MODE", ""), False)
-    )
-    eff_topics = parse_topic_list(
-        primary_topics if primary_topics is not None else optional_env("OPENAI_COMPAT_PRIMARY_TOPICS", "")
-    )
-    return OpenAICompatConfig(
-        url=eff_url,
-        api_key=eff_key,
-        models=eff_models,
-        max_tokens=eff_max_tokens,
-        temperature=eff_temp,
-        json_mode=eff_json_mode,
-        primary_topics=eff_topics,
-    )
+        if not eff_url:
+            return None
+        raw_key = (
+            api_key
+            if (isinstance(api_key, str) and api_key.strip())
+            else optional_env("OPENAI_COMPAT_FALLBACK_API_KEY", "")
+        )
+        eff_key = clean_scalar_str(raw_key) or None
+        if not eff_key and not _is_local_openai_compat_url(eff_url):
+            return None
+        eff_models = normalize_prefixed_model_slugs(
+            models if models is not None else optional_env("OPENAI_COMPAT_FALLBACK_MODEL", ""),
+            cls.strip_prefix,
+        )
+        eff_max_tokens = (
+            safe_pos_int(
+                max_tokens if max_tokens is not None else optional_env("OPENAI_COMPAT_FALLBACK_MAX_TOKENS", ""),
+                default=DEFAULT_OPENAI_COMPAT_MAX_TOKENS,
+            )
+            or DEFAULT_OPENAI_COMPAT_MAX_TOKENS
+        )
+        eff_temp = safe_nonneg_float(
+            temperature if temperature is not None else optional_env("OPENAI_COMPAT_FALLBACK_TEMPERATURE", ""),
+            default=DEFAULT_OPENAI_COMPAT_TEMPERATURE,
+        )
+        eff_json_mode = (
+            bool(json_mode)
+            if json_mode is not None
+            else _parse_bool_flag(optional_env("OPENAI_COMPAT_FALLBACK_JSON_MODE", ""), False)
+        )
+        eff_topics = parse_topic_list(
+            primary_topics if primary_topics is not None else optional_env("OPENAI_COMPAT_PRIMARY_TOPICS", "")
+        )
+        return OpenAICompatConfig(
+            url=eff_url,
+            api_key=eff_key,
+            models=eff_models,
+            max_tokens=eff_max_tokens,
+            temperature=eff_temp,
+            json_mode=eff_json_mode,
+            primary_topics=eff_topics,
+        )
 
 
-def strip_think_blocks(raw_text: Any) -> str:
-    """Strip closed ``<think>...</think>`` and unclosed ``<think>...`` reasoning tails."""
-    txt = str(raw_text or "").strip()
-    if not txt:
-        return ""
-    cleaned = _THINK_BLOCK_RE.sub("", txt)
-    return _UNCLOSED_THINK_RE.sub("", cleaned).strip()
+strip_openai_compat_prefix = OpenAiCompatTransport.strip_prefix
+format_openai_compat_model_id = OpenAiCompatTransport.format_model_id
+resolve_openai_compat_config = OpenAiCompatTransport.resolve_config
+classify_openai_compat_failure = OpenAiCompatTransport.classify_failure
 
 
 def extract_openai_compat_text(resp_data: Any, *, require_complete: bool = False) -> str:
@@ -222,6 +226,7 @@ def query_openai_compat_chat(
     timeout_sec: float = 30.0,
     require_json: bool = False,
     post_fn: Optional[Callable[..., Any]] = None,
+    failure_sink: Optional[Callable[[str, str], None]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """Query an OpenAI-compatible Chat Completions endpoint across candidate models.
 
@@ -231,7 +236,7 @@ def query_openai_compat_chat(
         return None, None
 
     candidates: list[str] = []
-    _, exp_slug = strip_openai_compat_prefix(explicit_model)
+    _, exp_slug = OpenAiCompatTransport.strip_prefix(explicit_model)
     if exp_slug:
         candidates.append(exp_slug)
     for m_slug in config.models:
@@ -270,9 +275,11 @@ def query_openai_compat_chat(
                     model_slug,
                 )
                 continue
-            return text, format_openai_compat_model_id(model_slug)
+            return text, OpenAiCompatTransport.format_model_id(model_slug)
         except Exception as exc:
             logger.warning("OpenAI-compatible REST attempt with model '%s' failed: %s", model_slug, exc)
+            if callable(failure_sink):
+                failure_sink(model_slug, str(exc))
     return None, None
 
 
@@ -281,12 +288,12 @@ __all__ = [
     "DEFAULT_OPENAI_COMPAT_TEMPERATURE",
     "OPENAI_COMPAT_MODEL_PREFIX",
     "OpenAICompatConfig",
+    "OpenAiCompatTransport",
+    "classify_openai_compat_failure",
     "extract_openai_compat_text",
     "format_openai_compat_model_id",
     "normalize_openai_compat_url",
-    "normalize_prefixed_model_slugs",
     "query_openai_compat_chat",
     "resolve_openai_compat_config",
     "strip_openai_compat_prefix",
-    "strip_think_blocks",
 ]

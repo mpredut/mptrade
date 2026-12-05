@@ -110,7 +110,7 @@ from intelligence.sentiment.evaluators.tca_risk_evaluator import (
     resolve_symbol_price,
     resolve_venue_fee_and_limits,
 )
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 from intelligence.sentiment.guards.high_stake_guard import HighStakeGuard, collect_pretrade_telemetry
 from intelligence.sentiment.guards.post_stop_reentry_guard import PostStopReentryGuard
 from intelligence.sentiment.sentiment_advisor import SentimentAdvisor
@@ -187,7 +187,7 @@ from providers.t212_provider import T212Provider
 from state_io import save_json_state
 from strategies.rtrade_pair import OrderTicket, anchored_exit_price
 from strategies.spot_engine import StratParams, Strategy
-from tests.conftest import DummyGeminiClient
+from tests.conftest import DummyLlmClient
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from verify_tools import (
@@ -372,7 +372,7 @@ def test_only_trade_executor_topic_reaches_gateway_bounded_by_supervisor_mode(te
     plan = {"summary": "s", "venue_actions": [],
             "code_remediation": {"has_fix": True, "target_file": "x.py", "search_block": "a", "replace_block": "b"},
             "market_trading_decision": {"decision": "BUY", "symbol": "TAOUSDC", "venue": "binance", "confidence": 0.95}}
-    auditor = DummyGeminiClient(plan)
+    auditor = DummyLlmClient(plan)
     gateway = MagicMock()
     gateway.min_confidence, gateway.max_notional_usd = 0.85, 2000.0
     gateway.submit.return_value = {"status": "OBSERVED_SHADOW"}
@@ -436,7 +436,7 @@ def test_synthesize_and_diagnose_mocked(temp_env):
         },
     }
 
-    auditor = DummyGeminiClient(mock_resp)
+    auditor = DummyLlmClient(mock_resp)
     reconciler = _reconciler(workspace, gemini_auditor=auditor, mode="shadow")
 
     sensors = TelemetrySensorSnapshot()
@@ -513,7 +513,7 @@ def test_full_run_cycle_and_artifacts(temp_env):
         "code_remediation": {"has_fix": False},
     }
 
-    auditor = DummyGeminiClient(mock_resp)
+    auditor = DummyLlmClient(mock_resp)
     reconciler = _reconciler(workspace, gemini_auditor=auditor, mode="shadow", notify_enabled=False)
 
     report = reconciler.run_cycle(topic_key="auto_technical_repair")
@@ -661,7 +661,7 @@ def test_none_venue_actions_and_routine_hold_do_not_trigger_executed_or_notify_s
         "venue_actions": [{"action": "NONE", "venue": "binance", "symbol": "TAOUSDC", "reason": "aligned"}],
         "market_trading_decision": {"decision": "HOLD", "symbol": "TAOUSDC", "venue": "binance", "confidence": 0.6},
     }
-    auditor = DummyGeminiClient(plan)
+    auditor = DummyLlmClient(plan)
     gateway = MagicMock(min_confidence=0.85, max_notional_usd=2000.0)
     gateway.submit.return_value = None
     reconciler = _reconciler(
@@ -688,7 +688,7 @@ def test_intent_gateway_inherits_workspace_dir_and_null_plan_fields_are_safe(tem
         "code_remediation": None,
         "market_trading_decision": None,
     }
-    auditor = DummyGeminiClient(null_plan)
+    auditor = DummyLlmClient(null_plan)
     reconciler = _reconciler(workspace, gemini_auditor=auditor, mode="shadow", notify_enabled=False)
     assert os.path.abspath(reconciler.intent_gateway.workspace_dir) == os.path.abspath(workspace)
     report = reconciler.run_cycle(topic_key="auto_trade_executor")
@@ -763,7 +763,7 @@ def test_intent_gateway_and_advisors_reject_nan_bool_and_null_json_fields(temp_e
         )
         assert res["status"] == "REJECTED_LOW_CONFIDENCE"
 
-    null_resp_client = DummyGeminiClient(
+    null_resp_client = DummyLlmClient(
         {
             "threat_level": None,
             "risk_score": None,
@@ -1067,7 +1067,7 @@ def test_multi_coin_trading_decisions_and_full_telemetry_prompt_context(temp_env
         ],
     }
 
-    auditor = DummyGeminiClient(plan)
+    auditor = DummyLlmClient(plan)
     captured_prompts = auditor.prompts
     gateway = MagicMock(min_confidence=0.85, max_notional_usd=2000.0, min_notional_usd=10.0)
     gateway.submit.side_effect = [
@@ -1212,7 +1212,7 @@ def test_auto_trade_executor_never_dispatches_sre_notifications_or_executes_venu
             {"decision": "BUY", "symbol": "TAOUSDC", "venue": "binance", "confidence": 0.92, "suggested_notional_usd": 400.0}
         ],
     }
-    auditor = DummyGeminiClient(plan)
+    auditor = DummyLlmClient(plan)
     gateway = MagicMock(min_confidence=0.85, max_notional_usd=2000.0, min_notional_usd=10.0, notify_enabled=True)
     gateway.submit.return_value = {"intent_id": "i_tao", "symbol": "TAOUSDC", "status": "EXECUTED"}
     reconciler = _reconciler(
@@ -1312,7 +1312,7 @@ def test_harvest_and_synthesize_surfaces_active_avg_buy_tranches_and_open_orders
     gateway = MagicMock(min_confidence=0.85, max_notional_usd=2000.0, min_notional_usd=10.0)
     gateway.load_tradable_instruments.return_value = {"TAOUSDC": mock_inst}
 
-    auditor = DummyGeminiClient({"summary": "ok"})
+    auditor = DummyLlmClient({"summary": "ok"})
     captured_prompts = auditor.prompts
     reconciler = _reconciler(
         workspace, gemini_auditor=auditor, mode="shadow", notify_enabled=False, intent_gateway=gateway
@@ -1452,7 +1452,7 @@ def test_harvest_and_synthesize_enriches_hyperliquid_and_t212_cycles(temp_env):
         "T212_SPCX": t212_inst,
     }
 
-    auditor = DummyGeminiClient({"summary": "ok"})
+    auditor = DummyLlmClient({"summary": "ok"})
     captured_prompts = auditor.prompts
     reconciler = _reconciler(
         workspace, gemini_auditor=auditor, mode="shadow", notify_enabled=False, intent_gateway=gateway
@@ -1699,7 +1699,7 @@ def test_vs_btc_relative_telemetry_and_capital_rotation_prompt(temp_env):
     assert cross.get("corr_btc_24h") is not None and cross["corr_btc_24h"] > 0.95
 
     # 2. Test synthesize_and_diagnose prompt generation with multi-horizon vs_btc, alt_btc_24h, and zero prescriptive rules
-    auditor = DummyGeminiClient({
+    auditor = DummyLlmClient({
         "summary": "Market rotation test",
         "market_trading_decisions": [{"decision": "HOLD", "symbol": "TAOUSDC", "venue": "binance", "confidence": 0.9}],
     })
@@ -2067,7 +2067,7 @@ def test_kraken_tradable_pairs_xstocks_and_hyperliquid_long_state_symmetry(tmp_p
     assert "cross_asset_correlations_24h" not in cmc_eq
 
     # Verify prompt deduplicates HYPEUSDC + HYPEUSD in Sections 3 and 3B while showing sibling venue price & raw cross-market context
-    reconciler.gemini_auditor = DummyGeminiClient({"summary": "ok", "trade_intents": []})
+    reconciler.gemini_auditor = DummyLlmClient({"summary": "ok", "trade_intents": []})
     reconciler.synthesize_and_diagnose(snap_crypto, LogEventSummary(0, 0, 0), topic_key="auto_cryptotrade_executor")
     u_prompt = reconciler.gemini_auditor.last_prompt
     assert "* HYPEUSDC (sibling venue: HYPEUSD=$62.00 [-0.10%]): Price=$62.06" in u_prompt
@@ -2596,7 +2596,7 @@ def test_swing_wave_metrics_fast_trends_execution_audit_and_unbiased_autonomy(tm
     mock_gw = MagicMock(min_confidence=0.85, max_notional_usd=2000.0, min_notional_usd=10.0)
     mock_gw.load_tradable_instruments.return_value = {"ARBUSDC": arb_inst}
 
-    auditor = DummyGeminiClient({"summary": "ok", "market_trading_decisions": []})
+    auditor = DummyLlmClient({"summary": "ok", "market_trading_decisions": []})
     captured = auditor.prompts
     reconciler = _reconciler(
         tmp_path, mode="shadow", notify_enabled=False, gemini_auditor=auditor, intent_gateway=mock_gw
@@ -2758,7 +2758,7 @@ def test_prompt_telemetry_accuracy_and_cross_venue_isolation(tmp_path, monkeypat
     mock_gw = MagicMock(min_confidence=0.85, max_notional_usd=2000.0, min_notional_usd=10.0)
     mock_gw.load_tradable_instruments.return_value = {"HL_HYPE": hl_hype, "HL_TAO": hl_tao}
 
-    auditor = DummyGeminiClient({"summary": "ok", "market_trading_decisions": []})
+    auditor = DummyLlmClient({"summary": "ok", "market_trading_decisions": []})
     captured_prompts = auditor.prompts
     reconciler = _reconciler(
         tmp_path, mode="shadow", notify_enabled=False, gemini_auditor=auditor, intent_gateway=mock_gw
@@ -2952,7 +2952,7 @@ def test_volume_profile_liquidation_clusters_and_venue_fee_limits_telemetry(tmp_
     mock_gw = MagicMock(min_confidence=0.85, max_notional_usd=2000.0, min_notional_usd=10.0)
     mock_gw.load_tradable_instruments.return_value = {"BIN_BTC": btc_inst}
 
-    auditor = DummyGeminiClient({"summary": "ok", "market_trading_decisions": []})
+    auditor = DummyLlmClient({"summary": "ok", "market_trading_decisions": []})
     reconciler = _reconciler(
         tmp_path, mode="shadow", notify_enabled=False, gemini_auditor=auditor, intent_gateway=mock_gw
     )
@@ -3310,7 +3310,7 @@ def _make_btc_shadow_reconciler(workspace, *, price, btc_balance, usdc_balance, 
     gateway.load_tradable_instruments.return_value = {"BTCUSDC": mock_btc_inst}
     gateway.reconcile_intents.return_value = False
 
-    auditor = DummyGeminiClient({"summary": "ok"})
+    auditor = DummyLlmClient({"summary": "ok"})
     reconciler = _reconciler(
         workspace, gemini_auditor=auditor, mode="shadow", notify_enabled=False, intent_gateway=gateway
     )
@@ -5531,7 +5531,7 @@ def test_all_ai_agent_modules_propagate_6h_bottom_smt_and_contrarian_rules(tmp_p
     assert "prior_6h_low=$220.0, 1h_low=$226.1, higher_low_pct=+2.77%" in telem["6h Intraday Bottom Structure"]
 
     # 1. HighStakeGuard (BUY & SELL)
-    hs_buy_client = DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Verified 6h double bottom"})
+    hs_buy_client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Verified 6h double bottom"})
     hs_guard = HighStakeGuard(
         gemini_client=hs_buy_client,
         min_notional_eur=100.0,
@@ -5541,7 +5541,7 @@ def test_all_ai_agent_modules_propagate_6h_bottom_smt_and_contrarian_rules(tmp_p
     assert "prior_6h_low=$220.0, 1h_low=$226.1, higher_low_pct=+2.77%" in hs_buy_client.last_prompt
     assert "CONTRARIAN BOTTOM ACCUMULATION" in hs_buy_client.last_prompt
 
-    hs_sell_client = DummyGeminiClient({"decision": "REJECTED", "suggested_scale": 0.0, "reason": "Do not sell into 6h double bottom"})
+    hs_sell_client = DummyLlmClient({"decision": "REJECTED", "suggested_scale": 0.0, "reason": "Do not sell into 6h double bottom"})
     hs_sell_guard = HighStakeGuard(
         gemini_client=hs_sell_client,
         min_notional_eur=100.0,
@@ -5551,7 +5551,7 @@ def test_all_ai_agent_modules_propagate_6h_bottom_smt_and_contrarian_rules(tmp_p
     assert "CAPITULATION & SQUEEZE PROTECTION (6H DOUBLE-BOTTOM & RECLAIM DEFENSE)" in hs_sell_client.last_prompt
 
     # 2. PostStopReentryGuard
-    ps_client = DummyGeminiClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Confirmed 6h higher low"})
+    ps_client = DummyLlmClient({"decision": "APPROVED", "suggested_scale": 1.0, "reason": "Confirmed 6h higher low"})
     ps_guard = PostStopReentryGuard(
         gemini_client=ps_client,
         notify_enabled=False,
@@ -5571,7 +5571,7 @@ def test_all_ai_agent_modules_propagate_6h_bottom_smt_and_contrarian_rules(tmp_p
     assert "prior_6h_low=$220.0, 1h_low=$226.1, higher_low_pct=+2.77%" in ps_client.last_prompt
 
     # 3. SentimentAdvisor
-    sent_client = DummyGeminiClient(
+    sent_client = DummyLlmClient(
         {
             "market_bias": "NEUTRAL",
             "risk_level": "MODERATE",
@@ -5602,7 +5602,7 @@ def test_all_ai_agent_modules_propagate_6h_bottom_smt_and_contrarian_rules(tmp_p
     assert "LAGGING 24H BREADTH VS INTRADAY BOTTOM ACCUMULATION" in sent_client.last_prompt
 
     # 4. GeopoliticalThreatAnalyzer
-    geo_client = DummyGeminiClient(
+    geo_client = DummyLlmClient(
         {
             "threat_level": "ELEVATED",
             "risk_score": 0.55,
@@ -5670,7 +5670,7 @@ def test_per_topic_neon_high_vs_medium_vs_low_routing_and_120s_timeouts():
     assert cfg_fbs == [cfg_med, "claude-sonnet-5-5-medium"]
     assert all(not m.endswith("-low") and "flash" not in m for m in cfg_fbs)
 
-    # 5. GeminiClient fallback chain deduplicates primary model, excludes weak models, and preserves /compact on LLM_COMPACT_MODEL
+    # 5. LlmClient fallback chain deduplicates primary model, excludes weak models, and preserves /compact on LLM_COMPACT_MODEL
     observed = {}
 
     def _runner(prompt, model, timeout):
@@ -5678,7 +5678,7 @@ def test_per_topic_neon_high_vs_medium_vs_low_routing_and_120s_timeouts():
         observed["timeout"] = timeout
         return '{"ok": true}'
 
-    client = GeminiClient(custom_runner=_runner, project_id="autonommptrade")
+    client = LlmClient(custom_runner=_runner, project_id="autonommptrade")
     primary_base = cfg_med.rsplit("-", 1)[0]
     xhigh_chain = client.get_model_candidates(f"{primary_base}-xhigh")
     assert xhigh_chain == [f"{primary_base}-xhigh", f"{primary_base}-high", f"{primary_base}-medium", "claude-sonnet-5-5-medium"]
@@ -5753,7 +5753,7 @@ def test_config_only_llm_model_migration_and_catalog_audit_auto_update(tmp_path,
     assert topic_spec("macro_geopolitical").preferred_model == "gemini-5-aurora-low"
     assert topic_spec("guard_post_stop").preferred_model == "gemini-5-aurora-high"
 
-    dyn_client = GeminiClient(project_id="autonommptrade")
+    dyn_client = LlmClient(project_id="autonommptrade")
     assert dyn_client.model == "gemini-5-aurora-medium"
     xhigh_cands = dyn_client.get_model_candidates("gemini-5-aurora-xhigh")
     assert xhigh_cands == [
@@ -5768,7 +5768,7 @@ def test_config_only_llm_model_migration_and_catalog_audit_auto_update(tmp_path,
         "gemini-5-aurora-medium",
         "claude-sonnet-6-medium",
     ]
-    paid_pool, flash_pool, claude_pool = GeminiClient._resolve_model_pools()
+    paid_pool, flash_pool, claude_pool = LlmClient._resolve_model_pools()
     assert "gemini-5-aurora-xhigh" in paid_pool and "gemini-5-aurora-low" in paid_pool
     assert "gemini-4.2-flash-high" in flash_pool and "gemini-4.2-flash-low" in flash_pool
     assert "claude-sonnet-6-medium" in claude_pool
@@ -5897,7 +5897,7 @@ def test_config_only_llm_model_migration_and_catalog_audit_auto_update(tmp_path,
         cache_dir=str(tmp_path / "cache"),
         mode="enforce",
         notify_enabled=False,
-        gemini_auditor=GeminiClient(custom_runner=lambda *_: '{"summary":"ok","diagnosed_issues":[],"venue_actions":[],"code_remediation":{"has_fix":false}}'),
+        gemini_auditor=LlmClient(custom_runner=lambda *_: '{"summary":"ok","diagnosed_issues":[],"venue_actions":[],"code_remediation":{"has_fix":false}}'),
     )
     sensors_live = TelemetrySensorSnapshot(
         system_and_vpn={"llm_catalog_audit": res2, "config_audit": {"checked_files": ["config.env"], "issues": []}},
@@ -5999,8 +5999,8 @@ def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quo
         rest_bodies.append((url, body))
         return {"candidates": [{"content": {"parts": [{"text": '{"decision":"HOLD"}'}]}}]}
 
-    monkeypatch.setattr("intelligence.sentiment.gemini_client.fetch_json_post", _fake_fetch_post)
-    rest_client = GeminiClient(api_key="test-key", cli_path="/nonexistent/agy-bot")
+    monkeypatch.setattr("intelligence.sentiment.llm_client.fetch_json_post", _fake_fetch_post)
+    rest_client = LlmClient(api_key="test-key", cli_path="/nonexistent/agy-bot")
     rest_client._allow_unmocked_queries = True
     out = rest_client.query_json("Evaluate BTC")
     assert out == {"decision": "HOLD"}
@@ -6018,9 +6018,9 @@ def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quo
         encoding="utf-8",
     )
     q_state = q_dir / "llm_quota_status.json"
-    monkeypatch.setattr(GeminiClient, "_get_quota_state_path", staticmethod(lambda: str(q_state)))
+    monkeypatch.setattr(LlmClient, "_get_quota_state_path", staticmethod(lambda: str(q_state)))
     monkeypatch.setattr("intelligence.sentiment.llm_quota_router.resolve_bot_cli_base", lambda: str(q_dir))
-    GeminiClient._QUOTA_MEM_CACHE = {}
+    LlmClient._QUOTA_MEM_CACHE = {}
 
     def _mock_iso_post(url, *args, **kwargs):
         if "loadCodeAssist" in url:
@@ -6033,7 +6033,7 @@ def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quo
         }
 
     monkeypatch.setattr("intelligence.sentiment.llm_quota_router.fetch_json_post", _mock_iso_post)
-    snap_iso = GeminiClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
+    snap_iso = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
     assert snap_iso is not None
     # Paid Neon bucket is 0.0 (must NOT falsely inherit 1.0 from Flash!) while Flash stays 1.0
     assert snap_iso["buckets"]["gemini-4-neon-medium"] == 0.0
@@ -6041,7 +6041,7 @@ def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quo
     assert snap_iso["buckets"]["gemini-2.5-flash-low"] == 1.0
 
     # Runtime exhaustion on paid Neon must NOT poison gemini-2.5-flash-low used for /compact
-    GeminiClient._record_model_quota_exhausted("gemini-4-neon-medium", ttl_sec=120.0)
+    LlmClient._record_model_quota_exhausted("gemini-4-neon-medium", ttl_sec=120.0)
     saved_iso = json.loads(q_state.read_text(encoding="utf-8"))
     assert saved_iso["buckets"]["gemini-4-neon-high"] == 0.0
     assert saved_iso["runtime_exhausted"].get("gemini-4-neon-medium", 0.0) > time.time()
@@ -9356,7 +9356,7 @@ def test_supervisor_run_cycle_uses_passive_read_snapshot_without_mutating_teleme
 
     mock_gw = MagicMock(min_confidence=0.85, max_notional_usd=2000.0, min_notional_usd=10.0)
     mock_gw.load_tradable_instruments.return_value = {"BIN_BTC": btc_inst}
-    auditor = DummyGeminiClient({"summary": "ok", "market_trading_decisions": []})
+    auditor = DummyLlmClient({"summary": "ok", "market_trading_decisions": []})
     reconciler = _reconciler(
         tmp_path,
         mode="shadow",
@@ -9445,7 +9445,7 @@ def test_proposal3_warm_resume_lifecycle_and_detached_rest_fallback_safety(tmp_p
     import subprocess
     from datetime import datetime, timezone
     from pathlib import Path
-    from intelligence.sentiment import gemini_client as gc
+    from intelligence.sentiment import llm_client as gc
     from orchestratorOS.agy.paths import resolve_bot_cli_base, resolve_ui_cli_base
     from orchestratorOS.agy.topics import (
         has_pending_ui_turn,
@@ -9496,7 +9496,7 @@ def test_proposal3_warm_resume_lifecycle_and_detached_rest_fallback_safety(tmp_p
     record_topic_turn(topic, cid, '{"summary": "turn1", "market_trading_decisions": []}', compacted=False, cli_base=str(bot_base))
     assert is_topic_resume_warm(topic, cli_base=str(bot_base), conversation_id=cid) is True
 
-    # 3. GeminiClient sends resume_prompt on warm resume turn
+    # 3. LlmClient sends resume_prompt on warm resume turn
     seen_cli: list[tuple[Optional[str], str]] = []
 
     def _run_ok(cmd, **kwargs):
@@ -9510,7 +9510,7 @@ def test_proposal3_warm_resume_lifecycle_and_detached_rest_fallback_safety(tmp_p
             stderr="",
         )
 
-    client = gc.GeminiClient(cli_path=str(fake_bin), api_key="dummy-rest-key")
+    client = gc.LlmClient(cli_path=str(fake_bin), api_key="dummy-rest-key")
     with patch.object(gc.subprocess, "run", side_effect=_run_ok), \
          patch.object(gc, "prepare_topic_session", return_value=gc.TopicSession(cid, "", False)), \
          patch.object(gc, "record_topic_turn"):
@@ -9942,7 +9942,7 @@ def test_proposal3_delta_gate_and_dynamic_high_effort_escalation(tmp_path, monke
 
     # Same-call pool exhaustion skips sibling models (neon-medium after neon-high 429) and marks Claude pool symmetrically
     import subprocess as _sp
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
     from state_io import atomic_write_json
 
     q_state = tmp_path / "quota_pool_test.json"
@@ -9960,13 +9960,13 @@ def test_proposal3_delta_gate_and_dynamic_high_effort_escalation(tmp_path, monke
             "runtime_exhausted": {},
         },
     )
-    monkeypatch.setattr(GeminiClient, "_get_quota_state_path", staticmethod(lambda: str(q_state)))
-    GeminiClient._record_model_quota_exhausted("claude-sonnet-5-5-medium")
-    assert GeminiClient._QUOTA_MEM_CACHE["buckets"]["claude-sonnet-5-5-medium"] == 0.0
-    assert GeminiClient._QUOTA_MEM_CACHE["buckets"]["claude-sonnet-5-5-high"] == 0.0
+    monkeypatch.setattr(LlmClient, "_get_quota_state_path", staticmethod(lambda: str(q_state)))
+    LlmClient._record_model_quota_exhausted("claude-sonnet-5-5-medium")
+    assert LlmClient._QUOTA_MEM_CACHE["buckets"]["claude-sonnet-5-5-medium"] == 0.0
+    assert LlmClient._QUOTA_MEM_CACHE["buckets"]["claude-sonnet-5-5-high"] == 0.0
 
     seen_429_models: list[str] = []
-    client_429 = GeminiClient(
+    client_429 = LlmClient(
         cli_path="/bin/false",
         api_key="",
         fallback_models=["gemini-4-neon-medium", "claude-sonnet-5-5-medium"],
@@ -10004,7 +10004,7 @@ def test_proposal3_delta_gate_and_dynamic_high_effort_escalation(tmp_path, monke
     (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
     mock_gw = MagicMock(min_confidence=0.85, max_notional_usd=2000.0, min_notional_usd=10.0)
     mock_gw.submit.return_value = None
-    auditor = DummyGeminiClient({"summary": "HOLD quiet", "market_trading_decisions": [{"decision": "HOLD", "symbol": "BTCUSDC", "confidence": 0.9}]})
+    auditor = DummyLlmClient({"summary": "HOLD quiet", "market_trading_decisions": [{"decision": "HOLD", "symbol": "BTCUSDC", "confidence": 0.9}]})
     reconciler = _reconciler(tmp_path, mode="shadow", notify_enabled=False, gemini_auditor=auditor, intent_gateway=mock_gw)
 
     cycle_clock = [t0]

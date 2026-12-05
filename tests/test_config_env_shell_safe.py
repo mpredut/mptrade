@@ -54,7 +54,7 @@ from intelligence.macro.news_feed_collector import NewsFeedCollector
 from intelligence.macro_analyzer import MacroAnalyzer
 from intelligence.sentiment.collectors.fear_greed_collector import FearGreedCollector
 from intelligence.sentiment.collectors.market_breadth_collector import MarketBreadthCollector
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 from intelligence.sentiment.guards.extreme_greed_guard import ExtremeGreedGuard
 from intelligence.sentiment.guards.high_stake_guard import HighStakeGuard, collect_pretrade_telemetry
 from intelligence.sentiment.guards.panic_washout_guard import PanicWashoutGuard
@@ -112,7 +112,7 @@ from strategies.position_exit_manager import (
 )
 from strategies.rtrade_pair import OrderSnapshot, OrderTicket, PairCoordinator, PairPolicy, anchored_exit_price, quote_prices
 from tests.conftest import (
-    DummyGeminiClient,
+    DummyLlmClient,
     DummyTrailingAdapter,
     SingleProviderApi,
     load_venue_modules,
@@ -842,21 +842,21 @@ def test_collectors_and_gemini_client_hardening():
     snap_rss2 = NewsFeedCollector.parse_rss_xml(xml_data, now_ts=True)
     assert snap_rss2 is not None and math.isfinite(snap_rss2.ts) and snap_rss2.ts > 1000.0
 
-    # 3. GeminiClient.query_text sanitizes timeout_sec and cache_ttl_sec
+    # 3. LlmClient.query_text sanitizes timeout_sec and cache_ttl_sec
     received = {}
 
     def _runner(prompt, model, timeout):
         received["timeout"] = timeout
         return '{"ok": true}'
 
-    gc = GeminiClient(model="test-model", custom_runner=_runner, project_id="test-proj")
+    gc = LlmClient(model="test-model", custom_runner=_runner, project_id="test-proj")
     out = gc.query_text("hello", timeout_sec=float("nan"), cache_ttl_sec=float("nan"))
     assert out == '{"ok": true}'
     assert received["timeout"] == 15.0
 
 
 def test_geopolitical_sentiment_advisor_and_high_stake_hardening(tmp_path):
-    dummy_gemini = DummyGeminiClient(
+    dummy_gemini = DummyLlmClient(
         {"market_bias": "NEUTRAL", "risk_level": "LOW", "confidence": 0.8, "summary": "ok"}
     )
 

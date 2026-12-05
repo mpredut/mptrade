@@ -340,7 +340,7 @@ from strategies.spot_replay import (
 )
 from tests.conftest import (
     DummyCachedHttpJsonCollector,
-    DummyGeminiClient,
+    DummyLlmClient,
     MockHttpResponse,
     load_venue_modules,
     make_test_margins,
@@ -1911,7 +1911,7 @@ def test_expired_orders_sync_mode_trailing_status_and_runtime_flag_border_cases(
     assert iter_expired_open_order_ids(orders, 30.0, current_time_sec=1_700_000_100_000) == ["ord_old"]
 
     # 2. SyncModeMixin string boolean flags ("false"/"0") and non-timestamp TTL durations (>= 1e11)
-    dummy_llm = DummyGeminiClient({"market_bias": "NEUTRAL"})
+    dummy_llm = DummyLlmClient({"market_bias": "NEUTRAL"})
     adv = SentimentAdvisor(
         gemini_client=dummy_llm,  # type: ignore[arg-type]
         cache_ttl_sec=2e11,
@@ -3839,15 +3839,15 @@ def test_wave23_first_epoch_sec_timestamp_zero_shadow_quota_expiry_and_wf_cli_bo
     )
     assert oo_ts_map["oid-z1"] == 1_700_000_500.0
 
-    # 4. GeminiQuotaRouterMixin credits & OAuth token expiry (string-zero nested expiry + millisecond expiry)
+    # 4. LlmQuotaRouterMixin credits & OAuth token expiry (string-zero nested expiry + millisecond expiry)
     assert (
-        lqr_mod.GeminiQuotaRouterMixin._extract_available_credits(
+        lqr_mod.LlmQuotaRouterMixin._extract_available_credits(
             {"paidTier": {"id": "pro", "availableCredits": [{"remainingCredits": 0, "credits": 500}]}}
         )
         == 0.0
     )
     assert (
-        lqr_mod.GeminiQuotaRouterMixin._extract_available_credits(
+        lqr_mod.LlmQuotaRouterMixin._extract_available_credits(
             {"paidTier": {"id": "pro", "availableCredits": [{"creditAmount": "0.0", "amount": "18.5"}]}}
         )
         == 18.5
@@ -3879,9 +3879,9 @@ def test_wave23_first_epoch_sec_timestamp_zero_shadow_quota_expiry_and_wf_cli_bo
     )
     seen_auth: list[str] = []
     monkeypatch.setattr(lqr_mod, "_QUOTA_MEM_CACHE", {}, raising=False)
-    monkeypatch.setattr(lqr_mod.GeminiQuotaRouterMixin, "_QUOTA_MEM_CACHE", {})
+    monkeypatch.setattr(lqr_mod.LlmQuotaRouterMixin, "_QUOTA_MEM_CACHE", {})
     monkeypatch.setattr(
-        lqr_mod.GeminiQuotaRouterMixin,
+        lqr_mod.LlmQuotaRouterMixin,
         "_get_quota_state_path",
         staticmethod(lambda: str(tmp_path / "quota_state.json")),
     )
@@ -3898,7 +3898,7 @@ def test_wave23_first_epoch_sec_timestamp_zero_shadow_quota_expiry_and_wf_cli_bo
             )
         ),
     )
-    expired_snap = lqr_mod.GeminiQuotaRouterMixin.probe_live_model_quota(
+    expired_snap = lqr_mod.LlmQuotaRouterMixin.probe_live_model_quota(
         bot_cli_base=str(bot_cli), force_refresh=True
     )
     assert expired_snap is None
@@ -3913,7 +3913,7 @@ def test_wave23_first_epoch_sec_timestamp_zero_shadow_quota_expiry_and_wf_cli_bo
             }
         ),
     )
-    quota_snap = lqr_mod.GeminiQuotaRouterMixin.probe_live_model_quota(
+    quota_snap = lqr_mod.LlmQuotaRouterMixin.probe_live_model_quota(
         bot_cli_base=str(bot_cli), force_refresh=True
     )
     assert quota_snap is not None
@@ -4555,16 +4555,16 @@ def test_wave26_post_only_ssot_tick_fanout_and_border_cases(monkeypatch, tmp_pat
 
     quota_state_file = tmp_path / "llm_quota_state.json"
     monkeypatch.setattr(
-        lqr_mod.GeminiQuotaRouterMixin,
+        lqr_mod.LlmQuotaRouterMixin,
         "_get_quota_state_path",
         classmethod(lambda cls: str(quota_state_file)),
     )
     monkeypatch.setattr(
-        lqr_mod.GeminiQuotaRouterMixin,
+        lqr_mod.LlmQuotaRouterMixin,
         "_maybe_notify_low_quota",
         classmethod(lambda cls, _snap: None),
     )
-    lqr_mod.GeminiQuotaRouterMixin._record_model_quota_exhausted("claude-sonnet-5-5-low", ttl_sec=-10.0)
+    lqr_mod.LlmQuotaRouterMixin._record_model_quota_exhausted("claude-sonnet-5-5-low", ttl_sec=-10.0)
     assert quota_state_file.exists()
     assert Path(state_io.generation_lock_path(str(quota_state_file))).exists()
     saved_quota = state_io.read_json_dict(str(quota_state_file), default={})
@@ -5062,8 +5062,8 @@ def test_wave29_ssot_price_candidates_t212_peek_lexicon_and_border_cases(tmp_pat
         assert tc_stub._resolve_regime_context("btcusdc").regime == "bull"
     assert reg_calls == ["BTCUSDC", "BTCUSDC"]
 
-    # 6. GeminiQuotaRouterMixin string _custom_fallbacks, model_unrecognized="false", bool model_name rejection, and non-clobbering alert merge
-    router = lqr_mod.GeminiQuotaRouterMixin()
+    # 6. LlmQuotaRouterMixin string _custom_fallbacks, model_unrecognized="false", bool model_name rejection, and non-clobbering alert merge
+    router = lqr_mod.LlmQuotaRouterMixin()
     router.model = "gemini-4-neon-high"
     router.fallback_models = ("gemini-4-neon-medium", "gemini-3.8-flash-medium", "gemini-3.8-flash-low")
     router._custom_fallbacks = "false"  # type: ignore[assignment]
@@ -5077,11 +5077,11 @@ def test_wave29_ssot_price_candidates_t212_peek_lexicon_and_border_cases(tmp_pat
 
     q_path = tmp_path / "llm_quota_status.json"
     with monkeypatch.context() as mp:
-        mp.setattr(lqr_mod.GeminiQuotaRouterMixin, "_get_quota_state_path", staticmethod(lambda: str(q_path)))
-        mp.setattr(lqr_mod.GeminiQuotaRouterMixin, "_maybe_notify_low_quota", classmethod(lambda *_a, **_kw: None))
-        lqr_mod.GeminiQuotaRouterMixin._record_model_quota_exhausted(True)  # type: ignore[arg-type]
+        mp.setattr(lqr_mod.LlmQuotaRouterMixin, "_get_quota_state_path", staticmethod(lambda: str(q_path)))
+        mp.setattr(lqr_mod.LlmQuotaRouterMixin, "_maybe_notify_low_quota", classmethod(lambda *_a, **_kw: None))
+        lqr_mod.LlmQuotaRouterMixin._record_model_quota_exhausted(True)  # type: ignore[arg-type]
         assert not q_path.exists()
-        lqr_mod.GeminiQuotaRouterMixin._record_model_quota_exhausted(
+        lqr_mod.LlmQuotaRouterMixin._record_model_quota_exhausted(
             "gemini-4-neon-medium",
             ttl_sec=60.0,
             model_unrecognized="false",  # type: ignore[arg-type]
@@ -5093,8 +5093,8 @@ def test_wave29_ssot_price_candidates_t212_peek_lexicon_and_border_cases(tmp_pat
         saved_q["runtime_exhausted"]["claude-sonnet-5-5-medium"] = real_now + 300.0
         state_io.save_json_state(str(q_path), saved_q)
     with monkeypatch.context() as mp:
-        mp.setattr(lqr_mod.GeminiQuotaRouterMixin, "_get_quota_state_path", staticmethod(lambda: str(q_path)))
-        lqr_mod.GeminiQuotaRouterMixin._maybe_notify_low_quota(
+        mp.setattr(lqr_mod.LlmQuotaRouterMixin, "_get_quota_state_path", staticmethod(lambda: str(q_path)))
+        lqr_mod.LlmQuotaRouterMixin._maybe_notify_low_quota(
             {
                 "available_credits": 10.0,
                 "buckets": {"gemini-4-neon-medium": 1.0},

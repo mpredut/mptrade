@@ -41,7 +41,7 @@ from intelligence.sentiment.evaluators.long_horizon_evaluator import (
     resolve_operator_regime_note_for_scope,
 )
 from intelligence.sentiment.evaluators.prompt_delta_evaluator import evaluate_prompt_delta_plan
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 from intelligence.sentiment.qwen_cli_runner import QWEN_CLI_HEADLESS_SYSTEM_PROMPT
 from orchestratorOS.lib.technical_repair_ssot import LogEventSummary
 from orchestratorOS.supervisor import prompt_sections
@@ -214,8 +214,8 @@ def test_p0_2_headless_prompt_alignment_ui_turn_bypass_and_fallback_escalation(t
     assert not str(captured[-1]["kwargs"].get("model") or "").startswith("qwen_cli:")
     assert "INTERACTIVE THREAD RULES" in captured[-1]["prompt"]
 
-    # 4. GeminiClient._resolve_agy_cli_fallback_model preserves high-effort escalation on qwen_cli failure
-    client = GeminiClient(model="gemini-4-neon-medium", fallback_models=("gemini-4-neon-medium",))
+    # 4. LlmClient._resolve_agy_cli_fallback_model preserves high-effort escalation on qwen_cli failure
+    client = LlmClient(model="gemini-4-neon-medium", fallback_models=("gemini-4-neon-medium",))
     q_snap = {"available_credits": 100.0, "buckets": {"gemini-4-neon-high": 0.85, "gemini-4-neon-medium": 0.85}}
     fb_high = client._resolve_agy_cli_fallback_model(
         base_cli_model="gemini-4-neon-medium",

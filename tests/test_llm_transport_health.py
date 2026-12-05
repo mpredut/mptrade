@@ -15,11 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 from cachepaths import LLM_QUOTA_STATUS_FILENAME, cache_path
-from intelligence.sentiment import gemini_client as gc_mod
+from intelligence.sentiment import llm_client as gc_mod
 from intelligence.sentiment import llm_quota_router as lqr_mod
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 from intelligence.sentiment.llm_quota_router import (
-    GeminiQuotaRouterMixin,
+    LlmQuotaRouterMixin,
     resolve_topic_primary_route,
     resolve_transport_failure_cooldown_sec,
     should_suppress_agy_low_quota_alert,
@@ -48,8 +48,8 @@ def qwen_primary_env(tmp_path, monkeypatch):
     monkeypatch.setenv("NTFY_TOPIC_ERROR", "ntfy-error-test")
     monkeypatch.setenv("NTFY_TOPIC_SERVER", "ntfy-server-test")
     monkeypatch.delenv("LLM_TRANSPORT_FAILURE_COOLDOWN_SEC", raising=False)
-    monkeypatch.setattr(GeminiClient, "_QUOTA_MEM_CACHE", {})
-    monkeypatch.setattr(GeminiQuotaRouterMixin, "_QUOTA_MEM_CACHE", {})
+    monkeypatch.setattr(LlmClient, "_QUOTA_MEM_CACHE", {})
+    monkeypatch.setattr(LlmQuotaRouterMixin, "_QUOTA_MEM_CACHE", {})
     alerts: list[tuple[str, str]] = []
     monkeypatch.setattr(
         "orchestratorOS.lib.watchdog_common.send_ntfy",
@@ -85,7 +85,7 @@ def test_auth_failure_cooldown_gates_primary_route_and_lifts_alert_suppression(q
     suppressed_before, _ = should_suppress_agy_low_quota_alert()
     assert suppressed_before is True
 
-    assert GeminiClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed") is True
+    assert LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed") is True
 
     health = _read_health()
     entry = health.get("qwen_cli")
@@ -111,13 +111,13 @@ def test_auth_failure_cooldown_gates_primary_route_and_lifts_alert_suppression(q
 
 
 def test_success_clears_cooldown_and_notifies_recovery(qwen_primary_env):
-    GeminiClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed")
-    assert GeminiClient.external_transport_failure_active("qwen_cli") is True
+    LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed")
+    assert LlmClient.external_transport_failure_active("qwen_cli") is True
     qwen_primary_env.alerts.clear()
 
-    assert GeminiClient.record_external_transport_success("qwen_cli") is True
+    assert LlmClient.record_external_transport_success("qwen_cli") is True
     assert _read_health() == {}
-    assert GeminiClient.external_transport_failure_active("qwen_cli") is False
+    assert LlmClient.external_transport_failure_active("qwen_cli") is False
     route = resolve_topic_primary_route("auto_cryptotrade_executor")
     assert route.transport_ready is True
     suppressed, _ = should_suppress_agy_low_quota_alert()
@@ -125,24 +125,24 @@ def test_success_clears_cooldown_and_notifies_recovery(qwen_primary_env):
     assert len(qwen_primary_env.alerts) == 1
     assert "Restored" in qwen_primary_env.alerts[0][0]
     # Idempotent: no entry left to clear -> no duplicate recovery alert.
-    assert GeminiClient.record_external_transport_success("qwen_cli") is False
+    assert LlmClient.record_external_transport_success("qwen_cli") is False
     assert len(qwen_primary_env.alerts) == 1
 
 
 def test_transient_failure_short_cooldown_without_alert(qwen_primary_env, monkeypatch):
     now = time.time()
-    GeminiClient.record_external_transport_failure("qwen_cli", "qwen4-max", "429 Too many requests", now_ts=now)
+    LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", "429 Too many requests", now_ts=now)
     entry = _read_health()["qwen_cli"]
     assert entry["reason"] == "transient"
     default_ttl = resolve_transport_failure_cooldown_sec()
     assert entry["cooldown_until_ts"] == pytest.approx(now + max(60.0, default_ttl / 10.0))
     assert qwen_primary_env.alerts == []
     # Transient failures never gate routing: a last-resort qwen rescue must stay possible.
-    assert GeminiClient.external_transport_failure_active("qwen_cli") is False
+    assert LlmClient.external_transport_failure_active("qwen_cli") is False
     assert resolve_topic_primary_route("auto_cryptotrade_executor").transport == "qwen_cli"
 
     monkeypatch.setenv("LLM_TRANSPORT_FAILURE_COOLDOWN_SEC", "600")
-    GeminiClient.record_external_transport_failure("qwen_cli", "qwen4-max", "timed out", now_ts=now)
+    LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", "timed out", now_ts=now)
     entry = _read_health()["qwen_cli"]
     assert entry["cooldown_until_ts"] == pytest.approx(now + 60.0)
 
@@ -150,24 +150,24 @@ def test_transient_failure_short_cooldown_without_alert(qwen_primary_env, monkey
 def test_failure_cooldown_expiry_and_alert_dedup(qwen_primary_env):
     now = time.time()
     ttl = resolve_transport_failure_cooldown_sec()
-    GeminiClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed", now_ts=now)
+    LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed", now_ts=now)
     # Second failure inside the active cooldown updates the entry but must not re-alert.
-    GeminiClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed", now_ts=now + 10.0)
+    LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed", now_ts=now + 10.0)
     assert len(qwen_primary_env.alerts) == 1
     entry = _read_health()["qwen_cli"]
     assert entry["consecutive_failures"] == 2
-    assert GeminiClient.external_transport_failure_active("qwen_cli", now_ts=now + ttl - 1.0) is True
-    assert GeminiClient.external_transport_failure_active("qwen_cli", now_ts=now + 10.0 + ttl + 1.0) is False
+    assert LlmClient.external_transport_failure_active("qwen_cli", now_ts=now + ttl - 1.0) is True
+    assert LlmClient.external_transport_failure_active("qwen_cli", now_ts=now + 10.0 + ttl + 1.0) is False
     # After cooldown expiry a new failure re-gates routing but must not re-alert inside the 4h alert cadence.
-    GeminiClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed", now_ts=now + ttl + 20.0)
+    LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed", now_ts=now + ttl + 20.0)
     assert len(qwen_primary_env.alerts) == 1
     entry = _read_health()["qwen_cli"]
     assert entry["consecutive_failures"] == 3
-    assert GeminiClient.external_transport_failure_active("qwen_cli", now_ts=now + ttl + 21.0) is True
+    assert LlmClient.external_transport_failure_active("qwen_cli", now_ts=now + ttl + 21.0) is True
 
 
 def test_probe_preserves_active_transport_health(qwen_primary_env, tmp_path, monkeypatch):
-    GeminiClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed")
+    LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed")
     cli_base = tmp_path / "agy_cli"
     cli_base.mkdir()
     (cli_base / "antigravity-oauth-token").write_text(
@@ -181,7 +181,7 @@ def test_probe_preserves_active_transport_health(qwen_primary_env, tmp_path, mon
         return {}
 
     monkeypatch.setattr(lqr_mod, "fetch_json_post", _fake_post)
-    snap = GeminiClient.probe_live_model_quota(bot_cli_base=str(cli_base), force_refresh=True)
+    snap = LlmClient.probe_live_model_quota(bot_cli_base=str(cli_base), force_refresh=True)
     assert isinstance(snap, dict)
     assert snap["buckets"]["gemini-4-neon-medium"] == pytest.approx(0.03)
     assert snap["external_transport_health"]["qwen_cli"]["reason"] == "auth_expired"
@@ -190,11 +190,11 @@ def test_probe_preserves_active_transport_health(qwen_primary_env, tmp_path, mon
     assert resolve_topic_primary_route("auto_cryptotrade_executor").transport == "agy"
 
     # Expired cooldowns are dropped by the probe.
-    GeminiClient.record_external_transport_failure(
+    LlmClient.record_external_transport_failure(
         "qwen_cli", "qwen4-max", "session_changed",
         now_ts=time.time() - resolve_transport_failure_cooldown_sec() - 10.0,
     )
-    snap2 = GeminiClient.probe_live_model_quota(bot_cli_base=str(cli_base), force_refresh=True)
+    snap2 = LlmClient.probe_live_model_quota(bot_cli_base=str(cli_base), force_refresh=True)
     assert isinstance(snap2, dict)
     assert "external_transport_health" not in snap2
 
@@ -222,7 +222,7 @@ def test_runner_failure_sink_surfaces_auth_error():
 
 
 def test_client_cooldown_skips_qwen_subprocess_and_recovers(qwen_primary_env, monkeypatch):
-    client = GeminiClient(
+    client = LlmClient(
         cli_path="/bin/sh",
         model="gemini-4-neon-medium",
         fallback_models=("gemini-4-neon-medium", "claude-sonnet-5-5-medium"),
@@ -272,7 +272,7 @@ def test_client_cooldown_skips_qwen_subprocess_and_recovers(qwen_primary_env, mo
     assert len(qwen_runs) == 1
 
     # Recovery: success clears the cooldown and the next cycle routes to qwen again.
-    GeminiClient.record_external_transport_success("qwen_cli")
+    LlmClient.record_external_transport_success("qwen_cli")
 
     def _ok_subprocess_run(argv, **kwargs):
         qwen_runs.append(list(argv))
@@ -289,3 +289,144 @@ def test_client_cooldown_skips_qwen_subprocess_and_recovers(qwen_primary_env, mo
     assert len(qwen_runs) == 2
     assert client.last_model_used == "qwen_cli:qwen4-max"
     assert _read_health() == {}
+
+
+def test_qwen_weekly_quota_exhaustion_skips_subprocess_with_parsed_reset(qwen_primary_env, monkeypatch):
+    from intelligence.sentiment.llm_transport_base import parse_quota_reset_cooldown_sec
+
+    err_msg = (
+        "[API Error: You've used up your weekly credits. Your credits are expected to reset "
+        "in 4 days and 22 hours. Please try again after the reset. (request_id: 99bff2be)]"
+    )
+    assert classify_qwen_cli_failure(err_msg) == "quota_exhausted"
+    expected_sec = 4 * 86400.0 + 22 * 3600.0
+    assert parse_quota_reset_cooldown_sec(err_msg) == pytest.approx(expected_sec)
+
+    client = LlmClient(
+        cli_path="/bin/sh",
+        model="gemini-4-neon-medium",
+        fallback_models=("gemini-4-neon-medium", "claude-sonnet-5-5-medium"),
+    )
+    client._explicit_model = False
+
+    qwen_runs: list[list[str]] = []
+
+    def _fake_subprocess_run(argv, **kwargs):
+        qwen_runs.append(list(argv))
+        return subprocess.CompletedProcess(
+            argv,
+            returncode=0,
+            stdout=json.dumps([{"type": "result", "is_error": True, "error": {"message": err_msg}}]),
+            stderr="",
+        )
+
+    monkeypatch.setattr(gc_mod.subprocess, "run", _fake_subprocess_run)
+    agy_models: list[str] = []
+    monkeypatch.setattr(
+        client,
+        "_execute_cli",
+        lambda resume, text, call_timeout, cli_model, *a, **kw: (
+            agy_models.append(str(cli_model)),
+            SimpleNamespace(returncode=0, stdout=json.dumps({"response": '{"ok": "agy"}'}), stderr=""),
+        )[1],
+    )
+
+    # Cycle 1: qwen fails with weekly credit exhaustion -> records quota_exhausted + 4d 22h cooldown & alerts once.
+    out1 = client.query_text("crypto prompt 1", topic_key="auto_cryptotrade_executor")
+    assert out1 == '{"ok": "agy"}'
+    assert len(qwen_runs) == 1
+    health = _read_health()
+    assert health["qwen_cli"]["reason"] == "quota_exhausted"
+    assert health["qwen_cli"]["reset_eta"] == "4d 22h"
+    assert health["qwen_cli"]["cooldown_until_ts"] - health["qwen_cli"]["failed_ts"] == pytest.approx(expected_sec, abs=5.0)
+    full_state = read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})
+    assert full_state["transport_quotas"]["qwen_cli"]["remaining_fraction"] == 0.0
+    assert full_state["transport_quotas"]["qwen_cli"]["reset_eta"] == "4d 22h"
+    assert len(qwen_primary_env.alerts) == 1
+    assert "Quota Exhausted" in qwen_primary_env.alerts[0][0]
+    assert "4d 22h" in qwen_primary_env.alerts[0][0]
+
+    # Cycle 2: skips qwen subprocess immediately (zero delay!) and routes straight to fallback.
+    out2 = client.query_text("crypto prompt 2", topic_key="auto_cryptotrade_executor")
+    assert out2 == '{"ok": "agy"}'
+    assert len(qwen_runs) == 1
+    assert LlmClient.external_transport_failure_active("qwen_cli") is True
+    assert resolve_topic_primary_route("auto_cryptotrade_executor").transport == "agy"
+
+    # Recovery clears both external_transport_health and runtime_error transport_quotas entry.
+    assert LlmClient.record_external_transport_success("qwen_cli") is True
+    after_state = read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})
+    assert "external_transport_health" not in after_state
+    assert "qwen_cli" not in (after_state.get("transport_quotas") or {})
+
+
+def test_agy_probe_reads_iso_expiry_and_monitor_audits_before_probing(qwen_primary_env, tmp_path, monkeypatch):
+    from orchestratorOS.admin import monitor_llm_models
+
+    cli_base = tmp_path / "agy_iso"
+    cli_base.mkdir()
+    future_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600.0))
+    (cli_base / "antigravity-oauth-token").write_text(
+        json.dumps(
+            {
+                "id_token_email": "bot@example.com",
+                "token": {
+                    "access_token": "tok-iso",
+                    "expiry": future_iso,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_post(url, payload=None, **kw):
+        if "loadCodeAssist" in url:
+            return {"paidTier": {"id": "g1-ultra-lite-tier"}, "cloudaicompanionProject": "proj-1"}
+        if "retrieveUserQuota" in url:
+            return {
+                "buckets": [
+                    {
+                        "modelId": "gemini-4-neon-medium",
+                        "remainingFraction": 0.98,
+                        "resetTime": "2026-12-06T01:45:17Z",
+                    }
+                ]
+            }
+        return {}
+
+    monkeypatch.setattr(lqr_mod, "fetch_json_post", _fake_post)
+    snap = LlmClient.probe_live_model_quota(bot_cli_base=str(cli_base), force_refresh=True)
+    assert isinstance(snap, dict)
+    assert snap["tier_id"] == "g1-ultra-lite-tier"
+    assert snap["buckets"]["gemini-4-neon-medium"] == pytest.approx(0.98)
+    assert snap["bucket_resets"]["gemini-4-neon-medium"] == "2026-12-06T01:45:17Z"
+    assert snap["transport_quotas"]["agy"]["primary_rem"] == pytest.approx(0.98)
+
+    # Expired ISO `expiry` must be rejected rather than sending a stale token.
+    past_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 600.0))
+    (cli_base / "antigravity-oauth-token").write_text(
+        json.dumps({"token": {"access_token": "tok-expired", "expiry": past_iso}}),
+        encoding="utf-8",
+    )
+    assert LlmClient.probe_live_model_quota(bot_cli_base=str(cli_base), force_refresh=True) is None
+
+    # Monitor must call catalog audit (which refreshes agy-bot OAuth token) BEFORE probe_live_model_quota.
+    call_order: list[str] = []
+    monkeypatch.setattr(monitor_llm_models, "load_dotenv", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        monitor_llm_models,
+        "audit_llm_model_catalog_and_binaries",
+        lambda *_a, **_k: (call_order.append("audit"), {"agy_models_ok": True, "available_models": [], "missing_configured_models": []})[1],
+    )
+    monkeypatch.setattr(
+        LlmClient,
+        "probe_live_model_quota",
+        classmethod(lambda cls, **_k: (call_order.append("probe_agy"), None)[1]),
+    )
+    monkeypatch.setattr(
+        LlmClient,
+        "probe_external_transports_quota",
+        classmethod(lambda cls, **_k: (call_order.append("probe_ext"), {})[1]),
+    )
+    monitor_llm_models.run_llm_model_monitor(str(tmp_path), force_refresh=True, notify=False)
+    assert call_order == ["audit", "probe_agy", "probe_ext"]

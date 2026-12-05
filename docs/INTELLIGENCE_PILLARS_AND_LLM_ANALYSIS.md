@@ -135,7 +135,7 @@ The LLM (tiered Gemini 4 Neon via the isolated `agy-bot` CLI: `gemini-4-neon-xhi
 
 - **Dedicated Antigravity Project**:
   - In `~/.gemini/config/projects/default-cli-project.json` and `autonommptrade.json`, the project name is set to **`autonommptrade`**.
-  - All autonomous queries from `gemini_client.py` use `--project autonommptrade` in an isolated `agy-bot` store, separating automated history from manual sessions.
+  - All autonomous queries from `llm_client.py` use `--project autonommptrade` in an isolated `agy-bot` store, separating automated history from manual sessions.
 - **Automated Pruning**:
   - `orchestratorOS/admin/prune_llm_threads.py` runs automatically via cron and the daemon.
   - **Configured retention**: **1 day** (`CLI_THREAD_RETENTION_DAYS=1.0`).

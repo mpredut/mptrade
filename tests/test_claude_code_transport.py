@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from intelligence.sentiment import gemini_client as gc_mod
+from intelligence.sentiment import llm_client as gc_mod
 from intelligence.sentiment.claude_code_runner import (
     CLAUDE_CODE_MODEL_PREFIX,
     ClaudeCodeConfig,
@@ -26,9 +26,9 @@ from intelligence.sentiment.claude_code_runner import (
     resolve_claude_code_config,
     strip_claude_code_prefix,
 )
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 from intelligence.sentiment.llm_quota_router import (
-    GeminiQuotaRouterMixin,
+    LlmQuotaRouterMixin,
     is_external_transport_model,
     parse_model_transport,
     resolve_claude_code_fallback_model,
@@ -61,8 +61,8 @@ def dual_transport_env(tmp_path, monkeypatch):
     monkeypatch.setenv("NTFY_TOPIC_SERVER", "ntfy-server-test")
     monkeypatch.delenv("LLM_TRANSPORT_FAILURE_COOLDOWN_SEC", raising=False)
     monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
-    monkeypatch.setattr(GeminiClient, "_QUOTA_MEM_CACHE", {})
-    monkeypatch.setattr(GeminiQuotaRouterMixin, "_QUOTA_MEM_CACHE", {})
+    monkeypatch.setattr(LlmClient, "_QUOTA_MEM_CACHE", {})
+    monkeypatch.setattr(LlmQuotaRouterMixin, "_QUOTA_MEM_CACHE", {})
     alerts: list[tuple[str, str]] = []
     monkeypatch.setattr(
         "orchestratorOS.lib.watchdog_common.send_ntfy",
@@ -73,7 +73,7 @@ def dual_transport_env(tmp_path, monkeypatch):
 
 def _wire_client(monkeypatch, *, qwen="ok", claude="ok", agy="ok"):
     """Return (client, calls, behavior) with subprocess.run dispatched by binary name and a mocked agy runner."""
-    client = GeminiClient(
+    client = LlmClient(
         cli_path="/bin/sh",
         model="gemini-4-neon-medium",
         fallback_models=("gemini-4-neon-medium", "claude-sonnet-5-5-medium"),
@@ -125,7 +125,8 @@ def test_classify_claude_code_failure_tokens():
     assert classify_claude_code_failure("Invalid API key provided") == "auth_expired"
     assert classify_claude_code_failure("401 Unauthorized") == "auth_expired"
     assert classify_claude_code_failure("model not found: foo") == "model_unavailable"
-    assert classify_claude_code_failure("usage limit reached, resets in 5h") == "transient"
+    assert classify_claude_code_failure("usage limit reached, resets in 5h") == "quota_exhausted"
+    assert classify_claude_code_failure("You've hit your limit, resets 3pm") == "quota_exhausted"
     assert classify_claude_code_failure("429 rate limit") == "transient"
     assert classify_claude_code_failure("Overloaded") == "transient"
     assert classify_claude_code_failure("") == ""
@@ -196,14 +197,14 @@ def test_config_resolution_and_registry(dual_transport_env, monkeypatch):
 
 
 def test_claude_health_cooldown_gates_fallback(dual_transport_env):
-    assert GeminiClient.record_external_transport_failure("claude_code", "sonnet", "Please run /login") is True
+    assert LlmClient.record_external_transport_failure("claude_code", "sonnet", "Please run /login") is True
     assert resolve_claude_code_fallback_model() == ""
-    assert GeminiClient.external_transport_failure_active("claude_code") is True
+    assert LlmClient.external_transport_failure_active("claude_code") is True
     assert len(dual_transport_env.alerts) == 1
     title, msg = dual_transport_env.alerts[0]
     assert "claude_code" in title and "Session Expired" in title
     assert "/login" in msg
-    assert GeminiClient.record_external_transport_success("claude_code") is True
+    assert LlmClient.record_external_transport_success("claude_code") is True
     assert resolve_claude_code_fallback_model() == "claude_code:sonnet"
 
 
@@ -231,12 +232,12 @@ def test_qwen_and_claude_failure_falls_to_agy(dual_transport_env, monkeypatch):
     out = client.query_text("crypto prompt", topic_key="auto_cryptotrade_executor")
     assert out == '{"ok":"agy"}'
     assert calls["agy"] == ["gemini-4-neon-medium"]
-    assert GeminiClient.external_transport_failure_active("qwen_cli") is True
-    assert GeminiClient.external_transport_failure_active("claude_code") is True
+    assert LlmClient.external_transport_failure_active("qwen_cli") is True
+    assert LlmClient.external_transport_failure_active("claude_code") is True
 
 
 def test_qwen_cooldown_routes_claude_before_agy(dual_transport_env, monkeypatch):
-    GeminiClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed")
+    LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed")
     client, calls, _ = _wire_client(monkeypatch)
     out = client.query_text("crypto prompt", topic_key="auto_cryptotrade_executor")
     assert out == '{"ok":"claude"}'
@@ -247,8 +248,8 @@ def test_qwen_cooldown_routes_claude_before_agy(dual_transport_env, monkeypatch)
 
 
 def test_claude_cooldown_skips_to_agy(dual_transport_env, monkeypatch):
-    GeminiClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed")
-    GeminiClient.record_external_transport_failure("claude_code", "sonnet", "Please run /login")
+    LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", "session_changed")
+    LlmClient.record_external_transport_failure("claude_code", "sonnet", "Please run /login")
     client, calls, _ = _wire_client(monkeypatch)
     out = client.query_text("crypto prompt", topic_key="auto_cryptotrade_executor")
     assert out == '{"ok":"agy"}'
@@ -274,3 +275,78 @@ def test_unconfigured_claude_keeps_legacy_chain(dual_transport_env, monkeypatch)
     assert out == '{"ok":"agy"}'
     assert calls["claude"] == []
     assert calls["agy"] == ["gemini-4-neon-medium"]
+
+
+def test_claude_code_live_usage_probe_and_proactive_exhaustion_gating(dual_transport_env, tmp_path, monkeypatch):
+    from cachepaths import LLM_QUOTA_STATUS_FILENAME, cache_path
+    from intelligence.sentiment.claude_code_runner import ClaudeCodeTransport, probe_claude_code_quota
+    from state_io import read_json_dict
+
+    now = 1_800_000_000.0
+    cred_file = tmp_path / "claude_creds.json"
+    cred_file.write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "accessToken": "test-oauth-tok",
+                    "expiresAt": int((now + 3600.0) * 1000),
+                    "subscriptionType": "pro",
+                    "rateLimitTier": "default_claude_ai",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    state = {
+        "payload": {
+            "five_hour": {"utilization": 6.0, "utilization_precise": 5.7, "resets_at": "2027-01-15T12:00:00+00:00"},
+            "seven_day": {"utilization": 1.0, "utilization_precise": 0.6, "resets_at": "2027-01-22T00:00:00+00:00"},
+            "extra_usage": {"is_enabled": False},
+        }
+    }
+
+    def _fake_probe(cls, *, now_ts=None, **kw):
+        return probe_claude_code_quota(
+            now_ts=now_ts,
+            credentials_path=str(cred_file),
+            fetch_fn=lambda url, **fkw: state["payload"],
+        )
+
+    monkeypatch.setattr(ClaudeCodeTransport, "probe_quota", classmethod(_fake_probe))
+
+    # 1. Healthy usage probe -> persisted to unified llm_quota_status.json, Claude Code stays ready.
+    probed = LlmClient.probe_external_transports_quota(now_ts=now)
+    assert "claude_code" in probed
+    assert probed["claude_code"]["remaining_fraction"] == pytest.approx(0.943)
+    assert probed["claude_code"]["windows"]["five_hour"]["utilization_pct"] == pytest.approx(5.7)
+    assert probed["claude_code"]["windows"]["seven_day"]["utilization_pct"] == pytest.approx(0.6)
+    disk = read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})
+    assert disk["transport_quotas"]["claude_code"]["subscription_type"] == "pro"
+    assert LlmClient.external_transport_failure_active("claude_code", now_ts=now) is False
+    assert resolve_claude_code_fallback_model() == "claude_code:sonnet"
+
+    # 2. Exhausted 5h window (100% used, extra_usage disabled) -> proactively gates routing until reset.
+    reset_ts = now + 7200.0
+    reset_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(reset_ts))
+    state["payload"] = {
+        "five_hour": {"utilization": 100.0, "utilization_precise": 100.0, "resets_at": reset_iso},
+        "seven_day": {"utilization": 12.0, "utilization_precise": 12.0, "resets_at": "2027-01-22T00:00:00+00:00"},
+        "extra_usage": {"is_enabled": False},
+    }
+    probed2 = LlmClient.probe_external_transports_quota(now_ts=now)
+    assert probed2["claude_code"]["remaining_fraction"] == pytest.approx(0.0)
+    assert probed2["claude_code"]["exhausted_until_ts"] == pytest.approx(reset_ts, abs=2.0)
+    assert LlmClient.external_transport_failure_active("claude_code", now_ts=now + 60.0) is True
+    assert LlmClient.external_transport_failure_active("claude_code", now_ts=reset_ts + 60.0) is False
+
+    # 3. Window resets -> next probe clears quota_exhausted health automatically.
+    state["payload"] = {
+        "five_hour": {"utilization": 5.0, "utilization_precise": 5.0, "resets_at": "2027-01-15T18:00:00+00:00"},
+        "seven_day": {"utilization": 12.0, "utilization_precise": 12.0, "resets_at": "2027-01-22T00:00:00+00:00"},
+        "extra_usage": {"is_enabled": False},
+    }
+    LlmClient.probe_external_transports_quota(now_ts=now + 100.0)
+    assert LlmClient.external_transport_failure_active("claude_code", now_ts=now + 100.0) is False
+    disk_after = read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})
+    assert "claude_code" not in (disk_after.get("external_transport_health") or {})

@@ -35,8 +35,8 @@ from intelligence.sentiment.collectors.pretrade_telemetry_collector import (
     collect_pretrade_telemetry as _default_collect_pretrade_telemetry,
     read_pretrade_telemetry_snapshot as _default_read_pretrade_telemetry_snapshot,
 )
-from intelligence.sentiment.gemini_client import (
-    GeminiClient,
+from intelligence.sentiment.llm_client import (
+    LlmClient,
     query_topic_json as _default_query_topic_json,
 )
 
@@ -188,7 +188,7 @@ class PreTradeLLMGuardBase(OrderGuardEvaluatorBase, ABC):
 
     def __init__(
         self,
-        gemini_client: Optional[GeminiClient] = None,
+        gemini_client: Optional[LlmClient] = None,
         timeout_sec: Optional[float] = None,
         fallback_action: str = "allow",
         mode: str = "enforce",
@@ -200,7 +200,7 @@ class PreTradeLLMGuardBase(OrderGuardEvaluatorBase, ABC):
             raise TypeError("Cannot instantiate abstract class PreTradeLLMGuardBase")
         super().__init__()
         self._explicit_client = gemini_client is not None
-        self.gemini_client = gemini_client or GeminiClient()
+        self.gemini_client = gemini_client or LlmClient()
         default_to = topic_spec(self.TOPIC_KEY).default_timeout_sec if self.TOPIC_KEY else self.DEFAULT_TIMEOUT_SEC
         self.timeout_sec = safe_pos_float(timeout_sec, default_to)
         self.fallback_action = str(fallback_action or self.DEFAULT_FALLBACK).strip().lower()
@@ -488,7 +488,7 @@ class PreTradeLLMGuardBase(OrderGuardEvaluatorBase, ABC):
             modules=(
                 self.__class__.__module__,
                 __name__,
-                "intelligence.sentiment.gemini_client",
+                "intelligence.sentiment.llm_client",
                 "intelligence.macro_sentiment_ssot",
             ),
             require_callable=True,
@@ -562,7 +562,7 @@ class HighStakeGuard(PreTradeLLMGuardBase):
 
     def __init__(
         self,
-        gemini_client: Optional[GeminiClient] = None,
+        gemini_client: Optional[LlmClient] = None,
         min_notional_eur: Optional[float] = None,
         min_notional_usd: Optional[float] = None,
         timeout_sec: Optional[float] = None,

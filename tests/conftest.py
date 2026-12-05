@@ -781,8 +781,8 @@ class DummyTrailingAdapter:
         self.skip_sell_trends.append((sym, tr))
 
 
-class DummyGeminiClient:
-    """Reusable deterministic ``GeminiClient`` test stub recording calls and prompts."""
+class DummyLlmClient:
+    """Reusable deterministic ``LlmClient`` test stub recording calls and prompts."""
 
     _custom_runner = True
 
@@ -806,7 +806,7 @@ class DummyGeminiClient:
         return self.response_dict
 
     def query_topic_json(self, topic_key: str, prompt: str, *, subtitle: str | None = None, **kwargs):
-        from intelligence.sentiment.gemini_client import query_topic_json
+        from intelligence.sentiment.llm_client import query_topic_json
 
         return query_topic_json(self, topic_key, prompt, subtitle=subtitle, **kwargs)
 

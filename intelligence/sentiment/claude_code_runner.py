@@ -3,27 +3,42 @@
 Runs ``claude -p`` strictly in isolated non-interactive one-shot mode (``--output-format json``,
 ``--max-turns 1``, all file/shell/network tools disallowed) from an isolated working directory so
 trading and diagnostic reasoning never touches repository files or injects repo coding instructions.
+Also supports live read-only Anthropic OAuth subscription usage probing (5-hour and 7-day windows)
+so ``llm_quota_status.json`` tracks Claude Code quota alongside AGY and Qwen CLI.
 Zero side effects when unconfigured or when the ``claude`` binary is absent.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import os
+import time
 from typing import Any, Callable, Optional
 
-from botcore import clean_scalar_str
-from intelligence.sentiment.llm_cli_common import (
+from botcore import (
+    clean_scalar_str,
+    fetch_public_json,
+    is_unmocked_llm_query_allowed,
+    normalize_epoch_sec,
+    safe_float,
+    safe_pos_float,
+)
+from intelligence.sentiment.llm_transport_base import (
+    HeadlessCliTransportBase,
     extract_cli_dict_payload,
     extract_cli_result_event,
     resolve_headless_cli_config,
     run_headless_cli_chat,
+    strip_think_blocks,
 )
-from intelligence.sentiment.openai_compat_rest import strip_think_blocks
-from state_io import parse_json_payload
+from state_io import parse_json_payload, read_json_dict
 
 logger = logging.getLogger("intelligence.sentiment.claude_code_runner")
 
 CLAUDE_CODE_MODEL_PREFIX: str = "claude_code:"
+CLAUDE_CODE_USAGE_API_URL: str = "https://api.anthropic.com/api/oauth/usage"
+CLAUDE_CODE_OAUTH_BETA_HEADER: str = "oauth-2025-04-20"
+CLAUDE_CODE_USAGE_USER_AGENT: str = "claude-code/2.1.334"
 CLAUDE_CODE_HEADLESS_SYSTEM_PROMPT: str = (
     "You are a stateless analytical engine. "
     "You have NO shell, NO filesystem access, and NO tools. "
@@ -61,12 +76,20 @@ CLAUDE_CODE_MODEL_UNAVAILABLE_TOKENS: tuple[str, ...] = (
     "invalid model",
     "no longer available",
 )
-CLAUDE_CODE_TRANSIENT_FAILURE_TOKENS: tuple[str, ...] = (
+CLAUDE_CODE_QUOTA_EXHAUSTED_TOKENS: tuple[str, ...] = (
     "usage limit",
+    "limit reached",
+    "hit your limit",
+    "quota exceeded",
+    "credit limit",
+    "weekly limit",
+    "session limit",
+    "out of extra usage",
+)
+CLAUDE_CODE_TRANSIENT_FAILURE_TOKENS: tuple[str, ...] = (
     "rate limit",
     "429",
     "quota",
-    "limit reached",
     "overloaded",
     "529",
     "timeout",
@@ -75,20 +98,6 @@ CLAUDE_CODE_TRANSIENT_FAILURE_TOKENS: tuple[str, ...] = (
     "502",
     "503",
 )
-
-
-def classify_claude_code_failure(detail: Any) -> str:
-    """Classify a Claude Code failure detail as ``auth_expired``, ``model_unavailable``, ``transient``, or ``""``."""
-    txt = (clean_scalar_str(detail) or "").lower()
-    if not txt:
-        return ""
-    if any(tok in txt for tok in CLAUDE_CODE_AUTH_FAILURE_TOKENS):
-        return "auth_expired"
-    if any(tok in txt for tok in CLAUDE_CODE_MODEL_UNAVAILABLE_TOKENS):
-        return "model_unavailable"
-    if any(tok in txt for tok in CLAUDE_CODE_TRANSIENT_FAILURE_TOKENS):
-        return "transient"
-    return ""
 
 
 @dataclass(frozen=True)
@@ -100,82 +109,204 @@ class ClaudeCodeConfig:
     primary_topics: tuple[str, ...] = ()
 
 
-def strip_claude_code_prefix(model_name: Any) -> tuple[bool, str]:
-    """Return ``(is_claude_code, stripped_model_slug)`` while preserving model slug case."""
-    txt = clean_scalar_str(model_name) or ""
-    if not txt:
-        return False, ""
-    if txt.lower().startswith(CLAUDE_CODE_MODEL_PREFIX):
-        return True, txt[len(CLAUDE_CODE_MODEL_PREFIX) :].strip()
-    return False, txt
+def _default_claude_credentials_path() -> str:
+    return os.path.join(os.path.expanduser("~"), ".claude", ".credentials.json")
 
 
-def format_claude_code_model_id(model_slug: Any) -> str:
-    """Return canonical attribution identifier ``claude_code:<model_slug>``."""
-    _, slug = strip_claude_code_prefix(model_slug)
-    return f"{CLAUDE_CODE_MODEL_PREFIX}{slug}" if slug else ""
-
-
-def resolve_claude_code_config(
-    *,
-    bin_path: Optional[str] = None,
-    models: Optional[str | tuple[str, ...] | list[str]] = None,
-    primary_topics: Optional[str | tuple[str, ...] | list[str]] = None,
-    require_executable: bool = True,
-    allow_empty_models: bool = False,
-) -> Optional[ClaudeCodeConfig]:
-    """Resolve headless Claude Code configuration from explicit args or optional environment variables."""
-    resolved = resolve_headless_cli_config(
-        env_prefix="CLAUDE_CODE",
-        strip_fn=strip_claude_code_prefix,
-        bin_path=bin_path,
-        models=models,
-        primary_topics=primary_topics,
-        require_executable=require_executable,
-        allow_empty_models=allow_empty_models,
-    )
-    if resolved is None:
+def _parse_claude_usage_window(raw_win: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(raw_win, dict):
         return None
-    eff_bin, eff_models, eff_topics = resolved
-    return ClaudeCodeConfig(
-        bin_path=eff_bin,
-        models=eff_models,
-        primary_topics=eff_topics,
+    util_raw = raw_win.get("utilization_precise")
+    if util_raw is None:
+        util_raw = raw_win.get("utilization")
+    util_pct = safe_float(util_raw, default=None)
+    if util_pct is None:
+        return None
+    util_clamped = max(0.0, min(100.0, util_pct))
+    rem_frac = round(max(0.0, min(1.0, (100.0 - util_clamped) / 100.0)), 4)
+    resets_at = clean_scalar_str(raw_win.get("resets_at")) or None
+    resets_at_ts = normalize_epoch_sec(resets_at, default=None, allow_iso=True) if resets_at else None
+    out: dict[str, Any] = {
+        "utilization_pct": round(util_clamped, 2),
+        "remaining_fraction": rem_frac,
+    }
+    if resets_at:
+        out["resets_at"] = resets_at
+    if resets_at_ts is not None:
+        out["resets_at_ts"] = resets_at_ts
+    return out
+
+
+class ClaudeCodeTransport(HeadlessCliTransportBase):
+    """Level 3 concrete headless Claude Code CLI transport with live OAuth usage probing."""
+
+    name: str = "claude_code"
+    prefix: str = CLAUDE_CODE_MODEL_PREFIX
+    is_external: bool = True
+    env_prefix: str = "CLAUDE_CODE"
+    transport_label: str = "Claude Code"
+    auth_failure_tokens: tuple[str, ...] = CLAUDE_CODE_AUTH_FAILURE_TOKENS
+    model_unavailable_tokens: tuple[str, ...] = CLAUDE_CODE_MODEL_UNAVAILABLE_TOKENS
+    quota_exhausted_tokens: tuple[str, ...] = CLAUDE_CODE_QUOTA_EXHAUSTED_TOKENS
+    transient_failure_tokens: tuple[str, ...] = CLAUDE_CODE_TRANSIENT_FAILURE_TOKENS
+    auth_remediation: str = (
+        "Re-authenticate the headless Claude Code CLI on the trading host (run `claude`, then `/login`)."
+    )
+    model_remediation: str = "Verify `CLAUDE_CODE_MODELS` against the Claude Code catalog (`claude` `/model`)."
+    quota_remediation: str = (
+        "Claude Code subscription window limit reached; routing automatically skips Claude Code until reset "
+        "and falls back to agy."
     )
 
+    @classmethod
+    def resolve_config(
+        cls,
+        *,
+        bin_path: Optional[str] = None,
+        models: Optional[str | tuple[str, ...] | list[str]] = None,
+        primary_topics: Optional[str | tuple[str, ...] | list[str]] = None,
+        require_executable: bool = True,
+        allow_empty_models: bool = False,
+    ) -> Optional[ClaudeCodeConfig]:
+        resolved = resolve_headless_cli_config(
+            env_prefix=cls.env_prefix,
+            strip_fn=cls.strip_prefix,
+            bin_path=bin_path,
+            models=models,
+            primary_topics=primary_topics,
+            require_executable=require_executable,
+            allow_empty_models=allow_empty_models,
+        )
+        if resolved is None:
+            return None
+        eff_bin, eff_models, eff_topics = resolved
+        return ClaudeCodeConfig(
+            bin_path=eff_bin,
+            models=eff_models,
+            primary_topics=eff_topics,
+        )
 
-def extract_claude_code_text(raw_stdout: Any) -> tuple[Optional[str], Optional[str]]:
-    """Extract final response text or error reason from ``claude -p --output-format json`` stdout."""
-    raw = str(raw_stdout or "").strip()
-    if not raw:
-        return None, None
-    payload = parse_json_payload(raw, default=None)
-    if isinstance(payload, dict):
-        return extract_cli_dict_payload(payload, error_label="claude_code_error")
-    if isinstance(payload, list):
-        for item in reversed(payload):
-            if isinstance(item, dict) and item.get("type") == "result":
-                return extract_cli_result_event(item, error_label="claude_code_error")
-        return None, None
-    return strip_think_blocks(raw) or None, None
+    @classmethod
+    def extract_text(cls, raw_stdout: Any) -> tuple[Optional[str], Optional[str]]:
+        raw = str(raw_stdout or "").strip()
+        if not raw:
+            return None, None
+        payload = parse_json_payload(raw, default=None)
+        if isinstance(payload, dict):
+            return extract_cli_dict_payload(payload, error_label="claude_code_error")
+        if isinstance(payload, list):
+            for item in reversed(payload):
+                if isinstance(item, dict) and item.get("type") == "result":
+                    return extract_cli_result_event(item, error_label="claude_code_error")
+            return None, None
+        return strip_think_blocks(raw) or None, None
+
+    @classmethod
+    def build_command(cls, config: ClaudeCodeConfig, model_slug: str) -> list[str]:
+        return [
+            config.bin_path,
+            "-p",
+            "--output-format",
+            "json",
+            "--model",
+            model_slug,
+            "--max-turns",
+            "1",
+            "--disallowedTools",
+            *CLAUDE_CODE_EXCLUDED_TOOLS,
+            "--append-system-prompt",
+            CLAUDE_CODE_HEADLESS_SYSTEM_PROMPT,
+        ]
+
+    @classmethod
+    def probe_quota(
+        cls,
+        *,
+        now_ts: Optional[float] = None,
+        credentials_path: Optional[str] = None,
+        fetch_fn: Optional[Callable[..., Any]] = None,
+        read_fn: Optional[Callable[..., Any]] = None,
+        timeout_sec: float = 5.0,
+    ) -> Optional[dict[str, Any]]:
+        """Query Anthropic OAuth subscription usage endpoint for 5h/7d window utilization and reset times."""
+        if fetch_fn is None and not is_unmocked_llm_query_allowed():
+            return None
+        eff_now = safe_pos_float(now_ts, default=None) or time.time()
+        cred_path = (
+            credentials_path.strip()
+            if isinstance(credentials_path, str) and credentials_path.strip()
+            else _default_claude_credentials_path()
+        )
+        eff_read = read_fn if callable(read_fn) else read_json_dict
+        creds = eff_read(cred_path, default={})
+        if not isinstance(creds, dict):
+            return None
+        oauth = creds.get("claudeAiOauth")
+        if not isinstance(oauth, dict):
+            return None
+        access_token = clean_scalar_str(oauth.get("accessToken")) or ""
+        if not access_token:
+            return None
+        exp_ts = normalize_epoch_sec(oauth.get("expiresAt"), default=0.0, allow_iso=True) or 0.0
+        if exp_ts > 0.0 and exp_ts <= eff_now + 10.0:
+            return None
+
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "anthropic-beta": CLAUDE_CODE_OAUTH_BETA_HEADER,
+        }
+        eff_fetch = fetch_fn if callable(fetch_fn) else fetch_public_json
+        try:
+            payload = eff_fetch(
+                CLAUDE_CODE_USAGE_API_URL,
+                timeout=safe_pos_float(timeout_sec, default=5.0) or 5.0,
+                user_agent=CLAUDE_CODE_USAGE_USER_AGENT,
+                headers=headers,
+            )
+        except Exception as exc:
+            logger.debug("Live Claude Code OAuth usage probe failed (non-fatal): %s", exc)
+            return None
+        if not isinstance(payload, dict):
+            return None
+
+        windows: dict[str, dict[str, Any]] = {}
+        for win_key in ("five_hour", "seven_day"):
+            parsed_win = _parse_claude_usage_window(payload.get(win_key))
+            if parsed_win is not None:
+                windows[win_key] = parsed_win
+        if not windows:
+            return None
+
+        extra_usage = payload.get("extra_usage") if isinstance(payload.get("extra_usage"), dict) else {}
+        extra_enabled = bool(extra_usage.get("is_enabled"))
+        min_rem = min(w["remaining_fraction"] for w in windows.values())
+        exhausted_until = 0.0
+        if not extra_enabled:
+            for w in windows.values():
+                if w["remaining_fraction"] <= 0.0:
+                    rt = safe_pos_float(w.get("resets_at_ts"), default=0.0) or 0.0
+                    if rt > exhausted_until:
+                        exhausted_until = rt
+
+        return {
+            "checked_ts": eff_now,
+            "source": "anthropic_oauth_usage",
+            "subscription_type": clean_scalar_str(oauth.get("subscriptionType")) or "",
+            "rate_limit_tier": clean_scalar_str(oauth.get("rateLimitTier")) or "",
+            "extra_usage_enabled": extra_enabled,
+            "remaining_fraction": round(min_rem, 4),
+            "exhausted_until_ts": exhausted_until if exhausted_until > eff_now else 0.0,
+            "windows": windows,
+        }
 
 
-def build_claude_code_command(config: ClaudeCodeConfig, model_slug: str) -> list[str]:
-    """Build deterministic ``claude`` CLI invocation flags (strictly headless, prompt via stdin)."""
-    return [
-        config.bin_path,
-        "-p",
-        "--output-format",
-        "json",
-        "--model",
-        model_slug,
-        "--max-turns",
-        "1",
-        "--disallowedTools",
-        *CLAUDE_CODE_EXCLUDED_TOOLS,
-        "--append-system-prompt",
-        CLAUDE_CODE_HEADLESS_SYSTEM_PROMPT,
-    ]
+classify_claude_code_failure = ClaudeCodeTransport.classify_failure
+strip_claude_code_prefix = ClaudeCodeTransport.strip_prefix
+format_claude_code_model_id = ClaudeCodeTransport.format_model_id
+resolve_claude_code_config = ClaudeCodeTransport.resolve_config
+extract_claude_code_text = ClaudeCodeTransport.extract_text
+build_claude_code_command = ClaudeCodeTransport.build_command
+probe_claude_code_quota = ClaudeCodeTransport.probe_quota
 
 
 def query_claude_code_chat(
@@ -188,12 +319,7 @@ def query_claude_code_chat(
     run_fn: Optional[Callable[..., Any]] = None,
     failure_sink: Optional[Callable[[str, str], None]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
-    """Query Claude Code CLI across candidate models via stdin (strictly headless one-shot).
-
-    Returns ``(response_text, canonical_model_used)`` on success or ``(None, None)`` on failure.
-    ``failure_sink(model_slug, detail)`` is invoked for each failed transport attempt (not for
-    non-JSON content rejections) so callers can persist transport health cooldowns.
-    """
+    """Query Claude Code CLI across candidate models via stdin (strictly headless one-shot)."""
     if config is None:
         return None, None
     return run_headless_cli_chat(
@@ -201,11 +327,11 @@ def query_claude_code_chat(
         bin_path=config.bin_path,
         explicit_model=explicit_model,
         config_models=config.models,
-        strip_fn=strip_claude_code_prefix,
-        build_command=lambda slug: build_claude_code_command(config, slug),
-        extract_text=extract_claude_code_text,
-        format_model_id=format_claude_code_model_id,
-        transport_label="Claude Code",
+        strip_fn=ClaudeCodeTransport.strip_prefix,
+        build_command=lambda slug: ClaudeCodeTransport.build_command(config, slug),
+        extract_text=ClaudeCodeTransport.extract_text,
+        format_model_id=ClaudeCodeTransport.format_model_id,
+        transport_label=ClaudeCodeTransport.transport_label,
         logger=logger,
         timeout_sec=timeout_sec,
         require_json=require_json,
@@ -218,11 +344,15 @@ __all__ = [
     "CLAUDE_CODE_EXCLUDED_TOOLS",
     "CLAUDE_CODE_HEADLESS_SYSTEM_PROMPT",
     "CLAUDE_CODE_MODEL_PREFIX",
+    "CLAUDE_CODE_QUOTA_EXHAUSTED_TOKENS",
+    "CLAUDE_CODE_USAGE_API_URL",
     "ClaudeCodeConfig",
+    "ClaudeCodeTransport",
     "build_claude_code_command",
     "classify_claude_code_failure",
     "extract_claude_code_text",
     "format_claude_code_model_id",
+    "probe_claude_code_quota",
     "query_claude_code_chat",
     "resolve_claude_code_config",
     "strip_claude_code_prefix",

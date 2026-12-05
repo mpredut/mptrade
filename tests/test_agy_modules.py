@@ -8,8 +8,8 @@ import subprocess
 import time
 from binance_api import bapi_placeorder as bp
 from datetime import datetime, timezone
-from intelligence.sentiment import gemini_client as gc
-from intelligence.sentiment.gemini_client import GeminiClient, _ORIG_SUBPROCESS_RUN, _ROOT_DIR
+from intelligence.sentiment import llm_client as gc
+from intelligence.sentiment.llm_client import LlmClient, _ORIG_SUBPROCESS_RUN, _ROOT_DIR
 from orchestratorOS.admin import agy_store_fix as asf, prune_llm_threads
 from orchestratorOS.admin.prune_llm_threads import _parse_bool_flag, prune_old_cli_threads
 from orchestratorOS.agy import paths, protobuf, summary_store, topics, ui_mirror
@@ -190,7 +190,7 @@ class TestTopics:
     def test_gemini_client_compacts_after_prompt_preserving_json_decision(self, tmp_path):
         fake_bin = tmp_path / "agy-bot"
         fake_bin.write_text("#!/bin/sh\n")
-        client = gc.GeminiClient(cli_path=str(fake_bin))
+        client = gc.LlmClient(cli_path=str(fake_bin))
 
         cli_calls = []
 
@@ -410,9 +410,9 @@ class TestMirrorTopicThreadToUi:
             return _cli_ok(cmd, '{"decision": "HOLD"}', "detached-999")
 
         with patch("subprocess.run", side_effect=fake_run), \
-             patch("intelligence.sentiment.gemini_client.resolve_bot_cli_base", return_value=cli_base), \
-             patch("intelligence.sentiment.gemini_client.prepare_topic_session", wraps=prepare_topic_session):
-            client = GeminiClient(cli_path=str(fake_bin), project_id="mptrade")
+             patch("intelligence.sentiment.llm_client.resolve_bot_cli_base", return_value=cli_base), \
+             patch("intelligence.sentiment.llm_client.prepare_topic_session", wraps=prepare_topic_session):
+            client = LlmClient(cli_path=str(fake_bin), project_id="mptrade")
             out = client.query_text("Evaluate current spot portfolio.", topic_key="auto_trade_executor", timeout_sec=30.0)
 
         assert out == '{"decision": "HOLD"}'
@@ -541,7 +541,7 @@ class TestMirrorTopicThreadToUi:
             return _cli_ok(cmd, '{"decision": "HOLD", "confidence": 0.91}', "cid-1")
 
         with patch("subprocess.run", side_effect=fake_run):
-            client = GeminiClient(
+            client = LlmClient(
                 model="gemini-3.8-flash-low",
                 fallback_models=("claude-sonnet-5-5-medium",),
                 cli_path=str(fake_bin),
@@ -662,7 +662,7 @@ class TestMirrorTopicThreadToUi:
             return _cli_ok(cmd, "{}")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        client = GeminiClient(cli_path=str(fake_bin), project_id="autonommptrade")
+        client = LlmClient(cli_path=str(fake_bin), project_id="autonommptrade")
 
         # 1. Trading/macro/guard query (include_repo_rules=False): runs in bot_cli_base without --add-dir
         client._execute_cli(
@@ -729,7 +729,7 @@ class TestMirrorTopicThreadToUi:
             raise subprocess.TimeoutExpired(cmd=cmd, timeout=120.0)
 
         monkeypatch.setattr(subprocess, "run", rogue_timeout_run)
-        client = GeminiClient(cli_path=str(fake_bin), project_id="autonommptrade")
+        client = LlmClient(cli_path=str(fake_bin), project_id="autonommptrade")
 
         with pytest.raises(subprocess.TimeoutExpired):
             client._execute_cli(
@@ -920,9 +920,9 @@ def test_gemini_client_escalated_high_timeout_steps_down_and_bounds_detached_bud
         return _cli_ok(cmd, '{"decision": "HOLD"}', "detached-stepdown")
 
     with patch("subprocess.run", side_effect=fake_stepdown_run), \
-         patch("intelligence.sentiment.gemini_client.resolve_bot_cli_base", return_value=cli_base), \
-         patch("intelligence.sentiment.gemini_client.prepare_topic_session", wraps=prepare_topic_session):
-        client = GeminiClient(cli_path=str(fake_bin), project_id="mptrade")
+         patch("intelligence.sentiment.llm_client.resolve_bot_cli_base", return_value=cli_base), \
+         patch("intelligence.sentiment.llm_client.prepare_topic_session", wraps=prepare_topic_session):
+        client = LlmClient(cli_path=str(fake_bin), project_id="mptrade")
         out = client.query_text(
             "Evaluate current spot portfolio.",
             model="gemini-4-neon-high",
@@ -959,9 +959,9 @@ def test_gemini_client_escalated_high_timeout_steps_down_and_bounds_detached_bud
         return _cli_ok(cmd, '{"decision": "HOLD"}', "detached-claude")
 
     with patch("subprocess.run", side_effect=fake_cascade_run), \
-         patch("intelligence.sentiment.gemini_client.resolve_bot_cli_base", return_value=cli_base), \
-         patch("intelligence.sentiment.gemini_client.prepare_topic_session", wraps=prepare_topic_session):
-        client2 = GeminiClient(cli_path=str(fake_bin), project_id="mptrade")
+         patch("intelligence.sentiment.llm_client.resolve_bot_cli_base", return_value=cli_base), \
+         patch("intelligence.sentiment.llm_client.prepare_topic_session", wraps=prepare_topic_session):
+        client2 = LlmClient(cli_path=str(fake_bin), project_id="mptrade")
         out2 = client2.query_text(
             "Evaluate current spot portfolio.",
             model="gemini-4-neon-high",

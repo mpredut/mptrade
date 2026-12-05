@@ -89,14 +89,14 @@ from intelligence.sentiment.evaluators.tca_risk_evaluator import (
     build_cross_market_context,
     compute_enterprise_portfolio_risk_metrics,
 )
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 from intelligence.sentiment.guards.high_stake_guard import HighStakeGuard
 from intelligence.sentiment.guards.post_stop_reentry_guard import PostStopReentryGuard
 from intelligence.sentiment.sentiment_advisor import SentimentAdvisor, SentimentAdvisorAssessment
 from orchestratorOS.lib.technical_repair_ssot import harvest_log_anomalies_from_dirs
 from orchestratorOS.supervisor.prompt_formatters import build_supervisor_prompt
 from orchestratorOS.supervisor.prompt_sections import _age_sfx, _format_macro_and_news_section
-from tests.conftest import DummyGeminiClient
+from tests.conftest import DummyLlmClient
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -244,7 +244,7 @@ class TestGeopoliticalThreatAnalyzer:
         def failing_runner(prompt, model, timeout):
             raise AssertionError("LLM should not be called when news is calm")
 
-        client = GeminiClient(custom_runner=failing_runner)
+        client = LlmClient(custom_runner=failing_runner)
         analyzer = GeopoliticalThreatAnalyzer(gemini_client=client)
 
         calm_snapshot = NewsFeedCollector.parse_rss_xml(SAMPLE_RSS_XML_CALM)
@@ -255,7 +255,7 @@ class TestGeopoliticalThreatAnalyzer:
         assert assessment.risk_score <= 0.2
 
     def test_war_news_calls_llm(self, tmp_path):
-        client = DummyGeminiClient({
+        client = DummyLlmClient({
             "threat_level": "CRITICAL_SHOCK",
             "risk_score": 0.95,
             "summary": "Imminent oil supply cut and naval escalation threaten severe risk-off crypto dump.",
@@ -274,7 +274,7 @@ class TestGeopoliticalThreatAnalyzer:
         assert "oil supply cut" in assessment.summary
 
     def test_macro_llm_interval_caching(self, tmp_path, monkeypatch):
-        client = DummyGeminiClient({
+        client = DummyLlmClient({
             "threat_level": "ELEVATED",
             "risk_score": 0.6,
             "summary": "Regional tensions require defensive sizing.",
@@ -334,7 +334,7 @@ class TestGeopoliticalThreatAnalyzer:
         snap = NewsFeedCollector.parse_rss_xml(generic_war_xml)
         assert snap.high_severity_count == 3
 
-        client = GeminiClient(custom_runner=timeout_then_recover)
+        client = LlmClient(custom_runner=timeout_then_recover)
         state_file = str(tmp_path / "geopolitical_state.json")
         analyzer = GeopoliticalThreatAnalyzer(
             gemini_client=client,
@@ -414,7 +414,7 @@ class TestGeopoliticalThreatAnalyzer:
         snap_non_acute = NewsFeedCollector.parse_rss_xml(new_non_acute_xml)
         snap_acute = NewsFeedCollector.parse_rss_xml(acute_shock_xml)
 
-        client = GeminiClient(custom_runner=scripted_runner)
+        client = LlmClient(custom_runner=scripted_runner)
         analyzer = GeopoliticalThreatAnalyzer(
             gemini_client=client,
             cache_ttl_sec=16200.0,
@@ -896,7 +896,7 @@ class TestMacroSentimentSSOTAndDynamicIntervals:
   <item><title>New sanctions package debated after border conflict</title></item>
 </channel></rss>"""
 
-        client = GeminiClient(custom_runner=mock_runner)
+        client = LlmClient(custom_runner=mock_runner)
         analyzer = GeopoliticalThreatAnalyzer(
             gemini_client=client,
             cache_ttl_sec=16200.0,
@@ -1144,7 +1144,7 @@ class TestMacroSentimentSSOTAndDynamicIntervals:
         assert "iran war" in get_active_acute_shock_phrases(cache_dir=str(tmp_path), now_ts=1_700_000_010.0)
 
         analyzer = GeopoliticalThreatAnalyzer(
-            gemini_client=DummyGeminiClient({
+            gemini_client=DummyLlmClient({
                 "threat_level": "NORMAL",
                 "risk_score": 0.25,
                 "summary": "Ongoing rhetoric without fresh systemic escalation.",
@@ -1213,7 +1213,7 @@ class TestMacroSentimentSSOTAndDynamicIntervals:
         assert reason_three_new == "high_severity_headline_surge_3"
 
         # GeopoliticalThreatAnalyzer.assess must not overwrite _last_headlines_digest while cache is still fresh
-        counting_client = DummyGeminiClient({
+        counting_client = DummyLlmClient({
             "threat_level": "NORMAL",
             "risk_score": 0.15,
             "summary": "Routine macro headlines.",
@@ -1789,7 +1789,7 @@ def test_cross_asset_regime_vix_and_symmetric_ai_telemetry(tmp_path):
     assert "BTC_Options(" in sec1_cr
 
     # SentimentAdvisor.review injects Cross-Asset Macro & Options Surface into the LLM prompt
-    sa_client = DummyGeminiClient(
+    sa_client = DummyLlmClient(
         {
             "market_bias": "BULLISH",
             "risk_level": "MODERATE",
@@ -2115,7 +2115,7 @@ def test_cross_asset_regime_vix_and_symmetric_ai_telemetry(tmp_path):
     assert loaded_mb is not None
     assert loaded_mb["cross_asset_regime"] == "EQUITY_BULLISH_DECOUPLING"
 
-    geo_client = DummyGeminiClient({
+    geo_client = DummyLlmClient({
         "threat_level": "ELEVATED",
         "risk_score": 0.45,
         "summary": "Markets calm despite ongoing headlines.",
@@ -2413,7 +2413,7 @@ def test_lexicon_semantic_stem_deduplication_and_utc_timestamp_context(tmp_path,
 
     # Verify GeopoliticalThreatAnalyzer formats UTC timestamp + age and retains older context alongside fresh headline
 
-    geo_client = DummyGeminiClient(
+    geo_client = DummyLlmClient(
         {
             "threat_level": "ELEVATED",
             "risk_score": 0.55,

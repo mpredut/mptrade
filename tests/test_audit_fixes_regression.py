@@ -1530,7 +1530,7 @@ def test_llm_soft_timeout_extends_without_kill_rotates_next_turn_demotes_and_4h_
     import json
     import subprocess
     import time as _t
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
     from intelligence.sentiment.llm_quota_router import resolve_crypto_executor_model_override
     from orchestratorOS.agy import topics as agy_topics
     from orchestratorOS.lib import watchdog_common
@@ -1557,7 +1557,7 @@ def test_llm_soft_timeout_extends_without_kill_rotates_next_turn_demotes_and_4h_
             self.killed = True
 
     monkeypatch.setattr(subprocess, "Popen", _SlowThenOkPopen)
-    completed, exceeded = GeminiClient._run_subprocess_with_soft_extend(
+    completed, exceeded = LlmClient._run_subprocess_with_soft_extend(
         ["agy-bot", "--model", "gemini-4-neon-high"],
         soft_timeout=140.0,
         extend_mult=3.0,
@@ -1608,8 +1608,8 @@ def test_llm_soft_timeout_extends_without_kill_rotates_next_turn_demotes_and_4h_
 
     # 3. Latency step-down demotes slow model behind faster fallback and sends notification
     quota_path = str(tmp_path / "llm_quota_status.json")
-    monkeypatch.setattr(GeminiClient, "_get_quota_state_path", classmethod(lambda cls: quota_path))
-    monkeypatch.setattr(GeminiClient, "_QUOTA_MEM_CACHE", {})
+    monkeypatch.setattr(LlmClient, "_get_quota_state_path", classmethod(lambda cls: quota_path))
+    monkeypatch.setattr(LlmClient, "_QUOTA_MEM_CACHE", {})
     sent_alerts = []
     monkeypatch.setattr(
         watchdog_common,
@@ -1633,7 +1633,7 @@ def test_llm_soft_timeout_extends_without_kill_rotates_next_turn_demotes_and_4h_
         ),
         encoding="utf-8",
     )
-    assert GeminiClient.record_model_latency_demotion(
+    assert LlmClient.record_model_latency_demotion(
         "gemini-4-neon-high",
         "gemini-4-neon-medium",
         topic_key="auto_cryptotrade_executor",
@@ -1646,7 +1646,7 @@ def test_llm_soft_timeout_extends_without_kill_rotates_next_turn_demotes_and_4h_
     assert "gemini-4-neon-high -> gemini-4-neon-medium" in sent_alerts[0][0]
 
     snap_demoted = json.loads((tmp_path / "llm_quota_status.json").read_text(encoding="utf-8"))
-    ordered = GeminiClient.filter_models_with_confirmed_credits(
+    ordered = LlmClient.filter_models_with_confirmed_credits(
         ["gemini-4-neon-high", "gemini-4-neon-medium", "claude-sonnet-5-5-medium"],
         snap_demoted,
     )
@@ -1668,7 +1668,7 @@ def test_llm_soft_timeout_extends_without_kill_rotates_next_turn_demotes_and_4h_
     # 4. 4-hour model monitor verifies quota & available models and restores primary model
     monkeypatch.setattr(agy_topics, "get_topic_registry_path", lambda p=None: p or reg_path)
     monkeypatch.setattr(
-        GeminiClient,
+        LlmClient,
         "probe_live_model_quota",
         classmethod(lambda cls, **kw: snap_demoted),
     )
@@ -1689,7 +1689,7 @@ def test_llm_soft_timeout_extends_without_kill_rotates_next_turn_demotes_and_4h_
 
     snap_after = json.loads((tmp_path / "llm_quota_status.json").read_text(encoding="utf-8"))
     assert "latency_demoted_models" not in snap_after
-    restored_order = GeminiClient.filter_models_with_confirmed_credits(
+    restored_order = LlmClient.filter_models_with_confirmed_credits(
         ["gemini-4-neon-high", "gemini-4-neon-medium", "claude-sonnet-5-5-medium"],
         snap_after,
     )
@@ -1710,7 +1710,7 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
     import time as _t
     from botcore import topic_spec
     from intelligence.macro_sentiment_ssot import resolve_derived_telemetry_intervals
-    from intelligence.sentiment.gemini_client import GeminiClient, query_topic_json
+    from intelligence.sentiment.llm_client import LlmClient, query_topic_json
     from intelligence.sentiment.guards.high_stake_guard import HighStakeGuard
     from intelligence.sentiment.guards.post_stop_reentry_guard import PostStopReentryGuard
     from orchestratorOS.agy import topics as agy_topics
@@ -1727,7 +1727,7 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
     # Outer impulse timeout derives automatically from T_soft * M_ext + 60 (300 * 3 + 60 = 960s)
     assert resolve_derived_telemetry_intervals(executor_interval_sec=360.0)["ai_impulse_exec_timeout_sec"] >= 960.0
     observed_to = []
-    dummy_cli = GeminiClient(custom_runner=lambda _p, _m, t: (observed_to.append(t), '{"ok": true}')[1])
+    dummy_cli = LlmClient(custom_runner=lambda _p, _m, t: (observed_to.append(t), '{"ok": true}')[1])
     assert HighStakeGuard(gemini_client=dummy_cli).timeout_sec == pytest.approx(300.0)
     assert PostStopReentryGuard(gemini_client=dummy_cli, notify_enabled=False).timeout_sec == pytest.approx(300.0)
     query_topic_json(dummy_cli, "macro_sentiment", "ping")
@@ -1763,7 +1763,7 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", _InterruptedPopen)
     with pytest.raises(KeyboardInterrupt):
-        GeminiClient._run_subprocess_with_soft_extend(
+        LlmClient._run_subprocess_with_soft_extend(
             ["agy-bot", "--model", "gemini-4-neon-high"],
             soft_timeout=240.0,
             extend_mult=3.0,
@@ -1782,8 +1782,8 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
     (tmp_path / "agy_base" / "conversations").mkdir(parents=True, exist_ok=True)
     quota_path = str(tmp_path / "llm_quota_status.json")
     monkeypatch.setattr(agy_topics, "get_topic_registry_path", lambda p=None: p or reg_path)
-    monkeypatch.setattr(GeminiClient, "_get_quota_state_path", classmethod(lambda cls: quota_path))
-    monkeypatch.setattr(GeminiClient, "_QUOTA_MEM_CACHE", {})
+    monkeypatch.setattr(LlmClient, "_get_quota_state_path", classmethod(lambda cls: quota_path))
+    monkeypatch.setattr(LlmClient, "_QUOTA_MEM_CACHE", {})
     monkeypatch.setenv("LLM_SLOW_ROTATIONS_FOR_FALLBACK", "2")
     monkeypatch.setenv("LLM_FORCE_QUOTA_ALERT_TEST", "1")
     sent_alerts = []
@@ -1830,7 +1830,7 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
         encoding="utf-8",
     )
 
-    import intelligence.sentiment.gemini_client as gc_mod
+    import intelligence.sentiment.llm_client as gc_mod
     monkeypatch.setattr(gc_mod, "resolve_bot_cli_base", lambda *_a, **_k: bot_base)
     monkeypatch.setattr(gc_mod, "prepare_topic_session", lambda tk, cli_base=None: agy_topics.TopicSession(None, "", False))
     monkeypatch.setattr(
@@ -1849,7 +1849,7 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
         lambda tk: agy_topics.get_topic_slow_rotation_count(tk, registry_path=reg_path),
     )
 
-    cli = GeminiClient(cli_path="/bin/true")
+    cli = LlmClient(cli_path="/bin/true")
     monkeypatch.setattr(cli, "probe_live_model_quota", lambda **_k: json.loads((tmp_path / "llm_quota_status.json").read_text(encoding="utf-8")))
 
     # Primary model times out on fresh thread (cid=None), faster fallback succeeds -> must increment count to 2 & demote primary!
@@ -1905,8 +1905,8 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     q_zero_path = str(tmp_path / "llm_quota_zero.json")
-    monkeypatch.setattr(GeminiClient, "_get_quota_state_path", classmethod(lambda cls: q_zero_path))
-    monkeypatch.setattr(GeminiClient, "_QUOTA_MEM_CACHE", {})
+    monkeypatch.setattr(LlmClient, "_get_quota_state_path", classmethod(lambda cls: q_zero_path))
+    monkeypatch.setattr(LlmClient, "_QUOTA_MEM_CACHE", {})
     # Write an EXPIRED demotion (restore_after_ts in the past)
     (tmp_path / "llm_quota_zero.json").write_text(
         json.dumps(
@@ -1940,7 +1940,7 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
         }
 
     monkeypatch.setattr(gc_mod, "fetch_json_post", _fake_fetch)
-    snap_zero = GeminiClient.probe_live_model_quota(bot_cli_base=str(tok_dir), force_refresh=True)
+    snap_zero = LlmClient.probe_live_model_quota(bot_cli_base=str(tok_dir), force_refresh=True)
     assert isinstance(snap_zero, dict)
     assert "gemini-4-neon-high" in (snap_zero.get("latency_demoted_models") or {})
 
@@ -1956,11 +1956,11 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
         }
 
     monkeypatch.setattr(gc_mod, "fetch_json_post", _fake_fetch_healthy)
-    snap_deferred = GeminiClient.probe_live_model_quota(
+    snap_deferred = LlmClient.probe_live_model_quota(
         bot_cli_base=str(tok_dir), force_refresh=True, restore_expired_demotions=False
     )
     assert "gemini-4-neon-high" in (snap_deferred.get("latency_demoted_models") or {})
-    snap_restored = GeminiClient.probe_live_model_quota(
+    snap_restored = LlmClient.probe_live_model_quota(
         bot_cli_base=str(tok_dir), force_refresh=True, restore_expired_demotions=True
     )
     assert "latency_demoted_models" not in snap_restored
@@ -1987,7 +1987,7 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
     compact_calls = []
     recorded_turns = []
     step_downs = []
-    cli_c = GeminiClient(cli_path="/bin/true")
+    cli_c = LlmClient(cli_path="/bin/true")
 
     def _slow_compact_exec(resume, text, call_timeout, cli_model, *a, **kw):
         compact_calls.append((call_timeout, kw))
@@ -2035,13 +2035,13 @@ def test_subject1_flow_unifications_order_guard_auto_timeout_4h_cadence_and_shar
     """Verify all 4 Subject 1 unifications:
     1. order_guard.conf 'auto' timeouts inherit LLM_DEFAULT_TIMEOUT_SEC from config.env.
     2. Quota alert cooldown inherits unified 4h cadence (LLM_LATENCY_DEMOTION_TTL_SEC).
-    3. GeminiClient._run_validated_cli_attempt unifies JSON validation across primary & detached calls.
+    3. LlmClient._run_validated_cli_attempt unifies JSON validation across primary & detached calls.
     4. auto_sharetrade_executor shares the exact same Delta Gate HOLD carry-forward flow as crypto."""
     import json
     import subprocess
     import time as _t
     from guard_hierarchy import _load_margins
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
     from intelligence.sentiment.guards.post_stop_reentry_guard import get_post_stop_reentry_guard
     from intelligence.sentiment.llm_quota_router import resolve_latency_demotion_ttl_sec
     from orchestratorOS.supervisor.autonomous_ai_reconciler import AutonomousAIReconciler
@@ -2053,7 +2053,7 @@ def test_subject1_flow_unifications_order_guard_auto_timeout_4h_cadence_and_shar
     assert str(margins.get("post_stop_reentry_timeout_sec")).strip().lower() == "auto"
     monkeypatch.setenv("LLM_DEFAULT_TIMEOUT_SEC", "310")
     psg = get_post_stop_reentry_guard(
-        gemini_client=GeminiClient(custom_runner=lambda *_a: '{"decision": "APPROVED"}'),
+        gemini_client=LlmClient(custom_runner=lambda *_a: '{"decision": "APPROVED"}'),
         margins=margins,
     )
     assert psg.timeout_sec == pytest.approx(310.0)
@@ -2065,7 +2065,7 @@ def test_subject1_flow_unifications_order_guard_auto_timeout_4h_cadence_and_shar
     assert resolve_latency_demotion_ttl_sec() == pytest.approx(7200.0)
 
     # 3. Unified _run_validated_cli_attempt rejects non-JSON output cleanly
-    cli = GeminiClient(cli_path="/bin/true")
+    cli = LlmClient(cli_path="/bin/true")
     monkeypatch.setattr(
         cli,
         "_execute_cli",
@@ -2087,7 +2087,7 @@ def test_subject1_flow_unifications_order_guard_auto_timeout_4h_cadence_and_shar
 
     # 4. auto_sharetrade_executor uses the unified Delta Gate (skips flat quiet RTH repeat tick)
     llm_calls = []
-    dummy_cli = GeminiClient(
+    dummy_cli = LlmClient(
         custom_runner=lambda prompt, model, timeout: (
             llm_calls.append((model, timeout)),
             json.dumps({
@@ -9915,9 +9915,9 @@ def test_upgrade_tpo_vp_uses_live_series_24h_for_sub_60m_va_breakout_hold(tmp_pa
 
 def test_quota_probe_load_assist_timeout_and_monitor_llm_models_fail_closed(tmp_path, monkeypatch):
     """Invariant & cross-check: loadCodeAssist timeout preserves paid credits/tier, and monitor_llm_models refuses restore on failed probes."""
-    from intelligence.sentiment import gemini_client as gc_mod
+    from intelligence.sentiment import llm_client as gc_mod
     from intelligence.sentiment import llm_quota_router as lqr_mod
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
     from orchestratorOS.admin import monitor_llm_models
     from state_io import save_json_state
 
@@ -9942,8 +9942,8 @@ def test_quota_probe_load_assist_timeout_and_monitor_llm_models_fail_closed(tmp_
             "last_alert_tier": "ok",
         },
     )
-    monkeypatch.setattr(GeminiClient, "_get_quota_state_path", staticmethod(lambda: str(q_path)))
-    monkeypatch.setattr(GeminiClient, "_QUOTA_MEM_CACHE", {})
+    monkeypatch.setattr(LlmClient, "_get_quota_state_path", staticmethod(lambda: str(q_path)))
+    monkeypatch.setattr(LlmClient, "_QUOTA_MEM_CACHE", {})
 
     def _fake_post(url, *_a, **_kw):
         if "loadCodeAssist" in url:
@@ -9953,9 +9953,9 @@ def test_quota_probe_load_assist_timeout_and_monitor_llm_models_fail_closed(tmp_
     sent_alerts: list[tuple] = []
     monkeypatch.setattr(lqr_mod, "fetch_json_post", _fake_post)
     monkeypatch.setattr(gc_mod, "fetch_json_post", _fake_post, raising=False)
-    monkeypatch.setattr(GeminiClient, "_send_llm_routing_ntfy", classmethod(lambda cls, *a, **kw: sent_alerts.append(a) or True))
+    monkeypatch.setattr(LlmClient, "_send_llm_routing_ntfy", classmethod(lambda cls, *a, **kw: sent_alerts.append(a) or True))
 
-    snap = GeminiClient.probe_live_model_quota(bot_cli_base=str(tok_dir), force_refresh=True)
+    snap = LlmClient.probe_live_model_quota(bot_cli_base=str(tok_dir), force_refresh=True)
     assert isinstance(snap, dict)
     assert snap["available_credits"] == pytest.approx(500.0)
     assert snap["tier_id"] == "pro-tier"
@@ -9964,13 +9964,13 @@ def test_quota_probe_load_assist_timeout_and_monitor_llm_models_fail_closed(tmp_
     assert allowed is True
 
     # 2. monitor_llm_models must NOT force-restore latency-demoted models when either quota probe or CLI audit fails.
-    GeminiClient.record_model_latency_demotion(
+    LlmClient.record_model_latency_demotion(
         "gemini-4-neon-high",
         "claude-sonnet-5-5-medium",
         topic_key="auto_cryptotrade_executor",
         notify=False,
     )
-    monkeypatch.setattr(GeminiClient, "probe_live_model_quota", classmethod(lambda cls, **_kw: None))
+    monkeypatch.setattr(LlmClient, "probe_live_model_quota", classmethod(lambda cls, **_kw: None))
     monkeypatch.setattr(
         monitor_llm_models,
         "audit_llm_model_catalog_and_binaries",
@@ -9980,7 +9980,7 @@ def test_quota_probe_load_assist_timeout_and_monitor_llm_models_fail_closed(tmp_
     assert res_no_quota["restored_models"] == []
     assert "gemini-4-neon-high" in json.loads(q_path.read_text(encoding="utf-8")).get("latency_demoted_models", {})
 
-    monkeypatch.setattr(GeminiClient, "probe_live_model_quota", classmethod(lambda cls, **_kw: snap))
+    monkeypatch.setattr(LlmClient, "probe_live_model_quota", classmethod(lambda cls, **_kw: snap))
     monkeypatch.setattr(
         monitor_llm_models,
         "audit_llm_model_catalog_and_binaries",
@@ -10194,7 +10194,7 @@ def test_pass16_macro_bar_ts_normalization_and_llm_quota_case_ms_invariants(tmp_
         compute_futures_premarket_lead,
         format_macro_benchmarks_summary_line,
     )
-    from intelligence.sentiment.gemini_client import GeminiClient
+    from intelligence.sentiment.llm_client import LlmClient
     from intelligence.sentiment.llm_quota_router import (
         _active_latency_demotions,
         _is_model_runtime_exhausted,
@@ -10244,12 +10244,12 @@ def test_pass16_macro_bar_ts_normalization_and_llm_quota_case_ms_invariants(tmp_
         "buckets": {"gemini-4-neon-high": 1.0, "claude-sonnet-5-5-medium": 1.0},
         "runtime_exhausted": {"gemini-4-neon-high": active_ms, "claude-sonnet-5-5-medium": expired_ms},
     }
-    filtered = GeminiClient.filter_models_with_confirmed_credits(
+    filtered = LlmClient.filter_models_with_confirmed_credits(
         ["Gemini-4-Neon-High", "Claude-Sonnet-5-5-Medium"], snap
     )
     assert filtered == ["Claude-Sonnet-5-5-Medium"]
 
-    cli_inst = GeminiClient(model="Gemini-4-Neon-High", fallback_models=("Claude-Sonnet-5-5-Medium",))
+    cli_inst = LlmClient(model="Gemini-4-Neon-High", fallback_models=("Claude-Sonnet-5-5-Medium",))
     cli_inst._custom_fallbacks = False
     monkeypatch.setenv("LLM_COMPACT_MODEL", "")
     compact_list = cli_inst.get_compact_model_candidates(

@@ -18,7 +18,7 @@ import intelligence.external.guards.smart_stop_loss_guard as ssl_mod
 import intelligence.macro.daemon_ssot as daemon_ssot
 import intelligence.macro.geopolitical_analyzer as geo_mod
 import intelligence.macro_sentiment_ssot as ssot_mod
-import intelligence.sentiment.gemini_client as gc_mod
+import intelligence.sentiment.llm_client as gc_mod
 import intelligence.sentiment.guards.post_stop_reentry_guard as psrg
 import intelligence.sentiment.sentiment_advisor as sa_mod
 import json
@@ -247,7 +247,7 @@ from intelligence.sentiment.evaluators.tca_risk_evaluator import (
     resolve_symbol_price,
     resolve_venue_fee_and_limits,
 )
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 from intelligence.sentiment.guards import high_stake_guard as hsg_mod
 from intelligence.sentiment.guards.extreme_greed_guard import ExtremeGreedGuard
 from intelligence.sentiment.guards.high_stake_guard import HighStakeGuard
@@ -1552,7 +1552,7 @@ def test_iter49_lazy_sentiment_subpackages_gemini_quota_monkeypatch_and_evaluato
     vol_without_np = pw.calculate_volatility_1h(prices_sample, 60.0)
     assert vol_with_np is not None and vol_without_np == vol_with_np
 
-    # 2. GeminiClient.probe_live_model_quota and query_text (REST fallback) respect monkeypatches on gemini_client
+    # 2. LlmClient.probe_live_model_quota and query_text (REST fallback) respect monkeypatches on gemini_client
     cli_dir = tmp_path / "cli_base"
     cli_dir.mkdir(parents=True, exist_ok=True)
     state_file = tmp_path / "llm_quota_status.json"
@@ -1578,8 +1578,8 @@ def test_iter49_lazy_sentiment_subpackages_gemini_quota_monkeypatch_and_evaluato
         return {}
 
     monkeypatch.setattr(gc_mod, "fetch_json_post", _fake_fetch_post)
-    monkeypatch.setattr(gc_mod.GeminiClient, "_QUOTA_MEM_CACHE", {})
-    snap = gc_mod.GeminiClient.probe_live_model_quota(bot_cli_base=str(cli_dir), force_refresh=True)
+    monkeypatch.setattr(gc_mod.LlmClient, "_QUOTA_MEM_CACHE", {})
+    snap = gc_mod.LlmClient.probe_live_model_quota(bot_cli_base=str(cli_dir), force_refresh=True)
     assert isinstance(snap, dict)
     assert snap["available_credits"] == 42.0
     cfg_def = os.environ["LLM_DEFAULT_MODEL"].strip()
@@ -1587,7 +1587,7 @@ def test_iter49_lazy_sentiment_subpackages_gemini_quota_monkeypatch_and_evaluato
     assert snap["buckets"].get(f"{cfg_def.rsplit('-', 1)[0]}-xhigh") == 0.75
     assert saved_payloads and saved_payloads[-1][0] == str(state_file)
 
-    client = gc_mod.GeminiClient(api_key="test-rest-key", cli_path="/nonexistent/agy")
+    client = gc_mod.LlmClient(api_key="test-rest-key", cli_path="/nonexistent/agy")
     assert client.query_json("ping") == {"ok": True}
 
     # 3. reconcile_venue_cycles_with_recent_orders propagates sell_ts_ms across symbol variants (e.g. HYPE -> HYPEUSDC)
@@ -5384,7 +5384,7 @@ def test_iter88_cachetrend_adapt_thresholds_compact_repo_rules_whale_delta_4dec_
     assert "adapt_reentry_pct" in btc_snap and btc_snap["adapt_reentry_pct"] is not None
     assert "adapt_dca_pct" in btc_snap and btc_snap["adapt_dca_pct"] is not None
 
-    # 2. GeminiClient._finalize_topic_turn preserves include_repo_rules=True during /compact
+    # 2. LlmClient._finalize_topic_turn preserves include_repo_rules=True during /compact
     #    for can_self_heal=True topics (e.g. technical_repair)
     fake_bin = tmp_path / "agy-bot"
     fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -5392,7 +5392,7 @@ def test_iter88_cachetrend_adapt_thresholds_compact_repo_rules_whale_delta_4dec_
     bot_cli_base.mkdir()
     seen_repo_rules = []
 
-    client = GeminiClient(cli_path=str(fake_bin), project_id="autonommptrade")
+    client = LlmClient(cli_path=str(fake_bin), project_id="autonommptrade")
 
     def _fake_exec_cli(resume, text, call_timeout, cli_model, cli_base, run_env, is_mocked, *, include_repo_rules=None):
         eff_rules = (
@@ -5407,10 +5407,10 @@ def test_iter88_cachetrend_adapt_thresholds_compact_repo_rules_whale_delta_4dec_
 
     monkeypatch.setattr(client, "_execute_cli", _fake_exec_cli)
     monkeypatch.setattr(
-        "intelligence.sentiment.gemini_client.prepare_topic_session",
+        "intelligence.sentiment.llm_client.prepare_topic_session",
         lambda *_a, **_kw: TopicSession("cid-rep", "", True),
     )
-    monkeypatch.setattr("intelligence.sentiment.gemini_client.record_topic_turn", lambda **_kw: None)
+    monkeypatch.setattr("intelligence.sentiment.llm_client.record_topic_turn", lambda **_kw: None)
     out_rep = client.query_text("repair system", topic_key="auto_technical_repair")
     assert out_rep == '{"status": "ok"}'
     assert len(seen_repo_rules) == 2
@@ -6352,7 +6352,7 @@ def test_iter93_7d_archive_over_watcher_post_rth_kalman_preservation_ref_ob_scal
        cache_watcher_all_price.json without cur_px_est.
     3. enrich_24h_and_microstructure scales stale >1% USD reference microstructure orderbooks (e.g. HYPEUSD)
        against live cur_p_items and recalculates p_sib geometry.
-    4. GeminiClient._restore_newly_dirtied_tracked_files falls back per-file (checkout HEAD / reset HEAD)
+    4. LlmClient._restore_newly_dirtied_tracked_files falls back per-file (checkout HEAD / reset HEAD)
        when batch git checkout HEAD fails on a staged unborn file.
     """
 
@@ -6433,7 +6433,7 @@ def test_iter93_7d_archive_over_watcher_post_rth_kalman_preservation_ref_ob_scal
     pre_sol = collect_pretrade_telemetry("SOLUSDC", str(cdir))
     assert "7d=+10.00%" in pre_sol["7d Price Range & Swing Structure"]
 
-    # 4. GeminiClient._restore_newly_dirtied_tracked_files handles staged unborn file + modified tracked file
+    # 4. LlmClient._restore_newly_dirtied_tracked_files handles staged unborn file + modified tracked file
     repo_dir = tmp_path / "git_repo"
     repo_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True)
@@ -6444,16 +6444,16 @@ def test_iter93_7d_archive_over_watcher_post_rth_kalman_preservation_ref_ob_scal
     subprocess.run(["git", "-C", str(repo_dir), "add", "tracked.py"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "init"], check=True, capture_output=True)
 
-    pre_dirty = GeminiClient._snapshot_dirty_tracked_files(str(repo_dir))
+    pre_dirty = LlmClient._snapshot_dirty_tracked_files(str(repo_dir))
     assert pre_dirty == set()
     tracked.write_text("x = 999\n", encoding="utf-8")
     unborn = repo_dir / "unborn_staged.py"
     unborn.write_text("y = 2\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo_dir), "add", "unborn_staged.py"], check=True, capture_output=True)
 
-    GeminiClient._restore_newly_dirtied_tracked_files(str(repo_dir), pre_dirty)
+    LlmClient._restore_newly_dirtied_tracked_files(str(repo_dir), pre_dirty)
     assert tracked.read_text(encoding="utf-8") == "x = 1\n"
-    assert GeminiClient._snapshot_dirty_tracked_files(str(repo_dir)) == set()
+    assert LlmClient._snapshot_dirty_tracked_files(str(repo_dir)) == set()
 
 
 def test_iter18_pretrade_btc_7d_archive_precedence_and_post_rth_vp_invariance(tmp_path):

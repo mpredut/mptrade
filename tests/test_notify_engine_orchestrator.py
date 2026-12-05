@@ -14,7 +14,7 @@ import smtplib
 import subprocess
 import sys
 from collections import defaultdict
-from intelligence.sentiment.gemini_client import GeminiClient
+from intelligence.sentiment.llm_client import LlmClient
 from market_monitor import alertsconfig as alerts_config, newcoinsdiscovery as ncd
 from market_monitor.newcoinsdiscovery import (
     DexScreenerSource,
@@ -829,9 +829,9 @@ class TestNotifyEngineOrchestrator(TempDirTestCase):
             json.dump({"ok": 1}, f)
         self.assertEqual(watchdog_common.load_state(prev_file), {"ok": 1})
 
-        # 5. GeminiClient custom_runner does not cache None/empty and query_json accepts dict
+        # 5. LlmClient custom_runner does not cache None/empty and query_json accepts dict
         calls = []
-        cli = GeminiClient(custom_runner=lambda p, m, t: calls.append(1) or (None if len(calls) == 1 else '{"a": 1}'))
+        cli = LlmClient(custom_runner=lambda p, m, t: calls.append(1) or (None if len(calls) == 1 else '{"a": 1}'))
         self.assertIsNone(cli.query_json("p1", cache_ttl_sec=60.0))
         self.assertEqual(cli.query_json("p1", cache_ttl_sec=60.0), {"a": 1})
 
