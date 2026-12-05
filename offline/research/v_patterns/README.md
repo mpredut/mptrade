@@ -1,0 +1,73 @@
+# V-pattern database (research only)
+
+Built on 5 Dec 2026 after the 01:05-01:10 EET flush (BTCUSDT 48.0k -> 42,000.00 -> 45k). The question: can the fleet
+recognise the entry of a V (to sell quickly) and its bottom (to buy heavily)? Nothing here places orders or is imported
+by the fleet.
+
+## Where it lives
+
+The database and the downloaded klines are on DEV, outside the repository: `~/exp/vpatterns/`
+(`vdb.sqlite` 168 MB, `paths_<SYMBOL>.npz`, `data/<SYMBOL>_1m.npz`). This folder keeps the code and the result tables.
+
+Source: Binance spot one-minute klines. BTCUSDT, ETHUSDT, SOLUSDT from 2021-01-01, ARBUSDT from 2023-03-23, TAOUSDT
+from 2024-04-11, all to 2026-12-05 (3.1 M minutes for the long series).
+
+## How to rebuild
+
+    python fetch_1m.py BTCUSDT:2021-01-01 ETHUSDT:2021-01-01 ...     # paced public download
+    python build_vdb.py BTCUSDT ETHUSDT ...                           # about 30 s per symbol
+    python analyze_vdb.py / backtest_vdb.py / robust_vdb.py / plot_vdb.py  BTCUSDT ETHUSDT ...
+
+## Tables
+
+| table | rows | what one row is |
+|---|---|---|
+| `events` | 255,641 | the end of a zigzag swing (thresholds 1, 2, 3, 5%; legs up to 12 h): a low after a fall (`bottom`) or a high after a rise (`top`), labelled after the fact `V` / `partial` / `cliff` by how much of the leg was retraced, with the leg's speed, volume, taker flow, wick, sigma, kinematics and what followed |
+| `entry_triggers` | 106,416 | a causal moment "the price just fell X% within N minutes" (eight sizes from 1% in 5 min to 8% in 4 h) and what followed |
+| `bottom_candidates` | 364,958 | a new low inside a fall, followed by a higher close, with the features known at that minute; `is_bottom` marks the real bottom |
+
+`paths_<SYMBOL>.npz` holds the one-minute closes from 120 minutes before to 240 minutes after every event of 2% or more.
+
+Example: the flash V bottoms like the 5 Dec one (fall of 3% or more in at most 30 minutes, half of it recovered as fast;
+1,379 of them):
+
+    SELECT symbol, datetime(t_ext/1000,'unixepoch'), move_pct, leg_min, f60, f1440 FROM events
+    WHERE kind='bottom' AND cls='V' AND move_pct>=3 AND leg_min<=30 AND t_rec50_min<=leg_min ORDER BY move_pct DESC;
+
+## What the data says
+
+Results are net of 0.20% per round trip. "Episode" means the first trigger after 24 hours without one, so a crash day
+counts once; with every trigger counted the averages look two to five times better, because a crash day fires dozens of
+triggers and the later, deeper ones dominate.
+
+1. **Selling at the entry of the fall loses.** Sell at the trigger and buy back by any of six rules (after 4N minutes,
+   a limit 0.5 / 1 / 2% lower, a 0.5 / 1% bounce off the low): per episode the mean is negative in 231 of 240
+   symbol-size-rule cells (181 significantly) and never significantly positive; typically -0.1 to -0.8% per attempt,
+   down to -1.6 to -2.3% on BTC, ETH, SOL when simply waiting 16 h after 8% in 4 h. Selling and rebuying 4N minutes
+   later came out ahead in only 26-50% of episodes.
+2. **The entry of a V cannot be told from an ordinary dip.** Only 11-18% of the 1%-in-5-minutes falls go 2% lower
+   within 20 minutes (5-9% of the first ones of an episode). Fall size, volume, taker flow, velocity and acceleration at the trigger minute have rank
+   correlations of at most 0.07 with the next 4N minutes.
+3. **The bottom cannot be pinpointed, only tilted.** Inside a fall already 2-3% deep, each new low is the real bottom
+   13-17% of the time. A strong first-minute bounce lifts that to 29-44%, a volume spike or a positive acceleration to
+   21-30%. The 60 minutes after the best fifth earn +0.2 to +0.5% before costs.
+4. **What did pay is buying big falls and holding about a day.** After 8% in 4 h, per episode, 24 h later: BTC +2.2%
+   (median +3.2%, up 65%, 37 episodes), ETH +2.1% (80), SOL +2.3% (167), ARB +1.4% (111), TAO +0.4% (91, not
+   significant). The +1.15% target is reached within 24 h in 94-97% of those cases against 82-89% for a random
+   minute of the same year and volatility band. Small first falls (1% in 5 min, 2% in an hour) give nothing.
+5. **A resting bid deeper in the same fall beats both the market buy and the confirmation.** A bid 2% under the trigger
+   price fills in 20-70% of episodes; BTC then earns +2.0 to +2.6% in 24 h (up 64-73%) even after medium falls. Waiting
+   for a 1% bounce before buying is no better than buying at the trigger.
+6. **The tail is heavy.** The worst twentieth of the 24-hour trades lose 6-12%, the worst single ones 14-43%. In the
+   2022 bear market the rebound after big falls was zero on BTC and ETH.
+
+Agrees with `offline/research/v_reversal/`: no timing edge at seconds to minutes; the size of the fall and the depth of
+the bid are the lever.
+
+## Method notes
+
+- Zigzag lows are V-shaped partly by construction, so `events` is a catalogue, not evidence; `entry_triggers` and the
+  causal subset of `bottom_candidates` (`depth_pct >= theta`) are.
+- `robust_vdb.py` uses log returns and a baseline of all minutes of the same symbol, year and volatility band (20
+  bands), because falls cluster in turbulent periods where an arithmetic mean is positive without any drift.
+- Stars mark means whose 90% interval, resampled by calendar day, excludes zero.
