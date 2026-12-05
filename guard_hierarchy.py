@@ -585,7 +585,8 @@ _REQUIRED_ORDER_GUARD_KEYS = frozenset(
         "weibull_p90_days",
         # Pillar 2: External Microstructure & Derivatives Flow Guards
         "external_guard_mode", "whale_guard_mode", "severe_cascade_oi_pct", "min_taker_ratio",
-        "taker_downscale_threshold", "taker_downscaled_scale", "orderbook_wall_guard_mode",
+        "taker_downscale_threshold", "taker_downscaled_scale", "whale_accumulation_min_oi_1h_pct",
+        "orderbook_wall_guard_mode",
         "whale_wall_usd_limit", "min_buy_imbalance", "max_sell_imbalance",
         "high_stake_min_notional_usd", "funding_guard_mode", "funding_max_long_rate",
         "funding_min_short_rate", "funding_crowding_policy", "funding_crowded_scale",
@@ -758,6 +759,12 @@ def _validate_margins_cfg(m: Dict[str, Any], path: str) -> None:
         raise ValueError(
             f"Invalid taker ratio bounds in {path}: require 0 < min_taker_ratio ({min_taker}) "
             f"<= taker_downscale_threshold ({downscale_taker})"
+        )
+
+    accum_oi_floor = safe_float(m.get("whale_accumulation_min_oi_1h_pct"), default=None)
+    if accum_oi_floor is None or accum_oi_floor >= 0.0:
+        raise ValueError(
+            f"Invalid whale_accumulation_min_oi_1h_pct {m.get('whale_accumulation_min_oi_1h_pct')!r} in {path}; must be < 0"
         )
 
     min_imb = safe_pos_float(m.get("min_buy_imbalance"), default=None)

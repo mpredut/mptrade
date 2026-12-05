@@ -187,6 +187,7 @@ def check_external_order_guards(
             min_taker_ratio=m["min_taker_ratio"],
             taker_downscale_threshold=m["taker_downscale_threshold"],
             taker_downscaled_scale=m["taker_downscaled_scale"],
+            accumulation_min_oi_1h_pct=m["whale_accumulation_min_oi_1h_pct"],
         ),
         "snapshot", "WHALE", "whale", use_brake_value_in_title=True,
     )) is not None:

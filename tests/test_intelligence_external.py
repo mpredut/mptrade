@@ -734,6 +734,31 @@ class TestOrderGuardPillar2Integration(TempDirTestCase):
         self.assertTrue(dec_unwind.allowed)
         self.assertEqual(dec_unwind.brake_action, BrakeAction.NONE)
 
+    def test_whale_accumulation_veto_requires_oi_not_unwinding(self):
+        """Crowded whale longs defer a SELL only while OI is not unwinding (genuine accumulation).
+        Falling OI turns the same whale_long_pct into long-liquidation fuel, so the veto releases."""
+        guard = WhaleDivergenceGuard(accumulation_min_oi_1h_pct=-1.5)
+
+        def snap(oi_1h):
+            return WhalePositioningSnapshot(
+                symbol="BTCUSDT", top_traders_long_ratio=2.1, top_traders_long_pct=0.72,
+                taker_buy_sell_ratio=1.00, taker_buy_vol_usd=1_000_000.0, taker_sell_vol_usd=1_000_000.0,
+                open_interest_usd=5_000_000_000.0, open_interest_1h_change_pct=oi_1h,
+                divergence_regime="accumulation", ts=time.time(),
+                taker_ratio_5m=1.30, taker_ratio_1h=1.00,
+            )
+
+        # OI rising (+2%/1h): genuine accumulation -> SELL deferred (HYPE dip protection kept).
+        dec_support = guard.check("BTCUSDT", "SELL", snapshot=snap(2.0))
+        self.assertFalse(dec_support.allowed)
+        self.assertEqual(dec_support.brake_action, BrakeAction.DEFER_WAIT)
+        self.assertIn("whale_squeeze_or_accumulation_active", dec_support.reason)
+
+        # OI unwinding (-3.4%/1h): longs are liquidation fuel -> accumulation veto released.
+        dec_fuel = guard.check("BTCUSDT", "SELL", snapshot=snap(-3.4))
+        self.assertTrue(dec_fuel.allowed)
+        self.assertNotIn("whale_squeeze_or_accumulation_active", dec_fuel.reason)
+
     def test_bybit_collector_symbol_variants_and_cascade_guard_sell_symmetry(self):
         collector = BybitLiquidationCollector(symbols=["BTCUSDT"])
         t0 = time.time()

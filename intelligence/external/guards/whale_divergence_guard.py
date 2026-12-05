@@ -46,6 +46,7 @@ class WhaleDivergenceGuard(OrderGuardEvaluatorBase):
         min_taker_ratio: float = 0.75,
         taker_downscale_threshold: float = 0.90,
         taker_downscaled_scale: float = 0.50,
+        accumulation_min_oi_1h_pct: float = -1.5,
     ) -> None:
         super().__init__(collector=collector)
         self.block_short_covering_fakeout = _parse_bool_flag(block_short_covering_fakeout, True)
@@ -53,6 +54,8 @@ class WhaleDivergenceGuard(OrderGuardEvaluatorBase):
         self.block_liquidation_cascade = _parse_bool_flag(block_liquidation_cascade, True)
         cas_val = safe_float(severe_cascade_oi_pct, default=-5.0)
         self.severe_cascade_oi_pct = -abs(cas_val) if cas_val != 0.0 else -5.0
+        # OI 1h floor below which crowded whale longs are unwinding (liquidation fuel), not support.
+        self.accumulation_min_oi_1h_pct = safe_float(accumulation_min_oi_1h_pct, default=-1.5)
         self.min_taker_ratio = safe_pos_float(min_taker_ratio, default=0.75) or 0.75
         self.taker_downscale_threshold = safe_pos_float(taker_downscale_threshold, default=0.90) or 0.90
         self.taker_downscaled_scale = clean_scale(
@@ -151,8 +154,18 @@ class WhaleDivergenceGuard(OrderGuardEvaluatorBase):
             # ratio (5m, else the 15m ratio) must show net buying that is not fading below its own 1h baseline.
             flow_now = safe_nonneg_float(obj_attr(snapshot, "taker_ratio_5m"), default=taker_ratio)
             flow_base = max(1.0, safe_nonneg_float(obj_attr(snapshot, "taker_ratio_1h"), default=1.0))
+            # De-weight crowded whale longs as "support": longs are genuine accumulation only while open
+            # interest is NOT unwinding. Falling OI means those longs are closing / being liquidated, so the
+            # same whale_long_pct that protected the HYPE dip (3 Dec, OI rising) becomes long-liquidation
+            # fuel at a cascade top (BTC 5 Dec, OI -3.4%/1h). Require OI above the unwinding floor for the
+            # accumulation veto; the short-squeeze branch (shorts covering) is left untouched.
+            longs_accumulating = (
+                regime == "accumulation"
+                and top_long_pct >= 0.70
+                and oi_1h > self.accumulation_min_oi_1h_pct
+            )
             if flow_now > flow_base and (
-                (regime == "accumulation" and top_long_pct >= 0.70)
+                longs_accumulating
                 or (regime in ("short_squeeze", "short_squeeze_primed") and top_long_pct >= 0.50)
             ):
                 return GuardDecision.defer(
