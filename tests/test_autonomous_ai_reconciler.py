@@ -3395,7 +3395,7 @@ def test_bot_vs_ai_fill_attribution_and_reversal_prompt(temp_env):
     assert "by=AI)" in prompt_text
     assert "by=BOT" in prompt_text
     assert "Only a stop-loss SELL (`urgency:\"HIGH\"`, `confidence>=0.92`) may free inventory locked in their SELL orders" in prompt_text
-    assert "Code defers a stop-loss for 60m after a bot BUY of that symbol and while a fast fall is braking (V turn)" in prompt_text
+    assert "Code defers a stop-loss for 60m after a bot or operator BUY of that symbol and during a sharp 5m fall" in prompt_text
     assert 'A standalone `"decision":"CANCEL"` removes only your own (`by=AI`) orders.' in prompt_text
     assert "If a bot SOLD prematurely" not in prompt_text
 

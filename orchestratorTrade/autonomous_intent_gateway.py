@@ -1297,7 +1297,7 @@ class AutonomousIntentGateway:
                 intent["risk_budget_clamped"] = lane_reason
             if decision == "SELL" and lane_metrics.get("guard_lane") == "override":
                 grace_min = getattr(self, "stop_loss_bot_entry_grace_min", DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN)
-                vel_5m, accel_5m = self._resolve_live_kinematics_5m(symbol, now_ts)
+                vel_5m = self._resolve_live_kinematics_5m(symbol, now_ts)[0]
                 try:
                     margin_pct = get_margin_cfg(venue)
                 except Exception:
@@ -1315,7 +1315,6 @@ class AutonomousIntentGateway:
                     ),
                     bot_entry_grace_min=grace_min,
                     vel_5m=vel_5m,
-                    accel_5m=accel_5m,
                     margin_pct=margin_pct,
                 )
                 if not sl_ok:

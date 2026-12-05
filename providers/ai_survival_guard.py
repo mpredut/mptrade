@@ -851,15 +851,15 @@ def evaluate_ai_stop_loss_deferral(
     recent_bot_buy: Optional[Mapping[str, Any]] = None,
     bot_entry_grace_min: float = DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
     vel_5m: Optional[float] = None,
-    accel_5m: Optional[float] = None,
     margin_pct: Optional[float] = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Pure deferral verdict for a by=AI stop-loss (a SELL below the profit gate). Returns ``(allowed, reason, metrics)``.
 
     - Bot-entry grace: a position a bot bought less than ``bot_entry_grace_min`` ago is the bot's to manage.
       Right after a drawdown buy "structure broken" is always true, so an immediate stop only sells the low.
-    - V-brake: a fall of at least one profit margin per kinematic window that is already braking and projected
-      to stop within the window (``|vel_5m| / accel_5m``) is followed by a rebound more often than by another leg.
+    - Sharp fall: while the price is falling by at least one profit margin per kinematic window, selling loses
+      on average against holding. On 2021-2026 one-minute data (BTC, ETH, SOL, TAO, ARB) selling into such a
+      fall and buying back 20 minutes later lost in every symbol; acceleration and braking added nothing.
     Missing or stale inputs never defer: an exit is not blocked by a failed read.
     """
     metrics: dict[str, Any] = {}
@@ -875,20 +875,17 @@ def evaluate_ai_stop_loss_deferral(
                 metrics,
             )
     vel = safe_float(vel_5m, default=None)
-    acc = safe_float(accel_5m, default=None)
     margin = safe_pos_float(margin_pct, default=None)
-    if vel is not None and acc is not None and margin is not None and acc > 0.0 and vel <= -(margin / KINEMATIC_WINDOW_MIN):
-        stop_in_min = -vel / acc
-        if stop_in_min <= KINEMATIC_WINDOW_MIN:
-            metrics.update(vel_5m=vel, accel_5m=acc, stop_in_min=round(stop_in_min, 2))
-            return (
-                False,
-                (
-                    f"ai_stop_loss_v_brake({symbol}@{venue}: vel_5m={fmt_signed(vel, 3)}%/m braking at "
-                    f"{fmt_signed(acc, 3)}%/m^2, stop in {stop_in_min:.1f}m)"
-                ),
-                metrics,
-            )
+    if vel is not None and margin is not None and vel <= -(margin / KINEMATIC_WINDOW_MIN):
+        metrics.update(vel_5m=vel, fall_per_window_pct=round(-vel * KINEMATIC_WINDOW_MIN, 2))
+        return (
+            False,
+            (
+                f"ai_stop_loss_sharp_fall({symbol}@{venue}: vel_5m={fmt_signed(vel, 3)}%/m, "
+                f"{-vel * KINEMATIC_WINDOW_MIN:.2f}% per {KINEMATIC_WINDOW_MIN:g}m >= margin {margin:g}%)"
+            ),
+            metrics,
+        )
     return True, "", metrics
 
 

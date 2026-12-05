@@ -163,9 +163,10 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
 - **Stop-loss deferral** (`evaluate_ai_stop_loss_deferral`): a by=AI stop-loss is rejected for the cycle
   (a) during `autonomous_trading_stop_loss_bot_entry_grace_min` after a bot bought the symbol, because right after
   a drawdown buy "structure broken" is always true and an immediate stop only sells the low, and (b) while the
-  producer's 5-minute kinematics show a fall of at least one profit margin per window that is already braking and
-  projected to stop within the window (V turn). On 180 days of 1-minute data such a braking fall was followed by a
-  lower price 15 minutes later in about one case in three. Missing kinematics never defer an exit.
+  producer's 5-minute velocity shows a fall of at least one profit margin per window. On 2021-2026 one-minute data
+  (BTC, ETH, SOL, TAO, ARB; `offline/research/v_patterns` on branch `claude/v-reversal-research`) selling into such
+  a fall and buying back 20 minutes later lost in every symbol, and acceleration or braking added nothing.
+  Missing kinematics never defer an exit.
 - **Bot entries are controlled at entry:** every `assetguardian` drawdown-buy tier now passes the same guards as
   the first tier (profit gate, cascade/whale brake, LLM vetting above the high-stake threshold), instead of the
   deeper tiers bypassing them.

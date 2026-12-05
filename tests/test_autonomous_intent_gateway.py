@@ -7149,7 +7149,7 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "gate_unavailable" in rec["circuit_breaker_reason"]
 
 
-def test_ai_stop_loss_deferral_pure_bot_entry_grace_and_v_brake():
+def test_ai_stop_loss_deferral_pure_entry_grace_and_sharp_fall():
     from providers.ai_survival_guard import KINEMATIC_WINDOW_MIN, evaluate_ai_stop_loss_deferral
 
     now = 1_796_430_000.0
@@ -7164,20 +7164,19 @@ def test_ai_stop_loss_deferral_pure_bot_entry_grace_and_v_brake():
     assert m == {"bot_buy_age_min": 2.0, "bot_entry_grace_min": 60.0}
     assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 3660.0}, bot_entry_grace_min=60.0, **base)[0]
     assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 120.0}, bot_entry_grace_min=0.0, **base)[0]
-    # V-brake: a fall of at least one profit margin per kinematic window (1.15% / 5 min = 0.23 %/min) that is
-    # braking to a stop within the window
+    # Sharp fall: at least one profit margin per kinematic window (1.15% / 5 min = 0.23 %/min), whatever the acceleration
     assert KINEMATIC_WINDOW_MIN == 5.0
-    ok, rsn, m = evaluate_ai_stop_loss_deferral(vel_5m=-0.60, accel_5m=0.20, **base)
-    assert not ok and rsn.startswith("ai_stop_loss_v_brake(TAOUSDC@binance: vel_5m=") and rsn.endswith("stop in 3.0m)")
-    assert m["stop_in_min"] == 3.0
-    # Still accelerating down (the TAO stop of 2026-12-05 01:09), a slow fall, gentle braking or no margin: allowed
-    assert evaluate_ai_stop_loss_deferral(vel_5m=-2.03, accel_5m=-0.33, **base)[0]
-    assert evaluate_ai_stop_loss_deferral(vel_5m=-0.20, accel_5m=0.20, **base)[0]
-    assert evaluate_ai_stop_loss_deferral(vel_5m=-0.60, accel_5m=0.05, **base)[0]
-    assert evaluate_ai_stop_loss_deferral(vel_5m=-0.60, accel_5m=0.20, **{**base, "margin_pct": None})[0]
+    ok, rsn, m = evaluate_ai_stop_loss_deferral(vel_5m=-2.03, **base)  # the TAO stop of 2026-12-05 01:09
+    assert not ok and rsn.startswith("ai_stop_loss_sharp_fall(TAOUSDC@binance: vel_5m=") and "10.15% per 5m >= margin 1.15%" in rsn
+    assert m["fall_per_window_pct"] == 10.15
+    assert not evaluate_ai_stop_loss_deferral(vel_5m=-0.23, **base)[0]
+    # A slower fall, a rise, or an unknown margin or speed: the stop-loss goes out
+    assert evaluate_ai_stop_loss_deferral(vel_5m=-0.20, **base)[0]
+    assert evaluate_ai_stop_loss_deferral(vel_5m=0.80, **base)[0]
+    assert evaluate_ai_stop_loss_deferral(vel_5m=-0.60, **{**base, "margin_pct": None})[0]
 
 
-def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_braking_fall(temp_workspace):
+def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_sharp_fall(temp_workspace):
     ws, _ = temp_workspace
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
     gw.guard_override_min_confidence = 0.92
@@ -7207,9 +7206,9 @@ def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_braking_fall(t
     assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: bot BUY 2.")
     inst.place.assert_not_called()
 
-    # A fast fall that is already braking (V turn): deferred as well
+    # A sharp five-minute fall: deferred as well
     rec, _ = _run(_lane_intent("SELL", conf=0.93, px=50080.0), kin=(-0.60, 0.20))
-    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "ai_stop_loss_v_brake(BTCUSDC@binance" in rec["circuit_breaker_reason"]
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "ai_stop_loss_sharp_fall(BTCUSDC@binance" in rec["circuit_breaker_reason"]
     inst.place.assert_not_called()
 
     # A take-profit (guarded lane) is never deferred

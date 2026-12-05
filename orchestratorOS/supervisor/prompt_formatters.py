@@ -290,8 +290,8 @@ def _format_crypto_supervisor_rules(
         "scale `target_px`/`horizon_h` to `atr`/`swing_wave`. "
         f"A SELL below the profit gate is a stop-loss: allowed at ordinary confidence, also near the 52-week low{xs_exception_sfx}. "
         + (
-            f"Code defers a stop-loss for {sl_grace_min:g}m after a bot BUY of that symbol and while a fast fall is braking "
-            "(V turn): re-issue it next cycle if still valid.\n"
+            f"Code defers a stop-loss for {sl_grace_min:g}m after a bot or operator BUY of that symbol and during a sharp "
+            "5m fall (selling into it loses on average): re-issue it next cycle if still valid.\n"
             if sl_grace_min > 0.0
             else "\n"
         )
