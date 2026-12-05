@@ -621,10 +621,10 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_geopolitical_order_guards("BTCUSDC", "BUY", margins=dict(base_full, geopolitical_guard_mode="1"))
 
-    def test_repository_config_sets_tradeall_symmetric_hybrid_reference(self):
-        """Verify live order_guard.conf sets symmetric hybrid BUY/SELL reference for tradeall."""
+    def test_repository_config_sets_tradeall_dynamic_buy_and_hybrid_sell_reference(self):
+        """Verify live order_guard.conf: tradeall buys below the lowest recent sell (dynamic), sells on hybrid."""
         with patch.object(order_guard, "_MARGINS", None):
-            self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "BUY", module="tradeall"), "hybrid")
+            self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "BUY", module="tradeall"), "dynamic")
             self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "SELL", module="tradeall"), "hybrid")
             self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "BUY", module="monitortrades"), "dynamic")
             self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "SELL", module="monitortrades"), "hybrid")

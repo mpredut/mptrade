@@ -78,7 +78,7 @@ def isolated_retry_queue(tmp_path, monkeypatch):
     # Delivery/TTL/notification mechanics are tested here; the SELL reprice profit gate
     # (which reads the venue order history) is covered in test_monitororder_preflight.py.
     monkeypatch.setattr(
-        monitororder, "_sell_reprice_clears_profit_reference",
+        monitororder, "_reprice_clears_profit_reference",
         lambda *_args, **_kwargs: True)
     monitororder.reset_monitororder_state_for_test()
     yield

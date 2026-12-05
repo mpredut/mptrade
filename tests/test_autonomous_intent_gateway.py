@@ -7196,7 +7196,8 @@ def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_braking_fall(t
 
     rec, bot_fill = _run(_lane_intent("SELL", conf=0.93, px=50100.0))
     assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override"
-    assert bot_fill.call_args_list[0].args[-1] == pytest.approx(3600.0)  # the grace window, in seconds
+    assert bot_fill.call_args_list[0].args[-2] == pytest.approx(3600.0)  # the grace window, in seconds
+    assert bot_fill.call_args_list[0].args[-1] == ("BOT", "MANUAL")  # the owner's own buys get the same grace
 
     # A bot bought the symbol two minutes ago: the stop-loss is deferred, nothing is sold
     inst.place.reset_mock()

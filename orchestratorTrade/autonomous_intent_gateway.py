@@ -611,8 +611,9 @@ class AutonomousIntentGateway:
         now_ts: float,
         all_intents: List[Dict[str, Any]],
         window_sec: float = 1800.0,
+        actors: Tuple[str, ...] = ("BOT",),
     ) -> Optional[Dict[str, Any]]:
-        """Return latest by=BOT opposite-side fill of the last ``window_sec`` from local provider order cache (mock-safe)."""
+        """Return latest opposite-side fill by ``actors`` in the last ``window_sec`` from local provider order cache (mock-safe)."""
         opp = opposite_side(decision)
         if opp not in ("BUY", "SELL"):
             return None
@@ -646,14 +647,15 @@ class AutonomousIntentGateway:
             ord_st = clean_upper_scalar(ord_item.get("status")) or ""
             if ord_st in NON_FILL_ORDER_STATUSES:
                 continue
-            if resolve_order_actor(ord_item, known_ai_order_ids=known_ai_oids, venue=inst_venue, symbol=inst.symbol) != "BOT":
+            actor = resolve_order_actor(ord_item, known_ai_order_ids=known_ai_oids, venue=inst_venue, symbol=inst.symbol)
+            if actor not in actors:
                 continue
             ts_s = extract_timestamp_s(ord_item, default=0.0) or 0.0
             px_f = extract_order_price(ord_item, default=0.0) or 0.0
             if ts_s <= 0.0 or ts_s > now_ts + 60.0 or px_f <= 0.0:
                 continue
             if latest is None or ts_s > latest["ts"]:
-                latest = {"ts": ts_s, "price": px_f, "side": opp, "actor": "BOT"}
+                latest = {"ts": ts_s, "price": px_f, "side": opp, "actor": actor}
         return latest
 
     def _clamp_notional_to_wallet_balance(
@@ -1305,7 +1307,9 @@ class AutonomousIntentGateway:
                     venue=venue,
                     now_ts=now_ts,
                     recent_bot_buy=(
-                        self._resolve_recent_bot_opposite_fill(inst, decision, now_ts, all_intents, grace_min * 60.0)
+                        self._resolve_recent_bot_opposite_fill(
+                            inst, decision, now_ts, all_intents, grace_min * 60.0, ("BOT", "MANUAL")
+                        )
                         if grace_min > 0.0
                         else None
                     ),

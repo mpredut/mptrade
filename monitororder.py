@@ -258,13 +258,13 @@ def _native_replace_enabled_for(symbol: str, provider_name: str) -> bool:
     return order_lifecycle.native_replace_enabled(_resolve_provider(symbol, provider_name))
 
 
-def _sell_reprice_clears_profit_reference(
-    symbol: str, new_price: float, provider_name: str, owner: str
+def _reprice_clears_profit_reference(
+    symbol: str, order_type: str, new_price: float, provider_name: str, owner: str
 ) -> bool:
     # The replace path bypasses G_PROF downstream so a post-cancel fallback submit cannot strand
-    # the position; re-apply the venue profit reference here, before any cancel. Deterministic
-    # bots are profit-only: a SELL reprice below the profit reference is skipped so the order
-    # rests until TTL cancels it, instead of chasing the market down and realizing a loss.
+    # the position; re-apply the profit reference here, before any cancel, symmetrically for both
+    # sides. Deterministic bots are profit-only: a reprice that no longer clears the reference
+    # (a SELL chased down, a BUY chased up) is skipped so the order rests until TTL cancels it.
     provider = _resolve_provider(symbol, provider_name)
     if provider is None:
         return True
@@ -272,11 +272,11 @@ def _sell_reprice_clears_profit_reference(
     mod = order_guard.resolve_caller_module(owner)
     try:
         return order_guard.check_math_profit_reference(
-            provider, symbol, "SELL", new_price, margin, module=mod
+            provider, symbol, order_type, new_price, margin, module=mod
         )
     except KeyError:
         return order_guard.check_math_profit_reference(
-            provider, symbol, "SELL", new_price, margin, module=None
+            provider, symbol, order_type, new_price, margin, module=None
         )
 
 
@@ -858,13 +858,14 @@ def _dispatch_native_or_cancel_replace(
         )
         return
     venue_status = str(status.venue_status or "").upper()
-    if is_confirmed_cancel_order_status(status):
-        if not cancel_confirmed:
-            print(
-                f"Order {order_id} is confirmed canceled after the cancel "
-                "response was lost; continuing with its replacement."
-            )
-    else:
+    if is_confirmed_cancel_order_status(status) and not cancel_confirmed:
+        # Someone else canceled it first (normally its owner, which re-submits on its own loop):
+        # placing our replacement too would duplicate the intent.
+        order_retry.complete_claim(replacement_claim, "success", **fallback_submission_kw)
+        _clear_initial_order_price(initial_prices, order_id, oid_str)
+        print(f"Order {order_id} was already canceled by its owner; no replacement is submitted.")
+        return
+    if not is_confirmed_cancel_order_status(status):
         order_retry.complete_claim(
             replacement_claim,
             "success" if status.terminal else "release",
@@ -1134,12 +1135,10 @@ def monitor_open_orders_by_type(
             )
             continue
 
-        if order_type == "SELL" and not _sell_reprice_clears_profit_reference(
-            symbol, new_price, provider_name, owner
-        ):
+        if not _reprice_clears_profit_reference(symbol, order_type, new_price, provider_name, owner):
             print(
-                f"[MONITORORDER] SELL {symbol} reprice to {format_price_log(new_price)} "
-                f"is below the profit reference; keeping order {order_id} resting until TTL."
+                f"[MONITORORDER] {order_type} {symbol} reprice to {format_price_log(new_price)} "
+                f"does not clear the profit reference; keeping order {order_id} resting until TTL."
             )
             continue
 
