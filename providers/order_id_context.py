@@ -43,6 +43,7 @@ _PROCESS_NAME_OVERRIDES = {
     "spot_dca": "SD",
     "trailing_stop": "SD",
     "assetguardian": "AG",
+    "fallbuyer": "FB",
 }
 
 MANUAL_CID_PREFIXES: tuple[str, ...] = ("and_", "ios_", "web_", "x-", "electron_")
@@ -69,6 +70,7 @@ BOT_CID_SPEC_TABLE: tuple[tuple[str, Optional[str], Optional[str], str], ...] = 
     ("MO_OR", "monitororder", "monitororder", "token"),
     ("MN_OR", "manual", "manual", "token"),
     ("AI_OR", "ai_executor", None, "token"),
+    ("FB_OR", "fallbuyer", "fallbuyer", "token"),
     ("AGS", "assetguardian", "assetguardian", "stem"),
     ("AGB", "assetguardian", "assetguardian", "stem"),
     ("TRL", None, "trailing", "token"),
@@ -78,6 +80,7 @@ BOT_CID_SPEC_TABLE: tuple[tuple[str, Optional[str], Optional[str], str], ...] = 
     ("MT", "monitortrades", "monitortrades", "token"),
     ("AG", "assetguardian", "assetguardian", "token"),
     ("RT", "rtrade", "rtrade", "token"),
+    ("FB", "fallbuyer", "fallbuyer", "token"),
     ("MO", "monitororder", "monitororder", "token"),
     ("TS", None, "trailing", "token"),
     ("SD", "spot_dca", "trailing", "token"),

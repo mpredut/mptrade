@@ -89,6 +89,7 @@ CANONICAL_KEY_ORDER: tuple[str, ...] = (
     "mt.price_reference",
     "mt.buy_budget",
     "mt.max_budget",
+    "fallbuyer.budget_usd",
 )
 CANONICAL_KEY_WIDTH: int = max(len(k) for k in CANONICAL_KEY_ORDER)
 REQUIRED_BASE_KEYS: frozenset[str] = frozenset(
@@ -123,6 +124,7 @@ _NUMERIC_STRICT_KEYS: frozenset[str] = frozenset(
         "mt.max_budget",
         "mt.buy_qty",
         "mt.buy_price_offset",
+        "fallbuyer.budget_usd",
     }
 )
 _DEFAULT_USD_QUOTES = DEFAULT_USD_QUOTES

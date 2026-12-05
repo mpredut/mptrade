@@ -1,0 +1,221 @@
+"""FallBuyer: one deep resting BUY after a sharp fall; it never sells.
+
+Evidence (offline/research/v_patterns, five years of 1-minute data): after a sharp fall, a
+resting bid placed under the trigger price and held one day paid on BTC, and the deeper the bid
+the better the outcome. Existing bots exit the position in profit; every order passes the guards
+of ``Instrument.place()``.
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import signal
+import threading
+import time
+
+import numpy as np
+
+from botcore import (
+    load_root_config,
+    require_pos_float,
+    required_env,
+    required_float_env,
+    safe_pos_float,
+    split_csv,
+    touch_module_heartbeat,
+    validate_required_env_keys,
+)
+from cacheInterface import CacheManagerInterface
+from cacheprice import (
+    PRICE_24_SYNC_INTERVAL_SEC,
+    get_24_price_manager,
+    request_stop_price_ws_streams,
+    stop_price_ws_streams,
+)
+from instrument_registry import casefold_get, select_instruments
+from order_lifecycle import propagate_submission_refusal
+from providers.execution_audit import ExecutionAudit
+from providers.market_api import api as mkt   # Single guarded proxy (Instrument.place).
+from providers.quantity import resolve_assets
+from state_stores.fallbuyer_state import FallbuyerStateStore
+
+load_root_config()
+
+MODULE = "fallbuyer"
+BUDGET_KEY = "fallbuyer.budget_usd"
+REQUIRED_CONFIG_KEYS = (
+    "FB_CHECK_INTERVAL_SEC", "FB_FALL_TRIGGER_PCT", "FB_FALL_ANCHOR_WINDOW_MIN", "FB_FALL_WINDOWS_MIN",
+    "FB_BID_DEPTH_RATIO", "FB_BID_VALIDITY_WINDOWS", "FB_EPISODE_COOLDOWN_MIN",
+)
+validate_required_env_keys(REQUIRED_CONFIG_KEYS, label="FallBuyer")
+CHECK_INTERVAL_SECONDS = required_float_env("FB_CHECK_INTERVAL_SEC")
+FALL_TRIGGER_PCT = required_float_env("FB_FALL_TRIGGER_PCT")
+FALL_ANCHOR_WINDOW_MIN = required_float_env("FB_FALL_ANCHOR_WINDOW_MIN")
+FALL_WINDOWS_MIN = tuple(
+    require_pos_float(raw, "FB_FALL_WINDOWS_MIN") for raw in split_csv(required_env("FB_FALL_WINDOWS_MIN"))
+)
+BID_DEPTH_RATIO = required_float_env("FB_BID_DEPTH_RATIO")
+BID_VALIDITY_WINDOWS = required_float_env("FB_BID_VALIDITY_WINDOWS")
+EPISODE_COOLDOWN_SECONDS = required_float_env("FB_EPISODE_COOLDOWN_MIN") * 60.0
+if not FALL_WINDOWS_MIN or not 0.0 < BID_DEPTH_RATIO < 1.0:
+    raise ValueError("FallBuyer: FB_FALL_WINDOWS_MIN must be set and FB_BID_DEPTH_RATIO must be in (0, 1)")
+
+_STOP_EVENT = threading.Event()
+_LAST_SUBMIT_OUTCOME: dict = {}
+_LIFECYCLES: dict[tuple[str, float], object] = {}
+
+
+def window_trigger_pct(window_min: float) -> float:
+    """Fall threshold of ``window_min``, derived from the anchor by the square root of time."""
+    return FALL_TRIGGER_PCT * math.sqrt(window_min / FALL_ANCHOR_WINDOW_MIN)
+
+
+def evaluate_fall(ts_sec, px, now_ts: float) -> dict | None:
+    """Pure: return the widest triggered window as ``{window_min, fall_pct, bid_price, validity_sec}``."""
+    ts_arr, px_arr = np.asarray(ts_sec, dtype=np.float64), np.asarray(px, dtype=np.float64)
+    if not ts_arr.size or now_ts - ts_arr[-1] > PRICE_24_SYNC_INTERVAL_SEC + CHECK_INTERVAL_SECONDS:
+        return None
+    last = px_arr[-1]
+    for window_min in sorted(FALL_WINDOWS_MIN, reverse=True):
+        idx = np.searchsorted(ts_arr, now_ts - window_min * 60.0, side="right") - 1
+        if idx < 0:
+            continue
+        fall_pct = (1.0 - last / px_arr[idx]) * 100.0
+        if fall_pct >= window_trigger_pct(window_min):
+            return {
+                "window_min": window_min,
+                "fall_pct": fall_pct,
+                "bid_price": last * (1.0 - BID_DEPTH_RATIO * fall_pct / 100.0),
+                "validity_sec": BID_VALIDITY_WINDOWS * window_min * 60.0,
+            }
+    return None
+
+
+def _budgets() -> dict[str, float]:
+    """Opted-in instruments: symbol -> cash cap of one bid."""
+    return {
+        spec.symbol: spec.number(BUDGET_KEY)
+        for spec in select_instruments().values()
+        if BUDGET_KEY in spec.params
+    }
+
+
+def _lifecycle(symbol: str, validity_sec: float):
+    pname = mkt.provider_name_for(symbol)
+    key = (pname, validity_sec)
+    if key not in _LIFECYCLES:
+        _LIFECYCLES[key] = mkt.tracked_order_lifecycle(
+            provider_name=pname, venue=pname.capitalize(), missing_confirmations=1,
+            retry_on_lookup_error=True, max_age_seconds=validity_sec, audit=ExecutionAudit(),
+        )
+    return _LIFECYCLES[key]
+
+
+def _read_series(symbol: str, symbols: list[str], now_ts: float):
+    manager = casefold_get(get_24_price_manager(symbols=symbols), symbol)
+    since_ms = math.trunc((now_ts - max(FALL_WINDOWS_MIN) * 120.0) * 1000.0)
+    ts_ms, px = manager.get_series_arrays(symbol, since_ms=since_ms, resync=True)
+    return ts_ms.astype(np.float64) * 1e-3, px
+
+
+def _persistor(root: dict, path: str, symbol: str):
+    def persist(pending):
+        entry = dict(root.get(symbol) or {})
+        entry.pop("pending", None) if pending is None else entry.update(pending=dict(pending))
+        root[symbol] = entry
+        FallbuyerStateStore.save_state(root, path)
+    return persist
+
+
+def _submit_bid(symbol: str, budget_usd: float, fall: dict, now_ts: float, root: dict, path: str) -> None:
+    _, quote_asset = resolve_assets(symbol)
+    free_cash = safe_pos_float(mkt.provider_by_name(mkt.provider_name_for(symbol)).free_balance(quote_asset), default=None)
+    if free_cash is None:
+        print(f"[{symbol}] fall {fall['fall_pct']:.2f}% in {fall['window_min']:g}m but no free {quote_asset}; skip.")
+        return
+    bid_price = fall["bid_price"]
+    qty = min(budget_usd, free_cash) / bid_price
+    cid = "FB_" + hashlib.sha256(f"{MODULE}:{symbol}:{math.trunc(now_ts)}".encode("utf-8")).hexdigest()[:28]
+    lifecycle = _lifecycle(symbol, fall["validity_sec"])
+    intent = lifecycle.new_intent(
+        intent_id=cid, client_order_id=cid, symbol=symbol, side="BUY", requested_qty=qty,
+        requested_price=bid_price, kind="FALLBUYER_DEEP_BID", metadata={"fall": fall},
+    )
+    _LAST_SUBMIT_OUTCOME.clear()
+
+    def _submit():
+        resp = mkt.place(
+            symbol, "BUY", bid_price, qty, force=False, smart=False, caller_owns_retry=True,
+            module=MODULE, wait_for_trend=True, client_order_id=cid,
+            motivation="fallbuyer_deep_bid", _outcome_context=_LAST_SUBMIT_OUTCOME,
+        )
+        return propagate_submission_refusal(resp, _LAST_SUBMIT_OUTCOME)
+
+    persist = _persistor(root, path, symbol)
+    result = lifecycle.submit(intent, persist=persist, submit=_submit)
+    if result.outcome == "refused":
+        persist(None)
+    print(
+        f"[{symbol}] fall {fall['fall_pct']:.2f}% in {fall['window_min']:g}m -> BUY {qty:.8f} @ {bid_price:.8g} "
+        f"valid {fall['validity_sec'] / 3600.0:g}h: {result.outcome} {result.intent.get('refusal_reason') or ''}"
+    )
+
+
+def evaluate_symbol(symbol: str, budget_usd: float, symbols: list[str], root: dict, path: str, now_ts: float) -> None:
+    entry = root.get(symbol) or {}
+    pending = entry.get("pending")
+    if isinstance(pending, dict) and pending:
+        validity_sec = (pending.get("fall") or {}).get("validity_sec") or EPISODE_COOLDOWN_SECONDS
+        result = _lifecycle(symbol, validity_sec).reconcile(pending, persist=_persistor(root, path, symbol))
+        if result.outcome != "active":
+            _persistor(root, path, symbol)(None)
+            print(f"[{symbol}] bid {pending.get('client_order_id')} closed: {result.outcome}")
+        return
+    fall = evaluate_fall(*_read_series(symbol, symbols, now_ts), now_ts)
+    if fall is None:
+        return
+    # Every trigger refreshes the episode clock, so one long fall yields exactly one bid.
+    new_episode = now_ts - (safe_pos_float(entry.get("last_trigger_ts"), default=None) or 0.0) > EPISODE_COOLDOWN_SECONDS
+    root[symbol] = {**entry, "last_trigger_ts": now_ts}
+    FallbuyerStateStore.save_state(root, path)
+    if new_episode:
+        _submit_bid(symbol, budget_usd, fall, now_ts, root, path)
+
+
+def run_cycle() -> dict:
+    """Run one evaluation pass and return the heartbeat status."""
+    budgets = _budgets()
+    path = FallbuyerStateStore.default_path()
+    root = FallbuyerStateStore.load_state(path)
+    errors = []
+    for symbol, budget_usd in budgets.items():
+        try:
+            evaluate_symbol(symbol, budget_usd, list(budgets), root, path, time.time())
+        except Exception as exc:  # noqa: BLE001 -- one symbol must not stop the others.
+            errors.append(f"{symbol}: {exc}"[:200])
+            print(f"[{symbol}] Runtime ERROR: {exc}")
+    return {"status": "error", "error": "; ".join(errors)[:200]} if errors else {"status": "ok"}
+
+
+def run_forever():
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda _signum, _frame: _STOP_EVENT.set())
+    print(
+        f" Started. symbols={_budgets()}, windows={[(w, round(window_trigger_pct(w), 2)) for w in FALL_WINDOWS_MIN]}, "
+        f"depth_ratio={BID_DEPTH_RATIO}, validity_windows={BID_VALIDITY_WINDOWS}, cooldown={EPISODE_COOLDOWN_SECONDS}s"
+    )
+    touch_module_heartbeat(MODULE, force=True, status={"status": "ok"}, symbols=list(_budgets()),
+                           intervals={"check_interval": CHECK_INTERVAL_SECONDS})
+    try:
+        while not _STOP_EVENT.is_set():
+            touch_module_heartbeat(MODULE, status=run_cycle(), intervals={"check_interval": CHECK_INTERVAL_SECONDS})
+            print("", end="", flush=True)
+            _STOP_EVENT.wait(CHECK_INTERVAL_SECONDS)
+    finally:
+        request_stop_price_ws_streams()
+        CacheManagerInterface.shutdown_all_instances(timeout=0.8)
+        stop_price_ws_streams(time.monotonic() + 1.0)
+
+
+if __name__ == "__main__":
+    run_forever()

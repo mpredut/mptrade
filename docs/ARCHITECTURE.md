@@ -274,6 +274,7 @@ A unified, venue-agnostic execution contract eliminates duplicated formatting an
 3. **Active Modular Price Monitoring and State Ownership**:
    - Multi-source price aggregation, caching, and rate-limited polling are modularized in `market_monitor/pricefetcher.py`.
    - 24-hour spike/drop anomaly detection and alert cooldowns reside in `market_monitor/pricechecker.py`.
+   - FallBuyer (`fallbuyer.py`) rests one deep BUY after a sharp fall on instruments carrying `fallbuyer.budget_usd`; thresholds derive from one anchor (`FB_FALL_TRIGGER_PCT` per `FB_FALL_ANCHOR_WINDOW_MIN`, scaled by the square root of time), the bid depth scales with the observed fall, the bid is tracked in `fallbuyer_state.json`, and the module never sells.
    - AssetGuardian position tracking and re-arm thresholds are managed exclusively by `AssetGuardianState` in `assetguardian.py`, persisted atomically with fail-closed concurrency locking in `cachedb/assetguardian_state.json`.
 
 ## Two-Tier In-Trade Exit Fortress & Fleet Protection Matrix

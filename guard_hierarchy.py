@@ -569,6 +569,7 @@ _MODULE_REFERENCE_KEYS = frozenset({
     "monitortrades_buy_reference", "monitortrades_sell_reference",
     "tradeall_buy_reference", "tradeall_sell_reference",
     "rtrade_buy_reference", "rtrade_sell_reference",
+    "fallbuyer_buy_reference", "fallbuyer_sell_reference",
 })
 
 _REQUIRED_ORDER_GUARD_KEYS = frozenset(
