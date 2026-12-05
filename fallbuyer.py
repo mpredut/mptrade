@@ -45,13 +45,13 @@ load_root_config()
 
 MODULE = "fallbuyer"
 BUDGET_KEY = "fallbuyer.budget_usd"
+FALL_PCT_KEY = "fallbuyer.fall_pct"
 REQUIRED_CONFIG_KEYS = (
-    "FB_CHECK_INTERVAL_SEC", "FB_FALL_TRIGGER_PCT", "FB_FALL_ANCHOR_WINDOW_MIN", "FB_FALL_WINDOWS_MIN",
+    "FB_CHECK_INTERVAL_SEC", "FB_FALL_ANCHOR_WINDOW_MIN", "FB_FALL_WINDOWS_MIN",
     "FB_BID_DEPTH_RATIO", "FB_BID_VALIDITY_WINDOWS", "FB_EPISODE_COOLDOWN_MIN", "FB_ORDER_MISSING_CONFIRMATIONS",
 )
 validate_required_env_keys(REQUIRED_CONFIG_KEYS, label="FallBuyer")
 CHECK_INTERVAL_SECONDS = required_float_env("FB_CHECK_INTERVAL_SEC")
-FALL_TRIGGER_PCT = required_float_env("FB_FALL_TRIGGER_PCT")
 FALL_ANCHOR_WINDOW_MIN = required_float_env("FB_FALL_ANCHOR_WINDOW_MIN")
 FALL_WINDOWS_MIN = tuple(
     require_pos_float(raw, "FB_FALL_WINDOWS_MIN") for raw in split_csv(required_env("FB_FALL_WINDOWS_MIN"))
@@ -68,12 +68,12 @@ _LAST_SUBMIT_OUTCOME: dict = {}
 _LIFECYCLES: dict[tuple[str, float], object] = {}
 
 
-def window_trigger_pct(window_min: float) -> float:
-    """Fall threshold of ``window_min``, derived from the anchor by the square root of time."""
-    return FALL_TRIGGER_PCT * math.sqrt(window_min / FALL_ANCHOR_WINDOW_MIN)
+def window_trigger_pct(anchor_pct: float, window_min: float) -> float:
+    """Fall threshold of ``window_min``, derived from the instrument anchor by the square root of time."""
+    return anchor_pct * math.sqrt(window_min / FALL_ANCHOR_WINDOW_MIN)
 
 
-def evaluate_fall(ts_sec, px, now_ts: float) -> dict | None:
+def evaluate_fall(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
     """Pure: return the widest triggered window as ``{window_min, fall_pct, bid_price, validity_sec}``."""
     ts_arr, px_arr = np.asarray(ts_sec, dtype=np.float64), np.asarray(px, dtype=np.float64)
     if not ts_arr.size or now_ts - ts_arr[-1] > PRICE_24_SYNC_INTERVAL_SEC + CHECK_INTERVAL_SECONDS:
@@ -84,7 +84,7 @@ def evaluate_fall(ts_sec, px, now_ts: float) -> dict | None:
         if idx < 0:
             continue
         fall_pct = (1.0 - last / px_arr[idx]) * 100.0
-        if fall_pct >= window_trigger_pct(window_min):
+        if fall_pct >= window_trigger_pct(anchor_pct, window_min):
             return {
                 "window_min": window_min,
                 "fall_pct": fall_pct,
@@ -94,10 +94,10 @@ def evaluate_fall(ts_sec, px, now_ts: float) -> dict | None:
     return None
 
 
-def _budgets() -> dict[str, float]:
-    """Opted-in instruments: symbol -> cash cap of one bid."""
+def _instruments() -> dict[str, tuple[float, float]]:
+    """Opted-in instruments: symbol -> (cash cap of one bid, anchor fall percent)."""
     return {
-        spec.symbol: spec.number(BUDGET_KEY)
+        spec.symbol: (spec.number(BUDGET_KEY), spec.number(FALL_PCT_KEY))
         for spec in select_instruments().values()
         if BUDGET_KEY in spec.params
     }
@@ -173,8 +173,10 @@ def _mark_trigger(entry: dict, now_ts: float) -> dict:
     return {**entry, "last_trigger_ts": now_ts, "episode_ts": (entry.get("episode_ts") if in_episode else None) or now_ts}
 
 
-def evaluate_symbol(symbol: str, budget_usd: float, symbols: list[str], root: dict, path: str, now_ts: float) -> None:
-    fall = evaluate_fall(*_read_series(symbol, symbols, now_ts), now_ts)
+def evaluate_symbol(
+    symbol: str, budget_usd: float, anchor_pct: float, symbols: list[str], root: dict, path: str, now_ts: float,
+) -> None:
+    fall = evaluate_fall(*_read_series(symbol, symbols, now_ts), now_ts, anchor_pct)
     if fall is not None:
         root[symbol] = _mark_trigger(root.get(symbol) or {}, now_ts)
         FallbuyerStateStore.save_state(root, path)
@@ -200,13 +202,13 @@ def evaluate_symbol(symbol: str, budget_usd: float, symbols: list[str], root: di
 
 def run_cycle() -> dict:
     """Run one evaluation pass and return the heartbeat status."""
-    budgets = _budgets()
+    instruments = _instruments()
     path = FallbuyerStateStore.default_path()
     root = FallbuyerStateStore.load_state(path)
     errors = []
-    for symbol, budget_usd in budgets.items():
+    for symbol, (budget_usd, anchor_pct) in instruments.items():
         try:
-            evaluate_symbol(symbol, budget_usd, list(budgets), root, path, time.time())
+            evaluate_symbol(symbol, budget_usd, anchor_pct, list(instruments), root, path, time.time())
         except Exception as exc:  # noqa: BLE001 -- one symbol must not stop the others.
             errors.append(f"{symbol}: {exc}"[:200])
             print(f"[{symbol}] Runtime ERROR: {exc}")
@@ -217,10 +219,10 @@ def run_forever():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda _signum, _frame: _STOP_EVENT.set())
     print(
-        f" Started. symbols={_budgets()}, windows={[(w, round(window_trigger_pct(w), 2)) for w in FALL_WINDOWS_MIN]}, "
+        f" Started. symbols(budget, fall_pct)={_instruments()}, windows={FALL_WINDOWS_MIN}, "
         f"depth_ratio={BID_DEPTH_RATIO}, validity_windows={BID_VALIDITY_WINDOWS}, cooldown={EPISODE_COOLDOWN_SECONDS}s"
     )
-    touch_module_heartbeat(MODULE, force=True, status={"status": "ok"}, symbols=list(_budgets()),
+    touch_module_heartbeat(MODULE, force=True, status={"status": "ok"}, symbols=list(_instruments()),
                            intervals={"check_interval": CHECK_INTERVAL_SECONDS})
     try:
         while not _STOP_EVENT.is_set():

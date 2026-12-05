@@ -14,6 +14,7 @@ from providers.strategy_executor import OrderStatus
 
 NOW = 1_800_000_000.0
 STATE = "state.json"
+ANCHOR_PCT = 4.0
 
 
 def _series(points):
@@ -22,26 +23,32 @@ def _series(points):
 
 
 def test_window_thresholds_derive_from_the_anchor_by_sqrt_time():
-    assert fb.window_trigger_pct(fb.FALL_ANCHOR_WINDOW_MIN) == pytest.approx(fb.FALL_TRIGGER_PCT)
-    assert fb.window_trigger_pct(fb.FALL_ANCHOR_WINDOW_MIN * 4) == pytest.approx(fb.FALL_TRIGGER_PCT * 2)
+    assert fb.window_trigger_pct(ANCHOR_PCT, fb.FALL_ANCHOR_WINDOW_MIN) == pytest.approx(ANCHOR_PCT)
+    assert fb.window_trigger_pct(ANCHOR_PCT, fb.FALL_ANCHOR_WINDOW_MIN * 4) == pytest.approx(ANCHOR_PCT * 2)
 
 
 def test_no_trigger_on_a_small_fall_or_a_stale_series():
-    assert fb.evaluate_fall(*_series([(300, 100.0), (60, 100.0), (0, 97.0)]), NOW) is None
+    assert fb.evaluate_fall(*_series([(300, 100.0), (60, 100.0), (0, 97.0)]), NOW, ANCHOR_PCT) is None
     ts, px = _series([(300, 100.0), (60, 100.0), (0, 90.0)])
-    assert fb.evaluate_fall(ts, px, NOW + 3600.0) is None
-    assert fb.evaluate_fall(np.array([]), np.array([]), NOW) is None
+    assert fb.evaluate_fall(ts, px, NOW + 3600.0, ANCHOR_PCT) is None
+    assert fb.evaluate_fall(np.array([]), np.array([]), NOW, ANCHOR_PCT) is None
+
+
+def test_the_trigger_is_calibrated_per_instrument():
+    series = _series([(300, 100.0), (60, 100.0), (0, 96.8)])
+    assert fb.evaluate_fall(*series, NOW, 4.0) is None
+    assert fb.evaluate_fall(*series, NOW, 3.0)["fall_pct"] == pytest.approx(3.2)
 
 
 def test_bid_depth_scales_with_the_observed_fall():
-    fall = fb.evaluate_fall(*_series([(61, 100.0), (30, 99.0), (0, 95.0)]), NOW)
+    fall = fb.evaluate_fall(*_series([(61, 100.0), (30, 99.0), (0, 95.0)]), NOW, ANCHOR_PCT)
     assert fall["window_min"] == 60 and fall["fall_pct"] == pytest.approx(5.0)
     assert fall["bid_price"] == pytest.approx(95.0 * (1 - fb.BID_DEPTH_RATIO * 0.05))
     assert fall["validity_sec"] == pytest.approx(fb.BID_VALIDITY_WINDOWS * 3600.0)
 
 
 def test_widest_triggered_window_wins():
-    fall = fb.evaluate_fall(*_series([(241, 100.0), (61, 95.0), (0, 90.0)]), NOW)
+    fall = fb.evaluate_fall(*_series([(241, 100.0), (61, 95.0), (0, 90.0)]), NOW, ANCHOR_PCT)
     assert fall["window_min"] == 240 and fall["fall_pct"] == pytest.approx(10.0)
 
 
@@ -97,7 +104,7 @@ class _Venue:
 
     def step(self, root, seconds=60.0):
         self.now += seconds
-        fb.evaluate_symbol("BTCUSDC", 500.0, ["BTCUSDC"], root, STATE, self.now)
+        fb.evaluate_symbol("BTCUSDC", 500.0, ANCHOR_PCT, ["BTCUSDC"], root, STATE, self.now)
 
 
 @pytest.fixture
@@ -180,7 +187,7 @@ def test_a_submit_the_venue_never_saw_reopens_the_episode(venue):
 
 
 def test_only_opted_in_instruments_are_traded():
-    assert fb._budgets() == {"BTCUSDC": 500.0}
+    assert fb._instruments() == {"BTCUSDC": (4000.0, 3.0)}
 
 
 def test_profit_guard_mode_resolves_for_the_module():
