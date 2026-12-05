@@ -5780,7 +5780,7 @@ def test_min_target_rr_guard_explicit_cancel_decision_horizon_and_prompt_parity(
     assert 'near-BBO maker `LIMIT` (`urgency:"HIGH"' not in comp_p
     # Two-lane policy: no fixed "$X-$Y dip size" rule; stop-losses are HIGH urgency and gate overrides need 0.92
     assert '`urgency:"NORMAL"`' not in full_p and '`urgency:"NORMAL"`' not in comp_p
-    assert 'SELL with `urgency:"HIGH"`' in full_p and "needs `confidence>=0.92`" in full_p
+    assert 'SELL with `urgency:"HIGH"`' in full_p and "is a stop-loss: allowed at ordinary confidence" in full_p
     assert "bots' profit+trend gates apply to your orders, `conf>=0.92` lifts only the profit gate" in comp_p
 
 
@@ -7031,13 +7031,13 @@ def test_ai_guard_lane_and_symbol_risk_budget_pure():
     # Guarded lane: gates passed, any confidence
     ok, usd, rsn, m = evaluate_ai_guard_lane(decision="BUY", confidence=0.86, gate_reason=None, effective_usd=800.0, **base)
     assert ok and usd == 800.0 and rsn == "" and m == {"guard_lane": "guarded"}
-    # Gate refusal below the override confidence blocks, symmetrically for BUY and SELL
-    for side in ("BUY", "SELL"):
-        ok, _, rsn, m = evaluate_ai_guard_lane(
-            decision=side, confidence=0.91, gate_reason="profit_guard", effective_usd=800.0, **base
-        )
-        assert not ok and rsn.startswith(f"ai_guard_lane(BTCUSDC@binance:{side} refused by profit_guard, conf=0.91<override=0.92")
-        assert m == {"gate_reason": "profit_guard"}
+    # A BUY refused by the profit gate is blocked below the override confidence
+    ok, _, rsn, m = evaluate_ai_guard_lane(decision="BUY", confidence=0.91, gate_reason="profit_guard", effective_usd=800.0, **base)
+    assert not ok and rsn.startswith("ai_guard_lane(BTCUSDC@binance:BUY refused by profit_guard, conf=0.91<override=0.92")
+    assert m == {"gate_reason": "profit_guard"}
+    # A SELL below the profit gate is a stop-loss: never blocked on confidence, only labelled
+    ok, usd, rsn, m = evaluate_ai_guard_lane(decision="SELL", confidence=0.86, gate_reason="profit_guard", effective_usd=800.0, **base)
+    assert ok and usd == 800.0 and rsn == "" and m == {"gate_reason": "profit_guard", "guard_lane": "override"}
     # A short-trend refusal is final at any confidence; only the profit gate is overridable
     ok, _, rsn, m = evaluate_ai_guard_lane(decision="BUY", confidence=0.97, gate_reason="trend_deferred", effective_usd=800.0, **base)
     assert not ok and rsn == "ai_guard_lane(BTCUSDC@binance:BUY refused by trend_deferred, not overridable)"
@@ -7135,14 +7135,12 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
     rec = _run(_lane_intent("BUY", conf=0.86, px=49800.0))
     assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "guarded" and "guard_gate_reason" not in rec
 
-    # SELL below the profit gate is a stop-loss: needs the override confidence, and is never trend-gated
+    # SELL below the profit gate is a stop-loss: it goes out at ordinary confidence and is never trend-gated
     inst.probe_entry_gates.return_value = "profit_guard"
     inst._provider.free_balance.return_value = 0.5
     rec = _run(_lane_intent("SELL", conf=0.88, px=50100.0))
-    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "SELL refused by profit_guard" in rec["circuit_breaker_reason"]
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override" and rec["guard_gate_reason"] == "profit_guard"
     assert inst.probe_entry_gates.call_args.args[0] == "SELL"
-    rec = _run(_lane_intent("SELL", conf=0.92, px=50100.0))
-    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override"
 
     # A broken gate read fails closed into the override requirement
     inst.probe_entry_gates.side_effect = RuntimeError("order history unavailable")

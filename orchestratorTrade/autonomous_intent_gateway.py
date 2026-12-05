@@ -1356,7 +1356,8 @@ class AutonomousIntentGateway:
                 effective_usd,
             )
 
-        if decision == "SELL":
+        # Inside the two-lane scope a loss exit is the stop-loss lane, which is not confidence-gated.
+        if decision == "SELL" and not self._is_guard_lane_scope(symbol, venue):
             lo_52w, hi_52w, ann_cost_px = self._resolve_symbol_52w_bounds_and_cost(venue, symbol)
             if lo_52w is not None and hi_52w is not None:
                 ann_allowed, ann_reason, ann_metrics = evaluate_ai_annual_low_sell_guard(

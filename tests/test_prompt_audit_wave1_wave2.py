@@ -281,8 +281,12 @@ def test_p1_1_p1_2_p1_3_p1_5_prompt_gateway_and_guard_alignment() -> None:
     for topic, exp_lim in (("auto_cryptotrade_executor", '"limit_price": 59200.0'), ("auto_sharetrade_executor", '"limit_price": 150.5')):
         cold = build_supervisor_prompt(snap, _LOGS, spec=topic_spec(topic), compact_rules=False)
         warm = build_supervisor_prompt(snap, _LOGS, spec=topic_spec(topic), compact_rules=True)
-        assert "Pos52w<=20%" in cold and "conf>=0.92" in cold and 'urgency:"HIGH"' in cold
-        assert "Pos52w<=20%-loss-SELL(conf>=0.92+HIGH)" in warm
+        assert "conf>=0.92" in cold and 'urgency:"HIGH"' in cold
+        if topic == "auto_sharetrade_executor":
+            assert "Pos52w<=20%" in cold and "Pos52w<=20%-loss-SELL(conf>=0.92+HIGH)" in warm
+        else:  # crypto lanes: a loss exit is the stop-loss lane, never confidence-gated
+            assert "A SELL below the profit gate is a stop-loss: allowed at ordinary confidence" in cold
+            assert "loss-SELL(conf" not in warm
         assert "30m `by=BOT`" not in cold and "30m-BOT" not in warm  # flip cooldown minutes are deterministic, out of the prompt
         assert exp_lim in cold and exp_lim in warm
         assert "concise English" in cold and "concise English rationale" in cold

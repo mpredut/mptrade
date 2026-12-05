@@ -288,8 +288,7 @@ def _format_crypto_supervisor_rules(
         "being below cost is no reason to hold; stop out bot and operator positions the same way. "
         "Take-profit: trim into resistance, exhaustion or fading flow, keep a runner only while 4h structure holds, "
         "scale `target_px`/`horizon_h` to `atr`/`swing_wave`. "
-        f"A SELL below the profit gate is a stop-loss and needs `confidence>={override_conf:g}` "
-        f"(at `Pos52w<={annual_low_pos52w_pct:g}%` also `urgency:\"HIGH\"`){xs_exception_sfx}. "
+        f"A SELL below the profit gate is a stop-loss: allowed at ordinary confidence, also near the 52-week low{xs_exception_sfx}. "
         + (
             f"Code defers a stop-loss for {sl_grace_min:g}m after a bot BUY of that symbol and while a fast fall is braking "
             "(V turn): re-issue it next cycle if still valid.\n"
@@ -1039,7 +1038,7 @@ def build_supervisor_prompt(
         )
         conf_rubric = (
             f"`0.85-0.87`=valid, `0.88-0.91`=regime+structure+flow, `>={override_conf:g}`=very sure "
-            "[profit-gate override/stop-loss/xStock]"
+            "[BUY profit-gate override/freeing bot inventory/xStock]"
             if crypto_lanes
             else "`0.85-0.87`=valid, `0.88-0.91`=multi-TF+flow, `>=0.92`=extreme [MARKET/xStock/Pos52w<=20% loss SELL]"
         )
@@ -1101,11 +1100,10 @@ def build_supervisor_prompt(
             else crypto_compact_spec
         )
         surv_bits: List[str] = []
-        surv_bits.extend((
-            "flip(reclaim)/whipsaw/churn/EV-RR",
-            f"Pos52w<={ann_pos52w:g}%-loss-SELL(conf>={ann_min_conf:g}+HIGH)",
-            "scorecard",
-        ))
+        surv_bits.append("flip(reclaim)/whipsaw/churn/EV-RR")
+        if is_equities or override_conf <= 0.0:  # crypto lanes: a loss exit is the stop-loss lane, not confidence-gated
+            surv_bits.append(f"Pos52w<={ann_pos52w:g}%-loss-SELL(conf>={ann_min_conf:g}+HIGH)")
+        surv_bits.append("scorecard")
         compact_surv = ", ".join(surv_bits)
         compact_half_usd = round(max_usd * 0.5)
         compact_full_usd = round(max_usd)

@@ -913,8 +913,9 @@ def evaluate_ai_guard_lane(
 
     - Guarded lane (default): the order passed the deterministic profit/trend gates the bots obey
       (``gate_reason`` is None).
-    - Override lane: the profit gate refused it and ``confidence >= override_min_confidence``. A refused
-      order below that confidence is blocked. For SELL this is the stop-loss lane (an exit below the profit gate).
+    - Override lane: the profit gate refused it. A BUY needs ``confidence >= override_min_confidence`` and is
+      blocked below it. A SELL is the stop-loss lane (an exit below the profit gate) and is never blocked on
+      confidence: the declared number does not separate good stop-losses from bad ones.
     - A refusal in ``NON_OVERRIDABLE_GATE_REASONS`` (the short-trend gate) blocks at any confidence.
     - BUY adds are capped by the per-symbol risk budget when the position is underwater or the order
       rides the override lane; an exhausted budget blocks, a partial one clamps ``effective_usd``.
@@ -935,7 +936,7 @@ def evaluate_ai_guard_lane(
             metrics["gate_reason"] = refusal
             if refusal in NON_OVERRIDABLE_GATE_REASONS:
                 return False, usd, f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, not overridable)", metrics
-            if conf < thr:
+            if side == "BUY" and conf < thr:
                 return (
                     False,
                     usd,
