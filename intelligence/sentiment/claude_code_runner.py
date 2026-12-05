@@ -24,11 +24,11 @@ from botcore import (
     safe_pos_float,
 )
 from intelligence.sentiment.llm_transport_base import (
+    HEADLESS_ANALYTICAL_SYSTEM_PROMPT,
     HeadlessCliTransportBase,
     extract_cli_dict_payload,
     extract_cli_result_event,
     resolve_headless_cli_config,
-    run_headless_cli_chat,
     strip_think_blocks,
 )
 from state_io import parse_json_payload, read_json_dict
@@ -39,14 +39,7 @@ CLAUDE_CODE_MODEL_PREFIX: str = "claude_code:"
 CLAUDE_CODE_USAGE_API_URL: str = "https://api.anthropic.com/api/oauth/usage"
 CLAUDE_CODE_OAUTH_BETA_HEADER: str = "oauth-2025-04-20"
 CLAUDE_CODE_USAGE_USER_AGENT: str = "claude-code/2.1.334"
-CLAUDE_CODE_HEADLESS_SYSTEM_PROMPT: str = (
-    "You are a stateless analytical engine. "
-    "You have NO shell, NO filesystem access, and NO tools. "
-    "Analyze strictly the telemetry, [TOPIC MEMORY], and data provided in the user prompt. "
-    "Never emit tool calls or pseudo-tool invocations. "
-    "Follow the exact output format requested by the user prompt and always finish with "
-    "the exact single JSON object schema requested."
-)
+CLAUDE_CODE_HEADLESS_SYSTEM_PROMPT: str = HEADLESS_ANALYTICAL_SYSTEM_PROMPT
 CLAUDE_CODE_EXCLUDED_TOOLS: tuple[str, ...] = (
     "Bash",
     "Edit",
@@ -320,23 +313,15 @@ def query_claude_code_chat(
     failure_sink: Optional[Callable[[str, str], None]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """Query Claude Code CLI across candidate models via stdin (strictly headless one-shot)."""
-    if config is None:
-        return None, None
-    return run_headless_cli_chat(
+    return ClaudeCodeTransport.query_chat(
         prompt,
-        bin_path=config.bin_path,
+        config,
         explicit_model=explicit_model,
-        config_models=config.models,
-        strip_fn=ClaudeCodeTransport.strip_prefix,
-        build_command=lambda slug: ClaudeCodeTransport.build_command(config, slug),
-        extract_text=ClaudeCodeTransport.extract_text,
-        format_model_id=ClaudeCodeTransport.format_model_id,
-        transport_label=ClaudeCodeTransport.transport_label,
-        logger=logger,
         timeout_sec=timeout_sec,
         require_json=require_json,
         run_fn=run_fn,
         failure_sink=failure_sink,
+        logger=logger,
     )
 
 

@@ -39,6 +39,15 @@ ROUTING_GATING_FAILURE_REASONS: tuple[str, ...] = (
 )
 MAX_QUOTA_RESET_COOLDOWN_SEC: float = 7.0 * 86400.0
 MIN_QUOTA_RESET_COOLDOWN_SEC: float = 60.0
+HEADLESS_ANALYTICAL_SYSTEM_PROMPT: str = (
+    "You are a stateless analytical engine. "
+    "You have NO shell, NO filesystem access, and NO tools. "
+    "Analyze strictly the telemetry, [TOPIC MEMORY], and data provided in the user prompt. "
+    "Never emit tool calls, pseudo-tool invocations (such as run_shell_command or read_file), "
+    "or JSON blocks containing shell commands. "
+    "Follow the exact output format requested by the user prompt and always finish with "
+    "the exact single JSON object schema requested."
+)
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"<think>.*$", re.DOTALL | re.IGNORECASE)
@@ -421,8 +430,48 @@ class HeadlessCliTransportBase(LlmTransportBase):
         """Optional hook to reject invalid/hallucinated JSON payloads before accepting a response."""
         return False
 
+    @classmethod
+    def query_chat(
+        cls,
+        prompt: str,
+        config: Any,
+        *,
+        explicit_model: str = "",
+        timeout_sec: float = 240.0,
+        require_json: bool = False,
+        exec_cwd: Optional[str] = None,
+        run_fn: Optional[Callable[..., Any]] = None,
+        failure_sink: Optional[Callable[[str, str], None]] = None,
+        logger: Optional[logging.Logger] = None,
+        command_kwargs: Optional[dict[str, Any]] = None,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Run a headless CLI query across configured candidate models using subclass hooks."""
+        if config is None:
+            return None, None
+        cmd_kw = command_kwargs if isinstance(command_kwargs, dict) else {}
+        eff_logger = logger or logging.getLogger(cls.__module__)
+        return run_headless_cli_chat(
+            prompt,
+            bin_path=config.bin_path,
+            explicit_model=explicit_model,
+            config_models=config.models,
+            strip_fn=cls.strip_prefix,
+            build_command=lambda slug: cls.build_command(config, slug, **cmd_kw),
+            extract_text=cls.extract_text,
+            format_model_id=cls.format_model_id,
+            transport_label=cls.transport_label,
+            logger=eff_logger,
+            timeout_sec=timeout_sec,
+            require_json=require_json,
+            exec_cwd=exec_cwd,
+            run_fn=run_fn,
+            failure_sink=failure_sink,
+            reject_json_payload=cls.reject_json_payload,
+        )
+
 
 __all__ = [
+    "HEADLESS_ANALYTICAL_SYSTEM_PROMPT",
     "HeadlessCliTransportBase",
     "LlmTransportBase",
     "MAX_QUOTA_RESET_COOLDOWN_SEC",

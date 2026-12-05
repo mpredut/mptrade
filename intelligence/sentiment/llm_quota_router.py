@@ -37,7 +37,6 @@ from core.llm_topics import (
 )
 from intelligence.sentiment.claude_code_runner import (
     ClaudeCodeTransport,
-    format_claude_code_model_id,
     resolve_claude_code_config,
 )
 from intelligence.sentiment.llm_transport_base import (
@@ -54,7 +53,6 @@ from intelligence.sentiment.openai_compat_rest import (
 )
 from intelligence.sentiment.qwen_cli_runner import (
     QwenCliTransport,
-    format_qwen_cli_model_id,
     resolve_qwen_cli_config,
 )
 from state_io import read_json_dict, save_json_state
@@ -234,6 +232,29 @@ def _is_external_transport_ready(
     return ready, model_id
 
 
+def _resolve_transport_model(
+    transport_cls: type[LlmTransportBase],
+    cfg: Any,
+    *,
+    allow_degraded: bool = False,
+    topic_key: str = "",
+    check_health: bool = False,
+) -> str:
+    """Return canonical formatted model ID for ``transport_cls`` from ``cfg``, honoring optional topic/health filters."""
+    models = getattr(cfg, "models", ()) if cfg is not None else ()
+    if not models:
+        return ""
+    if topic_key:
+        resolved = canonical_topic_key(topic_key)
+        if not resolved or resolved not in (getattr(cfg, "primary_topics", ()) or ()):
+            return ""
+    if check_health and LlmQuotaRouterMixin.external_transport_failure_active(transport_cls.name):
+        return ""
+    return _first_eligible_transport_model(
+        models, transport_cls.format_model_id, allow_degraded=allow_degraded
+    )
+
+
 def resolve_configured_openai_compat_model(
     *,
     url: Optional[str] = None,
@@ -243,11 +264,7 @@ def resolve_configured_openai_compat_model(
 ) -> str:
     """Return canonical ``openai_compat:<slug>`` for the first eligible configured REST fallback model, or ``""``."""
     cfg = resolve_openai_compat_config(url=url, api_key=api_key, models=models)
-    if cfg is None or not cfg.models:
-        return ""
-    return _first_eligible_transport_model(
-        cfg.models, format_openai_compat_model_id, allow_degraded=allow_degraded
-    )
+    return _resolve_transport_model(OpenAiCompatTransport, cfg, allow_degraded=allow_degraded)
 
 
 def resolve_configured_qwen_cli_model(
@@ -267,21 +284,12 @@ def resolve_configured_qwen_cli_model(
         primary_topics=primary_topics,
         require_executable=require_executable,
     )
-    if cfg is None or not cfg.models:
-        return ""
-    return _first_eligible_transport_model(
-        cfg.models, format_qwen_cli_model_id, allow_degraded=allow_degraded
-    )
+    return _resolve_transport_model(QwenCliTransport, cfg, allow_degraded=allow_degraded)
 
 
 def resolve_claude_code_fallback_model() -> str:
     """Return canonical ``claude_code:<slug>`` for the first healthy configured subscription fallback model, or ``""``."""
-    cfg = resolve_claude_code_config()
-    if cfg is None or not cfg.models:
-        return ""
-    if LlmQuotaRouterMixin.external_transport_failure_active("claude_code"):
-        return ""
-    return _first_eligible_transport_model(cfg.models, format_claude_code_model_id)
+    return _resolve_transport_model(ClaudeCodeTransport, resolve_claude_code_config(), check_health=True)
 
 
 def resolve_qwen_cli_primary_model(
@@ -295,8 +303,7 @@ def resolve_qwen_cli_primary_model(
     require_executable: bool = True,
 ) -> str:
     """Return canonical ``qwen_cli:<slug>`` when ``topic_key`` is configured for primary Qwen CLI routing."""
-    resolved = canonical_topic_key(topic_key)
-    if not resolved:
+    if not canonical_topic_key(topic_key):
         return ""
     cfg = resolve_qwen_cli_config(
         bin_path=bin_path,
@@ -305,10 +312,41 @@ def resolve_qwen_cli_primary_model(
         primary_topics=primary_topics,
         require_executable=require_executable,
     )
-    if cfg is None or not cfg.models or resolved not in cfg.primary_topics:
-        return ""
-    return _first_eligible_transport_model(
-        cfg.models, format_qwen_cli_model_id, allow_degraded=allow_degraded
+    return _resolve_transport_model(
+        QwenCliTransport, cfg, allow_degraded=allow_degraded, topic_key=topic_key
+    )
+
+
+def _route_for_configured_model(
+    resolved_topic: str,
+    raw_model: str,
+    *,
+    source: str,
+    allow_degraded: bool,
+) -> TopicPrimaryRoute:
+    t_name, slug, is_ext = parse_model_transport(raw_model)
+    if is_ext:
+        ext_cls = _resolve_transport_cls(t_name)
+        ready, fmt = (
+            _is_external_transport_ready(ext_cls, explicit_slug=slug, allow_degraded=allow_degraded)
+            if ext_cls is not None
+            else (False, "")
+        )
+        return TopicPrimaryRoute(
+            topic_key=resolved_topic,
+            transport=t_name,
+            model=fmt or raw_model,
+            source=source,
+            is_external=True,
+            transport_ready=ready,
+        )
+    return TopicPrimaryRoute(
+        topic_key=resolved_topic,
+        transport=AGY_TRANSPORT_NAME,
+        model=raw_model,
+        source=source,
+        is_external=False,
+        transport_ready=bool(raw_model),
     )
 
 
@@ -329,38 +367,14 @@ def resolve_topic_primary_route(
     if spec_obj is not None and spec_obj.override_env_key:
         ov_val = (optional_env(spec_obj.override_env_key, "") or "").strip()
         if ov_val:
-            t_name, slug, is_ext = parse_model_transport(ov_val)
-            if is_ext:
-                ext_cls = _resolve_transport_cls(t_name)
-                ready, fmt = (
-                    _is_external_transport_ready(ext_cls, explicit_slug=slug, allow_degraded=allow_degraded)
-                    if ext_cls is not None
-                    else (False, "")
-                )
-                return TopicPrimaryRoute(
-                    topic_key=resolved,
-                    transport=t_name,
-                    model=fmt or ov_val,
-                    source="topic_override",
-                    is_external=True,
-                    transport_ready=ready,
-                )
-            return TopicPrimaryRoute(
-                topic_key=resolved,
-                transport=AGY_TRANSPORT_NAME,
-                model=ov_val,
-                source="topic_override",
-                is_external=False,
-                transport_ready=True,
+            return _route_for_configured_model(
+                resolved, ov_val, source="topic_override", allow_degraded=allow_degraded
             )
 
     if resolved:
         for ext_cls in EXTERNAL_TRANSPORTS:
             cfg = ext_cls.resolve_config()
-            if cfg is None:
-                continue
-            p_topics = getattr(cfg, "primary_topics", ()) or ()
-            if resolved not in p_topics:
+            if cfg is None or resolved not in (getattr(cfg, "primary_topics", ()) or ()):
                 continue
             ready, model_id = _is_external_transport_ready(ext_cls, allow_degraded=allow_degraded, cfg=cfg)
             if ready and model_id:
@@ -378,30 +392,8 @@ def resolve_topic_primary_route(
         pref_model = (optional_env(spec_obj.model_env_key, "") or "").strip()
     if not pref_model:
         pref_model = (optional_env("LLM_DEFAULT_MODEL", "") or "").strip()
-
-    t_name, slug, is_ext = parse_model_transport(pref_model)
-    if is_ext:
-        ext_cls = _resolve_transport_cls(t_name)
-        ready, fmt = (
-            _is_external_transport_ready(ext_cls, explicit_slug=slug, allow_degraded=allow_degraded)
-            if ext_cls is not None
-            else (False, "")
-        )
-        return TopicPrimaryRoute(
-            topic_key=resolved,
-            transport=t_name,
-            model=fmt or pref_model,
-            source="model_env",
-            is_external=True,
-            transport_ready=ready,
-        )
-    return TopicPrimaryRoute(
-        topic_key=resolved,
-        transport=AGY_TRANSPORT_NAME,
-        model=pref_model,
-        source="model_env",
-        is_external=False,
-        transport_ready=bool(pref_model),
+    return _route_for_configured_model(
+        resolved, pref_model, source="model_env", allow_degraded=allow_degraded
     )
 
 
@@ -468,7 +460,7 @@ def has_active_qwen_cli_primary(
     )
     if cfg is None or not cfg.models or not cfg.primary_topics:
         return False
-    return any(not is_degraded_trading_model(format_qwen_cli_model_id(m)) for m in cfg.models)
+    return bool(_resolve_transport_model(QwenCliTransport, cfg))
 
 
 def _expand_family_variants(
@@ -544,6 +536,12 @@ def resolve_transport_failure_cooldown_sec(default: float = 900.0) -> float:
     raw = float_env("LLM_TRANSPORT_FAILURE_COOLDOWN_SEC", default=default)
     val = safe_pos_float(raw, default)
     return max(60.0, min(86400.0, val if val is not None else default))
+
+
+def resolve_quota_alert_cooldown_sec() -> float:
+    """Return bounded ``LLM_QUOTA_ALERT_COOLDOWN_SEC`` (min 300s, defaulting to latency demotion TTL)."""
+    default_cd = resolve_latency_demotion_ttl_sec()
+    return max(300.0, safe_float(float_env("LLM_QUOTA_ALERT_COOLDOWN_SEC", default=default_cd), default_cd))
 
 
 def _normalize_expiry_ts(raw_val: Any) -> Optional[float]:
@@ -1095,6 +1093,15 @@ class LlmQuotaRouterMixin:
         """Return shared SSOT cache path for live LLM model quota & credit status."""
         return _llm_attr("cache_path", cache_path)(LLM_QUOTA_STATUS_FILENAME)
 
+    @classmethod
+    def _quota_io(cls) -> tuple[str, Any, Any]:
+        """Return ``(state_path, read_json_dict_fn, save_json_state_fn)`` honoring monkeypatched seams."""
+        return (
+            cls._get_quota_state_path(),
+            _llm_attr("read_json_dict", read_json_dict),
+            _llm_attr("save_json_state", save_json_state),
+        )
+
     @staticmethod
     def _extract_available_credits(load_assist_payload: Any) -> float:
         """Extract total available paid credits from loadCodeAssist response payload."""
@@ -1160,9 +1167,7 @@ class LlmQuotaRouterMixin:
         """
         now = time.time()
         ttl_sec = max(5.0, float_env("LLM_QUOTA_CACHE_TTL_SEC", default=30.0) or 30.0)
-        state_path = cls._get_quota_state_path()
-        _read_json_dict = _llm_attr("read_json_dict", read_json_dict)
-        _save_json_state = _llm_attr("save_json_state", save_json_state)
+        state_path, _read_json_dict, _save_json_state = cls._quota_io()
         _fetch_json_post = _llm_attr("fetch_json_post", fetch_json_post)
         _resolve_bot_cli_base = _llm_attr("resolve_bot_cli_base", resolve_bot_cli_base)
         _quota_api_url = _llm_attr("QUOTA_API_URL", QUOTA_API_URL)
@@ -1438,11 +1443,7 @@ class LlmQuotaRouterMixin:
         if not probed:
             return {}
 
-        state_path, _read_json_dict, _save_json_state = (
-            cls._get_quota_state_path(),
-            _llm_attr("read_json_dict", read_json_dict),
-            _llm_attr("save_json_state", save_json_state),
-        )
+        state_path, _read_json_dict, _save_json_state = cls._quota_io()
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
             data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
             if not isinstance(data, dict):
@@ -1645,11 +1646,7 @@ class LlmQuotaRouterMixin:
             if ttl_sec is None
             else max(60.0, safe_pos_float(ttl_sec, default=14400.0) or 14400.0)
         )
-        state_path, _read_json_dict, _save_json_state = (
-            cls._get_quota_state_path(),
-            _llm_attr("read_json_dict", read_json_dict),
-            _llm_attr("save_json_state", save_json_state),
-        )
+        state_path, _read_json_dict, _save_json_state = cls._quota_io()
         already_active = False
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
             data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
@@ -1769,18 +1766,11 @@ class LlmQuotaRouterMixin:
             eff_ttl = cooldown_sec
         else:
             eff_ttl = max(60.0, cooldown_sec / 10.0)
-        state_path, _read_json_dict, _save_json_state = (
-            cls._get_quota_state_path(),
-            _llm_attr("read_json_dict", read_json_dict),
-            _llm_attr("save_json_state", save_json_state),
-        )
+        state_path, _read_json_dict, _save_json_state = cls._quota_io()
         already_active = False
         failures = 1
         send_alert = False
-        alert_default_cd = resolve_latency_demotion_ttl_sec()
-        alert_cooldown = max(
-            300.0, safe_float(float_env("LLM_QUOTA_ALERT_COOLDOWN_SEC", default=alert_default_cd), alert_default_cd)
-        )
+        alert_cooldown = resolve_quota_alert_cooldown_sec()
         reset_eta = format_duration_human(eff_ttl)
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
             data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
@@ -1882,11 +1872,7 @@ class LlmQuotaRouterMixin:
             )
             if not has_health and not has_rt_quota:
                 return False
-        state_path, _read_json_dict, _save_json_state = (
-            cls._get_quota_state_path(),
-            _llm_attr("read_json_dict", read_json_dict),
-            _llm_attr("save_json_state", save_json_state),
-        )
+        state_path, _read_json_dict, _save_json_state = cls._quota_io()
         removed: Optional[Dict[str, Any]] = None
         cleared_any = False
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
@@ -1976,11 +1962,7 @@ class LlmQuotaRouterMixin:
             else None
         )
         warn_thr = resolve_quota_low_warn_fraction(default=0.10)
-        state_path, _read_json_dict, _save_json_state = (
-            cls._get_quota_state_path(),
-            _llm_attr("read_json_dict", read_json_dict),
-            _llm_attr("save_json_state", save_json_state),
-        )
+        state_path, _read_json_dict, _save_json_state = cls._quota_io()
         restored_items: list[tuple[str, Dict[str, Any]]] = []
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
             data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
@@ -2043,11 +2025,7 @@ class LlmQuotaRouterMixin:
         default_ttl = max(60.0, resolve_llm_timeout_sec() / 2.0)
         eff_ttl = safe_pos_float(ttl_sec, default=default_ttl) if ttl_sec is not None else default_ttl
         exp_until = now + max(15.0, eff_ttl)
-        state_path, _read_json_dict, _save_json_state = (
-            cls._get_quota_state_path(),
-            _llm_attr("read_json_dict", read_json_dict),
-            _llm_attr("save_json_state", save_json_state),
-        )
+        state_path, _read_json_dict, _save_json_state = cls._quota_io()
         snapshot: Optional[Dict[str, Any]] = None
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
             data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
@@ -2102,10 +2080,7 @@ class LlmQuotaRouterMixin:
         if not isinstance(buckets, dict) or not buckets:
             return
         warn_threshold = resolve_quota_low_warn_fraction(default=0.10)
-        default_cd = resolve_latency_demotion_ttl_sec()
-        cooldown_sec = max(
-            300.0, safe_float(float_env("LLM_QUOTA_ALERT_COOLDOWN_SEC", default=default_cd), default_cd)
-        )
+        cooldown_sec = resolve_quota_alert_cooldown_sec()
 
         paid_gemini_models, flash_gemini_models, claude_models = cls._resolve_model_pools()
         primary_agy_models = resolve_primary_agy_models() or paid_gemini_models
@@ -2191,11 +2166,7 @@ class LlmQuotaRouterMixin:
                 logger.debug("Failed sending low-quota NTFY alert: %s", exc)
 
         if alert_updates:
-            state_path = cls._get_quota_state_path()
-            _read_json_dict, _save_json_state = (
-                _llm_attr("read_json_dict", read_json_dict),
-                _llm_attr("save_json_state", save_json_state),
-            )
+            state_path, _read_json_dict, _save_json_state = cls._quota_io()
             with cls._quota_state_rmw_lock(state_path, _save_json_state):
                 cur = cls._read_quota_state_path(state_path, _read_json_dict, default=None)
                 merged = dict(cur) if isinstance(cur, dict) else dict(snapshot)

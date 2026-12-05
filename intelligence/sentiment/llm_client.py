@@ -1,6 +1,7 @@
 """Unified multi-transport LLM client (Qwen CLI, Claude Code, Antigravity CLI, OpenAI-compat REST)."""
 from __future__ import annotations
 
+from dataclasses import replace as dataclass_replace
 import importlib
 import logging
 import os
@@ -35,7 +36,6 @@ from botcore import (
 )
 from cachepaths import cache_path  # noqa: F401
 from intelligence.sentiment.claude_code_runner import (
-    ClaudeCodeConfig,
     query_claude_code_chat,
     resolve_claude_code_config,
     strip_claude_code_prefix,
@@ -52,6 +52,7 @@ from intelligence.sentiment.llm_quota_router import (
     resolve_configured_openai_compat_model,
     derive_xhigh_model_from_high,
     is_external_transport_model,
+    parse_model_transport,
     resolve_crypto_executor_model_override,
     resolve_stateless_topic_soft_conserve_model,
     resolve_topic_primary_route,
@@ -63,7 +64,6 @@ from intelligence.sentiment.openai_compat_rest import (
     strip_openai_compat_prefix,
 )
 from intelligence.sentiment.qwen_cli_runner import (
-    QwenCliConfig,
     query_qwen_cli_chat,
     resolve_qwen_cli_config,
     strip_qwen_cli_prefix,
@@ -1185,53 +1185,15 @@ class LlmClient(LlmQuotaRouterMixin):
                 topic_lock.release()
         return False, None
 
-    def _query_openai_compat_fallback(
-        self,
-        prompt: str,
-        *,
-        selected_model: str = "",
-        explicit_model: str = "",
-        timeout_sec: float,
-        cache_ttl_sec: float,
-        now: float,
-        require_json: bool,
-    ) -> Optional[str]:
-        """Query an optional OpenAI-compatible Chat Completions endpoint for resilience or A/B benchmarking."""
-        if self.external_transport_failure_active("openai_compat"):
-            logger.info("OpenAI-compatible REST transport in failure cooldown; skipping external route.")
-            return None
-        cfg = resolve_openai_compat_config(
-            url=self._openai_compat_url,
-            api_key=self._openai_compat_api_key,
-            models=self._openai_compat_models,
-        )
-        if cfg is None:
-            return None
-        text, model_id = query_openai_compat_chat(
-            prompt,
-            cfg,
-            explicit_model=explicit_model,
-            timeout_sec=timeout_sec,
-            require_json=require_json,
-            post_fn=fetch_json_post,
-            failure_sink=lambda slug, detail: self.record_external_transport_failure("openai_compat", slug, detail),
-        )
-        if not text:
-            return None
-        self.record_external_transport_success("openai_compat")
-        self.last_model_used = model_id
-        self._cache_put(
-            selected_model or model_id or "",
-            prompt,
-            now=now,
-            text=text,
-            model_used=model_id,
-            cache_ttl_sec=cache_ttl_sec,
-        )
-        return text
+    _EXTERNAL_TRANSPORT_LABELS: Dict[str, str] = {
+        "qwen_cli": "Qwen CLI",
+        "claude_code": "Claude Code",
+        "openai_compat": "OpenAI-compat",
+    }
 
-    def _query_qwen_cli_fallback(
+    def _query_external_transport(
         self,
+        transport_name: str,
         prompt: str,
         *,
         selected_model: str = "",
@@ -1242,53 +1204,96 @@ class LlmClient(LlmQuotaRouterMixin):
         require_json: bool,
         allow_readonly_tools: bool = False,
     ) -> Optional[str]:
-        """Query Qwen Code CLI across configured subscription models (headless by default, or read-only workspace mode for SRE)."""
-        if self.external_transport_failure_active("qwen_cli"):
-            logger.info("Qwen CLI transport in failure cooldown; skipping external route.")
+        """Unified external transport executor (qwen_cli, claude_code, openai_compat) with shared health gating & caching."""
+        t_name = transport_name.strip().lower()
+        label = self._EXTERNAL_TRANSPORT_LABELS.get(t_name, t_name)
+        if self.external_transport_failure_active(t_name):
+            logger.info("%s transport in failure cooldown; skipping external route.", label)
             return None
-        _, exp_slug = strip_qwen_cli_prefix(explicit_model)
-        cfg = resolve_qwen_cli_config(
-            bin_path=self._qwen_cli_bin,
-            models=self._qwen_cli_models,
-            auth_type=self._qwen_cli_auth_type,
-            allow_empty_models=bool(exp_slug),
-        )
-        if cfg is None:
-            return None
-        if not exp_slug or not is_degraded_trading_model(exp_slug):
-            non_degraded = tuple(m for m in cfg.models if not is_degraded_trading_model(m))
-            if not non_degraded and not exp_slug:
-                return None
-            cfg = QwenCliConfig(
-                bin_path=cfg.bin_path,
-                models=non_degraded,
-                auth_type=cfg.auth_type,
-                primary_topics=cfg.primary_topics,
+
+        failure_sink = lambda slug, detail: self.record_external_transport_failure(t_name, slug, detail)
+        text: Optional[str] = None
+        model_id: Optional[str] = None
+
+        if t_name == "openai_compat":
+            cfg = resolve_openai_compat_config(
+                url=self._openai_compat_url,
+                api_key=self._openai_compat_api_key,
+                models=self._openai_compat_models,
             )
-        exec_cwd: Optional[str] = None
-        if allow_readonly_tools and os.path.isdir(_ROOT_DIR):
-            exec_cwd = _ROOT_DIR
+            if cfg is None:
+                return None
+            text, model_id = query_openai_compat_chat(
+                prompt,
+                cfg,
+                explicit_model=explicit_model,
+                timeout_sec=timeout_sec,
+                require_json=require_json,
+                post_fn=fetch_json_post,
+                failure_sink=failure_sink,
+            )
+        elif t_name in ("qwen_cli", "claude_code"):
+            is_qwen = t_name == "qwen_cli"
+            _, exp_slug = (strip_qwen_cli_prefix if is_qwen else strip_claude_code_prefix)(explicit_model)
+            cfg = (
+                resolve_qwen_cli_config(
+                    bin_path=self._qwen_cli_bin,
+                    models=self._qwen_cli_models,
+                    auth_type=self._qwen_cli_auth_type,
+                    allow_empty_models=bool(exp_slug),
+                )
+                if is_qwen
+                else resolve_claude_code_config(
+                    bin_path=self._claude_code_bin,
+                    models=self._claude_code_models,
+                    allow_empty_models=bool(exp_slug),
+                )
+            )
+            if cfg is None:
+                return None
+            if not exp_slug or not is_degraded_trading_model(exp_slug):
+                non_degraded = tuple(m for m in cfg.models if not is_degraded_trading_model(m))
+                if not non_degraded and not exp_slug:
+                    return None
+                cfg = dataclass_replace(cfg, models=non_degraded)
+            if is_qwen:
+                exec_cwd: Optional[str] = None
+                if allow_readonly_tools and os.path.isdir(_ROOT_DIR):
+                    exec_cwd = _ROOT_DIR
+                else:
+                    try:
+                        cand_cwd = resolve_bot_cli_base()
+                        if cand_cwd and os.path.isdir(cand_cwd):
+                            exec_cwd = cand_cwd
+                    except Exception:
+                        exec_cwd = None
+                text, model_id = query_qwen_cli_chat(
+                    prompt,
+                    cfg,
+                    explicit_model=exp_slug,
+                    timeout_sec=timeout_sec,
+                    require_json=require_json,
+                    exec_cwd=exec_cwd,
+                    allow_readonly_tools=allow_readonly_tools,
+                    run_fn=subprocess.run,
+                    failure_sink=failure_sink,
+                )
+            else:
+                text, model_id = query_claude_code_chat(
+                    prompt,
+                    cfg,
+                    explicit_model=exp_slug,
+                    timeout_sec=timeout_sec,
+                    require_json=require_json,
+                    run_fn=subprocess.run,
+                    failure_sink=failure_sink,
+                )
         else:
-            try:
-                cand_cwd = resolve_bot_cli_base()
-                if cand_cwd and os.path.isdir(cand_cwd):
-                    exec_cwd = cand_cwd
-            except Exception:
-                exec_cwd = None
-        text, model_id = query_qwen_cli_chat(
-            prompt,
-            cfg,
-            explicit_model=exp_slug,
-            timeout_sec=timeout_sec,
-            require_json=require_json,
-            exec_cwd=exec_cwd,
-            allow_readonly_tools=allow_readonly_tools,
-            run_fn=subprocess.run,
-            failure_sink=lambda slug, detail: self.record_external_transport_failure("qwen_cli", slug, detail),
-        )
+            return None
+
         if not text:
             return None
-        self.record_external_transport_success("qwen_cli")
+        self.record_external_transport_success(t_name)
         self.last_model_used = model_id
         self._cache_put(
             selected_model or model_id or "",
@@ -1439,36 +1444,9 @@ class LlmClient(LlmQuotaRouterMixin):
                 logger.debug("Failed recording %s topic turn for %s: %s", label, topic_key, exc)
         return out_text
 
-    def _query_openai_compat_topic(
+    def _query_external_transport_topic(
         self,
-        prompt: str,
-        *,
-        selected_model: str = "",
-        explicit_model: str = "",
-        timeout_sec: float,
-        cache_ttl_sec: float,
-        now: float,
-        require_json: bool,
-        topic_key: Optional[str] = None,
-        allow_unmocked: bool = False,
-    ) -> Optional[str]:
-        """Run an OpenAI-compatible REST turn with topic rolling_history prefix and memory continuity."""
-        return self._query_stateless_topic_adapter(
-            prompt,
-            self._query_openai_compat_fallback,
-            selected_model=selected_model,
-            explicit_model=explicit_model,
-            timeout_sec=timeout_sec,
-            cache_ttl_sec=cache_ttl_sec,
-            now=now,
-            require_json=require_json,
-            topic_key=topic_key,
-            allow_unmocked=allow_unmocked,
-            label="OpenAI-compat",
-        )
-
-    def _query_qwen_cli_topic(
-        self,
+        transport_name: str,
         prompt: str,
         *,
         selected_model: str = "",
@@ -1481,15 +1459,17 @@ class LlmClient(LlmQuotaRouterMixin):
         allow_unmocked: bool = False,
         allow_readonly_tools: bool = False,
     ) -> Optional[str]:
-        """Run a Qwen CLI turn with topic rolling_history prefix and memory continuity."""
-        query_fn = (
-            (lambda p, **kw: self._query_qwen_cli_fallback(p, allow_readonly_tools=True, **kw))
-            if allow_readonly_tools
-            else self._query_qwen_cli_fallback
-        )
+        """Run any external transport turn with topic rolling_history prefix and memory continuity."""
+        t_name = transport_name.strip().lower()
+        label = self._EXTERNAL_TRANSPORT_LABELS.get(t_name, t_name)
         return self._query_stateless_topic_adapter(
             prompt,
-            query_fn,
+            lambda p, **kw: self._query_external_transport(
+                t_name,
+                p,
+                allow_readonly_tools=(allow_readonly_tools and t_name == "qwen_cli"),
+                **kw,
+            ),
             selected_model=selected_model,
             explicit_model=explicit_model,
             timeout_sec=timeout_sec,
@@ -1498,90 +1478,7 @@ class LlmClient(LlmQuotaRouterMixin):
             require_json=require_json,
             topic_key=topic_key,
             allow_unmocked=allow_unmocked,
-            label="Qwen CLI",
-        )
-
-    def _query_claude_code_fallback(
-        self,
-        prompt: str,
-        *,
-        selected_model: str = "",
-        explicit_model: str = "",
-        timeout_sec: float,
-        cache_ttl_sec: float,
-        now: float,
-        require_json: bool,
-    ) -> Optional[str]:
-        """Query Claude Code CLI across configured subscription models (strictly headless one-shot)."""
-        if self.external_transport_failure_active("claude_code"):
-            logger.info("Claude Code transport in failure cooldown; skipping external route.")
-            return None
-        _, exp_slug = strip_claude_code_prefix(explicit_model)
-        cfg = resolve_claude_code_config(
-            bin_path=self._claude_code_bin,
-            models=self._claude_code_models,
-            allow_empty_models=bool(exp_slug),
-        )
-        if cfg is None:
-            return None
-        if not exp_slug or not is_degraded_trading_model(exp_slug):
-            non_degraded = tuple(m for m in cfg.models if not is_degraded_trading_model(m))
-            if not non_degraded and not exp_slug:
-                return None
-            cfg = ClaudeCodeConfig(
-                bin_path=cfg.bin_path,
-                models=non_degraded,
-                primary_topics=cfg.primary_topics,
-            )
-        text, model_id = query_claude_code_chat(
-            prompt,
-            cfg,
-            explicit_model=exp_slug,
-            timeout_sec=timeout_sec,
-            require_json=require_json,
-            run_fn=subprocess.run,
-            failure_sink=lambda slug, detail: self.record_external_transport_failure("claude_code", slug, detail),
-        )
-        if not text:
-            return None
-        self.record_external_transport_success("claude_code")
-        self.last_model_used = model_id
-        self._cache_put(
-            selected_model or model_id or "",
-            prompt,
-            now=now,
-            text=text,
-            model_used=model_id,
-            cache_ttl_sec=cache_ttl_sec,
-        )
-        return text
-
-    def _query_claude_code_topic(
-        self,
-        prompt: str,
-        *,
-        selected_model: str = "",
-        explicit_model: str = "",
-        timeout_sec: float,
-        cache_ttl_sec: float,
-        now: float,
-        require_json: bool,
-        topic_key: Optional[str] = None,
-        allow_unmocked: bool = False,
-    ) -> Optional[str]:
-        """Run a Claude Code CLI turn with topic rolling_history prefix and memory continuity."""
-        return self._query_stateless_topic_adapter(
-            prompt,
-            self._query_claude_code_fallback,
-            selected_model=selected_model,
-            explicit_model=explicit_model,
-            timeout_sec=timeout_sec,
-            cache_ttl_sec=cache_ttl_sec,
-            now=now,
-            require_json=require_json,
-            topic_key=topic_key,
-            allow_unmocked=allow_unmocked,
-            label="Claude Code",
+            label=label,
         )
 
     def _query_rest_fallback(
@@ -1804,75 +1701,49 @@ class LlmClient(LlmQuotaRouterMixin):
                 )
             return result_text
 
-        # 1a. Direct Qwen Code CLI routing when targeted (e.g. "qwen_cli:qwen4-max")
-        #     with automatic fallback to Claude Code subscription, then agy CLI when allow_cli_fallback=True.
-        tried_qwen_cli = False
-        tried_claude_code = False
-        is_explicit_qwen, explicit_qwen_slug = strip_qwen_cli_prefix(selected_model)
-        if is_explicit_qwen:
-            if allow_unmocked or qwen_mocked:
-                tried_qwen_cli = True
-                if qwen_direct_out := self._query_qwen_cli_topic(
-                    prompt,
-                    selected_model=selected_model,
-                    explicit_model=explicit_qwen_slug,
-                    timeout_sec=timeout_sec,
-                    cache_ttl_sec=cache_ttl_sec,
-                    now=now,
-                    require_json=require_json,
-                    topic_key=topic_key,
-                    allow_unmocked=allow_unmocked,
-                    allow_readonly_tools=include_repo_rules,
-                ):
-                    return _finalize(qwen_direct_out)
-                if allow_cli_fallback:
-                    fallback_state["used"] = True
-                    if not tried_claude_code and (allow_unmocked or claude_mocked):
-                        cc_model = resolve_claude_code_fallback_model()
-                        if cc_model:
-                            tried_claude_code = True
-                            _, cc_slug = strip_claude_code_prefix(cc_model)
-                            if cc_out := self._query_claude_code_topic(
-                                prompt,
-                                selected_model=cc_model,
-                                explicit_model=cc_slug,
-                                timeout_sec=timeout_sec,
-                                cache_ttl_sec=cache_ttl_sec,
-                                now=now,
-                                require_json=require_json,
-                                topic_key=topic_key,
-                                allow_unmocked=allow_unmocked,
-                            ):
-                                return _finalize(cc_out)
-                    fallback_cli_model = self._resolve_agy_cli_fallback_model(
-                        base_cli_model=base_cli_model,
-                        allow_unmocked=allow_unmocked,
-                        escalate_high_effort=escalate_high_effort,
-                        urgent_escalation=urgent_escalation,
-                        escalate_xhigh=bool(include_repo_rules or escalate_xhigh),
-                        now=now,
-                    )
-                    logger.warning(
-                        "Qwen CLI route '%s' failed for topic '%s'; falling back to agy CLI model '%s'.",
-                        selected_model,
-                        topic_key or "detached",
-                        fallback_cli_model,
-                    )
-                    selected_model = fallback_cli_model
-                else:
-                    return _finalize(None)
-            else:
+        # 1a. Unified direct external-transport routing (qwen_cli, claude_code, openai_compat)
+        #     with automatic fallback chain (qwen_cli -> claude_code -> agy CLI when allow_cli_fallback=True).
+        can_run_external = {
+            "qwen_cli": allow_unmocked or qwen_mocked,
+            "claude_code": allow_unmocked or claude_mocked,
+            "openai_compat": allow_unmocked or rest_mocked,
+        }
+        tried_external: set[str] = set()
+        ext_transport, ext_slug, is_explicit_ext = parse_model_transport(selected_model)
+        if is_explicit_ext:
+            if not can_run_external.get(ext_transport, False):
                 return _finalize(None)
-
-        # 1a-cc. Direct Claude Code CLI routing (subscription fallback) with agy CLI fallback.
-        is_explicit_claude, explicit_claude_slug = strip_claude_code_prefix(selected_model)
-        if is_explicit_claude:
-            if allow_unmocked or claude_mocked:
-                tried_claude_code = True
-                if claude_direct_out := self._query_claude_code_topic(
+            tried_external.add(ext_transport)
+            if direct_out := self._query_external_transport_topic(
+                ext_transport,
+                prompt,
+                selected_model=selected_model,
+                explicit_model=ext_slug,
+                timeout_sec=timeout_sec,
+                cache_ttl_sec=cache_ttl_sec,
+                now=now,
+                require_json=require_json,
+                topic_key=topic_key,
+                allow_unmocked=allow_unmocked,
+                allow_readonly_tools=include_repo_rules,
+            ):
+                return _finalize(direct_out)
+            if not allow_cli_fallback:
+                return _finalize(None)
+            fallback_state["used"] = True
+            if (
+                ext_transport == "qwen_cli"
+                and "claude_code" not in tried_external
+                and can_run_external["claude_code"]
+                and (cc_model := resolve_claude_code_fallback_model())
+            ):
+                tried_external.add("claude_code")
+                _, cc_slug = strip_claude_code_prefix(cc_model)
+                if cc_out := self._query_external_transport_topic(
+                    "claude_code",
                     prompt,
-                    selected_model=selected_model,
-                    explicit_model=explicit_claude_slug,
+                    selected_model=cc_model,
+                    explicit_model=cc_slug,
                     timeout_sec=timeout_sec,
                     cache_ttl_sec=cache_ttl_sec,
                     now=now,
@@ -1880,81 +1751,35 @@ class LlmClient(LlmQuotaRouterMixin):
                     topic_key=topic_key,
                     allow_unmocked=allow_unmocked,
                 ):
-                    return _finalize(claude_direct_out)
-                if allow_cli_fallback:
-                    fallback_state["used"] = True
-                    fallback_cli_model = self._resolve_agy_cli_fallback_model(
-                        base_cli_model=base_cli_model,
-                        allow_unmocked=allow_unmocked,
-                        escalate_high_effort=escalate_high_effort,
-                        urgent_escalation=urgent_escalation,
-                        escalate_xhigh=bool(include_repo_rules or escalate_xhigh),
-                        now=now,
-                    )
-                    logger.warning(
-                        "Claude Code route '%s' failed for topic '%s'; falling back to agy CLI model '%s'.",
-                        selected_model,
-                        topic_key or "detached",
-                        fallback_cli_model,
-                    )
-                    selected_model = fallback_cli_model
-                else:
-                    return _finalize(None)
-            else:
-                return _finalize(None)
+                    return _finalize(cc_out)
+            fallback_cli_model = self._resolve_agy_cli_fallback_model(
+                base_cli_model=base_cli_model,
+                allow_unmocked=allow_unmocked,
+                escalate_high_effort=escalate_high_effort,
+                urgent_escalation=urgent_escalation,
+                escalate_xhigh=bool(include_repo_rules or escalate_xhigh),
+                now=now,
+            )
+            logger.warning(
+                "%s route '%s' failed for topic '%s'; falling back to agy CLI model '%s'.",
+                self._EXTERNAL_TRANSPORT_LABELS.get(ext_transport, ext_transport),
+                selected_model,
+                topic_key or "detached",
+                fallback_cli_model,
+            )
+            selected_model = fallback_cli_model
 
-        # 1b. Direct OpenAI-compatible REST routing when explicitly targeted (e.g. "openai_compat:glm-5.4")
-        #     or delegated via soft-conserve (allow_cli_fallback=True falls back cleanly to agy CLI on failure).
-        tried_openai_compat = False
-        is_explicit_openai, explicit_openai_slug = strip_openai_compat_prefix(selected_model)
-        if is_explicit_openai:
-            if allow_unmocked or rest_mocked:
-                tried_openai_compat = True
-                if openai_direct_out := self._query_openai_compat_topic(
-                    prompt,
-                    selected_model=selected_model,
-                    explicit_model=explicit_openai_slug,
-                    timeout_sec=timeout_sec,
-                    cache_ttl_sec=cache_ttl_sec,
-                    now=now,
-                    require_json=require_json,
-                    topic_key=topic_key,
-                    allow_unmocked=allow_unmocked,
-                ):
-                    return _finalize(openai_direct_out)
-                if allow_cli_fallback:
-                    fallback_state["used"] = True
-                    fallback_cli_model = self._resolve_agy_cli_fallback_model(
-                        base_cli_model=base_cli_model,
-                        allow_unmocked=allow_unmocked,
-                        escalate_high_effort=escalate_high_effort,
-                        urgent_escalation=urgent_escalation,
-                        escalate_xhigh=bool(include_repo_rules or escalate_xhigh),
-                        now=now,
-                    )
-                    logger.warning(
-                        "Soft-conserve OpenAI-compatible route '%s' failed for topic '%s'; falling back to agy CLI model '%s'.",
-                        selected_model,
-                        topic_key or "detached",
-                        fallback_cli_model,
-                    )
-                    selected_model = fallback_cli_model
-                else:
-                    return _finalize(None)
-            else:
-                return _finalize(None)
-
-        # 1c. Automatic <=25% quota soft-conservation for non-self-heal stateless topics (macro/guard).
+        # 1b. Automatic <=25% quota soft-conservation for non-self-heal stateless topics (macro/guard).
         #     Self-healing topics (auto_technical_repair) and explicit per-call/per-topic overrides are never shifted.
         if (
-            not tried_qwen_cli
-            and not tried_openai_compat
+            "qwen_cli" not in tried_external
+            and "openai_compat" not in tried_external
             and topic_key
             and not include_repo_rules
             and not explicit_call_model
             and not getattr(self, "_explicit_model", False)
             and not topic_explicit_override
-            and (allow_unmocked or rest_mocked)
+            and can_run_external["openai_compat"]
         ):
             oai_soft_model = resolve_configured_openai_compat_model(
                 url=self._openai_compat_url,
@@ -1976,8 +1801,9 @@ class LlmClient(LlmQuotaRouterMixin):
                         oai_override,
                         oai_reason,
                     )
-                    tried_openai_compat = True
-                    if openai_soft_out := self._query_openai_compat_topic(
+                    tried_external.add("openai_compat")
+                    if openai_soft_out := self._query_external_transport_topic(
+                        "openai_compat",
                         prompt,
                         selected_model=oai_override,
                         explicit_model=oai_slug,
@@ -2023,27 +1849,25 @@ class LlmClient(LlmQuotaRouterMixin):
             if handled:
                 return _finalize(cli_out)
 
-        # 3a. Optional OpenAI-compatible REST resilience fallback (configured via OPENAI_COMPAT_FALLBACK_*)
-        if not tried_openai_compat and (allow_unmocked or rest_mocked):
+        # 3a. Unified external resilience fallbacks (OpenAI-compat -> Qwen CLI -> Claude Code)
+        for fb_transport in ("openai_compat", "qwen_cli", "claude_code"):
+            if fb_transport in tried_external or not can_run_external.get(fb_transport, False):
+                continue
+            fb_selected = selected_model
+            fb_explicit = ""
+            if fb_transport == "claude_code":
+                cc_model = resolve_claude_code_fallback_model()
+                if not cc_model:
+                    continue
+                fb_selected = cc_model
+                _, fb_explicit = strip_claude_code_prefix(cc_model)
             fallback_state["used"] = True
-            if openai_out := self._query_openai_compat_topic(
+            tried_external.add(fb_transport)
+            if fb_out := self._query_external_transport_topic(
+                fb_transport,
                 prompt,
-                selected_model=selected_model,
-                timeout_sec=timeout_sec,
-                cache_ttl_sec=cache_ttl_sec,
-                now=now,
-                require_json=require_json,
-                topic_key=topic_key,
-                allow_unmocked=allow_unmocked,
-            ):
-                return _finalize(openai_out)
-
-        # 3b. Optional Qwen Code CLI resilience fallback (headless for trading/macro; read-only workspace tools for SRE)
-        if not tried_qwen_cli and (allow_unmocked or qwen_mocked):
-            fallback_state["used"] = True
-            if qwen_out := self._query_qwen_cli_topic(
-                prompt,
-                selected_model=selected_model,
+                selected_model=fb_selected,
+                explicit_model=fb_explicit,
                 timeout_sec=timeout_sec,
                 cache_ttl_sec=cache_ttl_sec,
                 now=now,
@@ -2052,27 +1876,7 @@ class LlmClient(LlmQuotaRouterMixin):
                 allow_unmocked=allow_unmocked,
                 allow_readonly_tools=include_repo_rules,
             ):
-                return _finalize(qwen_out)
-
-        # 3b-cc. Optional Claude Code CLI resilience fallback (subscription-backed, strictly headless).
-        if not tried_claude_code and (allow_unmocked or claude_mocked):
-            cc_model = resolve_claude_code_fallback_model()
-            if cc_model:
-                fallback_state["used"] = True
-                tried_claude_code = True
-                _, cc_slug = strip_claude_code_prefix(cc_model)
-                if cc_out := self._query_claude_code_topic(
-                    prompt,
-                    selected_model=cc_model,
-                    explicit_model=cc_slug,
-                    timeout_sec=timeout_sec,
-                    cache_ttl_sec=cache_ttl_sec,
-                    now=now,
-                    require_json=require_json,
-                    topic_key=topic_key,
-                    allow_unmocked=allow_unmocked,
-                ):
-                    return _finalize(cc_out)
+                return _finalize(fb_out)
 
         # 3c. Direct Google AI Studio REST API fallback if API key is provided
         if self.api_key:

@@ -14,11 +14,11 @@ from typing import Any, Callable, Optional
 
 from botcore import clean_scalar_str, optional_env
 from intelligence.sentiment.llm_transport_base import (
+    HEADLESS_ANALYTICAL_SYSTEM_PROMPT,
     HeadlessCliTransportBase,
     extract_cli_dict_payload,
     extract_cli_result_event,
     resolve_headless_cli_config,
-    run_headless_cli_chat,
     strip_think_blocks,
 )
 from state_io import parse_json_payload
@@ -27,15 +27,7 @@ logger = logging.getLogger("intelligence.sentiment.qwen_cli_runner")
 
 QWEN_CLI_MODEL_PREFIX: str = "qwen_cli:"
 DEFAULT_QWEN_CLI_AUTH_TYPE: str = "qwen-subscription"
-QWEN_CLI_HEADLESS_SYSTEM_PROMPT: str = (
-    "You are a stateless analytical engine. "
-    "You have NO shell, NO filesystem access, and NO tools. "
-    "Analyze strictly the telemetry, [TOPIC MEMORY], and data provided in the user prompt. "
-    "Never emit tool calls, pseudo-tool invocations (such as run_shell_command or read_file), "
-    "or JSON blocks containing shell commands. "
-    "Follow the exact output format requested by the user prompt and always finish with "
-    "the exact single JSON object schema requested."
-)
+QWEN_CLI_HEADLESS_SYSTEM_PROMPT: str = HEADLESS_ANALYTICAL_SYSTEM_PROMPT
 QWEN_CLI_READONLY_TOOLS: tuple[str, ...] = (
     "read_file",
     "grep_search",
@@ -336,27 +328,17 @@ def query_qwen_cli_chat(
     failure_sink: Optional[Callable[[str, str], None]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """Query Qwen Code CLI across candidate models via stdin (headless by default, or read-only SRE mode)."""
-    if config is None:
-        return None, None
-    return run_headless_cli_chat(
+    return QwenCliTransport.query_chat(
         prompt,
-        bin_path=config.bin_path,
+        config,
         explicit_model=explicit_model,
-        config_models=config.models,
-        strip_fn=QwenCliTransport.strip_prefix,
-        build_command=lambda slug: QwenCliTransport.build_command(
-            config, slug, allow_readonly_tools=allow_readonly_tools
-        ),
-        extract_text=QwenCliTransport.extract_text,
-        format_model_id=QwenCliTransport.format_model_id,
-        transport_label=QwenCliTransport.transport_label,
-        logger=logger,
         timeout_sec=timeout_sec,
         require_json=require_json,
         exec_cwd=exec_cwd,
         run_fn=run_fn,
         failure_sink=failure_sink,
-        reject_json_payload=QwenCliTransport.reject_json_payload,
+        logger=logger,
+        command_kwargs={"allow_readonly_tools": allow_readonly_tools},
     )
 
 

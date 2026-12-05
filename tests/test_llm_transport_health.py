@@ -266,8 +266,8 @@ def test_client_cooldown_skips_qwen_subprocess_and_recovers(qwen_primary_env, mo
     assert agy_models == ["gemini-4-neon-medium", "gemini-4-neon-medium"]
 
     # Resilience fallback (step 3b) is also gated during cooldown.
-    assert client._query_qwen_cli_fallback(
-        "direct", timeout_sec=5.0, cache_ttl_sec=0.0, now=time.time(), require_json=False,
+    assert client._query_external_transport(
+        "qwen_cli", "direct", timeout_sec=5.0, cache_ttl_sec=0.0, now=time.time(), require_json=False,
     ) is None
     assert len(qwen_runs) == 1
 
