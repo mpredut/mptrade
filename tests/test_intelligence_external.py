@@ -759,6 +759,30 @@ class TestOrderGuardPillar2Integration(TempDirTestCase):
         self.assertTrue(dec_fuel.allowed)
         self.assertNotIn("whale_squeeze_or_accumulation_active", dec_fuel.reason)
 
+    def test_orderbook_wall_sell_veto_requires_oi_not_unwinding(self):
+        """Bid support defers a SELL only while OI is not unwinding; falling OI marks the bids as
+        long-liquidation cascade fuel and releases the veto (symmetric with the whale OI gate)."""
+        guard = OrderbookWallGuard(oi_unwinding_floor_pct=-1.5)
+
+        def snap(oi_1h):
+            return OrderbookSnapshot(
+                symbol="BTCUSDC", mid_price=42000.0, bid_depth_usd=6_000_000.0, ask_depth_usd=800_000.0,
+                imbalance_ratio=0.88, largest_bid_wall_usd=3_900_000.0, largest_bid_wall_price=41585.0,
+                largest_ask_wall_usd=50_000.0, largest_ask_wall_price=42367.0, ts=time.time(),
+                oi_1h_chg_pct=oi_1h,
+            )
+
+        # OI rising (+2%/1h): genuine bid support -> SELL deferred.
+        dec_support = guard.check("BTCUSDC", "SELL", snapshot=snap(2.0))
+        self.assertFalse(dec_support.allowed)
+        self.assertEqual(dec_support.brake_action, BrakeAction.DEFER_WAIT)
+        # OI unwinding (-3.4%/1h): bids are cascade fuel -> veto released.
+        dec_fuel = guard.check("BTCUSDC", "SELL", snapshot=snap(-3.4))
+        self.assertTrue(dec_fuel.allowed)
+        # No OI context: keep the existing veto (fail-closed).
+        dec_noctx = guard.check("BTCUSDC", "SELL", snapshot=snap(None))
+        self.assertFalse(dec_noctx.allowed)
+
     def test_bybit_collector_symbol_variants_and_cascade_guard_sell_symmetry(self):
         collector = BybitLiquidationCollector(symbols=["BTCUSDT"])
         t0 = time.time()

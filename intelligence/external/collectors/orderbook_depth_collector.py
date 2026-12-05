@@ -77,6 +77,9 @@ class OrderbookSnapshot:
     agg_spot_cvd_source: Optional[str] = None
     bid_wall_bucket_step: float = 0.0
     ask_wall_bucket_step: float = 0.0
+    # Cross-telemetry context (enriched at guard-eval time from the whale snapshot): OI 1h change lets
+    # the wall guard tell genuine bid support from long-liquidation cascade fuel (bids pulled/eaten).
+    oi_1h_chg_pct: Optional[float] = None
 
     to_dict = asdict
 
@@ -121,6 +124,7 @@ class OrderbookSnapshot:
             agg_spot_cvd_source=str(data["agg_spot_cvd_source"]).strip() if data.get("agg_spot_cvd_source") else None,
             bid_wall_bucket_step=_clean_dict_float(data, "bid_wall_bucket_step", 0.0, nonneg=True),
             ask_wall_bucket_step=_clean_dict_float(data, "ask_wall_bucket_step", 0.0, nonneg=True),
+            oi_1h_chg_pct=safe_float(data.get("oi_1h_chg_pct"), default=None),
         )
 
 

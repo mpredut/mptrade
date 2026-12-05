@@ -10,6 +10,7 @@ Executes in 0 ms (reads local cachedb/ telemetry, zero network calls during orde
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any, Dict, Optional, Tuple
 
 from botcore import (
@@ -118,6 +119,7 @@ def check_external_order_guards(
         *,
         log_scale: bool = False,
         use_brake_value_in_title: bool = False,
+        snapshot_enricher=None,
     ) -> Optional[Tuple[bool, str, float]]:
         nonlocal effective_scale, active_reason
         g_mode = validate_guard_mode_cfg(m[mode_key], mode_key)
@@ -127,6 +129,8 @@ def check_external_order_guards(
             return None
         try:
             snap = fetch_guard_snapshot(collector_fn(), symbol, now=now_ts, allow_network=False)
+            if snapshot_enricher is not None and snap is not None:
+                snap = snapshot_enricher(snap)
             guard = build_guard()
             dec = guard.check(symbol, order_side, **{kw_name: snap}, now=now_ts)
             d_allowed, d_brake, d_scale, d_reason = unpack_guard_decision(
@@ -193,6 +197,18 @@ def check_external_order_guards(
     )) is not None:
         return veto
 
+    # Bid "support" is cascade fuel while OI unwinds: enrich the orderbook snapshot with the whale OI
+    # 1h change (local cache, SELL only) so the wall guard de-weight it symmetrically with GI_WHALE.
+    def _enrich_orderbook_oi(snap):
+        if order_side != "SELL":
+            return snap
+        try:
+            w_snap = fetch_guard_snapshot(get_whale_collector(), symbol, now=now_ts, allow_network=False)
+            oi_1h = safe_float(obj_attr(w_snap, "open_interest_1h_change_pct"), default=None) if w_snap is not None else None
+        except Exception:
+            oi_1h = None
+        return dataclasses.replace(snap, oi_1h_chg_pct=oi_1h) if oi_1h is not None else snap
+
     # 2. GI_OBOOK: Orderbook Depth & Whale Limit Wall Guard
     if (veto := _eval_ext_guard(
         "orderbook_wall_guard_mode", "GI_OBOOK", get_orderbook_collector,
@@ -200,8 +216,9 @@ def check_external_order_guards(
             min_buy_imbalance=m["min_buy_imbalance"],
             max_sell_imbalance=m["max_sell_imbalance"],
             whale_wall_usd_limit=m["whale_wall_usd_limit"],
+            oi_unwinding_floor_pct=m["whale_accumulation_min_oi_1h_pct"],
         ),
-        "snapshot", "ORDERBOOK", "orderbook",
+        "snapshot", "ORDERBOOK", "orderbook", snapshot_enricher=_enrich_orderbook_oi,
     )) is not None:
         return veto
 

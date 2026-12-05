@@ -18,6 +18,7 @@ from typing import Optional
 from botcore import (
     clean_scale,
     obj_attr_first,
+    safe_float,
     safe_nonneg_float,
     safe_pos_float,
 )
@@ -45,6 +46,7 @@ class OrderbookWallGuard(OrderGuardEvaluatorBase):
         min_buy_imbalance: float = 0.25,     # Below 0.25 (asks 3:1 over bids) is unfavorable for BUY
         max_sell_imbalance: float = 0.75,    # Above 0.75 (bids 3:1 over asks) is unfavorable for SELL
         whale_wall_usd_limit: float = 1_000_000.0,
+        oi_unwinding_floor_pct: float = -1.5,
     ) -> None:
         super().__init__(collector=collector)
         self.min_buy_imbalance = clean_scale(
@@ -60,6 +62,9 @@ class OrderbookWallGuard(OrderGuardEvaluatorBase):
             allow_percent=True,
         )
         self.whale_wall_usd_limit = safe_pos_float(whale_wall_usd_limit, default=1_000_000.0) or 1_000_000.0
+        # OI 1h floor below which bid support is long-liquidation cascade fuel (bids pulled/eaten), not
+        # genuine support -- symmetric with the whale accumulation OI gate. None OI = no context = keep veto.
+        self.oi_unwinding_floor_pct = safe_float(oi_unwinding_floor_pct, default=-1.5)
 
     def _evaluate_external_snapshot(
         self, side_norm: str, snapshot: OrderbookSnapshot
@@ -100,7 +105,12 @@ class OrderbookWallGuard(OrderGuardEvaluatorBase):
 
         # 2. Evaluate SELL side against bid walls and heavy bid imbalance
         if side_norm == "SELL":
-            if imb > self.max_sell_imbalance:
+            # De-weight bid "support" while OI is unwinding: in a long-liquidation cascade those bids are
+            # pulled/eaten, so a bid-heavy book or a dominant bid wall is cascade fuel, not support
+            # (BTC 5 Dec). Symmetric with the whale accumulation OI gate; no OI context keeps the veto.
+            oi_1h = safe_float(obj_attr_first(snapshot, "oi_1h_chg_pct"), default=None)
+            oi_unwinding = oi_1h is not None and oi_1h <= self.oi_unwinding_floor_pct
+            if imb > self.max_sell_imbalance and not oi_unwinding:
                 return GuardDecision.defer(
                     guard_name="OrderbookWallGuard",
                     reason=f"orderbook_heavily_bid_supported (imbalance={imb:.2f} > {self.max_sell_imbalance:.2f})",
@@ -109,7 +119,7 @@ class OrderbookWallGuard(OrderGuardEvaluatorBase):
             # 0.0 (ask wall only) to 1.0 (bid wall only); same scale as the depth imbalance ratio.
             wall_total_usd = bid_wall_usd + ask_wall_usd
             wall_imb = bid_wall_usd / wall_total_usd if wall_total_usd > 0.0 else 0.5
-            if bid_wall_usd >= self.whale_wall_usd_limit and wall_imb > self.max_sell_imbalance:
+            if bid_wall_usd >= self.whale_wall_usd_limit and wall_imb > self.max_sell_imbalance and not oi_unwinding:
                 return GuardDecision.defer(
                     guard_name="OrderbookWallGuard",
                     reason=(
