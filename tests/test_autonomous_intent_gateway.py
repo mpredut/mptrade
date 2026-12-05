@@ -7218,6 +7218,32 @@ def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_braking_fall(t
     rec, _ = _run(_lane_intent("SELL", conf=0.88, px=50070.0), kin=(-0.60, 0.20))
     assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "guarded"
 
+    # Without any patching: the venue's compact order rows carry no ids, so the bot fill must be recognised from
+    # the trade rows (regression: on Binance the grace saw nothing and a stop-loss went out 13 minutes after a bot buy)
+    inst.probe_entry_gates.return_value = "profit_guard"
+    buy_ms = (time.time() - 780.0) * 1000.0
+    inst._provider.get_orders.return_value = [{"price": 50500.0, "qty": 0.01, "side": "BUY", "timestamp": buy_ms}]
+    inst._provider.get_trade_orders.return_value = [
+        {"orderId": "m1", "clientOrderId": "and_00c3114d84d3", "price": "50400", "qty": "0.01", "side": "BUY", "time": buy_ms - 60000.0},
+        {"orderId": "b1", "clientOrderId": "AGB879913a9a87e7", "price": "50500", "qty": "0.01", "side": "BUY", "time": buy_ms},
+    ]
+    found = gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 3600.0)
+    assert found["actor"] == "BOT" and found["price"] == pytest.approx(50500.0)
+    assert inst._provider.get_trade_orders.call_args.args == ("BUY", "BTCUSDC", 3600.0)
+    inst.place.reset_mock()
+    with patch.object(gw, "_dispatch_notify", return_value=True), \
+         patch.object(gw, "_resolve_live_kinematics_5m", return_value=(None, None)):
+        rec = gw.process_intent(_lane_intent("SELL", conf=0.93, px=50060.0), instruments_map={"BTC": inst})
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: bot BUY 13.")
+    inst.place.assert_not_called()
+    # Only the operator bought (no bot fill): the grace does not apply
+    inst._provider.get_trade_orders.return_value = inst._provider.get_trade_orders.return_value[:1]
+    assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 3600.0) is None
+    # Compact rows alone identify nobody
+    inst._provider.get_trade_orders.return_value = []
+    assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 3600.0) is None
+
     # The kinematics reader returns the producer's fresh 5m velocity and acceleration, and nothing when stale
     from cachetrend import CacheShortTrendManager
     from cachepaths import resolve_cachedb_filepath

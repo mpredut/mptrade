@@ -617,13 +617,21 @@ class AutonomousIntentGateway:
         if opp not in ("BUY", "SELL"):
             return None
         prov = getattr(inst, "_provider", None)
-        get_orders_fn = getattr(prov, "get_orders", None) if prov is not None else None
-        if not callable(get_orders_fn):
-            return None
-        try:
-            raw_orders = get_orders_fn(inst.symbol, opp, window_sec)
-        except Exception:
-            return None
+        raw_orders = None
+        # get_trade_orders keeps the order and client ids that tell who traded; get_orders may return compact rows.
+        for fetch_name, fetch_args in (
+            ("get_trade_orders", (opp, inst.symbol, window_sec)),
+            ("get_orders", (inst.symbol, opp, window_sec)),
+        ):
+            fetch_fn = getattr(prov, fetch_name, None) if prov is not None else None
+            if not callable(fetch_fn):
+                continue
+            try:
+                raw_orders = fetch_fn(*fetch_args)
+            except Exception:
+                raw_orders = None
+            if isinstance(raw_orders, list) and raw_orders:
+                break
         if not isinstance(raw_orders, list) or not raw_orders:
             return None
         inst_venue = getattr(inst, "provider_name", None)
