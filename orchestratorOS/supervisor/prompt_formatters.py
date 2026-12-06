@@ -349,7 +349,9 @@ def _format_crypto_supervisor_rules(
         priorities_falling_sfx="",
         priorities_flow_lbl="flow",
         regime_classify="Classify each symbol from `long_trend`, 4h/1d structure and `7d` first.",
-        regime_base_flow="real spot flow positive on 1h, not only 15m",
+        regime_base_flow=(
+            "a 1h close above the prior swing high on positive 1h flow: then trade it as RANGE/UP despite `7d`/macro"
+        ),
         regime_range_buy="",
         regime_tail="The 52-week low is not support: its break, or a break of the 4h/1d swing low, on volume is an exit signal, not a reason to hold or add.",
         exits_hdr="EXITS (your main job)",
@@ -372,18 +374,27 @@ def _format_crypto_supervisor_rules(
         entries_body=(
             "Your BUY passes the same profit and trend gates as a bot order; prefer resting bids at support "
             "(`VAL`, prior swing low, bid wall) to buying near spot. "
-            f"A BUY with `confidence>={override_conf:g}` bypasses the profit gate only (use it for a completed base with strong 1h/4h spot inflow, not a bounce); "
+            f"A BUY with `confidence>={override_conf:g}` bypasses the profit gate only: your lane for a completed base above `last_sell_px` "
+            "(buy the pullback holding the reclaimed high/`VAH`, its negative 5m/15m flow is no veto; "
+            "a loss streak shrinks the tranche, not the lane); "
             "the trend gate always refuses a BUY near spot while the short trend falls (a deep resting bid is exempt). "
             f"{budget_full}never add at the same level twice and never while your previous add is beyond its `invalidation_px`. "
             "Do not enter on 90s/5m kinematics (stale by execution, reversing within minutes); "
             "use 15m/1h structure, `flow_horizons` (1h, 4h) and `spot_cvd_15m[real_spot]`."
         ),
         confidence_scorecard_sfx="",
-        compact_regime="DOWN on 4h/1d = no BUY without a completed 1h/4h base + positive 1h spot flow; a 52w-low break on volume is an exit",
+        compact_regime=(
+            "DOWN on 4h/1d = no BUY without a completed base (1h/4h higher low + 1h close above prior swing high "
+            "on positive 1h flow); a 52w-low break on volume is an exit"
+        ),
         compact_exits_extra="",
         compact_tp="TP into resistance",
         compact_orders="Bot/operator orders: never cancel or replace them (only a HIGH-urgency stop-loss frees inventory locked in their SELLs)",
-        compact_entries=f"resting bids at support, adds only at a new lower level, {budget_compact}no 90s/5m entry triggers",
+        compact_entries=(
+            f"resting bids at support, adds only at a new lower level, {budget_compact}no 90s/5m entry triggers, "
+            f"`conf>={override_conf:g}` = completed base above `last_sell_px`: buy the pullback holding that high "
+            "(negative 5m/15m flow is no veto), never the impulse"
+        ),
         compact_stops=_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE,
         compact=compact,
     )

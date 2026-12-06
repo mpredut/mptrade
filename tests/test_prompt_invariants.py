@@ -4027,6 +4027,21 @@ def test_p0_breakout_rules_cold_warm_ssot_and_vp_distance_sign_convention() -> N
         assert _CRYPTO_NO_CHASE_POLICY not in prompt_txt, f"Legacy no-chase policy must be absent in {label}"
         exp_regime = "REGIME FIRST: Classify each symbol" if label == "cold" else "Regime first: DOWN on 4h/1d = no BUY"
         assert exp_regime in prompt_txt, f"Missing regime-first rule in {label}"
+        # Reversal lane: a completed base (higher low, then a 1h close above the prior swing high) ends DOWN for the
+        # symbol and is what the profit-gate override is for; negative 5m/15m flow on a pullback is not a veto.
+        exp_base = (
+            "1h close above the prior swing high on positive 1h flow: then trade it as RANGE/UP despite `7d`/macro"
+            if label == "cold"
+            else "1h/4h higher low + 1h close above prior swing high on positive 1h flow"
+        )
+        assert exp_base in prompt_txt, f"Missing completed-base rule in {label}"
+        exp_lane = (
+            "your lane for a completed base above `last_sell_px`"
+            if label == "cold"
+            else "= completed base above `last_sell_px`: buy the pullback holding that high"
+        )
+        assert exp_lane in prompt_txt and "is no veto" in prompt_txt, f"Missing reversal override-lane rule in {label}"
+        assert "not only 15m" not in prompt_txt and "positive 1h spot flow;" not in prompt_txt, f"Stale base wording in {label}"
         assert _CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE in prompt_txt, f"Missing SSOT structural invalidation clause in {label}"
         assert "tight `invalidation_px`" not in prompt_txt, f"Legacy tight invalidation_px must be absent in {label}"
         exp_exec = _CRYPTO_POST_ONLY_LIMIT_EXEC_SPEC if label == "cold" else _CRYPTO_POST_ONLY_LIMIT_COMPACT_SPEC
