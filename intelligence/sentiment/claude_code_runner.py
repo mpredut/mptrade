@@ -57,6 +57,7 @@ CLAUDE_CODE_READONLY_EXCLUDED_TOOLS: tuple[str, ...] = tuple(
     t for t in CLAUDE_CODE_EXCLUDED_TOOLS if t not in CLAUDE_CODE_READONLY_TOOLS
 )
 CLAUDE_CODE_READONLY_MAX_TURNS: int = 10
+CLAUDE_CODE_EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 CLAUDE_CODE_READONLY_SRE_SYSTEM_PROMPT: str = (
     "You are the Lead SRE and Autonomous Technical Repair Supervisor for MPTrade. "
     "You have read-only workspace inspection tools (Read, Glob, Grep) "
@@ -231,6 +232,7 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
         post_fn: Optional[Callable[..., Any]] = None,
         exec_cwd: Optional[str] = None,
         allow_readonly_tools: bool = False,
+        effort: str = "",
     ) -> tuple[Optional[str], Optional[str]]:
         eff_query = query_fn if callable(query_fn) else query_claude_code_chat
         return eff_query(
@@ -241,6 +243,7 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
             require_json=require_json,
             exec_cwd=exec_cwd,
             allow_readonly_tools=allow_readonly_tools,
+            effort=effort,
             run_fn=run_fn,
             failure_sink=failure_sink,
         )
@@ -267,7 +270,10 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
         model_slug: str,
         *,
         allow_readonly_tools: bool = False,
+        effort: str = "",
     ) -> list[str]:
+        eff = (clean_scalar_str(effort) or "").lower()
+        valid_eff = eff if eff in CLAUDE_CODE_EFFORT_LEVELS else ""
         if allow_readonly_tools:
             return [
                 config.bin_path,
@@ -277,7 +283,7 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
                 "--model",
                 model_slug,
                 "--effort",
-                "high",
+                valid_eff or "high",
                 "--permission-mode",
                 "plan",
                 "--no-session-persistence",
@@ -292,20 +298,27 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
                 "--append-system-prompt",
                 CLAUDE_CODE_READONLY_SRE_SYSTEM_PROMPT,
             ]
-        return [
+        cmd = [
             config.bin_path,
             "-p",
             "--output-format",
             "json",
             "--model",
             model_slug,
-            "--max-turns",
-            "1",
-            "--disallowedTools",
-            *CLAUDE_CODE_EXCLUDED_TOOLS,
-            "--append-system-prompt",
-            CLAUDE_CODE_HEADLESS_SYSTEM_PROMPT,
         ]
+        if valid_eff:
+            cmd.extend(["--effort", valid_eff])
+        cmd.extend(
+            [
+                "--max-turns",
+                "1",
+                "--disallowedTools",
+                *CLAUDE_CODE_EXCLUDED_TOOLS,
+                "--append-system-prompt",
+                CLAUDE_CODE_HEADLESS_SYSTEM_PROMPT,
+            ]
+        )
+        return cmd
 
     @classmethod
     def probe_quota(
@@ -410,6 +423,7 @@ def query_claude_code_chat(
     require_json: bool = False,
     exec_cwd: Optional[str] = None,
     allow_readonly_tools: bool = False,
+    effort: str = "",
     run_fn: Optional[Callable[..., Any]] = None,
     failure_sink: Optional[Callable[[str, str], None]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
@@ -433,11 +447,12 @@ def query_claude_code_chat(
         run_fn=run_fn,
         failure_sink=failure_sink,
         logger=logger,
-        command_kwargs={"allow_readonly_tools": allow_readonly_tools},
+        command_kwargs={"allow_readonly_tools": allow_readonly_tools, "effort": effort},
     )
 
 
 __all__ = [
+    "CLAUDE_CODE_EFFORT_LEVELS",
     "CLAUDE_CODE_EXCLUDED_TOOLS",
     "CLAUDE_CODE_HEADLESS_SYSTEM_PROMPT",
     "CLAUDE_CODE_MODEL_PREFIX",

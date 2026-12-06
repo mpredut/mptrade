@@ -199,6 +199,7 @@ class OpenAiCompatTransport(LlmTransportBase):
         post_fn: Optional[Callable[..., Any]] = None,
         exec_cwd: Optional[str] = None,
         allow_readonly_tools: bool = False,
+        effort: str = "",
     ) -> tuple[Optional[str], Optional[str]]:
         eff_query = query_fn if callable(query_fn) else query_openai_compat_chat
         return eff_query(

@@ -50,6 +50,7 @@ from intelligence.sentiment.llm_quota_router import (
     resolve_configured_openai_compat_model,
     resolve_secondary_external_fallback,
     resolve_topic_execution_route,
+    resolve_transport_extreme_model,
     derive_xhigh_model_from_high,
     is_external_transport_model,
     parse_model_transport,
@@ -1210,6 +1211,7 @@ class LlmClient(LlmQuotaRouterMixin):
         now: float,
         require_json: bool,
         allow_readonly_tools: bool = False,
+        effort: str = "",
     ) -> Optional[str]:
         """Polymorphic external transport executor backed by ``LlmTransportBase`` with shared health gating & caching."""
         t_name = transport_name.strip().lower()
@@ -1250,6 +1252,7 @@ class LlmClient(LlmQuotaRouterMixin):
             post_fn=fetch_json_post,
             exec_cwd=exec_cwd,
             allow_readonly_tools=ro_tools,
+            effort=effort,
         )
         if not text:
             return None
@@ -1411,6 +1414,7 @@ class LlmClient(LlmQuotaRouterMixin):
         topic_key: Optional[str] = None,
         allow_unmocked: bool = False,
         allow_readonly_tools: bool = False,
+        effort: str = "",
     ) -> Optional[str]:
         """Run any external transport turn with topic rolling_history prefix and memory continuity."""
         t_name = transport_name.strip().lower()
@@ -1421,6 +1425,7 @@ class LlmClient(LlmQuotaRouterMixin):
                 t_name,
                 p,
                 allow_readonly_tools=allow_readonly_tools,
+                effort=effort,
                 **kw,
             ),
             selected_model=selected_model,
@@ -1654,6 +1659,20 @@ class LlmClient(LlmQuotaRouterMixin):
             "claude_code": allow_unmocked or claude_mocked,
             "openai_compat": allow_unmocked or rest_mocked,
         }
+        def _resolve_ext_effort(t_name: str, model_id: str) -> str:
+            if include_repo_rules:
+                ext_ex = resolve_transport_extreme_model(t_name)
+                if ext_ex and model_id and model_id.strip().lower() == ext_ex.lower():
+                    return "max"
+                return "high"
+            if escalate_xhigh:
+                return "xhigh"
+            if escalate_high_effort:
+                return "high"
+            if topic_key in ("auto_cryptotrade_executor", "auto_sharetrade_executor"):
+                return "medium"
+            return ""
+
         tried_external: set[str] = set()
         ext_transport, ext_slug, is_explicit_ext = parse_model_transport(selected_model)
         if is_explicit_ext:
@@ -1672,13 +1691,18 @@ class LlmClient(LlmQuotaRouterMixin):
                     topic_key=topic_key,
                     allow_unmocked=allow_unmocked,
                     allow_readonly_tools=include_repo_rules,
+                    effort=_resolve_ext_effort(ext_transport, selected_model),
                 )
             if direct_out:
                 return _finalize(direct_out)
             if not allow_cli_fallback:
                 return _finalize(None)
             fallback_state["used"] = True
-            sec_transport, sec_model = resolve_secondary_external_fallback(ext_transport)
+            sec_transport, sec_model = (
+                ("", "")
+                if include_repo_rules
+                else resolve_secondary_external_fallback(ext_transport)
+            )
             if (
                 sec_transport
                 and sec_model
@@ -1700,6 +1724,7 @@ class LlmClient(LlmQuotaRouterMixin):
                     topic_key=topic_key,
                     allow_unmocked=allow_unmocked,
                     allow_readonly_tools=include_repo_rules,
+                    effort=_resolve_ext_effort(sec_transport, sec_model),
                 ):
                     return _finalize(sec_out)
             fallback_cli_model = self._resolve_agy_cli_fallback_model(
@@ -1818,6 +1843,7 @@ class LlmClient(LlmQuotaRouterMixin):
                 topic_key=topic_key,
                 allow_unmocked=allow_unmocked,
                 allow_readonly_tools=include_repo_rules,
+                effort=_resolve_ext_effort(fb_transport, ""),
             ):
                 return _finalize(fb_out)
 

@@ -459,6 +459,34 @@ class AutonomousAIReconciler:
         # Always keep multi-model fallback armed when an external transport override is active.
         allow_cli_fallback = bool(topic_env_override and is_external_transport_model(topic_env_override))
         if (
+            resolved_topic == "auto_technical_repair"
+            and not ui_turn_pending
+            and not getattr(self.gemini_auditor, "_explicit_model", False)
+        ):
+            repair_rot_raw = (optional_env("LLM_TOPIC_ROTATION_MODELS_AUTO_TECHNICAL_REPAIR", "") or "").strip()
+            if repair_rot_raw:
+                q_snap_rep = self._load_cached_quota_snapshot()
+                rep_model, rep_reason = resolve_primary_rotation_model(
+                    q_snap_rep,
+                    rotation_models=repair_rot_raw,
+                    block_hours=24.0,
+                    sticky_active_trade=False,
+                    now_ts=eff_now_iter,
+                    asset_scope="all",
+                    escalate_high_effort=False,
+                    escalate_extreme=False,
+                )
+                if rep_model:
+                    model_override = rep_model
+                    allow_cli_fallback = is_external_transport_model(rep_model)
+                    logger.info(
+                        "[%s] Daily primary rotation selected %s (%s).",
+                        resolved_topic,
+                        rep_model,
+                        rep_reason,
+                    )
+
+        if (
             resolved_topic in ("auto_cryptotrade_executor", "auto_sharetrade_executor")
             and not topic_env_override
             and not getattr(self.gemini_auditor, "_explicit_model", False)
@@ -478,6 +506,7 @@ class AutonomousAIReconciler:
                         asset_scope=getattr(spec, "asset_scope", "all"),
                         prev_model_used=clean_scalar_str(prev_model_used) or "",
                         portfolio_summary=getattr(sensors, "portfolio_summary", None),
+                        escalate_high_effort=effective_escalate or effective_extreme,
                         escalate_extreme=effective_extreme,
                     )
             if rot_model:

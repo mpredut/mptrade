@@ -11461,9 +11461,13 @@ def test_qwen_cli_variant3_primary_crypto_executor_and_disabled_zai_config(tmp_p
     assert root_cfg.get("CLAUDE_CODE_MODELS", "") == "opus,sonnet"
     assert root_cfg.get("CLAUDE_CODE_EXTREME_MODEL", "") == "claude-fable-5-2"
     assert root_cfg.get("CLAUDE_CODE_PRIMARY_TOPICS", "") == "all"
-    assert root_cfg.get("LLM_PRIMARY_ROTATION_MODELS", "") == "claude_code:opus,gemini-4-neon-high"
+    assert root_cfg.get("LLM_PRIMARY_ROTATION_MODELS", "") == "claude_code:opus,gemini-4-neon-medium"
     assert root_cfg.get("LLM_PRIMARY_ROTATION_BLOCK_HOURS", "") == "12"
     assert root_cfg.get("LLM_PRIMARY_ROTATION_STICKY_ACTIVE_TRADE", "") == "true"
+    assert (
+        root_cfg.get("LLM_TOPIC_ROTATION_MODELS_AUTO_TECHNICAL_REPAIR", "")
+        == "gemini-4-neon-xhigh,claude_code:claude-fable-5-2"
+    )
     assert resolve_openai_compat_config(url=root_cfg.get("OPENAI_COMPAT_FALLBACK_URL"), models=root_cfg.get("OPENAI_COMPAT_FALLBACK_MODEL")) is None
 
     # 2. AutonomousAIReconciler routes auto_cryptotrade_executor to qwen_cli:qwen4-max with allow_cli_fallback=True

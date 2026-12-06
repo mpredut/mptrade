@@ -1218,6 +1218,7 @@ def resolve_primary_rotation_model(
     asset_scope: str = "all",
     prev_model_used: str = "",
     portfolio_summary: Optional[Mapping[str, Any]] = None,
+    escalate_high_effort: bool = False,
     escalate_extreme: bool = False,
     low_warn_fraction: Optional[float] = None,
 ) -> tuple[Optional[str], str]:
@@ -1229,8 +1230,9 @@ def resolve_primary_rotation_model(
     - When ``sticky_active_trade=True`` and an AI open limit order or active AI trade plan exists, holds the
       owning slot sticky across block boundaries so two models never manage the same position concurrently.
     - Automatically fails over to the next healthy sibling primary slot on outage/low quota.
-    - Escalates ``escalate_extreme`` within the active slot's own family/transport (e.g. ``claude-fable-5-2``
-      during a Claude Code block, ``gemini-4-neon-xhigh`` during a Gemini Neon block).
+    - Escalates ``escalate_high_effort`` (e.g. ``gemini-4-neon-medium`` -> ``-high``) and ``escalate_extreme``
+      within the active slot's own family/transport (e.g. ``claude-fable-5-2`` during a Claude Code block,
+      ``gemini-4-neon-xhigh`` during a Gemini Neon block).
     """
     slots, eff_hours, eff_sticky = resolve_primary_rotation_config(
         models=rotation_models,
@@ -1276,14 +1278,19 @@ def resolve_primary_rotation_model(
         reason = f"rotation_failover({chosen_slot}->{fallback_slot})"
         chosen_slot = fallback_slot
 
+    t_name, _, is_ext = parse_model_transport(chosen_slot)
     if escalate_extreme:
-        t_name, _, is_ext = parse_model_transport(chosen_slot)
         if is_ext:
             if ext_extreme := resolve_transport_extreme_model(t_name):
                 return ext_extreme, f"{reason}+extreme"
         else:
+            high_anchor = (
+                f"{model_family_base(chosen_slot)}-high"
+                if chosen_slot.lower().endswith("-medium") and is_gemini_paid_model(chosen_slot)
+                else chosen_slot
+            )
             xhigh_cand = derive_xhigh_model_from_high(
-                chosen_slot, optional_env("LLM_XHIGH_STAKE_MODEL", "")
+                high_anchor, optional_env("LLM_XHIGH_STAKE_MODEL", "")
             )
             if (
                 xhigh_cand
@@ -1294,6 +1301,18 @@ def resolve_primary_rotation_model(
                 )
             ):
                 return xhigh_cand, f"{reason}+extreme"
+
+    if (
+        escalate_high_effort
+        and not is_ext
+        and chosen_slot.lower().endswith("-medium")
+        and is_gemini_paid_model(chosen_slot)
+    ):
+        high_cand = f"{model_family_base(chosen_slot)}-high"
+        if _is_rotation_slot_healthy(
+            high_cand, quota_snapshot, now_ts=eff_now, low_warn_fraction=low_warn_fraction
+        ):
+            return high_cand, f"{reason}+high"
 
     return chosen_slot, reason
 

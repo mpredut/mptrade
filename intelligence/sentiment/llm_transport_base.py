@@ -313,6 +313,7 @@ class LlmTransportBase(ABC):
         post_fn: Optional[Callable[..., Any]] = None,
         exec_cwd: Optional[str] = None,
         allow_readonly_tools: bool = False,
+        effort: str = "",
     ) -> tuple[Optional[str], Optional[str]]:
         """Execute a single prompt against this transport using a uniform polymorphic signature."""
         raise NotImplementedError(f"Transport '{cls.name}' does not implement execute()")

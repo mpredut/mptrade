@@ -855,3 +855,135 @@ def test_zero_conflict_primary_model_rotation_stickiness_and_failover(dual_trans
     s_b0 = SimpleNamespace(**{**s_b1_free.__dict__, "evaluated_at_ts": t_block0})
     rec.synthesize_and_diagnose(s_b0, logs, topic_key="auto_cryptotrade_executor", ui_turn_pending=True)
     assert captured[-1][1] in (None, "gemini-4-neon-medium", "gemini-4-neon-high")
+
+
+def test_three_tier_effort_scaling_and_daily_repair_rotation(dual_transport_env, tmp_path, monkeypatch):
+    """Verify 3-tier effort scaling (calm=medium, high=high, extreme=xhigh/fable) and 24h auto_technical_repair rotation (AGY xhigh <-> Fable max)."""
+    from intelligence.sentiment.llm_quota_router import resolve_primary_rotation_model
+    from orchestratorOS.supervisor.autonomous_ai_reconciler import AutonomousAIReconciler, LogEventSummary
+
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "")
+    monkeypatch.setenv("CLAUDE_CODE_PRIMARY_TOPICS", "all")
+    monkeypatch.setenv("CLAUDE_CODE_MODELS", "opus,sonnet")
+    monkeypatch.setenv("CLAUDE_CODE_EXTREME_MODEL", "claude-fable-5-2")
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_MODELS", "claude_code:opus,gemini-4-neon-medium")
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_BLOCK_HOURS", "12")
+    monkeypatch.setenv("LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR", "gemini-4-neon-xhigh")
+    monkeypatch.setenv("LLM_TOPIC_ROTATION_MODELS_AUTO_TECHNICAL_REPAIR", "gemini-4-neon-xhigh,claude_code:claude-fable-5-2")
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
+
+    healthy_q = {
+        "available_credits": 0.0,
+        "buckets": {
+            "gemini-4-neon-medium": 0.80,
+            "gemini-4-neon-high": 0.80,
+            "gemini-4-neon-xhigh": 0.80,
+        },
+        "runtime_exhausted": {},
+    }
+    t_block0 = 40000.0 * 43200.0 + 600.0  # claude_code:opus
+    t_block1 = 40001.0 * 43200.0 + 600.0  # gemini-4-neon-medium
+
+    # 1. Gemini Neon slot scales across medium (calm) -> high (high-signal) -> xhigh (extreme)
+    assert resolve_primary_rotation_model(healthy_q, now_ts=t_block1, asset_scope="crypto")[0] == "gemini-4-neon-medium"
+    m_hi, r_hi = resolve_primary_rotation_model(
+        healthy_q, now_ts=t_block1, asset_scope="crypto", escalate_high_effort=True
+    )
+    assert m_hi == "gemini-4-neon-high" and r_hi.endswith("+high")
+    m_xh, r_xh = resolve_primary_rotation_model(
+        healthy_q, now_ts=t_block1, asset_scope="crypto", escalate_high_effort=True, escalate_extreme=True
+    )
+    assert m_xh == "gemini-4-neon-xhigh" and r_xh.endswith("+extreme")
+
+    # 2. Claude Code CLI receives exact --effort flags: calm=medium, high=high, extreme=fable+xhigh
+    client, calls, _ = _wire_client(monkeypatch, qwen="ok", claude="ok", agy="ok")
+    client.query_text("calm", model="claude_code:opus", topic_key="auto_cryptotrade_executor", allow_cli_fallback=True)
+    argv_calm = calls["claude"][-1]
+    assert argv_calm[argv_calm.index("--model") + 1] == "opus"
+    assert argv_calm[argv_calm.index("--effort") + 1] == "medium"
+
+    client.query_text(
+        "high-signal",
+        model="claude_code:opus",
+        topic_key="auto_cryptotrade_executor",
+        allow_cli_fallback=True,
+        escalate_high_effort=True,
+    )
+    argv_high = calls["claude"][-1]
+    assert argv_high[argv_high.index("--model") + 1] == "opus"
+    assert argv_high[argv_high.index("--effort") + 1] == "high"
+
+    client.query_text(
+        "extreme",
+        model="claude_code:claude-fable-5-2",
+        topic_key="auto_cryptotrade_executor",
+        allow_cli_fallback=True,
+        escalate_high_effort=True,
+        escalate_xhigh=True,
+    )
+    argv_ext = calls["claude"][-1]
+    assert argv_ext[argv_ext.index("--model") + 1] == "claude-fable-5-2"
+    assert argv_ext[argv_ext.index("--effort") + 1] == "xhigh"
+
+    # 3. auto_technical_repair alternates every 24h between AGY gemini-4-neon-xhigh and Claude Code claude-fable-5-2 (--effort max)
+    day0 = 20000.0 * 86400.0 + 3.5 * 3600.0
+    day1 = 20001.0 * 86400.0 + 3.5 * 3600.0
+    captured: list[tuple[str, str | None, bool | None]] = []
+
+    class _MockRepAuditor:
+        _explicit_model = False
+        model = "gemini-4-neon-medium"
+        fallback_models = ("gemini-4-neon-medium",)
+        last_model_used = ""
+
+        def query_json(self, prompt, **kwargs):
+            captured.append((kwargs.get("topic_key"), kwargs.get("model"), kwargs.get("allow_cli_fallback")))
+            self.last_model_used = kwargs.get("model") or self.model
+            return {"summary": "OK"}
+
+    sys_dir = tmp_path / "cachedb" / "llm"
+    sys_dir.mkdir(parents=True, exist_ok=True)
+    (sys_dir / "llm_quota_status.json").write_text(json.dumps(healthy_q), encoding="utf-8")
+
+    rec = AutonomousAIReconciler(
+        workspace_dir=str(tmp_path),
+        cache_dir=str(tmp_path / "cachedb"),
+        mode="shadow",
+        gemini_auditor=_MockRepAuditor(),
+        notify_enabled=False,
+    )
+    from intelligence.macro_sentiment_ssot import TelemetrySensorSnapshot
+
+    logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
+    s_day0 = TelemetrySensorSnapshot(evaluated_at_ts=day0)
+    s_day1 = TelemetrySensorSnapshot(evaluated_at_ts=day1)
+    rec.synthesize_and_diagnose(s_day0, logs, topic_key="auto_technical_repair")
+    assert captured[-1] == ("auto_technical_repair", "gemini-4-neon-xhigh", None)
+
+    rec.synthesize_and_diagnose(s_day1, logs, topic_key="auto_technical_repair")
+    assert captured[-1] == ("auto_technical_repair", "claude_code:claude-fable-5-2", True)
+
+    # 4. On Claude Fable repair night: runs --effort max with read-only tools, and falls back to AGY xhigh BEFORE qwen_cli
+    client_rep, calls_rep, _ = _wire_client(monkeypatch, qwen="ok", claude="ok", agy="ok")
+    out_ok = client_rep.query_text(
+        "nightly audit",
+        model="claude_code:claude-fable-5-2",
+        topic_key="auto_technical_repair",
+        allow_cli_fallback=True,
+    )
+    assert out_ok == '{"ok":"claude"}'
+    argv_rep = calls_rep["claude"][-1]
+    assert argv_rep[argv_rep.index("--model") + 1] == "claude-fable-5-2"
+    assert argv_rep[argv_rep.index("--effort") + 1] == "max"
+    assert argv_rep[argv_rep.index("--permission-mode") + 1] == "plan"
+
+    client_fail, calls_fail, _ = _wire_client(monkeypatch, qwen="ok", claude="fail", agy="ok")
+    out_fb = client_fail.query_text(
+        "nightly audit fail",
+        model="claude_code:claude-fable-5-2",
+        topic_key="auto_technical_repair",
+        allow_cli_fallback=True,
+    )
+    assert out_fb == '{"ok":"agy"}'
+    assert calls_fail["qwen"] == []
+    assert calls_fail["agy"] == ["gemini-4-neon-xhigh"]
