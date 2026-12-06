@@ -35,6 +35,7 @@ from intelligence.internal.guards.guard_decision import (
     BrakeAction,
     OrderGuardEvaluatorBase,
     OrderGuardEvaluatorFactory,
+    tag_defer_wait_reason,
     unpack_guard_decision,
 )
 from intelligence.internal.guards.parabolic_guard import ParabolicSurgeGuard
@@ -118,7 +119,7 @@ def check_qlimit2_order_guards(
             prefix = "[INTELLIGENCE_GUARD_SHADOW]" if mode == "shadow" else "[INTELLIGENCE_GUARD_ENFORCE]"
             print(f"{prefix} {order_side} {symbol} @ {price}: {p_reason} (brake={p_brake})")
             if mode == "enforce":
-                return False, p_reason, 0.0
+                return False, tag_defer_wait_reason(p_brake, p_reason), 0.0
 
     # 2. Weibull trend exhaustion check (calibrated past G_QLIMIT1's Gaussian Zone 2 when resolved from live cache)
     explicit_duration_override = safe_pos_float(trend_duration_seconds, 0.0) > 0.0
@@ -173,7 +174,7 @@ def check_qlimit2_order_guards(
             print(f"{prefix} {order_side} {symbol} @ {price}: {e_reason} (brake={e_brake}, suggested_scale={s_val})")
             if mode == "enforce":
                 if not e_allowed or e_brake in (BrakeAction.HARD_VETO, BrakeAction.DEFER_WAIT) or s_val <= 0.0:
-                    return False, e_reason, 0.0
+                    return False, tag_defer_wait_reason(e_brake, e_reason), 0.0
                 effective_scale = min(effective_scale, min(1.0, s_val))
                 active_reason = e_reason
 

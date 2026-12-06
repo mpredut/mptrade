@@ -187,6 +187,12 @@ def normalize_policy_owner(owner: object) -> str:
     return _OWNER_ALIASES.get(raw, raw)
 
 
+def is_defer_wait_reason(reason: object) -> bool:
+    """Return whether ``reason`` is a canonical ``defer_wait`` or ``DEFER_WAIT:...`` guard deferral."""
+    low = (clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or "").lower()
+    return low == "defer_wait" or low.startswith("defer_wait:")
+
+
 def is_terminal_filter_refusal(reason: object) -> bool:
     """Return whether unchanged order parameters can never pass venue/local filters."""
     value = clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or ""
@@ -485,6 +491,7 @@ __all__ = [
     "TERMINAL_FILTER_REFUSAL_SUBSTRINGS",
     "TRANSIENT_RETRY_SUBSTRINGS",
     "classify_refusal_disposition",
+    "is_defer_wait_reason",
     "is_terminal_filter_refusal",
     "normalize_policy_owner",
     "resolve_execution_policy",

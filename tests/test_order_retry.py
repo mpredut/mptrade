@@ -2024,4 +2024,49 @@ def test_trend_deferred_outbox_record_uses_fast_poll_interval(tmp_path, monkeypa
     assert oq.is_due(rec, now=now + 31.0, poll_interval_sec=30.0) is True
 
 
+def test_defer_wait_and_tagged_prefix_fast_poll_consolidate_and_evict_as_deferred(tmp_path, monkeypatch):
+    """defer_wait and DEFER_WAIT:... share timing-deferral fast-poll, stream consolidation, and eviction priority."""
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(tmp_path / "order_retry_queue.jsonl"))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "order_retry_queue.lock"))
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+    monkeypatch.setattr(oq, "RETRY_DEDUP", False)
+    monkeypatch.setattr(oq, "RETRY_MAX_QUEUE", 2)
+    now = 1_750_000_000.0
+
+    # 1. Tagged DEFER_WAIT:... uses 30s fast-poll and consolidates into the latest stream intent.
+    r1 = oq.enqueue(
+        "TAOUSDC", "SELL", 1.0, {}, requested_price=300.0, now=now,
+        failure_reason="DEFER_WAIT:whale_short_squeeze", provider_name="binance", kind="tier_sell",
+    )
+    rec1 = oq.get(r1)
+    assert oq.is_due(rec1, now=now + 20.0, poll_interval_sec=30.0) is False
+    assert oq.is_due(rec1, now=now + 31.0, poll_interval_sec=30.0) is True
+
+    r2 = oq.enqueue(
+        "TAOUSDC", "SELL", 1.2, {}, requested_price=302.0, now=now + 5.0,
+        failure_reason="defer_wait", provider_name="binance", kind="tier_sell",
+    )
+    assert len(oq.load_all()) == 1 and oq.get(r2)["qty"] == pytest.approx(1.2)
+
+    # 2. At queue capacity, defer_wait is evicted ahead of an older non-deferred pending failure.
+    oq.rewrite([
+        {
+            **oq.get(r2),
+            "id": "older-non-deferred",
+            "symbol": "ETHUSDC",
+            "created_ts": now - 100.0,
+            "last_failure_reason": "profit_guard",
+            "safe_to_discard": True,
+        },
+        oq.get(r2),
+    ])
+    r3 = oq.enqueue(
+        "BTCUSDC", "BUY", 0.01, {}, requested_price=60000.0, now=now + 10.0,
+        failure_reason="network_timeout", provider_name="binance", kind="entry",
+    )
+    remaining_ids = {rec["id"] for rec in oq.load_all()}
+    assert remaining_ids == {"older-non-deferred", r3}
+
+
+
 

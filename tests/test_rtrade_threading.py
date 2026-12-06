@@ -1228,6 +1228,30 @@ class RTradeThreadingTest(TempDirTestCase):
         self.assertGreaterEqual(calls["BUY"] + calls["SELL"], 1)
         mock_sleep.assert_not_called()
 
+    def test_run_pair_exits_unfilled_defer_wait_without_retry(self):
+        bot = _bot()
+        calls = {"BUY": 0, "SELL": 0}
+
+        def fake_place(symbol, side, price, qty, **kwargs):
+            calls[side] += 1
+            ctx = kwargs.get("_outcome_context")
+            if isinstance(ctx, dict):
+                ctx["reason"] = "defer_wait" if side == "SELL" else "DEFER_WAIT:whale_bid_wall"
+            return None
+
+        with patch.object(rtrade.api, "get_current_price", return_value=100.0), \
+             patch.object(rtrade.mkt, "place", side_effect=fake_place), \
+             patch.object(rtrade.time, "sleep") as mock_sleep:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                buy_res, sell_res = bot._run_pair(executor, 100.0)
+
+        self.assertIsNone(buy_res)
+        self.assertIsNone(sell_res)
+        self.assertLessEqual(calls["BUY"], 1)
+        self.assertLessEqual(calls["SELL"], 1)
+        self.assertGreaterEqual(calls["BUY"] + calls["SELL"], 1)
+        mock_sleep.assert_not_called()
+
     def test_partial_fill_followed_by_abort_hedges_filled_portion_and_weighted_price(self):
         bot = _bot()
         placed_orders = []

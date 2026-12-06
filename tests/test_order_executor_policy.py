@@ -313,3 +313,46 @@ def test_defer_wait_propagates_from_order_guard_to_order_retry(monkeypatch) -> N
     assert order_retry.is_non_failure_deferral(verdict.reason) is True
     assert classify_refusal_disposition(verdict.reason) == RefusalDisposition.DEFERRED
 
+
+def test_qlimit2_parabolic_defer_wait_tags_and_propagates_as_deferred(monkeypatch) -> None:
+    import order_guard
+    import order_retry
+    import qlimit_order_guard as qog
+    from types import SimpleNamespace
+    from intelligence.internal.guards.guard_decision import BrakeAction, tag_defer_wait_reason
+    from order_executor.policy import is_defer_wait_reason
+
+    assert tag_defer_wait_reason(BrakeAction.DEFER_WAIT, "parabolic_surge_active") == "DEFER_WAIT:parabolic_surge_active"
+    assert tag_defer_wait_reason(BrakeAction.DEFER_WAIT, "DEFER_WAIT:already") == "DEFER_WAIT:already"
+    assert tag_defer_wait_reason(BrakeAction.HARD_VETO, "trend_exhausted") == "trend_exhausted"
+    assert is_defer_wait_reason("defer_wait") is True
+    assert is_defer_wait_reason("DEFER_WAIT:parabolic_surge_active") is True
+    assert is_defer_wait_reason("intelligence_guard") is False
+
+    history = [(100.0, 50000.0), (200.0, 52000.0), (300.0, 65000.0)]
+    margins = {
+        **order_guard._load_margins(),
+        "intelligence_guards_mode": "enforce",
+        "internal_guard_mode": "enforce",
+        "parabolic_surge_pct": 10.0,
+        "parabolic_pullback_pct": 2.0,
+        "weibull_exhaustion_policy": "off",
+    }
+    ok, reason, scale = qog.check_qlimit2_order_guards(
+        "BTCUSDC", "BUY", 65000.0, price_history=history, margins=margins, now=300.0,
+    )
+    assert ok is False and scale == 0.0
+    assert reason.startswith("DEFER_WAIT:") and "parabolic_surge_active" in reason
+
+    prov = SimpleNamespace(name="binance")
+    monkeypatch.setattr(order_guard, "check_math_profit_reference", lambda *_a, **_kw: True)
+    monkeypatch.setattr(order_guard, "check_intelligence_guards", lambda *_a, **_kw: (ok, reason, scale))
+    verdict = order_guard.evaluate_profit_guard(
+        prov, "BTCUSDC", "BUY", 65000.0, 0.01, qty=0.01, evaluate_intelligence=True
+    )
+    assert verdict.allowed is False
+    assert verdict.reason == "defer_wait"
+    assert order_retry.is_non_failure_deferral(verdict.reason) is True
+    assert classify_refusal_disposition(verdict.reason) == RefusalDisposition.DEFERRED
+
+

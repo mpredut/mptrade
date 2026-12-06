@@ -229,6 +229,13 @@ def unpack_guard_decision(
     return allowed_b, brake, scale_f, reason_s
 
 
+def tag_defer_wait_reason(brake: BrakeAction, reason: str) -> str:
+    """Prefix ``DEFER_WAIT:`` when ``brake == BrakeAction.DEFER_WAIT`` so downstream guards classify deferrals uniformly."""
+    if brake == BrakeAction.DEFER_WAIT and "defer_wait" not in str(reason).lower():
+        return f"DEFER_WAIT:{reason}"
+    return reason
+
+
 class OrderGuardEvaluatorInterface(ABC):
     """Pure abstract contract (Level 1) for order-guard evaluators across all 4 pillars."""
 

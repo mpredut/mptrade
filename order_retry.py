@@ -50,6 +50,7 @@ from order_executor.policy import (
     TERMINAL_FILTER_REFUSAL_REASONS as _TERMINAL_FILTER_REASONS,
     TERMINAL_FILTER_REFUSAL_SUBSTRINGS as _TERMINAL_FILTER_SUBSTRINGS,
     classify_refusal_disposition,
+    is_defer_wait_reason,
     is_terminal_filter_refusal as _policy_is_terminal_filter_refusal,
     resolve_execution_policy,
 )
@@ -294,11 +295,23 @@ def valid_record(rec):
     )
 
 
+_TIMING_DEFERRAL_REASONS = frozenset({
+    "trend_deferred", "medium_trend_deferred", "defer_wait",
+})
+
 _CONSOLIDATED_DEFERRAL_REASONS = frozenset({
     "balance_unavailable", "daily_limit", "defer_wait", "insufficient_funds", "trend_deferred",
     "medium_trend_deferred", "medium_trend_qty_zero", "profit_guard",
     "intelligence_guard", "qty_zero_after_policy", "qty_zero_after_weight",
 })
+
+
+def _is_timing_deferral_reason(reason: object) -> bool:
+    return reason in _TIMING_DEFERRAL_REASONS or is_defer_wait_reason(reason)
+
+
+def _is_consolidated_deferral_reason(reason: object) -> bool:
+    return reason in _CONSOLIDATED_DEFERRAL_REASONS or is_defer_wait_reason(reason)
 
 
 def _canonical_queue_symbol(sym) -> str:
@@ -311,7 +324,7 @@ def _same_deferred_stream(left, right):
     if any(
         not isinstance(item, dict)
         or _record_lifecycle(item) != "submit_pending"
-        or item.get("last_failure_reason") not in _CONSOLIDATED_DEFERRAL_REASONS
+        or not _is_consolidated_deferral_reason(item.get("last_failure_reason"))
         for item in (left, right)
     ):
         return False
@@ -523,7 +536,7 @@ def enqueue(
         lifecycle == "submit_pending"
         and (
             is_non_failure_deferral(rec.get("last_failure_reason"))
-            or (_producer_lease_sec is None and rec.get("last_failure_reason") in _CONSOLIDATED_DEFERRAL_REASONS)
+            or (_producer_lease_sec is None and _is_consolidated_deferral_reason(rec.get("last_failure_reason")))
         ),
     )
     if _producer_lease_sec is not None:
@@ -581,8 +594,8 @@ def enqueue(
         if (
             lifecycle == "submit_pending"
             and (
-                fail_clean in {"trend_deferred", "medium_trend_deferred"}
-                or (not RETRY_DEDUP and fail_clean in _CONSOLIDATED_DEFERRAL_REASONS)
+                _is_timing_deferral_reason(fail_clean)
+                or (not RETRY_DEDUP and _is_consolidated_deferral_reason(fail_clean))
             )
         ):
             superseded = [
@@ -653,7 +666,7 @@ def enqueue(
                     _set_safe_to_discard(
                         e,
                         is_non_failure_deferral(e.get("last_failure_reason"))
-                        or e.get("last_failure_reason") in _CONSOLIDATED_DEFERRAL_REASONS,
+                        or _is_consolidated_deferral_reason(e.get("last_failure_reason")),
                     )
                     e["revision"] = revision
                     _write_nolock(existing)
@@ -666,7 +679,7 @@ def enqueue(
             ]
             deferred = [
                 pair for pair in pending
-                if pair[1].get("last_failure_reason") in {"trend_deferred", "medium_trend_deferred"}
+                if _is_timing_deferral_reason(pair[1].get("last_failure_reason"))
             ]
             candidates = deferred or pending
             remove_count = len(existing) - RETRY_MAX_QUEUE + 1
@@ -1033,7 +1046,7 @@ def consolidate_deferred_streams():
         ):
             is_deferred = (
                 _safe_to_evict_for_capacity(item)
-                and item.get("last_failure_reason") in _CONSOLIDATED_DEFERRAL_REASONS
+                and _is_consolidated_deferral_reason(item.get("last_failure_reason"))
             )
             if is_deferred and any(_same_deferred_stream(item, newer) for newer in kept_deferred):
                 removed.append(item)
@@ -1779,6 +1792,7 @@ def is_due(rec, now=None, *, poll_interval_sec=None):
                     "trend_deferred",
                     "defer_wait",
                 }
+                or is_defer_wait_reason(rec_reason)
                 or rec_kind in {"monitor_order_replace", "monitor_order_replace_market"}
                 or resolve_record_ttl(rec) <= RETRY_INTERVAL_SEC
             )

@@ -42,6 +42,7 @@ from cachepaths import cache_path, resolve_cachedb_filepath
 from instrument_registry import single_symbol_for
 from market_regime import MarketRegimeDecision
 from order_executor import build_producer_intent_and_kwargs, build_producer_place_kwargs
+from order_executor.policy import is_defer_wait_reason
 from order_lifecycle import (
     StrategyExecutorLifecycleApi,
     TrackedOrderLifecycle,
@@ -1055,7 +1056,7 @@ _TERMINAL_QTY_OR_LIMIT_REFUSALS = frozenset({
 })
 
 _TERMINAL_UNFILLED_REFUSALS = _TERMINAL_QTY_OR_LIMIT_REFUSALS | frozenset({
-    "profit_guard", "intelligence_guard", "trend_deferred", "medium_trend_deferred", "aborted_by_caller",
+    "profit_guard", "intelligence_guard", "defer_wait", "trend_deferred", "medium_trend_deferred", "aborted_by_caller",
 })
 
 
@@ -1303,8 +1304,11 @@ class TradingBot:
 
                 if placed_order is None:
                     refusal_reason = outcome_context.get("reason")
+                    is_defer_wait = is_defer_wait_reason(refusal_reason)
                     is_term_refusal = bool(refusal_reason) and (
-                        refusal_reason in _TERMINAL_UNFILLED_REFUSALS or is_terminal_filter_refusal(refusal_reason)
+                        refusal_reason in _TERMINAL_UNFILLED_REFUSALS
+                        or is_defer_wait
+                        or is_terminal_filter_refusal(refusal_reason)
                     )
                     self._finish_side_precheck(
                         side, aborted=bool(is_term_refusal and not is_opp_filled())
@@ -1313,7 +1317,7 @@ class TradingBot:
                         return _complete_followup(msg=f"24h limit reached ({side}: {refusal_reason}) \u2014 exiting without retry")
                     if refusal_reason in {"profit_guard", "intelligence_guard"} and (is_buy or not is_opp_filled()):
                         return _complete_followup(msg=f"Blocked by guard ({side}: {refusal_reason}) \u2014 exiting without retry")
-                    if refusal_reason in {"trend_deferred", "medium_trend_deferred"} and not is_opp_filled():
+                    if (refusal_reason in {"trend_deferred", "medium_trend_deferred"} or is_defer_wait) and not is_opp_filled():
                         return _complete_followup(msg=f"Deferred by trend ({side}: {refusal_reason}) \u2014 exiting without retry")
                     if (refusal_reason == "aborted_by_caller" or getattr(self, "_round_aborted", False)) and not is_opp_filled():
                         return _complete_followup(msg=f"Aborting {side} loop because {opp_side} worker exited without fill.")

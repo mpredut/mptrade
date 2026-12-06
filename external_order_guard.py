@@ -50,6 +50,7 @@ from intelligence.internal.guards.guard_decision import (
     OrderGuardEvaluatorFactory,
     fetch_guard_snapshot,
     normalize_guard_mode,
+    tag_defer_wait_reason,
     unpack_guard_decision,
 )
 import notify_engine.ntfyapi as _ntfyapi
@@ -172,12 +173,7 @@ def check_external_order_guards(
                                 f"{d_reason} (profit_release)",
                             )
                             return None
-                        tagged_reason = (
-                            f"DEFER_WAIT:{d_reason}"
-                            if d_brake == BrakeAction.DEFER_WAIT and "defer_wait" not in str(d_reason).lower()
-                            else d_reason
-                        )
-                        return False, tagged_reason, 0.0
+                        return False, tag_defer_wait_reason(d_brake, d_reason), 0.0
                     effective_scale, active_reason = merge_guard_scale(effective_scale, active_reason, d_scale, d_reason)
             return None
         except Exception:

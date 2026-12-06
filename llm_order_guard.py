@@ -53,6 +53,7 @@ from intelligence.internal.guards.guard_decision import (
     BrakeAction,
     OrderGuardEvaluatorBase,
     OrderGuardEvaluatorFactory,
+    tag_defer_wait_reason,
     unpack_guard_decision,
 )
 import intelligence.macro.geopolitical_analyzer as _geo_analyzer
@@ -182,7 +183,8 @@ def evaluate_high_stake_order_guard(
         )
         if valid_context and not is_transient_fallback:
             try:
-                g_tuple = (g_allowed_bool, g_reason_str, g_scale)
+                cached_reason = tag_defer_wait_reason(g_brake, g_reason_str) if not g_allowed_bool else g_reason_str
+                g_tuple = (g_allowed_bool, cached_reason, g_scale)
                 if not isinstance(decisions_map, dict):
                     decisions_map = {}
                 raw_entry_cur = decisions_map.get(cache_key)
@@ -238,7 +240,7 @@ def evaluate_high_stake_order_guard(
 
         if llm_mode == "enforce":
             if not g_allowed_bool or g_scale <= 0.0:
-                return False, g_reason_str, 0.0
+                return False, tag_defer_wait_reason(g_brake, g_reason_str), 0.0
             if g_scale < 1.0:
                 return True, g_reason_str, g_scale
         return True, "ok", 1.0
@@ -379,7 +381,7 @@ def check_geopolitical_order_guards(
                         pass
                 if geo_mode == "enforce":
                     if not geo_allowed or geo_scale <= 0.0:
-                        return False, geo_reason, 0.0
+                        return False, tag_defer_wait_reason(geo_brake, geo_reason), 0.0
                     return True, geo_reason, geo_scale
     except Exception as e:
         logger.debug("Geopolitical guard evaluation exception: %s", e)
