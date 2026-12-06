@@ -134,6 +134,7 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
     """Level 3 concrete headless Claude Code CLI transport with live OAuth usage probing."""
 
     name: str = "claude_code"
+    label: str = "Claude Code"
     prefix: str = CLAUDE_CODE_MODEL_PREFIX
     is_external: bool = True
     env_prefix: str = "CLAUDE_CODE"
@@ -177,6 +178,45 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
             bin_path=eff_bin,
             models=eff_models,
             primary_topics=eff_topics,
+        )
+
+    @classmethod
+    def resolve_explicit_config(cls) -> Optional[ClaudeCodeConfig]:
+        return cls.resolve_config(allow_empty_models=True)
+
+    @classmethod
+    def resolve_runtime_config(cls, client: Any, *, explicit_slug: str = "") -> Optional[ClaudeCodeConfig]:
+        return cls.resolve_config(
+            bin_path=getattr(client, "_claude_code_bin", None),
+            models=getattr(client, "_claude_code_models", None),
+            allow_empty_models=bool(explicit_slug),
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        prompt: str,
+        config: Any,
+        *,
+        explicit_model: str = "",
+        timeout_sec: float = 240.0,
+        require_json: bool = False,
+        failure_sink: Optional[Callable[[str, str], None]] = None,
+        query_fn: Optional[Callable[..., tuple[Optional[str], Optional[str]]]] = None,
+        run_fn: Optional[Callable[..., Any]] = None,
+        post_fn: Optional[Callable[..., Any]] = None,
+        exec_cwd: Optional[str] = None,
+        allow_readonly_tools: bool = False,
+    ) -> tuple[Optional[str], Optional[str]]:
+        eff_query = query_fn if callable(query_fn) else query_claude_code_chat
+        return eff_query(
+            prompt,
+            config,
+            explicit_model=explicit_model,
+            timeout_sec=timeout_sec,
+            require_json=require_json,
+            run_fn=run_fn,
+            failure_sink=failure_sink,
         )
 
     @classmethod
@@ -278,8 +318,11 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
             for w in windows.values():
                 if w["remaining_fraction"] <= 0.0:
                     rt = safe_pos_float(w.get("resets_at_ts"), default=0.0) or 0.0
-                    if rt > exhausted_until:
-                        exhausted_until = rt
+                    # If Anthropic omits resets_at (or reports a past reset) on a 100%-utilized window,
+                    # still apply a fallback exhaustion horizon so routing gates out the empty window.
+                    cand_until = rt if rt > eff_now else (eff_now + 900.0)
+                    if cand_until > exhausted_until:
+                        exhausted_until = cand_until
 
         return {
             "checked_ts": eff_now,

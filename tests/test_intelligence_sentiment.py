@@ -17523,10 +17523,16 @@ def test_openai_compat_soft_conserve_stateless_topics_reversible_fallback_and_me
     assert [p[1]["model"] for p in posted] == ["glm-5.4", "glm-5.3"]
     assert cli_calls == ["gemini-4-neon-high"]
 
-    # 5. Explicit A/B override (allow_cli_fallback=False) still does NOT fall back to agy CLI
+    # 5. Default external call ALWAYS falls back to another model; explicit A/B opt-out (allow_cli_fallback=False) stays isolated
     posted.clear()
     cli_calls.clear()
-    res_strict = client.query_json("Direct A/B test", model="openai_compat:glm-5.4")
+    res_default_fb = client.query_json("Default fallback test", model="openai_compat:glm-5.4")
+    assert res_default_fb == {"market_bias": "NEUTRAL", "summary": "via_agy_fallback"}
+    assert len(cli_calls) == 1
+
+    posted.clear()
+    cli_calls.clear()
+    res_strict = client.query_json("Direct A/B test", model="openai_compat:glm-5.4", allow_cli_fallback=False)
     assert res_strict is None
     assert len(cli_calls) == 0
 
@@ -20051,10 +20057,18 @@ def test_qwen_cli_runner_and_variant3_fallback(tmp_path, monkeypatch):
     # Must NOT loop back into Qwen CLI step 3b after Qwen already failed in step 1a
     assert [c[3] for c in qwen_calls] == ["qwen4-max", "qwen3.8-max"]
 
-    # 6. Strict explicit call (allow_cli_fallback=False) must NOT fall back to agy CLI
+    # 6. Default external call ALWAYS falls back; explicit A/B opt-out (allow_cli_fallback=False) stays isolated
     qwen_calls.clear()
     agy_calls.clear()
-    assert client.query_json("Strict qwen call", model="qwen_cli:qwen4-max") is None
+    assert client.query_json("Default qwen fallback", model="qwen_cli:qwen4-max") == {
+        "summary": "via_agy_fallback",
+        "market_trading_decisions": [],
+    }
+    assert len(agy_calls) == 1
+
+    qwen_calls.clear()
+    agy_calls.clear()
+    assert client.query_json("Strict qwen call", model="qwen_cli:qwen4-max", allow_cli_fallback=False) is None
     assert len(agy_calls) == 0
 
     # 7. Step 3b last-resort fallback rescues non-self-heal topics headless, and rescues auto_technical_repair in strict read-only workspace tool mode

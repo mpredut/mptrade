@@ -107,6 +107,7 @@ class OpenAiCompatTransport(LlmTransportBase):
     """Level 3 concrete OpenAI-compatible Chat Completions REST transport."""
 
     name: str = "openai_compat"
+    label: str = "OpenAI-compat"
     prefix: str = OPENAI_COMPAT_MODEL_PREFIX
     is_external: bool = True
     auth_failure_tokens: tuple[str, ...] = OPENAI_COMPAT_AUTH_FAILURE_TOKENS
@@ -173,6 +174,41 @@ class OpenAiCompatTransport(LlmTransportBase):
             temperature=eff_temp,
             json_mode=eff_json_mode,
             primary_topics=eff_topics,
+        )
+
+    @classmethod
+    def resolve_runtime_config(cls, client: Any, *, explicit_slug: str = "") -> Optional[OpenAICompatConfig]:
+        return cls.resolve_config(
+            url=getattr(client, "_openai_compat_url", None),
+            api_key=getattr(client, "_openai_compat_api_key", None),
+            models=getattr(client, "_openai_compat_models", None),
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        prompt: str,
+        config: Any,
+        *,
+        explicit_model: str = "",
+        timeout_sec: float = 240.0,
+        require_json: bool = False,
+        failure_sink: Optional[Callable[[str, str], None]] = None,
+        query_fn: Optional[Callable[..., tuple[Optional[str], Optional[str]]]] = None,
+        run_fn: Optional[Callable[..., Any]] = None,
+        post_fn: Optional[Callable[..., Any]] = None,
+        exec_cwd: Optional[str] = None,
+        allow_readonly_tools: bool = False,
+    ) -> tuple[Optional[str], Optional[str]]:
+        eff_query = query_fn if callable(query_fn) else query_openai_compat_chat
+        return eff_query(
+            prompt,
+            config,
+            explicit_model=explicit_model,
+            timeout_sec=timeout_sec,
+            require_json=require_json,
+            post_fn=post_fn,
+            failure_sink=failure_sink,
         )
 
 

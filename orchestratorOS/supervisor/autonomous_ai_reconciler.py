@@ -449,9 +449,10 @@ class AutonomousAIReconciler:
             )
 
         model_override: Optional[str] = None
-        allow_cli_fallback = False
         topic_override_key = getattr(spec, "override_env_key", None) or ""
         topic_env_override = (optional_env(topic_override_key, "") or "").strip() if topic_override_key else ""
+        # Always keep multi-model fallback armed when an external transport override is active.
+        allow_cli_fallback = bool(topic_env_override and is_external_transport_model(topic_env_override))
         if (
             resolved_topic in ("auto_cryptotrade_executor", "auto_sharetrade_executor")
             and not topic_env_override

@@ -430,3 +430,113 @@ def test_agy_probe_reads_iso_expiry_and_monitor_audits_before_probing(qwen_prima
     )
     monitor_llm_models.run_llm_model_monitor(str(tmp_path), force_refresh=True, notify=False)
     assert call_order == ["audit", "probe_agy", "probe_ext"]
+
+
+def test_cross_process_disk_update_invalidates_quota_mem_cache_and_summary_respects_snapshot(qwen_primary_env):
+    from intelligence.sentiment.llm_quota_router import summarize_llm_providers_status
+    from state_io import save_json_state
+
+    state_path = cache_path(LLM_QUOTA_STATUS_FILENAME)
+    now = time.time()
+    # Process A starts with a healthy AGY transport_quotas snapshot cached in memory.
+    save_json_state(
+        state_path,
+        {
+            "checked_ts": now,
+            "buckets": {"gemini-4-neon-medium": 0.99},
+            "transport_quotas": {"agy": {"checked_ts": now, "remaining_fraction": 0.99}},
+        },
+    )
+    assert LlmClient.external_transport_failure_active("qwen_cli", now_ts=now) is False
+
+    # Process B writes a qwen_cli quota exhaustion directly to disk (simulated via save_json_state).
+    save_json_state(
+        state_path,
+        {
+            "checked_ts": now + 1.0,
+            "buckets": {"gemini-4-neon-medium": 0.99},
+            "external_transport_health": {
+                "qwen_cli": {
+                    "reason": "quota_exhausted",
+                    "detail": "weekly credits exhausted",
+                    "model": "qwen4-max",
+                    "failed_ts": now + 1.0,
+                    "cooldown_until_ts": now + 7200.0,
+                    "consecutive_failures": 1,
+                }
+            },
+            "transport_quotas": {
+                "agy": {"checked_ts": now, "remaining_fraction": 0.99},
+                "qwen_cli": {"checked_ts": now + 1.0, "source": "runtime_error", "exhausted_until_ts": now + 7200.0},
+            },
+        },
+    )
+    # Process A must immediately observe the disk change via stat signature rather than stale memcache.
+    assert LlmClient.external_transport_failure_active("qwen_cli", now_ts=now + 2.0) is True
+    assert LlmQuotaRouterMixin.external_transport_failure_active("qwen_cli", now_ts=now + 2.0) is True
+
+    # summarize_llm_providers_status must honor an explicitly passed clean snapshot without leaking disk state.
+    clean_snap = {
+        "checked_ts": now + 2.0,
+        "available_credits": 0.0,
+        "buckets": {"gemini-4-neon-medium": 0.99},
+        "external_transport_health": {},
+        "transport_quotas": {"agy": {"checked_ts": now + 2.0, "remaining_fraction": 0.99}},
+    }
+    summary = summarize_llm_providers_status(quota_snapshot=clean_snap)
+    assert summary["transports"]["qwen_cli"]["ready"] is True
+    assert summary["transports"]["qwen_cli"]["failure_reason"] == ""
+    assert summary["topic_routes"]["auto_cryptotrade_executor"]["transport"] == "qwen_cli"
+
+
+def test_failure_classification_numeric_boundaries_and_full_detail_reset_parsing(qwen_primary_env):
+    from intelligence.sentiment.claude_code_runner import ClaudeCodeTransport
+
+    # Numeric token "401" embedded inside a UUID or token count must NOT false-positive as auth_expired.
+    assert ClaudeCodeTransport.classify_failure("transient blip (request_id: 6693eb05-401c-433f-8c9a)") == ""
+    assert ClaudeCodeTransport.classify_failure("prompt exceeded 4012 tokens") == ""
+    assert ClaudeCodeTransport.classify_failure("HTTP 401 Unauthorized") == "auth_expired"
+    assert ClaudeCodeTransport.classify_failure("status=401") == "auth_expired"
+
+    # A >200-char error whose reset duration sits past index 200 must still classify and parse the full ETA.
+    long_prefix = "x" * 210
+    long_err = f"{long_prefix} You've used up your weekly credits. Your credits are expected to reset in 4 days and 21 hours."
+    now = time.time()
+    assert LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", long_err, now_ts=now) is True
+    entry = _read_health()["qwen_cli"]
+    assert entry["reason"] == "quota_exhausted"
+    assert entry["reset_eta"] == "4d 21h"
+    assert entry["cooldown_until_ts"] == pytest.approx(now + (4 * 86400 + 21 * 3600))
+    assert len(entry["detail"]) == 200
+
+
+def test_openai_compat_filter_models_drops_degraded_and_claude_probe_zero_without_reset(tmp_path):
+    from intelligence.sentiment.claude_code_runner import ClaudeCodeTransport
+    from intelligence.sentiment.llm_quota_router import is_degraded_trading_model
+    from intelligence.sentiment.openai_compat_rest import OpenAICompatConfig, OpenAiCompatTransport
+
+    cfg_deg = OpenAICompatConfig(url="https://api.example.com/v1/chat/completions", api_key="k", models=("gemini-2.5-flash",))
+    assert OpenAiCompatTransport.filter_models(cfg_deg, is_degraded=is_degraded_trading_model) is None
+    cfg_mix = OpenAICompatConfig(
+        url="https://api.example.com/v1/chat/completions", api_key="k", models=("gemini-2.5-flash", "glm-5.4")
+    )
+    filtered = OpenAiCompatTransport.filter_models(cfg_mix, is_degraded=is_degraded_trading_model)
+    assert filtered is not None and filtered.models == ("glm-5.4",)
+
+    now = 1_800_000_000.0
+    creds_file = tmp_path / "creds.json"
+    creds_file.write_text(
+        json.dumps({"claudeAiOauth": {"accessToken": "tok", "expiresAt": now + 3600.0}}),
+        encoding="utf-8",
+    )
+    res = ClaudeCodeTransport.probe_quota(
+        now_ts=now,
+        credentials_path=str(creds_file),
+        fetch_fn=lambda *_a, **_k: {
+            "five_hour": {"utilization": 100.0, "resets_at": None},
+            "extra_usage": {"is_enabled": False},
+        },
+    )
+    assert res is not None
+    assert res["remaining_fraction"] == 0.0
+    assert res["exhausted_until_ts"] > now

@@ -167,8 +167,10 @@ class QwenCliTransport(HeadlessCliTransportBase):
     """Level 3 concrete headless Qwen Code CLI transport."""
 
     name: str = "qwen_cli"
+    label: str = "Qwen CLI"
     prefix: str = QWEN_CLI_MODEL_PREFIX
     is_external: bool = True
+    supports_readonly_tools: bool = True
     env_prefix: str = "QWEN_CLI"
     transport_label: str = "Qwen CLI"
     auth_failure_tokens: tuple[str, ...] = QWEN_CLI_AUTH_FAILURE_TOKENS
@@ -226,6 +228,44 @@ class QwenCliTransport(HeadlessCliTransportBase):
     @classmethod
     def resolve_explicit_config(cls) -> Optional[QwenCliConfig]:
         return cls.resolve_config(allow_empty_models=True)
+
+    @classmethod
+    def resolve_runtime_config(cls, client: Any, *, explicit_slug: str = "") -> Optional[QwenCliConfig]:
+        return cls.resolve_config(
+            bin_path=getattr(client, "_qwen_cli_bin", None),
+            models=getattr(client, "_qwen_cli_models", None),
+            auth_type=getattr(client, "_qwen_cli_auth_type", None),
+            allow_empty_models=bool(explicit_slug),
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        prompt: str,
+        config: Any,
+        *,
+        explicit_model: str = "",
+        timeout_sec: float = 240.0,
+        require_json: bool = False,
+        failure_sink: Optional[Callable[[str, str], None]] = None,
+        query_fn: Optional[Callable[..., tuple[Optional[str], Optional[str]]]] = None,
+        run_fn: Optional[Callable[..., Any]] = None,
+        post_fn: Optional[Callable[..., Any]] = None,
+        exec_cwd: Optional[str] = None,
+        allow_readonly_tools: bool = False,
+    ) -> tuple[Optional[str], Optional[str]]:
+        eff_query = query_fn if callable(query_fn) else query_qwen_cli_chat
+        return eff_query(
+            prompt,
+            config,
+            explicit_model=explicit_model,
+            timeout_sec=timeout_sec,
+            require_json=require_json,
+            exec_cwd=exec_cwd,
+            allow_readonly_tools=allow_readonly_tools,
+            run_fn=run_fn,
+            failure_sink=failure_sink,
+        )
 
     @classmethod
     def extract_text(cls, raw_stdout: Any) -> tuple[Optional[str], Optional[str]]:

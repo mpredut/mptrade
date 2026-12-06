@@ -107,6 +107,14 @@ EXTERNAL_TRANSPORTS: tuple[type[LlmTransportBase], ...] = (
 EXTERNAL_TRANSPORT_BY_NAME: dict[str, type[LlmTransportBase]] = {
     transport_cls.name: transport_cls for transport_cls in EXTERNAL_TRANSPORTS
 }
+# Declarative secondary external fallback chains when an external primary is down/exhausted
+# (tried before burning AGY quota), and last-resort resilience order after AGY failure.
+PRIMARY_EXTERNAL_FALLBACK_ORDER: dict[str, tuple[str, ...]] = {
+    "qwen_cli": ("claude_code",),
+    "claude_code": ("qwen_cli",),
+    "openai_compat": ("qwen_cli", "claude_code"),
+}
+RESILIENCE_FALLBACK_ORDER: tuple[str, ...] = ("openai_compat", "qwen_cli", "claude_code")
 
 
 @dataclass(frozen=True)
@@ -212,6 +220,7 @@ def _is_external_transport_ready(
     explicit_slug: str = "",
     allow_degraded: bool = False,
     cfg: Any = None,
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> tuple[bool, str]:
     """Return ``(is_ready, formatted_model_id)`` for a registered external transport class."""
     if cfg is None:
@@ -227,7 +236,9 @@ def _is_external_transport_ready(
             models, transport_cls.format_model_id, allow_degraded=allow_degraded
         )
         ready = bool(model_id)
-    if ready and LlmQuotaRouterMixin.external_transport_failure_active(transport_cls.name):
+    if ready and LlmQuotaRouterMixin.external_transport_failure_active(
+        transport_cls.name, quota_snapshot=quota_snapshot
+    ):
         return False, ""
     return ready, model_id
 
@@ -239,6 +250,7 @@ def _resolve_transport_model(
     allow_degraded: bool = False,
     topic_key: str = "",
     check_health: bool = False,
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Return canonical formatted model ID for ``transport_cls`` from ``cfg``, honoring optional topic/health filters."""
     models = getattr(cfg, "models", ()) if cfg is not None else ()
@@ -248,7 +260,9 @@ def _resolve_transport_model(
         resolved = canonical_topic_key(topic_key)
         if not resolved or resolved not in (getattr(cfg, "primary_topics", ()) or ()):
             return ""
-    if check_health and LlmQuotaRouterMixin.external_transport_failure_active(transport_cls.name):
+    if check_health and LlmQuotaRouterMixin.external_transport_failure_active(
+        transport_cls.name, quota_snapshot=quota_snapshot
+    ):
         return ""
     return _first_eligible_transport_model(
         models, transport_cls.format_model_id, allow_degraded=allow_degraded
@@ -287,9 +301,38 @@ def resolve_configured_qwen_cli_model(
     return _resolve_transport_model(QwenCliTransport, cfg, allow_degraded=allow_degraded)
 
 
-def resolve_claude_code_fallback_model() -> str:
+def resolve_claude_code_fallback_model(*, quota_snapshot: Optional[Mapping[str, Any]] = None) -> str:
     """Return canonical ``claude_code:<slug>`` for the first healthy configured subscription fallback model, or ``""``."""
-    return _resolve_transport_model(ClaudeCodeTransport, resolve_claude_code_config(), check_health=True)
+    return _resolve_transport_model(
+        ClaudeCodeTransport,
+        resolve_claude_code_config(),
+        check_health=True,
+        quota_snapshot=quota_snapshot,
+    )
+
+
+def resolve_secondary_external_fallback(
+    failed_transport: str,
+    *,
+    allow_degraded: bool = False,
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
+) -> tuple[str, str]:
+    """Return ``(transport_name, formatted_model_id)`` for the first healthy secondary external fallback."""
+    key = failed_transport.strip().lower() if isinstance(failed_transport, str) else ""
+    for cand_name in PRIMARY_EXTERNAL_FALLBACK_ORDER.get(key, ()):
+        ext_cls = EXTERNAL_TRANSPORT_BY_NAME.get(cand_name)
+        if ext_cls is None:
+            continue
+        model_id = _resolve_transport_model(
+            ext_cls,
+            ext_cls.resolve_config(),
+            allow_degraded=allow_degraded,
+            check_health=True,
+            quota_snapshot=quota_snapshot,
+        )
+        if model_id:
+            return ext_cls.name, model_id
+    return "", ""
 
 
 def resolve_qwen_cli_primary_model(
@@ -323,12 +366,15 @@ def _route_for_configured_model(
     *,
     source: str,
     allow_degraded: bool,
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> TopicPrimaryRoute:
     t_name, slug, is_ext = parse_model_transport(raw_model)
     if is_ext:
         ext_cls = _resolve_transport_cls(t_name)
         ready, fmt = (
-            _is_external_transport_ready(ext_cls, explicit_slug=slug, allow_degraded=allow_degraded)
+            _is_external_transport_ready(
+                ext_cls, explicit_slug=slug, allow_degraded=allow_degraded, quota_snapshot=quota_snapshot
+            )
             if ext_cls is not None
             else (False, "")
         )
@@ -354,6 +400,7 @@ def resolve_topic_primary_route(
     topic_key: str,
     *,
     allow_degraded: bool = False,
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> TopicPrimaryRoute:
     """Resolve the active primary transport & model for ``topic_key`` from topic overrides, transport primary_topics, and LLM_* defaults."""
     resolved = canonical_topic_key(topic_key)
@@ -368,7 +415,11 @@ def resolve_topic_primary_route(
         ov_val = (optional_env(spec_obj.override_env_key, "") or "").strip()
         if ov_val:
             return _route_for_configured_model(
-                resolved, ov_val, source="topic_override", allow_degraded=allow_degraded
+                resolved,
+                ov_val,
+                source="topic_override",
+                allow_degraded=allow_degraded,
+                quota_snapshot=quota_snapshot,
             )
 
     if resolved:
@@ -376,7 +427,9 @@ def resolve_topic_primary_route(
             cfg = ext_cls.resolve_config()
             if cfg is None or resolved not in (getattr(cfg, "primary_topics", ()) or ()):
                 continue
-            ready, model_id = _is_external_transport_ready(ext_cls, allow_degraded=allow_degraded, cfg=cfg)
+            ready, model_id = _is_external_transport_ready(
+                ext_cls, allow_degraded=allow_degraded, cfg=cfg, quota_snapshot=quota_snapshot
+            )
             if ready and model_id:
                 return TopicPrimaryRoute(
                     topic_key=resolved,
@@ -393,8 +446,69 @@ def resolve_topic_primary_route(
     if not pref_model:
         pref_model = (optional_env("LLM_DEFAULT_MODEL", "") or "").strip()
     return _route_for_configured_model(
-        resolved, pref_model, source="model_env", allow_degraded=allow_degraded
+        resolved,
+        pref_model,
+        source="model_env",
+        allow_degraded=allow_degraded,
+        quota_snapshot=quota_snapshot,
     )
+
+
+def resolve_topic_execution_route(
+    topic_key: str,
+    *,
+    allow_degraded: bool = False,
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
+) -> TopicPrimaryRoute:
+    """Resolve active execution route for ``topic_key``, stepping to secondary external fallback before AGY when primary is cooled down."""
+    primary_route = resolve_topic_primary_route(
+        topic_key, allow_degraded=allow_degraded, quota_snapshot=quota_snapshot
+    )
+    if primary_route.is_external and primary_route.transport_ready and primary_route.model:
+        return primary_route
+    resolved = canonical_topic_key(topic_key)
+    # 1. Explicit topic override pinned to an unavailable/exhausted external transport: step to healthy secondary fallback.
+    if primary_route.is_external and not primary_route.transport_ready:
+        fb_name, fb_model = resolve_secondary_external_fallback(
+            primary_route.transport, allow_degraded=allow_degraded, quota_snapshot=quota_snapshot
+        )
+        if fb_name and fb_model:
+            return TopicPrimaryRoute(
+                topic_key=resolved,
+                transport=fb_name,
+                model=fb_model,
+                source="transport_secondary_fallback",
+                is_external=True,
+                transport_ready=True,
+            )
+    if primary_route.source == "topic_override":
+        return primary_route
+    # 2. Configured transport primary_topics in failure cooldown: step to healthy secondary external fallback before AGY.
+    if resolved:
+        for ext_cls in EXTERNAL_TRANSPORTS:
+            cfg = ext_cls.resolve_config()
+            if cfg is None or resolved not in (getattr(cfg, "primary_topics", ()) or ()):
+                continue
+            if not _first_eligible_transport_model(
+                getattr(cfg, "models", ()) or (), ext_cls.format_model_id, allow_degraded=allow_degraded
+            ):
+                continue
+            if LlmQuotaRouterMixin.external_transport_failure_active(
+                ext_cls.name, quota_snapshot=quota_snapshot
+            ):
+                fb_name, fb_model = resolve_secondary_external_fallback(
+                    ext_cls.name, allow_degraded=allow_degraded, quota_snapshot=quota_snapshot
+                )
+                if fb_name and fb_model:
+                    return TopicPrimaryRoute(
+                        topic_key=resolved,
+                        transport=fb_name,
+                        model=fb_model,
+                        source="transport_secondary_fallback",
+                        is_external=True,
+                        transport_ready=True,
+                    )
+    return primary_route
 
 
 def resolve_primary_trading_topics() -> tuple[str, ...]:
@@ -414,7 +528,11 @@ def resolve_quota_alert_scope(default: str = "active_primary") -> str:
     return raw
 
 
-def should_suppress_agy_low_quota_alert(alert_scope: Optional[str] = None) -> tuple[bool, str]:
+def should_suppress_agy_low_quota_alert(
+    alert_scope: Optional[str] = None,
+    *,
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
+) -> tuple[bool, str]:
     """Return ``(suppress_alert, reason)`` for agy low-quota notifications under the active routing & alert scope."""
     eff_scope = alert_scope.strip().lower() if isinstance(alert_scope, str) and alert_scope.strip() else resolve_quota_alert_scope()
     if eff_scope not in VALID_QUOTA_ALERT_SCOPES:
@@ -427,7 +545,7 @@ def should_suppress_agy_low_quota_alert(alert_scope: Optional[str] = None) -> tu
         return False, "alert_scope_all_configured"
 
     trading_topics = resolve_primary_trading_topics()
-    routes = [resolve_topic_primary_route(tk) for tk in trading_topics]
+    routes = [resolve_topic_primary_route(tk, quota_snapshot=quota_snapshot) for tk in trading_topics]
     ext_routes = [r for r in routes if r.is_external and r.transport_ready]
     if eff_scope == "strict_per_topic":
         if routes and len(ext_routes) == len(routes):
@@ -703,7 +821,11 @@ def summarize_llm_providers_status(
         cfg = ext_cls.resolve_config()
         models = list(getattr(cfg, "models", ()) or ()) if cfg is not None else []
         p_topics = list(getattr(cfg, "primary_topics", ()) or ()) if cfg is not None else []
-        ready, first_model = _is_external_transport_ready(ext_cls, cfg=cfg) if cfg is not None else (False, "")
+        ready, first_model = (
+            _is_external_transport_ready(ext_cls, cfg=cfg, quota_snapshot=quota_snapshot)
+            if cfg is not None
+            else (False, "")
+        )
         failure = _active_transport_failure(health_map, ext_cls.name, now_ts)
         q_info = t_quotas.get(ext_cls.name) if isinstance(t_quotas, Mapping) else None
         transports[ext_cls.name] = {
@@ -720,7 +842,7 @@ def summarize_llm_providers_status(
     topic_routes: Dict[str, Dict[str, Any]] = {}
     primary_ok = True
     for tk in trading_topics:
-        route = resolve_topic_primary_route(tk)
+        route = resolve_topic_primary_route(tk, quota_snapshot=quota_snapshot)
         route_ok = route.transport_ready if route.is_external else agy_quota_ok
         if not route_ok:
             primary_ok = False
@@ -732,7 +854,7 @@ def summarize_llm_providers_status(
             "ready": route_ok,
         }
 
-    suppressed, sup_reason = should_suppress_agy_low_quota_alert()
+    suppressed, sup_reason = should_suppress_agy_low_quota_alert(quota_snapshot=quota_snapshot)
     if suppressed and any(r["is_external"] and r["ready"] for r in topic_routes.values()):
         primary_ok = True
 
@@ -983,6 +1105,7 @@ class LlmQuotaRouterMixin:
 
     _QUOTA_LOCK = threading.Lock()
     _QUOTA_MEM_CACHE: Dict[str, Any] = {}
+    _QUOTA_MEM_CACHE_SIG: Optional[tuple[str, int, int]] = None
 
     model: str
     fallback_models: tuple[str, ...]
@@ -1207,8 +1330,20 @@ class LlmQuotaRouterMixin:
         token_fp = _resolve_oauth_account_fp(tok_dict, nested_tok, access_token) if access_token else ""
 
         with cls._QUOTA_LOCK:
+            disk_sig = cls._disk_file_sig(state_path) if _read_json_dict is read_json_dict else None
+            mem_fresh_vs_disk = (
+                _read_json_dict is not read_json_dict
+                or (disk_sig is None and LlmQuotaRouterMixin._QUOTA_MEM_CACHE_SIG is None)
+                or (disk_sig is not None and disk_sig == LlmQuotaRouterMixin._QUOTA_MEM_CACHE_SIG)
+            )
             for is_disk in (False, True):
-                cand = cls._read_quota_state_path(state_path, _read_json_dict, default={}) if is_disk else cls._QUOTA_MEM_CACHE
+                if not is_disk and not mem_fresh_vs_disk:
+                    continue
+                cand = (
+                    cls._read_quota_state_path(state_path, _read_json_dict, default={})
+                    if is_disk
+                    else cls._get_quota_mem_cache()
+                )
                 if (
                     isinstance(cand, dict)
                     and isinstance(cand.get("buckets"), dict)
@@ -1216,7 +1351,7 @@ class LlmQuotaRouterMixin:
                     and is_cache_fresh(cand.get("checked_ts"), now, ttl_sec, force_refresh=force_refresh)
                 ):
                     if is_disk:
-                        cls._QUOTA_MEM_CACHE = dict(cand)
+                        cls._set_quota_mem_cache(cand, sig=disk_sig)
                     return dict(cand)
 
 
@@ -1499,16 +1634,77 @@ class LlmQuotaRouterMixin:
         ):
             yield
 
+    @staticmethod
+    def _disk_file_sig(state_path: str) -> Optional[tuple[str, int, int]]:
+        """Return ``(resolved_path, mtime_ns, size)`` for disk-change detection, or ``None`` if absent."""
+        resolved = LlmQuotaStatusStore._resolve_disk_path(state_path)
+        if not resolved:
+            return None
+        try:
+            st = os.stat(resolved)
+        except OSError:
+            return None
+        return (resolved, st.st_mtime_ns, st.st_size)
+
+    @classmethod
+    def _get_quota_mem_cache(cls) -> Dict[str, Any]:
+        """Read canonical in-memory quota snapshot without creating subclass shadowing."""
+        if cls is not LlmQuotaRouterMixin and "_QUOTA_MEM_CACHE" in cls.__dict__:
+            sub_val = cls.__dict__.get("_QUOTA_MEM_CACHE")
+            if isinstance(sub_val, dict) and sub_val:
+                return sub_val
+        base_val = LlmQuotaRouterMixin._QUOTA_MEM_CACHE
+        return base_val if isinstance(base_val, dict) else {}
+
+    @classmethod
+    def _set_quota_mem_cache(
+        cls,
+        snapshot: Dict[str, Any],
+        *,
+        sig: Optional[tuple[str, int, int]] = None,
+    ) -> None:
+        """Update the single canonical quota memcache (and mirror into a subclass only if a test shadowed it)."""
+        snap_copy = dict(snapshot)
+        LlmQuotaRouterMixin._QUOTA_MEM_CACHE = snap_copy
+        LlmQuotaRouterMixin._QUOTA_MEM_CACHE_SIG = sig
+        if cls is not LlmQuotaRouterMixin and "_QUOTA_MEM_CACHE" in cls.__dict__:
+            cls._QUOTA_MEM_CACHE = snap_copy
+
+    @classmethod
+    def _load_current_quota_snapshot(cls) -> Dict[str, Any]:
+        """Return the latest quota snapshot, reloading from disk whenever ``llm_quota_status.json`` changed."""
+        state_path, _read_json_dict, _ = cls._quota_io()
+        cached = cls._get_quota_mem_cache()
+        if _read_json_dict is read_json_dict:
+            disk_sig = cls._disk_file_sig(state_path)
+            if disk_sig is not None:
+                if cached and LlmQuotaRouterMixin._QUOTA_MEM_CACHE_SIG == disk_sig:
+                    return cached
+                disk_data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
+                if isinstance(disk_data, dict):
+                    cls._set_quota_mem_cache(disk_data, sig=disk_sig)
+                    return disk_data
+                return {}
+            if LlmQuotaRouterMixin._QUOTA_MEM_CACHE_SIG is not None:
+                cls._set_quota_mem_cache({}, sig=None)
+                return {}
+            return cached
+        if cached and ("external_transport_health" in cached or "transport_quotas" in cached):
+            return cached
+        disk_data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
+        return disk_data if isinstance(disk_data, dict) else {}
+
     @classmethod
     def _cache_and_save_quota_state_locked(
         cls, state_path: str, snapshot: Dict[str, Any], save_fn: Any
     ) -> None:
-        cls._QUOTA_MEM_CACHE = dict(snapshot)
         try:
             custom_w = save_fn if save_fn is not save_json_state else None
             LlmQuotaStatusStore.save_snapshot(state_path, snapshot, save_fn=custom_w)
         except Exception:
             pass
+        sig = cls._disk_file_sig(state_path) if save_fn is save_json_state else None
+        cls._set_quota_mem_cache(snapshot, sig=sig)
 
     @classmethod
     def apply_latency_demotions(
@@ -1697,6 +1893,7 @@ class LlmQuotaRouterMixin:
         transport_name: str,
         *,
         now_ts: Optional[float] = None,
+        quota_snapshot: Optional[Mapping[str, Any]] = None,
     ) -> bool:
         """Return True when ``transport_name`` is inside a routing-gating cooldown (auth/model-unavailable/quota-exhausted).
 
@@ -1707,16 +1904,8 @@ class LlmQuotaRouterMixin:
         if t_name not in EXTERNAL_TRANSPORT_BY_NAME:
             return False
         now = safe_pos_float(now_ts, default=None) or time.time()
-        cand = cls._QUOTA_MEM_CACHE
-        # The memcache may belong to a different class in the hierarchy (mixin vs LlmClient)
-        # or predate a cross-process failure/quota record: fall back to disk whenever it lacks both keys.
-        if not isinstance(cand, dict) or (
-            "external_transport_health" not in cand and "transport_quotas" not in cand
-        ):
-            state_path = cls._get_quota_state_path()
-            _read_json_dict = _llm_attr("read_json_dict", read_json_dict)
-            cand = cls._read_quota_state_path(state_path, _read_json_dict, default={})
-        if not isinstance(cand, dict):
+        cand: Any = quota_snapshot if isinstance(quota_snapshot, Mapping) else cls._load_current_quota_snapshot()
+        if not isinstance(cand, Mapping):
             return False
         health = cand.get("external_transport_health")
         entry = _active_transport_failure(health, t_name, now)
@@ -1754,13 +1943,15 @@ class LlmQuotaRouterMixin:
         if transport_cls is None:
             return False
         cleaned_model = model_name.strip() if isinstance(model_name, str) else ""
-        clean_detail = (detail.strip() if isinstance(detail, str) else "")[:200]
+        raw_detail = detail.strip() if isinstance(detail, str) else ""
+        clean_detail = raw_detail[:200]
         now = safe_pos_float(now_ts, default=None) or time.time()
-        reason = transport_cls.classify_failure(clean_detail)
+        # Classify and parse reset horizon on the FULL error string before truncating for storage.
+        reason = transport_cls.classify_failure(raw_detail)
         cooldown_sec = resolve_transport_failure_cooldown_sec()
         gating = reason in ROUTING_GATING_FAILURE_REASONS
         if reason == "quota_exhausted":
-            parsed_reset = parse_quota_reset_cooldown_sec(clean_detail, now_ts=now)
+            parsed_reset = parse_quota_reset_cooldown_sec(raw_detail, now_ts=now)
             eff_ttl = parsed_reset if parsed_reset is not None else cooldown_sec
         elif gating:
             eff_ttl = cooldown_sec
@@ -1860,8 +2051,8 @@ class LlmQuotaRouterMixin:
         t_name = transport_name.strip().lower() if isinstance(transport_name, str) else ""
         if t_name not in EXTERNAL_TRANSPORT_BY_NAME:
             return False
-        cand = cls._QUOTA_MEM_CACHE
-        if isinstance(cand, dict) and cand:
+        cand = cls._load_current_quota_snapshot()
+        if isinstance(cand, dict):
             health = cand.get("external_transport_health")
             t_quotas = cand.get("transport_quotas")
             has_health = isinstance(health, dict) and t_name in health
@@ -2096,7 +2287,7 @@ class LlmQuotaRouterMixin:
         claude_rem = pool_rem["claude_rem"]
         flash_rem = pool_rem["flash_rem"]
 
-        suppress_alert, _ = should_suppress_agy_low_quota_alert()
+        suppress_alert, _ = should_suppress_agy_low_quota_alert(quota_snapshot=snapshot)
         alert_updates: Dict[str, Any] = {}
         if available_credits > 0.0 or primary_rem > warn_threshold or suppress_alert:
             if snapshot.get("last_alert_tier") not in (None, "", "ok"):

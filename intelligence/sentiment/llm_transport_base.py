@@ -11,6 +11,7 @@ Hierarchy:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import dataclasses
 import logging
 import os
 import re
@@ -117,6 +118,22 @@ def normalize_prefixed_model_slugs(
     return tuple(out)
 
 
+_DIGIT_TOKEN_RE_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _failure_token_matches(txt: str, tok: str) -> bool:
+    """Match a failure token against lowercased error text; pure numeric codes require non-alnum boundaries."""
+    if not tok:
+        return False
+    if tok.isdigit():
+        pat = _DIGIT_TOKEN_RE_CACHE.get(tok)
+        if pat is None:
+            pat = re.compile(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])")
+            _DIGIT_TOKEN_RE_CACHE[tok] = pat
+        return pat.search(txt) is not None
+    return tok in txt
+
+
 def classify_transport_failure(
     detail: Any,
     *,
@@ -129,13 +146,13 @@ def classify_transport_failure(
     txt = (clean_scalar_str(detail) or "").lower()
     if not txt:
         return ""
-    if auth_tokens and any(tok in txt for tok in auth_tokens):
+    if auth_tokens and any(_failure_token_matches(txt, tok) for tok in auth_tokens):
         return "auth_expired"
-    if model_tokens and any(tok in txt for tok in model_tokens):
+    if model_tokens and any(_failure_token_matches(txt, tok) for tok in model_tokens):
         return "model_unavailable"
-    if quota_tokens and any(tok in txt for tok in quota_tokens):
+    if quota_tokens and any(_failure_token_matches(txt, tok) for tok in quota_tokens):
         return "quota_exhausted"
-    if transient_tokens and any(tok in txt for tok in transient_tokens):
+    if transient_tokens and any(_failure_token_matches(txt, tok) for tok in transient_tokens):
         return "transient"
     return ""
 
@@ -193,8 +210,10 @@ class LlmTransportBase(ABC):
     """Level 1 abstract contract for every LLM transport backend (CLI or REST)."""
 
     name: str = ""
+    label: str = ""
     prefix: str = ""
     is_external: bool = True
+    supports_readonly_tools: bool = False
     auth_failure_tokens: tuple[str, ...] = ()
     model_unavailable_tokens: tuple[str, ...] = ()
     quota_exhausted_tokens: tuple[str, ...] = ()
@@ -254,6 +273,49 @@ class LlmTransportBase(ABC):
     def resolve_explicit_config(cls) -> Any:
         """Resolve transport config when an explicit model slug is passed via topic override."""
         return cls.resolve_config()
+
+    @classmethod
+    def resolve_runtime_config(cls, client: Any, *, explicit_slug: str = "") -> Any:
+        """Resolve runtime transport config from ``LlmClient`` instance overrides or env defaults."""
+        return cls.resolve_explicit_config() if explicit_slug else cls.resolve_config()
+
+    @classmethod
+    def filter_models(
+        cls,
+        cfg: Any,
+        *,
+        explicit_slug: str = "",
+        is_degraded: Optional[Callable[[str], bool]] = None,
+    ) -> Any:
+        """Drop degraded trading models from ``cfg.models`` unless explicitly requested."""
+        if cfg is None or not callable(is_degraded):
+            return cfg
+        if explicit_slug and is_degraded(explicit_slug):
+            return cfg
+        models = getattr(cfg, "models", ()) or ()
+        non_degraded = tuple(m for m in models if not is_degraded(m))
+        if not non_degraded and not explicit_slug:
+            return None
+        return dataclasses.replace(cfg, models=non_degraded)
+
+    @classmethod
+    def execute(
+        cls,
+        prompt: str,
+        config: Any,
+        *,
+        explicit_model: str = "",
+        timeout_sec: float = 240.0,
+        require_json: bool = False,
+        failure_sink: Optional[Callable[[str, str], None]] = None,
+        query_fn: Optional[Callable[..., tuple[Optional[str], Optional[str]]]] = None,
+        run_fn: Optional[Callable[..., Any]] = None,
+        post_fn: Optional[Callable[..., Any]] = None,
+        exec_cwd: Optional[str] = None,
+        allow_readonly_tools: bool = False,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Execute a single prompt against this transport using a uniform polymorphic signature."""
+        raise NotImplementedError(f"Transport '{cls.name}' does not implement execute()")
 
     @classmethod
     def probe_quota(cls, *, now_ts: Optional[float] = None, **kwargs: Any) -> Optional[dict[str, Any]]:

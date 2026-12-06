@@ -350,3 +350,73 @@ def test_claude_code_live_usage_probe_and_proactive_exhaustion_gating(dual_trans
     assert LlmClient.external_transport_failure_active("claude_code", now_ts=now + 100.0) is False
     disk_after = read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})
     assert "claude_code" not in (disk_after.get("external_transport_health") or {})
+
+
+def test_topic_override_external_transport_always_falls_back_on_exhaustion(dual_transport_env, monkeypatch):
+    """An explicit LLM_TOPIC_MODEL_* override pinned to an external transport must NEVER blackout a production topic."""
+    # Pin crypto executor override to qwen_cli:qwen4-max and exhaust qwen_cli.
+    monkeypatch.setenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", "qwen_cli:qwen4-max")
+    LlmClient.record_external_transport_failure(
+        "qwen_cli", "qwen4-max", "You've used up your weekly credits. Resets in 4 days."
+    )
+    client, calls, _ = _wire_client(monkeypatch, qwen="fail", claude="ok", agy="ok")
+
+    # Even with explicit topic override (and even if caller passed allow_cli_fallback=False on a topic),
+    # production topic routes straight to Claude Code fallback without blackout.
+    out = client.query_text(
+        "crypto prompt with override", topic_key="auto_cryptotrade_executor", allow_cli_fallback=False
+    )
+    assert out == '{"ok":"claude"}'
+    assert client.last_model_used == "claude_code:sonnet"
+    assert calls["qwen"] == []
+    assert len(calls["claude"]) == 1
+    assert calls["agy"] == []
+
+    # If Claude Code also fails, topic falls all the way through to AGY rather than blacking out.
+    client2, calls2, _ = _wire_client(monkeypatch, qwen="fail", claude="fail", agy="ok")
+    out2 = client2.query_text("crypto prompt override both fail", topic_key="auto_cryptotrade_executor")
+    assert out2 == '{"ok":"agy"}'
+    assert calls2["agy"] == ["gemini-4-neon-medium"]
+
+    # Reverse direction: override pinned to claude_code when claude_code fails falls back to healthy qwen_cli before AGY.
+    LlmClient.record_external_transport_success("qwen_cli")
+    LlmClient.record_external_transport_success("claude_code")
+    monkeypatch.setenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", "claude_code:sonnet")
+    client3, calls3, _ = _wire_client(monkeypatch, qwen="ok", claude="fail", agy="ok")
+    out3 = client3.query_text("crypto prompt claude override fails", topic_key="auto_cryptotrade_executor")
+    assert out3 == '{"ok":"qwen"}'
+    assert client3.last_model_used == "qwen_cli:qwen4-max"
+    assert len(calls3["claude"]) == 2  # sonnet + opus in dual_transport_env
+    assert len(calls3["qwen"]) == 1
+    assert calls3["agy"] == []
+
+
+def test_agy_topic_override_not_hijacked_when_qwen_primary_all_is_exhausted(dual_transport_env, monkeypatch):
+    """Explicit AGY override (auto_technical_repair=gemini-4-neon-xhigh) must NOT be hijacked to claude_code when qwen_cli(all) is in cooldown."""
+    from intelligence.sentiment.llm_quota_router import resolve_topic_execution_route
+
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "all")
+    monkeypatch.setenv("LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR", "gemini-4-neon-xhigh")
+    LlmClient.record_external_transport_failure(
+        "qwen_cli", "qwen4-max", "You've used up your weekly credits. Resets in 4 days."
+    )
+
+    rep_route = resolve_topic_execution_route("auto_technical_repair")
+    assert rep_route.transport == "agy"
+    assert rep_route.model == "gemini-4-neon-xhigh"
+    assert rep_route.source == "topic_override"
+    assert rep_route.is_external is False
+
+    # Non-overridden topic owned by qwen_cli(all) DOES step to claude_code secondary fallback.
+    crypto_route = resolve_topic_execution_route("auto_cryptotrade_executor")
+    assert crypto_route.transport == "claude_code"
+    assert crypto_route.model == "claude_code:sonnet"
+    assert crypto_route.source == "transport_secondary_fallback"
+
+    # End-to-end query for auto_technical_repair stays on AGY gemini-4-neon-xhigh (full workspace tools), never claude_code headless.
+    client, calls, _ = _wire_client(monkeypatch, qwen="fail", claude="ok", agy="ok")
+    out = client.query_text("nightly SRE audit", topic_key="auto_technical_repair")
+    assert out == '{"ok":"agy"}'
+    assert calls["agy"] == ["gemini-4-neon-xhigh"]
+    assert calls["claude"] == []
+    assert calls["qwen"] == []
