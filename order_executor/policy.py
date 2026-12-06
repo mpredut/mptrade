@@ -198,8 +198,8 @@ def is_terminal_filter_refusal(reason: object) -> bool:
     value = clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or ""
     low = value.lower()
     return (
-        value in TERMINAL_FILTER_REFUSAL_REASONS
-        or value.startswith(TERMINAL_FILTER_REFUSAL_PREFIXES)
+        low in TERMINAL_FILTER_REFUSAL_REASONS
+        or low.startswith(TERMINAL_FILTER_REFUSAL_PREFIXES)
         or any(token in low for token in TERMINAL_FILTER_REFUSAL_SUBSTRINGS)
     )
 

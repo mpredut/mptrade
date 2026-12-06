@@ -461,10 +461,13 @@ def classify_order_evidence_state(
 
     if v_u in {"PARTIALLY_FILLED", "PARTIAL"}:
         return "PARTIAL"
-    if v_u in {"EXPIRED", "EXPIRED_IN_MATCH"}:
+    if v_u in {"EXPIRED", "EXPIRED_IN_MATCH"} or (is_terminal_non_fill_venue_status(v_u) and v_u.endswith("EXPIRED")):
         return "EXPIRED"
-    if not collapse_cancel_variants and v_u in {"REPLACED", "REJECTED"}:
-        return v_u
+    if not collapse_cancel_variants:
+        if v_u in {"REPLACED", "REJECTED"}:
+            return v_u
+        if is_terminal_non_fill_venue_status(v_u) and v_u.endswith("REJECTED"):
+            return "REJECTED"
     if v_u == "REPLACED" or v_u in CANCEL_OR_EXPIRE_VENUE_STATUSES or is_terminal_non_fill_venue_status(v_u):
         return "CANCELED"
     if v_u and is_open_working_status(v_u, allow_empty=False):

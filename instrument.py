@@ -588,6 +588,11 @@ class Instrument:
             if ctx.submit_attempted
             else "refused"
         )
+        effective_post_only = (
+            _parse_bool_flag(ctx.kwargs.get("post_only"), False)
+            if "post_only" in ctx.kwargs
+            else (ctx.supports_post_only and not ctx.is_market)
+        )
         if ctx.outcome_context is not None:
             ctx.outcome_context.update(
                 accepted=ctx.order is not None,
@@ -597,6 +602,11 @@ class Instrument:
             if ctx.order is not None or ctx.submit_attempted:
                 ctx.outcome_context["submitted_qty"] = ctx.qty
                 ctx.outcome_context["submitted_price"] = ctx.price
+            if ctx.venue_rejected_order_id is not None:
+                ctx.outcome_context["order_id"] = ctx.venue_rejected_order_id
+            if ctx.venue_rejected_status:
+                ctx.outcome_context["venue_status"] = ctx.venue_rejected_status
+                ctx.outcome_context["post_only"] = effective_post_only
             cid = clean_order_id(ctx.prequeued_client_order_id) or clean_order_id(ctx.kwargs.get("client_order_id"))
             if cid:
                 ctx.outcome_context["client_order_id"] = cid
@@ -624,7 +634,7 @@ class Instrument:
         venue_retryable_post_only = bool(
             is_venue_status_refusal
             and not ctx.is_market
-            and _parse_bool_flag(ctx.kwargs.get("post_only"), False)
+            and effective_post_only
             and venue_status_tok in _RETRYABLE_POST_ONLY_VENUE_STATUSES
             and resolve_execution_policy(
                 ctx.caller_module or "default", kind=ctx.order_kind

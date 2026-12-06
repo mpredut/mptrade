@@ -674,8 +674,9 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     rec_kind_lc = (clean_scalar_str(r.get("kind")) or "").lower()
     reason_lc = str(refusal_reason or "").lower()
     is_venue_status_fail = reason_lc.startswith("venue_status:")
+    eff_post_only = _parse_bool_flag(outcome_context.get("post_only"), kwargs.get("post_only") is True)
     is_post_only_venue_cross = (
-        kwargs.get("post_only") is True
+        eff_post_only
         and reason_lc in {
             "venue_status:expired",
             "venue_status:canceled",
@@ -713,15 +714,23 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         )
     repeat_pre_submit_refusal = (
         submission_state == "refused"
+        and not is_venue_status_fail
+        and outcome_context.get("order_id") is None
         and prev_submission_state == "refused"
         and str(refusal_reason) == prev_failure_reason
     )
     if not repeat_pre_submit_refusal:
         _audit_event(r, "submit_requested", **req_audit_kw)
+        refusal_audit_extra: dict[str, object] = {}
+        if outcome_context.get("order_id") is not None:
+            refusal_audit_extra["order_id"] = outcome_context["order_id"]
+        if outcome_context.get("venue_status"):
+            refusal_audit_extra["venue_status"] = outcome_context["venue_status"]
         _audit_event(
             r, "submit_refused" if submission_state == "refused" else "submit_unknown",
             qty=r.get("qty"), price=submit_px,
             submission_state=submission_state, failure_reason=refusal_reason,
+            **refusal_audit_extra,
         )
 
 

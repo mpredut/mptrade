@@ -1601,3 +1601,82 @@ def test_full_flow_adversarial_audit_regressions(monkeypatch, tmp_path) -> None:
     assert res_fill is not None
     acked_ev = [kw for ev, kw in ledger_events if str(ev) == "ACKED"]
     assert acked_ev and acked_ev[-1]["fq"] == pytest.approx(2.0) and acked_ev[-1]["avg_px"] == pytest.approx(150.0)
+
+
+def test_pass1_audit_compound_status_case_insensitive_filter_and_default_post_only_venue_retry(tmp_path, monkeypatch):
+    """Compound *REJECTED/*EXPIRED evidence classification, case-insensitive filter check, and defaulted post_only retry."""
+    import botcore
+    import order_retry as oq
+    import order_retry_worker as orw
+    from instrument import Instrument
+    from order_executor.policy import is_terminal_filter_refusal
+    from providers.order_status_ssot import classify_order_evidence_state
+    from tests.conftest import DummySpotExecutionProvider
+
+    # 1. Compound *REJECTED / *EXPIRED evidence states match lifecycle classifier when collapse_cancel_variants=False
+    for rej in ("MINTRADENTLREJECTED", "BADALOPXREJECTED", "POST_ONLY_REJECTED"):
+        assert classify_order_evidence_state(rej, collapse_cancel_variants=False) == "REJECTED"
+        assert classify_order_evidence_state(rej, collapse_cancel_variants=True) == "CANCELED"
+    for exp in ("ORACLEEXPIRED", "SELF_TRADE_EXPIRED", "EXPIRED_IN_MATCH"):
+        assert classify_order_evidence_state(exp, collapse_cancel_variants=False) == "EXPIRED"
+        assert classify_order_evidence_state(exp, collapse_cancel_variants=True) == "EXPIRED"
+
+    # 2. Case-insensitive terminal filter refusal lookup
+    assert is_terminal_filter_refusal("BELOW_MIN_NOTIONAL") is True
+    assert is_terminal_filter_refusal("FILTER_LOT_SIZE") is True
+    assert is_terminal_filter_refusal("Binance_Filter_Refused:LOT_SIZE") is True
+
+    # 3. Defaulted post_only (via supports_post_only=True) preserves venue_status retry + forwards vid/vst to retry worker audit
+    monkeypatch.setattr(botcore, "is_trade_enabled", lambda: True)
+    q_file = tmp_path / "order_retry_queue.jsonl"
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(q_file))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "order_retry_queue.lock"))
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+
+    class _DefaultPostOnlyBadAloProv(DummySpotExecutionProvider):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self._seq = 98
+
+        def supports_post_only(self) -> bool:
+            return True
+
+        def place_order(self, symbol, side, price, qty, **kwargs):
+            self._seq += 1
+            return {"orderId": f"hl-rej-{self._seq}", "status": "BADALOPXREJECTED", "origQty": str(qty), "executedQty": "0"}
+
+    hl_prov = _DefaultPostOnlyBadAloProv(name="hyperliquid", symbol="HYPEUSDC")
+    hl_inst = Instrument(
+        "HYPE", "HYPEUSDC", "hyperliquid", base="HYPE", quote="USDC",
+        api=SimpleNamespace(provider_by_name=lambda _p: hl_prov, provider_for=lambda _s: hl_prov),
+    )
+
+    # 3a. Direct producer path (no explicit post_only kwarg) must keep outbox record for retry with rotated CID
+    res_direct = hl_inst.place(
+        "BUY", 30.0, 1.0, smart=False, module="tradeall", bypass_guards={"all"}, wait_for_trend=False,
+    )
+    assert res_direct is None
+    queued = oq.load_all()
+    assert len(queued) == 1
+    assert queued[0]["last_failure_reason"] == "venue_status:BADALOPXREJECTED"
+    assert queued[0]["revision"] == 1
+
+    # 3b. Worker path (caller_owns_retry=True) retries (does not drop as terminal_failed), does NOT suppress
+    #     a real second venue rejection under repeat_pre_submit_refusal, and forwards order_id + venue_status
+    audits: list[tuple[str, dict]] = []
+    monkeypatch.setattr(orw, "_audit_event", lambda _rec, ev, **kw: audits.append((ev, kw)))
+    now_ts = float(queued[0]["created_ts"]) + 60.0
+    claim = oq.claim([queued[0]["id"]], now=now_ts)[0]
+    stats = {"succeeded": 0, "reconciled": 0, "quarantined": 0, "skipped_price": 0, "attempted": 0, "terminal_failed": 0}
+    fake_mkt = SimpleNamespace(
+        get_current_price=lambda _s, **_kw: 30.0,
+        place=lambda _s, side, px, qty, **kw: hl_inst.place(side, px, qty, **kw),
+    )
+    orw._process_retry_claim(fake_mkt, claim, "HYPEUSDC", "hyperliquid", now_ts, stats)
+    assert stats["terminal_failed"] == 0
+    assert len(oq.load_all()) == 1 and oq.load_all()[0]["revision"] == 2
+    refused_audits = [kw for ev, kw in audits if ev == "submit_refused"]
+    assert refused_audits
+    assert refused_audits[-1].get("order_id") == "hl-rej-100"
+    assert refused_audits[-1].get("venue_status") == "BADALOPXREJECTED"
+
