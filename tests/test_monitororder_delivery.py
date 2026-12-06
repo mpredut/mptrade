@@ -482,35 +482,35 @@ class TestMonitororderNotifications(unittest.TestCase):
         self.assertFalse(placed[0][4]["post_only"])
 
     def test_cumulative_initial_max_proc_allows_sequential_step_up_to_ceiling(self):
-        # Initial anchor was 100.0; order was already stepped to 98.50.
-        # Current price is 97.60 (0.92% from 98.50 <= MAX_PROC=2.0%, and 2.43% from
-        # initial 100.0 <= INITIAL_MAX_PROC=3.0%) -> allowed!
+        # Initial anchor was 100.0; order was already stepped to 99.10.
+        # Fallback adaptive band is 1.00% -> unified strictly-adverse drift cap is 1.00% + 0.50% = 1.50%.
+        # Current price 98.60 (0.51% from 99.10 <= 1.00% band, and 1.40% adverse from 100.0 <= 1.50%) -> allowed!
         monitororder.initial_sell_prices[8001] = 100.0
         sell_orders = {
             8001: {
-                "price": 98.50,
+                "price": 99.10,
                 "quantity": 1.0,
                 "remainingQty": 1.0,
                 "clientOrderId": "TA_OR_seq_0",
             }
         }
         with _replacement_env(
-            sell_orders, 97.60, order_id=8002, complete_claim=True, silence_notify=True
+            sell_orders, 98.60, order_id=8002, complete_claim=True, silence_notify=True
         ) as (mock_place, _):
             monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
             mock_place.assert_called_once()
 
-        # Next step: current price drops to 96.50 (3.56% from initial 100.0 > INITIAL_MAX_PROC=3.0%) -> blocked!
+        # Next step: current price drops to 98.30 (1.70% adverse from initial 100.0 > 1.50% cap) -> blocked!
         sell_orders_next = {
             8002: {
-                "price": 97.60,
+                "price": 98.60,
                 "quantity": 1.0,
                 "remainingQty": 1.0,
                 "clientOrderId": "MO_TA_OR_seq_1",
             }
         }
         with patch.object(monitororder.api, "get_open_orders", return_value=sell_orders_next), \
-             patch.object(monitororder.api, "get_current_price", return_value=96.50), \
+             patch.object(monitororder.api, "get_current_price", return_value=98.30), \
              patch.object(monitororder.mkt, "place") as mock_place_blocked, \
              patch("notify_engine.ntfyapi.notify"):
             monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")

@@ -26,6 +26,7 @@ import order_guard
 from order_executor.policy import (
     MARKET_ESCALATION_RETRY_TTL_SEC,
     REPLACE_BYPASS_GUARDS,
+    compute_adverse_drift_pct,
     resolve_execution_policy,
     should_escalate_to_market,
 )
@@ -850,11 +851,17 @@ def _compute_reprice_target_price(
         return None
 
     print(f"Current price {current_price} and {order_type} price {price} are close!")
-    initial_diff_percent = diff_percent(current_price, initial_prices[order_id])
-    if not are_close(current_price, initial_prices[order_id], eff_initial_max_proc):
-        print(f"However the price moved too much ({initial_diff_percent}%) compared with the initial price ({initial_prices[order_id]}). The order is no longer modified.")
+    adverse_drift = compute_adverse_drift_pct(order_type, initial_prices[order_id], current_price)
+    if adverse_drift is None or adverse_drift > eff_initial_max_proc + 1e-9:
+        drift_txt = f"{adverse_drift:.2f}%" if adverse_drift is not None else "invalid"
+        print(
+            f"However the adverse drift ({drift_txt} > cap {eff_initial_max_proc:.2f}% "
+            f"[band {eff_max_proc:.2f}% + {order_lifecycle.NEAR_MARKET_ADVERSE_DRIFT_EXTRA_PCT:.2f}%]) "
+            f"compared with the initial price ({initial_prices[order_id]}) exceeded the ceiling. "
+            "The order remains resting on book."
+        )
         return None
-    print(f"Current price {current_price} and initial {order_type} price {initial_prices[order_id]} are close!")
+    print(f"Current price {current_price} and initial {order_type} price {initial_prices[order_id]} are within adverse drift cap!")
 
     new_price = compute_near_market_limit_price(
         order_type, current_price, eff_reprice_offset, crossing=use_crossing
@@ -1378,7 +1385,7 @@ def monitor_open_orders_by_type(
         return
 
     print(f"The current price : {format_price_log(current_price)}")
-    eff_min_proc, _eff_mid_proc, _eff_max_proc, eff_initial_max_proc = order_lifecycle.resolve_dynamic_reprice_bounds(
+    eff_min_proc, _eff_mid_proc, _eff_max_proc, _eff_initial_max_proc = order_lifecycle.resolve_dynamic_reprice_bounds(
         symbol,
         current_price,
         min_proc=MIN_PROC,
@@ -1397,6 +1404,10 @@ def monitor_open_orders_by_type(
         tick_cushion=TICK_CUSHION,
         market_api=mkt,
         tick_cache=_SYMBOL_TICK_SIZE_CACHE,
+    )
+    adverse_drift_cap_pct = order_lifecycle.resolve_adverse_drift_cap_pct(
+        near_market_band_pct,
+        max_cap_pct=MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT,
     )
     eff_reprice_offset = eff_min_proc / 100.0
     use_crossing = allows_near_market_crossing(provider_name, symbol)
@@ -1515,7 +1526,7 @@ def monitor_open_orders_by_type(
             exec_policy = resolve_execution_policy(
                 effective_owner,
                 market_escalation_sec=MONITOR_MARKET_ESCALATION_SEC,
-                market_escalation_max_drift_pct=MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT,
+                market_escalation_max_drift_pct=adverse_drift_cap_pct,
             )
             pg_ok = _reprice_clears_profit_reference(
                 symbol, order_type, current_price, provider_name, effective_owner
@@ -1556,7 +1567,7 @@ def monitor_open_orders_by_type(
                 price_f=price_f,
                 current_price=current_price,
                 eff_max_proc=near_market_band_pct,
-                eff_initial_max_proc=eff_initial_max_proc,
+                eff_initial_max_proc=adverse_drift_cap_pct,
                 eff_reprice_offset=eff_reprice_offset,
                 use_crossing=use_crossing,
                 initial_prices=initial_prices,

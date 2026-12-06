@@ -462,8 +462,8 @@ def test_step_5b1_hl_ui_manual_order_picked_up_when_entering_volatility_adaptive
     assert hype_band == pytest.approx(0.475)
     assert order_lifecycle.is_close_to_market(61.443, 61.928, band_pct=hype_band) is False  # 0.79% > 0.475%
     assert order_lifecycle.is_close_to_market(61.6685, 61.928, band_pct=hype_band) is True  # 0.42% <= 0.475%
-    # Extreme vol (vol_1h=4.0% -> atr_15m=2.0%) clamps to cap 1.25%
-    assert order_lifecycle.resolve_near_market_band_pct("ARBUSDC", 0.12, vol_1h_pct=4.0, tick_size=0.0) == pytest.approx(1.25)
+    # Extreme vol (vol_1h=4.0% -> atr_15m=2.0%) clamps to cap 1.50%
+    assert order_lifecycle.resolve_near_market_band_pct("ARBUSDC", 0.12, vol_1h_pct=4.0, tick_size=0.0) == pytest.approx(1.50)
     # Missing vol cache falls back cleanly to 1.0% (matching botcore.are_close default)
     assert order_lifecycle.resolve_near_market_band_pct("BTCUSDC", 50000.0, vol_1h_pct=None, tick_size=0.0) == pytest.approx(1.0)
 
@@ -781,3 +781,97 @@ def test_audit_wave_a_core_monitororder_retry_and_hl_fixes(tmp_path, monkeypatch
     net_rep = hp.check_execution_auth_health(now_ts=1_796_570_000.0)
     assert net_rep["status"] == "check_error"
     assert net_rep["alert"] is False
+
+
+def test_adaptive_band_150_cap_and_unified_strictly_adverse_drift_cap(tmp_path, monkeypatch) -> None:
+    """Adaptive band caps at 1.50% and unified strictly-adverse drift cap = band + 0.50% governs both LIMIT chase and MARKET escalation."""
+    import order_lifecycle
+    from order_executor.policy import compute_adverse_drift_pct
+
+    # 1. Pure SSOT math: band cap = 1.50%, adverse cap = min(band + 0.50%, max_cap_pct)
+    assert order_lifecycle.NEAR_MARKET_BAND_CAP_PCT == pytest.approx(1.50)
+    assert order_lifecycle.NEAR_MARKET_ADVERSE_DRIFT_EXTRA_PCT == pytest.approx(0.50)
+    assert order_lifecycle.resolve_near_market_band_pct("ARBUSDC", 0.12, vol_1h_pct=4.0, tick_size=0.0) == pytest.approx(1.50)
+    assert order_lifecycle.resolve_adverse_drift_cap_pct(0.40, max_cap_pct=2.0) == pytest.approx(0.90)
+    assert order_lifecycle.resolve_adverse_drift_cap_pct(1.00, max_cap_pct=2.0) == pytest.approx(1.50)
+    assert order_lifecycle.resolve_adverse_drift_cap_pct(1.50, max_cap_pct=2.0) == pytest.approx(2.00)
+    assert order_lifecycle.resolve_adverse_drift_cap_pct(1.50, max_cap_pct=1.5) == pytest.approx(1.50)
+    assert compute_adverse_drift_pct("BUY", 100.0, 101.2) == pytest.approx(1.2)
+    assert compute_adverse_drift_pct("BUY", 100.0, 98.0) == pytest.approx(-2.0)
+    assert compute_adverse_drift_pct("SELL", 100.0, 98.5) == pytest.approx(1.5)
+    assert compute_adverse_drift_pct("SELL", 95.0, 100.0) == pytest.approx(-5.26315789, rel=1e-5)
+
+    # 2. Calm asset (vol_1h=0.80% -> band=0.40%, unified adverse drift cap=0.90%)
+    _isolated_queue(tmp_path, monkeypatch)
+    now_s = 1_796_580_000.0
+    monkeypatch.setattr(monitororder.time, "time", lambda: now_s)
+    monkeypatch.setattr(monitororder, "resolve_cached_volatility_1h_pct", lambda _sym: 0.80)
+
+    # 2a. BUY resting @ 100.80 (initial=100.00), spot=101.00 (0.20% inside band, BUT +1.00% > 0.90% adverse cap)
+    #     Even aged 250s (> 180s), BOTH MARKET escalation and LIMIT chase are blocked; order stays resting on book.
+    monitororder.reset_monitororder_state_for_test()
+    monitororder.initial_buy_prices["701"] = 100.0
+    monitororder._near_market_since["701"] = now_s - 250.0
+    buy_over_cap = {
+        "701": {"orderId": "701", "clientOrderId": "TA_calm_1", "price": 100.80, "origQty": 1.0, "quantity": 1.0, "time": int((now_s - 250.0) * 1000)}
+    }
+    placed, canceled = _mock_monitor_place_env(
+        monkeypatch, lambda side, _s: dict(buy_over_cap) if side == "BUY" else {}, lambda _s: 101.00,
+    )
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT", 2.0)
+    monitororder.monitor_open_orders_by_type("BTCUSDC", "BUY")
+    assert placed == [] and canceled == []
+
+    # 2b. BUY resting @ 100.55 (initial=100.00), spot=100.80 (+0.80% <= 0.90% adverse cap) -> allowed to chase/escalate
+    monitororder.reset_monitororder_state_for_test()
+    monitororder.initial_buy_prices["702"] = 100.0
+    buy_within_cap = {
+        "702": {"orderId": "702", "clientOrderId": "TA_calm_2", "price": 100.55, "origQty": 1.0, "quantity": 1.0, "time": int((now_s - 20.0) * 1000)}
+    }
+    placed, canceled = _mock_monitor_place_env(
+        monkeypatch, lambda side, _s: dict(buy_within_cap) if side == "BUY" else {}, lambda _s: 100.80,
+    )
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT", 2.0)
+    monitororder.monitor_open_orders_by_type("BTCUSDC", "BUY")
+    assert len(placed) == 1 and placed[0][1] == "BUY"
+
+    # 2c. Favorable drift on SELL (initial=95.0, resting @ 100.30, spot=100.00 -> adverse drift -5.26%) -> NOT blocked
+    monitororder.reset_monitororder_state_for_test()
+    monitororder.initial_sell_prices["703"] = 95.0
+    sell_favorable = {
+        "703": {"orderId": "703", "clientOrderId": "TA_fav_1", "price": 100.30, "origQty": 1.0, "quantity": 1.0, "time": int((now_s - 20.0) * 1000)}
+    }
+    placed, canceled = _mock_monitor_place_env(
+        monkeypatch, lambda side, _s: dict(sell_favorable) if side == "SELL" else {}, lambda _s: 100.00,
+    )
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT", 2.0)
+    monitororder.monitor_open_orders_by_type("BTCUSDC", "SELL")
+    assert len(placed) == 1 and placed[0][1] == "SELL"
+
+    # 3. Volatile asset (vol_1h=4.0% -> band=1.50%, unified adverse drift cap=2.00%)
+    monkeypatch.setattr(monitororder, "resolve_cached_volatility_1h_pct", lambda _sym: 4.0)
+    monitororder.reset_monitororder_state_for_test()
+    monitororder.initial_buy_prices["704"] = 100.0
+    buy_vol_ok = {
+        "704": {"orderId": "704", "clientOrderId": "TA_vol_1", "price": 101.40, "origQty": 1.0, "quantity": 1.0, "time": int((now_s - 20.0) * 1000)}
+    }
+    placed, canceled = _mock_monitor_place_env(
+        monkeypatch, lambda side, _s: dict(buy_vol_ok) if side == "BUY" else {}, lambda _s: 101.85,
+    )
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT", 2.0)
+    monitororder.monitor_open_orders_by_type("ARBUSDC", "BUY")
+    assert len(placed) == 1
+
+    # Exceeding volatile 2.00% cap (+2.15% adverse) -> stays resting on book without cancel
+    monitororder.reset_monitororder_state_for_test()
+    monitororder.initial_buy_prices["705"] = 100.0
+    buy_vol_over = {
+        "705": {"orderId": "705", "clientOrderId": "TA_vol_2", "price": 101.50, "origQty": 1.0, "quantity": 1.0, "time": int((now_s - 250.0) * 1000)}
+    }
+    placed, canceled = _mock_monitor_place_env(
+        monkeypatch, lambda side, _s: dict(buy_vol_over) if side == "BUY" else {}, lambda _s: 102.15,
+    )
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT", 2.0)
+    monitororder.monitor_open_orders_by_type("ARBUSDC", "BUY")
+    assert placed == [] and canceled == []
+    monitororder.reset_monitororder_state_for_test()

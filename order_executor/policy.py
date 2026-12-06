@@ -429,6 +429,26 @@ def resolve_execution_policy(
     )
 
 
+def compute_adverse_drift_pct(
+    side: str,
+    initial_price: float,
+    current_price: float,
+) -> Optional[float]:
+    """Return signed adverse drift (%) from ``initial_price`` to ``current_price``.
+
+    Positive values indicate adverse market movement (BUY spot rose above initial;
+    SELL spot fell below initial). Negative values indicate favorable movement.
+    """
+    side_u = normalize_side(side)
+    if side_u not in ("BUY", "SELL"):
+        return None
+    init_f = safe_pos_float(initial_price, default=None)
+    curr_f = safe_pos_float(current_price, default=None)
+    if init_f is None or curr_f is None:
+        return None
+    return ((curr_f - init_f) / init_f) * 100.0 if side_u == "BUY" else ((init_f - curr_f) / init_f) * 100.0
+
+
 def should_escalate_to_market(
     policy: ExecutionPolicy,
     *,
@@ -488,12 +508,8 @@ def should_escalate_to_market(
     if policy.market_escalation_respect_profit_guard and not _parse_bool_flag(profit_guard_ok, True):
         return False, "profit_guard_blocked"
 
-    adverse_drift_pct = (
-        ((curr_f - init_f) / init_f) * 100.0
-        if side_u == "BUY"
-        else ((init_f - curr_f) / init_f) * 100.0
-    )
-    if adverse_drift_pct > max_drift_f + 1e-9:
+    adverse_drift_pct = compute_adverse_drift_pct(side_u, init_f, curr_f)
+    if adverse_drift_pct is None or adverse_drift_pct > max_drift_f + 1e-9:
         return False, "adverse_drift_exceeded"
 
     return True, "escalate_market_timeout"
@@ -516,6 +532,7 @@ __all__ = [
     "TERMINAL_FILTER_REFUSAL_SUBSTRINGS",
     "TRANSIENT_RETRY_SUBSTRINGS",
     "classify_refusal_disposition",
+    "compute_adverse_drift_pct",
     "is_defer_wait_reason",
     "is_retryable_post_only_venue_refusal",
     "is_terminal_filter_refusal",

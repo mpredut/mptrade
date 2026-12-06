@@ -1209,8 +1209,25 @@ def resolve_dynamic_reprice_bounds(
 
 NEAR_MARKET_ATR_15M_MULT = 1.0
 NEAR_MARKET_BAND_FLOOR_PCT = 0.35
-NEAR_MARKET_BAND_CAP_PCT = 1.25
+NEAR_MARKET_BAND_CAP_PCT = 1.50
 NEAR_MARKET_FALLBACK_BAND_PCT = 1.0
+NEAR_MARKET_ADVERSE_DRIFT_EXTRA_PCT = 0.50
+
+
+def resolve_adverse_drift_cap_pct(
+    band_pct: float,
+    *,
+    extra_pct: float = NEAR_MARKET_ADVERSE_DRIFT_EXTRA_PCT,
+    max_cap_pct: float | None = None,
+) -> float:
+    """Return the unified strictly-adverse drift cap (%) = ``band_pct + extra_pct`` (optionally capped)."""
+    eff_band = safe_pos_float(band_pct, default=NEAR_MARKET_FALLBACK_BAND_PCT) or NEAR_MARKET_FALLBACK_BAND_PCT
+    eff_extra = safe_nonneg_float(extra_pct, default=None)
+    if eff_extra is None:
+        eff_extra = NEAR_MARKET_ADVERSE_DRIFT_EXTRA_PCT
+    cap = eff_band + eff_extra
+    hard_cap = safe_pos_float(max_cap_pct, default=None)
+    return min(cap, hard_cap) if hard_cap is not None else cap
 
 
 def resolve_near_market_band_pct(
