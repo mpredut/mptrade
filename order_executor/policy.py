@@ -35,7 +35,39 @@ from .models import (
     RetryMode,
 )
 
+# Canonical retry/replacement guardrails shared across monitororder, order_retry, and worker.
+MARKET_ESCALATION_RETRY_TTL_SEC: float = 300.0
+REPLACE_BYPASS_GUARDS: frozenset[str] = frozenset({
+    "G_PROF",
+    "math_reference",
+    "GT_S",
+    "G_QLIMIT1",
+    "G_QLIMIT2",
+    "intelligence",
+    "llm",
+    "daily_limit",
+})
+
 # Canonical refusal taxonomy shared across queue/worker/gateway layers.
+TERMINAL_FILTER_REFUSAL_REASONS: frozenset[str] = frozenset({
+    "below_min_notional",
+    "qty_zero_or_negative",
+})
+TERMINAL_FILTER_REFUSAL_PREFIXES: tuple[str, ...] = (
+    "binance_filter_refused:",
+    "filter_",
+)
+TERMINAL_FILTER_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
+    "order minimum not met",
+    "volume minimum not met",
+    "cost minimum not met",
+    "minimum value of",
+    "invalid price",
+    "invalid size",
+    "invalid arguments",
+    "tick size check failed",
+)
+
 DEFERRAL_REASONS: frozenset[str] = frozenset({
     "daily_limit",
     "trend_deferred",
@@ -61,9 +93,7 @@ AMBIGUOUS_SUBMIT_REASONS: frozenset[str] = frozenset({
     "response_without_order_id",
 })
 
-PERMANENT_REFUSAL_EXACT: frozenset[str] = frozenset({
-    "below_min_notional",
-    "qty_zero_or_negative",
+PERMANENT_REFUSAL_EXACT: frozenset[str] = TERMINAL_FILTER_REFUSAL_REASONS | frozenset({
     "qty_zero_after_policy",
     "invalid_side",
     "invalid_price",
@@ -85,19 +115,12 @@ PERMANENT_REFUSAL_PREFIXES: tuple[str, ...] = (
 )
 
 PERMANENT_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
+    *TERMINAL_FILTER_REFUSAL_SUBSTRINGS,
     "_filter_refused:",
-    "order minimum not met",
-    "volume minimum not met",
-    "cost minimum not met",
-    "minimum value of",
     "min_notional",
     "notional",
-    "invalid price",
-    "invalid size",
-    "invalid arguments",
     "permission denied",
     "positions limit exceeded",
-    "tick size check failed",
     "lot_size",
     "price_filter",
     "hard_veto",
@@ -163,6 +186,17 @@ def normalize_policy_owner(owner: object) -> str:
     return _OWNER_ALIASES.get(raw, raw)
 
 
+def is_terminal_filter_refusal(reason: object) -> bool:
+    """Return whether unchanged order parameters can never pass venue/local filters."""
+    value = clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or ""
+    low = value.lower()
+    return (
+        value in TERMINAL_FILTER_REFUSAL_REASONS
+        or value.startswith(TERMINAL_FILTER_REFUSAL_PREFIXES)
+        or any(token in low for token in TERMINAL_FILTER_REFUSAL_SUBSTRINGS)
+    )
+
+
 def classify_refusal_disposition(
     reason: object,
     *,
@@ -200,136 +234,79 @@ def _qty_exempt_buy_for_owner(owner_key: str) -> bool:
     return owner_key in QUANTITY_POLICY_EXEMPT_BUY_BOTS
 
 
+def _make_profile(
+    profile_name: str,
+    *,
+    priority_lane: PriorityLane = PriorityLane.P1_ACTIVE,
+    guard_profile: str = "standard",
+    crossing_mode: CrossingMode = CrossingMode.FEE_AWARE,
+    retry_mode: RetryMode = RetryMode.QUEUE,
+    reprice_mode: Optional[RepriceMode] = None,
+    quantity_policy_exempt_buy: Optional[bool] = None,
+    allow_terminal_resubmit: bool = True,
+    market_escalation_respect_profit_guard: bool = True,
+) -> ExecutionPolicy:
+    return ExecutionPolicy(
+        profile_name=profile_name,
+        priority_lane=priority_lane,
+        guard_profile=guard_profile,
+        crossing_mode=crossing_mode,
+        reprice_mode=_reprice_mode_for_owner(profile_name) if reprice_mode is None else reprice_mode,
+        retry_mode=retry_mode,
+        quantity_policy_exempt_buy=(
+            _qty_exempt_buy_for_owner(profile_name)
+            if quantity_policy_exempt_buy is None
+            else quantity_policy_exempt_buy
+        ),
+        allow_salvage_loss_bypass=False,
+        allow_terminal_resubmit=allow_terminal_resubmit,
+        market_escalation_enabled=False,
+        market_escalation_respect_profit_guard=market_escalation_respect_profit_guard,
+    )
+
+
 POLICY_PROFILES: dict[str, ExecutionPolicy] = {
-    "trailing_stop": ExecutionPolicy(
-        profile_name="trailing_stop",
+    "trailing_stop": _make_profile(
+        "trailing_stop",
         priority_lane=PriorityLane.P0_PROTECTIVE,
         guard_profile="protective_bypass_all",
-        crossing_mode=CrossingMode.FEE_AWARE,
-        reprice_mode=_reprice_mode_for_owner("trailing_stop"),
         retry_mode=RetryMode.CALLER_OWNED,
-        quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("trailing_stop"),
-        allow_salvage_loss_bypass=False,
         market_escalation_respect_profit_guard=False,
     ),
-    "monitortrades": ExecutionPolicy(
-        profile_name="monitortrades",
-        priority_lane=PriorityLane.P1_ACTIVE,
-        guard_profile="standard",
-        crossing_mode=CrossingMode.FEE_AWARE,
-        reprice_mode=_reprice_mode_for_owner("monitortrades"),
-        retry_mode=RetryMode.QUEUE,
-        quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("monitortrades"),
-        allow_salvage_loss_bypass=False,
-        market_escalation_respect_profit_guard=True,
-    ),
-    "rtrade": ExecutionPolicy(
-        profile_name="rtrade",
-        priority_lane=PriorityLane.P1_ACTIVE,
-        guard_profile="rtrade_scalp",
-        crossing_mode=CrossingMode.FEE_AWARE,
-        reprice_mode=_reprice_mode_for_owner("rtrade"),
-        retry_mode=RetryMode.CALLER_OWNED,
-        quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("rtrade"),
-        allow_salvage_loss_bypass=False,
-        market_escalation_respect_profit_guard=True,
-    ),
-    "tradeall": ExecutionPolicy(
-        profile_name="tradeall",
-        priority_lane=PriorityLane.P1_ACTIVE,
-        guard_profile="standard",
-        crossing_mode=CrossingMode.FEE_AWARE,
-        reprice_mode=_reprice_mode_for_owner("tradeall"),
-        retry_mode=RetryMode.QUEUE,
-        quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("tradeall"),
-        allow_salvage_loss_bypass=False,
-        market_escalation_respect_profit_guard=True,
-    ),
-    "monitororder": ExecutionPolicy(
-        profile_name="monitororder",
-        priority_lane=PriorityLane.P1_ACTIVE,
-        guard_profile="standard",
-        crossing_mode=CrossingMode.FEE_AWARE,
-        reprice_mode=_reprice_mode_for_owner("monitororder"),
-        retry_mode=RetryMode.QUEUE,
-        quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("monitororder"),
-        allow_salvage_loss_bypass=False,
-        market_escalation_respect_profit_guard=True,
-    ),
-    "assetguardian": ExecutionPolicy(
-        profile_name="assetguardian",
-        priority_lane=PriorityLane.P1_ACTIVE,
-        guard_profile="assetguardian",
-        crossing_mode=CrossingMode.FEE_AWARE,
-        reprice_mode=_reprice_mode_for_owner("assetguardian"),
-        retry_mode=RetryMode.CALLER_OWNED,
-        quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("assetguardian"),
-        allow_salvage_loss_bypass=False,
-        market_escalation_respect_profit_guard=True,
-    ),
-    "ai_executor": ExecutionPolicy(
-        profile_name="ai_executor",
-        priority_lane=PriorityLane.P1_ACTIVE,
+    "monitortrades": _make_profile("monitortrades"),
+    "rtrade": _make_profile("rtrade", guard_profile="rtrade_scalp", retry_mode=RetryMode.CALLER_OWNED),
+    "tradeall": _make_profile("tradeall"),
+    "monitororder": _make_profile("monitororder"),
+    "assetguardian": _make_profile("assetguardian", guard_profile="assetguardian", retry_mode=RetryMode.CALLER_OWNED),
+    "ai_executor": _make_profile(
+        "ai_executor",
         guard_profile="ai_autonomous",
-        crossing_mode=CrossingMode.FEE_AWARE,
-        reprice_mode=_reprice_mode_for_owner("ai_executor"),
         retry_mode=RetryMode.CALLER_OWNED,
-        quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("ai_executor"),
-        allow_salvage_loss_bypass=False,
         allow_terminal_resubmit=False,
         market_escalation_respect_profit_guard=False,
     ),
-    "fallbuyer": ExecutionPolicy(
-        profile_name="fallbuyer",
+    "fallbuyer": _make_profile(
+        "fallbuyer",
         priority_lane=PriorityLane.P2_PASSIVE,
         guard_profile="passive_grid",
         crossing_mode=CrossingMode.PASSIVE_ONLY,
-        reprice_mode=_reprice_mode_for_owner("fallbuyer"),
         retry_mode=RetryMode.CALLER_OWNED,
-        quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("fallbuyer"),
-        allow_salvage_loss_bypass=False,
         allow_terminal_resubmit=False,
-        market_escalation_enabled=False,
-        market_escalation_respect_profit_guard=True,
     ),
-    "venue_fee_maintenance": ExecutionPolicy(
-        profile_name="venue_fee_maintenance",
+    "venue_fee_maintenance": _make_profile(
+        "venue_fee_maintenance",
         priority_lane=PriorityLane.P2_PASSIVE,
         guard_profile="fee_maintenance",
         crossing_mode=CrossingMode.PASSIVE_ONLY,
         reprice_mode=RepriceMode.NONE,
         retry_mode=RetryMode.NONE,
         quantity_policy_exempt_buy=True,
-        allow_salvage_loss_bypass=False,
         allow_terminal_resubmit=False,
-        market_escalation_enabled=False,
-        market_escalation_respect_profit_guard=True,
     ),
-    "manual": ExecutionPolicy(
-        profile_name="manual",
-        priority_lane=PriorityLane.P1_ACTIVE,
-        guard_profile="standard",
-        crossing_mode=CrossingMode.FEE_AWARE,
-        reprice_mode=_reprice_mode_for_owner("manual"),
-        retry_mode=RetryMode.QUEUE,
-        quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("manual"),
-        allow_salvage_loss_bypass=False,
-        market_escalation_respect_profit_guard=True,
-    ),
+    "manual": _make_profile("manual"),
 }
 
-DEFAULT_EXECUTION_POLICY = ExecutionPolicy(
-    profile_name="default",
-    priority_lane=PriorityLane.P1_ACTIVE,
-    guard_profile="standard",
-    crossing_mode=CrossingMode.FEE_AWARE,
-    reprice_mode=RepriceMode.NONE,
-    retry_mode=RetryMode.QUEUE,
-    quantity_policy_exempt_buy=False,
-    allow_salvage_loss_bypass=False,
-    market_escalation_enabled=False,
-    market_escalation_respect_profit_guard=True,
-)
+DEFAULT_EXECUTION_POLICY = _make_profile("default", reprice_mode=RepriceMode.NONE, quantity_policy_exempt_buy=False)
 
 
 def resolve_execution_policy(
@@ -470,12 +447,18 @@ __all__ = [
     "DEFAULT_EXECUTION_POLICY",
     "DEFERRAL_REASONS",
     "DEFERRAL_SUBSTRINGS",
+    "MARKET_ESCALATION_RETRY_TTL_SEC",
     "PERMANENT_REFUSAL_EXACT",
     "PERMANENT_REFUSAL_PREFIXES",
     "PERMANENT_REFUSAL_SUBSTRINGS",
     "POLICY_PROFILES",
+    "REPLACE_BYPASS_GUARDS",
+    "TERMINAL_FILTER_REFUSAL_PREFIXES",
+    "TERMINAL_FILTER_REFUSAL_REASONS",
+    "TERMINAL_FILTER_REFUSAL_SUBSTRINGS",
     "TRANSIENT_RETRY_SUBSTRINGS",
     "classify_refusal_disposition",
+    "is_terminal_filter_refusal",
     "normalize_policy_owner",
     "resolve_execution_policy",
     "should_escalate_to_market",

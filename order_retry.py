@@ -45,7 +45,12 @@ from order_executor.models import RefusalDisposition
 from order_executor.policy import (
     AMBIGUOUS_SUBMIT_REASONS,
     DEFERRAL_REASONS,
+    MARKET_ESCALATION_RETRY_TTL_SEC,
+    TERMINAL_FILTER_REFUSAL_PREFIXES as _TERMINAL_FILTER_PREFIXES,
+    TERMINAL_FILTER_REFUSAL_REASONS as _TERMINAL_FILTER_REASONS,
+    TERMINAL_FILTER_REFUSAL_SUBSTRINGS as _TERMINAL_FILTER_SUBSTRINGS,
     classify_refusal_disposition,
+    is_terminal_filter_refusal as _policy_is_terminal_filter_refusal,
     resolve_execution_policy,
 )
 from providers import order_id_context as rc
@@ -90,23 +95,14 @@ if _INVALID_RETRY_CONFIG:
     raise ValueError("Invalid order-retry configuration: " + "; ".join(_INVALID_RETRY_CONFIG))
 
 NON_FAILURE_DEFERRAL_REASONS = DEFERRAL_REASONS
-TERMINAL_FILTER_REFUSAL_REASONS = frozenset({"below_min_notional", "qty_zero_or_negative"})
-TERMINAL_FILTER_REFUSAL_PREFIXES = ("binance_filter_refused:", "filter_")
-TERMINAL_FILTER_REFUSAL_SUBSTRINGS = (
-    "order minimum not met", "volume minimum not met", "cost minimum not met",
-    "minimum value of", "invalid price", "invalid size", "invalid arguments", "tick size check failed",
-)
+TERMINAL_FILTER_REFUSAL_REASONS = _TERMINAL_FILTER_REASONS
+TERMINAL_FILTER_REFUSAL_PREFIXES = _TERMINAL_FILTER_PREFIXES
+TERMINAL_FILTER_REFUSAL_SUBSTRINGS = _TERMINAL_FILTER_SUBSTRINGS
 
 
 def is_terminal_filter_refusal(reason) -> bool:
     """Return whether unchanged order data can never pass its venue filters."""
-    value = clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or ""
-    low = value.lower()
-    return (
-        value in TERMINAL_FILTER_REFUSAL_REASONS
-        or value.startswith(TERMINAL_FILTER_REFUSAL_PREFIXES)
-        or any(token in low for token in TERMINAL_FILTER_REFUSAL_SUBSTRINGS)
-    )
+    return _policy_is_terminal_filter_refusal(reason)
 
 
 POSSIBLY_SUBMITTED_REASONS = frozenset({""}) | AMBIGUOUS_SUBMIT_REASONS
@@ -1293,6 +1289,32 @@ def complete_claim(
     return changed
 
 
+def mark_claimed_submission_absent(claimed):
+    """Persistently clear ``submission_state='unknown'`` after reliable venue ``NOT_FOUND``."""
+    if not isinstance(claimed, dict):
+        return None
+    updated = None
+    with _locked_queue() as existing:
+        for rec in existing:
+            if not (
+                rec.get("id") == claimed.get("id")
+                and rec.get("claim_token") == claimed.get("claim_token")
+                and exact_int(rec.get("revision"), 0) == exact_int(claimed.get("claim_revision"), -1)
+            ):
+                continue
+            if _record_lifecycle(rec, default="") != "submit_pending":
+                break
+            rec["submission_state"] = "refused"
+            cur_reason = (clean_scalar_str(rec.get("last_failure_reason")) or "").lower()
+            if not cur_reason or cur_reason in POSSIBLY_SUBMITTED_REASONS:
+                rec["last_failure_reason"] = "reconciled_absent"
+            _set_safe_to_discard(rec, True)
+            updated = dict(rec)
+            _write_nolock(existing)
+            break
+    return updated
+
+
 def compute_replacement_qty(original_qty, status) -> float | None:
     """Return remaining replacement quantity after a confirmed cancel, or ``None`` if invalid."""
     orig_f = safe_pos_float(original_qty, default=None)
@@ -1542,9 +1564,19 @@ def resolve(symbol, side):
     )
 
 
+_OUTBOX_MUTATION_SEQ = 0
+
+
+def outbox_mutation_seq() -> int:
+    """Return monotonic in-process sequence counter bumped on every queue write."""
+    return _OUTBOX_MUTATION_SEQ
+
+
 def _write_nolock(items):
     """Replace the queue file atomically while the caller holds the lock."""
+    global _OUTBOX_MUTATION_SEQ
     OrderRetryQueueStore.write_records_nolock(QUEUE_FILE, items)
+    _OUTBOX_MUTATION_SEQ += 1
 
 
 def rewrite(items):
@@ -1582,9 +1614,13 @@ def resolve_record_ttl(rec):
     base_ttl = safe_pos_float(RETRY_TTL_SEC, default=1800.0)
     if isinstance(rec, dict):
         custom_ttl = _explicit_record_ttl(rec)
+        kind_s = clean_scalar_str(rec.get("kind")) or ""
+        if kind_s == "monitor_order_replace_market":
+            market_cap = min(MARKET_ESCALATION_RETRY_TTL_SEC, base_ttl, MAX_GLOBAL_ORDER_TTL_SEC)
+            return min(custom_ttl, market_cap) if custom_ttl is not None else market_cap
         if custom_ttl is not None:
             return min(custom_ttl, MAX_GLOBAL_ORDER_TTL_SEC)
-        if (clean_scalar_str(rec.get("kind")) or "").startswith(_FAST_IMPULSE_KIND_PREFIXES):
+        if kind_s.startswith(_FAST_IMPULSE_KIND_PREFIXES):
             raw_kw = rec.get("place_kwargs")
             kw_hours = safe_pos_float(raw_kw.get("hours") if isinstance(raw_kw, dict) else None, default=None)
             fast_ttl = kw_hours * 3600.0 if kw_hours is not None else 1800.0
@@ -1617,9 +1653,12 @@ def is_expired(rec, now=None):
         if expires_at is None or now_f > expires_at:
             return True
     effective_ttl = resolve_record_ttl(rec)
+    kind_s = clean_scalar_str(rec.get("kind")) or ""
+    if kind_s == "monitor_order_replace_market" and (now_f - ttl_started) > effective_ttl:
+        return True
     has_custom_or_impulse_ttl = (
         _explicit_record_ttl(rec) is not None
-        or (clean_scalar_str(rec.get("kind")) or "").startswith(_FAST_IMPULSE_KIND_PREFIXES)
+        or kind_s.startswith(_FAST_IMPULSE_KIND_PREFIXES)
     )
     if raw_expires_at is None and has_custom_or_impulse_ttl and (now_f - ttl_started) > effective_ttl:
         return True

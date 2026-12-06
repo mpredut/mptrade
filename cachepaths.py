@@ -45,6 +45,7 @@ CACHE_T212_TRADE_FILENAME = "cache_trade_t212.json"
 ORDER_RETRY_QUEUE_FILENAME = "order_retry_queue.jsonl"
 ORDER_RETRY_QUARANTINE_ALERTS_FILENAME = "order_retry_quarantine_alerts.json"
 ORDER_LEDGER_ACTIVE_FILENAME = "orders_active.json"
+MONITORORDER_STATE_FILENAME = "monitororder_state.json"
 ORDER_LEDGER_EVENTS_PREFIX = "order_events_"
 ORDER_LEDGER_CLOSED_PREFIX = "orders_closed_"
 ASSETGUARDIAN_STATE_FILENAME = "assetguardian_state.json"
@@ -346,6 +347,7 @@ STATEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
     "orders": {
         "exact": (
             ORDER_LEDGER_ACTIVE_FILENAME,
+            MONITORORDER_STATE_FILENAME,
             ORDER_RETRY_QUEUE_FILENAME,
             ORDER_RETRY_QUARANTINE_ALERTS_FILENAME,
             AUTO_ORDER_INTENTS_STATE_FILENAME,
@@ -356,6 +358,7 @@ STATEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
         "prefixes": (
             "order_retry_",
             "orders_active.",
+            "monitororder_state",
             ORDER_LEDGER_EVENTS_PREFIX,
             ORDER_LEDGER_CLOSED_PREFIX,
             "auto_order_intents",

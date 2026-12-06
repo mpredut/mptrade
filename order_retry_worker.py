@@ -43,6 +43,7 @@ from cachepaths import ORDER_RETRY_QUARANTINE_ALERTS_FILENAME, resolve_cachedb_f
 from instrument_registry import resolve_symbol_identity
 from order_executor.models import RefusalDisposition
 from order_executor.policy import (
+    REPLACE_BYPASS_GUARDS,
     classify_refusal_disposition,
     resolve_execution_policy,
 )
@@ -260,8 +261,7 @@ def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: f
                 kwargs["profit_margin"] = 0.15
     if is_replace:
         kwargs["bypass_guards"] = sorted(
-            _normalize_bypass_set(kwargs.get("bypass_guards"))
-            | {"G_PROF", "math_reference", "G_QLIMIT1", "G_QLIMIT2", "intelligence", "llm", "daily_limit"}
+            _normalize_bypass_set(kwargs.get("bypass_guards")) | REPLACE_BYPASS_GUARDS
         )
         if side_u == "SELL":
             kwargs["allow_math_reference_sell"] = True
@@ -500,6 +500,8 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     raw_pk = r.get("place_kwargs")
     kwargs = dict(raw_pk) if isinstance(raw_pk, dict) else {}
     client_order_id = record_client_order_id(r)
+    prev_failure_reason = clean_scalar_str(r.get("last_failure_reason")) or ""
+    prev_submission_state = (clean_scalar_str(r.get("submission_state")) or "").lower()
     if oq.submission_requires_reconciliation(r):
         reconciliation_state, existing_order = _reconcile_client_order(
             mkt, symbol, client_order_id, provider_name=provider_name
@@ -526,6 +528,11 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
                     quarantine_reason=quarantine_reason,
                 )
             return
+        mark_absent_fn = getattr(oq, "mark_claimed_submission_absent", None)
+        if callable(mark_absent_fn):
+            cleared = mark_absent_fn(r)
+            if isinstance(cleared, dict):
+                r = cleared
 
     price = None
     try:
@@ -543,8 +550,6 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         stats["skipped_price"] += 1
         return
 
-    prev_failure_reason = clean_scalar_str(r.get("last_failure_reason")) or ""
-    prev_submission_state = (clean_scalar_str(r.get("submission_state")) or "").lower()
     side_u, age_sec, age_progress, retry_stage = _prepare_retry_placement_kwargs(r, kwargs, provider_name, now)
     outcome_context = {}
     kwargs["_outcome_context"] = outcome_context

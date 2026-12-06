@@ -23,11 +23,14 @@ from providers.venue_fee_maintenance import (
 )
 import order_guard
 from order_executor.policy import (
+    MARKET_ESCALATION_RETRY_TTL_SEC,
+    REPLACE_BYPASS_GUARDS,
     resolve_execution_policy,
     should_escalate_to_market,
 )
 import order_retry
 import order_lifecycle
+from state_stores.monitororder_state import MonitororderStateStore
 from botcore import (
     OrderedIdSet,
     _parse_bool_flag,
@@ -172,9 +175,15 @@ _notified_placed_order_ids = OrderedIdSet()
 _notified_expired_order_ids = OrderedIdSet()
 _derived_replacement_order_ids = OrderedIdSet()
 _reprice_refusal_cooldowns: OrderedDict[str, tuple[float, str, str]] = OrderedDict()
+_near_market_since: OrderedDict[str, float] = OrderedDict()
+_passive_target_order_ids = OrderedIdSet()
+_seen_outside_band_order_ids = OrderedIdSet()
 _SYMBOL_TICK_SIZE_CACHE: dict[str, float] = {}
 _warmup_pending_pairs: set[tuple[str, str]] = set()
 _monitororder_initialized = False
+_monitororder_state_path: str | None = None
+_monitororder_state_persistence_enabled = False
+_monitororder_state_dirty = False
 
 _STRUCTURAL_REFUSAL_COOLDOWN_SEC = 900.0   # 15 min: quota, balance, exchange filter, or disabled execution
 _MARKET_GUARD_REFUSAL_COOLDOWN_SEC = 120.0 # 2 min: trend/profit/intelligence guard deferral
@@ -213,6 +222,11 @@ def classify_reprice_refusal_cooldown(reason: object) -> tuple[float, str]:
     return _TRANSIENT_REFUSAL_COOLDOWN_SEC, "transient"
 
 
+def _mark_state_dirty() -> None:
+    global _monitororder_state_dirty
+    _monitororder_state_dirty = True
+
+
 def _record_reprice_refusal_cooldown(
     oid_str: str, reason: object, *, now_ts: float | None = None
 ) -> tuple[float, str]:
@@ -226,6 +240,7 @@ def _record_reprice_refusal_cooldown(
             (eff_now + cooldown_sec, reason_s, tier),
             MAX_TRACKED_ORDER_IDS,
         )
+        _mark_state_dirty()
     return cooldown_sec, tier
 
 
@@ -239,6 +254,7 @@ def _active_reprice_refusal_cooldown(
     until_f = safe_pos_float(until_ts, default=None)
     if until_f is None:
         _reprice_refusal_cooldowns.pop(oid_str, None)
+        _mark_state_dirty()
         return None
     eff_now = safe_pos_float(now_ts, default=None) or time.time()
     if eff_now < until_f:
@@ -246,23 +262,132 @@ def _active_reprice_refusal_cooldown(
         if (until_f - eff_now) > tier_cd + 60.0:
             until_f = eff_now + tier_cd
             _reprice_refusal_cooldowns[oid_str] = (until_f, reason_s, tier)
+            _mark_state_dirty()
         return until_f - eff_now, reason_s, tier
     _reprice_refusal_cooldowns.pop(oid_str, None)
+    _mark_state_dirty()
     return None
+
+
+def load_monitororder_state(path: str | None = None, *, now_ts: float | None = None) -> bool:
+    """Hydrate persistent drift, anti-churn cooldown, near-market, and passive-target state."""
+    global _monitororder_state_path, _monitororder_state_persistence_enabled, _monitororder_state_dirty
+    _monitororder_state_path = path
+    _monitororder_state_persistence_enabled = True
+    eff_now = safe_pos_float(now_ts, default=None) or time.time()
+    try:
+        data = MonitororderStateStore.load_state(path)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[MONITORORDER] Could not load persistent state (continuing fresh): {exc}")
+        _monitororder_state_dirty = False
+        return False
+    if not isinstance(data, dict) or not data:
+        _monitororder_state_dirty = False
+        return False
+    for key_name, target_map in (
+        ("initial_sell_prices", initial_sell_prices),
+        ("initial_buy_prices", initial_buy_prices),
+        ("near_market_since", _near_market_since),
+    ):
+        raw_map = data.get(key_name)
+        if isinstance(raw_map, dict):
+            for raw_k, raw_v in raw_map.items():
+                k_clean = clean_order_id_str(raw_k) or clean_scalar_str(raw_k)
+                v_f = safe_pos_float(raw_v, default=None)
+                if k_clean and v_f is not None:
+                    lru_dict_put(target_map, k_clean, v_f, MAX_TRACKED_ORDER_IDS)
+    raw_cds = data.get("reprice_refusal_cooldowns")
+    if isinstance(raw_cds, dict):
+        for raw_k, raw_entry in raw_cds.items():
+            k_clean = clean_order_id_str(raw_k)
+            if not k_clean or not isinstance(raw_entry, (list, tuple)) or len(raw_entry) < 3:
+                continue
+            until_f = safe_pos_float(raw_entry[0], default=None)
+            reason_s = clean_scalar_str(raw_entry[1]) or "refused"
+            tier_s = clean_scalar_str(raw_entry[2]) or "transient"
+            if until_f is not None and until_f > eff_now:
+                lru_dict_put(_reprice_refusal_cooldowns, k_clean, (until_f, reason_s, tier_s), MAX_TRACKED_ORDER_IDS)
+    for key_name, target_set in (
+        ("passive_target_order_ids", _passive_target_order_ids),
+        ("seen_outside_band_order_ids", _seen_outside_band_order_ids),
+    ):
+        raw_ids = data.get(key_name)
+        if isinstance(raw_ids, list):
+            for raw_id in raw_ids[-MAX_TRACKED_ORDER_IDS:]:
+                if (clean_id := clean_order_id_str(raw_id)):
+                    target_set.add(clean_id)
+    _monitororder_state_dirty = False
+    return True
+
+
+def _api_is_mocked() -> bool:
+    return hasattr(api, "_mock_name") or hasattr(getattr(api, "get_open_orders", None), "_mock_name")
+
+
+def save_monitororder_state(
+    path: str | None = None, *, force: bool = False, now_ts: float | None = None
+) -> bool:
+    """Persist anti-churn, drift, near-market, and passive-target state when enabled and dirty."""
+    global _monitororder_state_dirty
+    if not force and (not _monitororder_state_persistence_enabled or not _monitororder_state_dirty):
+        return False
+    target = path if path is not None else _monitororder_state_path
+    if target is None and _api_is_mocked():
+        return False
+    eff_now = safe_pos_float(now_ts, default=None) or time.time()
+    payload = {
+        "schema_version": 1,
+        "initial_sell_prices": {
+            str(k): px
+            for k, v in initial_sell_prices.items()
+            if (px := safe_pos_float(v, default=None)) is not None
+        },
+        "initial_buy_prices": {
+            str(k): px
+            for k, v in initial_buy_prices.items()
+            if (px := safe_pos_float(v, default=None)) is not None
+        },
+        "reprice_refusal_cooldowns": {
+            str(k): [until_f, str(reason_s), str(tier_s)]
+            for k, (until_ts, reason_s, tier_s) in list(_reprice_refusal_cooldowns.items())
+            if (until_f := safe_pos_float(until_ts, default=None)) is not None and until_f > eff_now
+        },
+        "near_market_since": {
+            str(k): ts
+            for k, v in _near_market_since.items()
+            if (ts := safe_pos_float(v, default=None)) is not None
+        },
+        "passive_target_order_ids": list(_passive_target_order_ids),
+        "seen_outside_band_order_ids": list(_seen_outside_band_order_ids),
+    }
+    try:
+        MonitororderStateStore.save_state(payload, target)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[MONITORORDER] Could not persist state (continuing): {exc}")
+        return False
+    _monitororder_state_dirty = False
+    return True
 
 
 def reset_monitororder_state_for_test():
     """Reset monitororder tracking state (used in testing)."""
-    global _monitororder_initialized
+    global _monitororder_initialized, _monitororder_state_path
+    global _monitororder_state_persistence_enabled, _monitororder_state_dirty
     _notified_placed_order_ids.clear()
     _notified_expired_order_ids.clear()
     _derived_replacement_order_ids.clear()
     _reprice_refusal_cooldowns.clear()
+    _near_market_since.clear()
+    _passive_target_order_ids.clear()
+    _seen_outside_band_order_ids.clear()
     _SYMBOL_TICK_SIZE_CACHE.clear()
     _warmup_pending_pairs.clear()
     initial_sell_prices.clear()
     initial_buy_prices.clear()
     _monitororder_initialized = False
+    _monitororder_state_path = None
+    _monitororder_state_persistence_enabled = False
+    _monitororder_state_dirty = False
 
 
 def _resolve_provider_name(symbol: str) -> str:
@@ -346,10 +471,13 @@ def _record_replacement_success(
     _notified_placed_order_ids.add(new_oid)
     _reprice_refusal_cooldowns.pop(oid_str, None)
     _reprice_refusal_cooldowns.pop(new_oid, None)
+    prev_near_ts = safe_pos_float(_near_market_since.pop(oid_str, None), default=None)
     if escalate_to_market:
         _clear_initial_order_price(initial_prices, order_id, oid_str)
         print(f"Escalated order {order_id} from {price} to MARKET (ref {new_price}). New ID: {raw_new_id}")
         return
+    if prev_near_ts is not None:
+        lru_dict_put(_near_market_since, new_oid, prev_near_ts, MAX_TRACKED_ORDER_IDS)
     orders[raw_new_id] = {
         "price": new_price,
         "quantity": quantity,
@@ -360,6 +488,7 @@ def _record_replacement_success(
     if orig_init_px is None:
         orig_init_px = price_f
     lru_dict_put(initial_prices, raw_new_id, orig_init_px, MAX_TRACKED_ORDER_IDS)
+    _mark_state_dirty()
     print(f"Updated order from {price} to {new_price}. New ID: {raw_new_id} (derived replacement)")
 
 
@@ -496,7 +625,154 @@ def _seed_initial_order_price(
         initial_prices[order_id] = init_px_f
         return init_px_f
     lru_dict_put(initial_prices, order_id, price_f, MAX_TRACKED_ORDER_IDS)
+    _mark_state_dirty()
     return price_f
+
+
+def _evaluate_near_market_state(
+    *,
+    oid_str: str,
+    is_manual_owner: bool,
+    is_close_now: bool,
+    order_ts: float,
+    age_sec: float,
+    now_ts: float,
+) -> tuple[bool, float]:
+    """Classify passive manual targets and track continuous near-market dwell age.
+
+    Returns ``(is_passive_target_skip, near_market_age_sec)``:
+    - Manual orders first observed outside the tight chase band (or already older than the
+      escalation timeout on cold start without being a derived replacement) are tagged as
+      persistent passive targets (TP / pullback bids) and never chased or escalated to MARKET.
+    - Active near-market orders measure escalation dwell time from continuous near-market
+      entry rather than total resting lifetime since creation.
+    """
+    if is_manual_owner:
+        if oid_str in _passive_target_order_ids:
+            return True, 0.0
+        if not is_close_now:
+            if oid_str not in _near_market_since:
+                _passive_target_order_ids.add(oid_str)
+                _mark_state_dirty()
+                return True, 0.0
+            return False, 0.0
+        if oid_str not in _near_market_since:
+            if (
+                oid_str not in _derived_replacement_order_ids
+                and order_ts > 0
+                and age_sec > MONITOR_MARKET_ESCALATION_SEC
+            ):
+                _passive_target_order_ids.add(oid_str)
+                _mark_state_dirty()
+                return True, 0.0
+            start_ts = order_ts if order_ts > 0 else now_ts
+            lru_dict_put(_near_market_since, oid_str, start_ts, MAX_TRACKED_ORDER_IDS)
+            _mark_state_dirty()
+        return False, max(0.0, now_ts - _near_market_since[oid_str])
+
+    if not is_close_now:
+        if _near_market_since.pop(oid_str, None) is not None:
+            _mark_state_dirty()
+        if oid_str not in _seen_outside_band_order_ids:
+            _seen_outside_band_order_ids.add(oid_str)
+            _mark_state_dirty()
+        return False, 0.0
+    if oid_str not in _near_market_since:
+        start_ts = now_ts if (oid_str in _seen_outside_band_order_ids or order_ts <= 0) else order_ts
+        lru_dict_put(_near_market_since, oid_str, start_ts, MAX_TRACKED_ORDER_IDS)
+        _mark_state_dirty()
+    return False, max(0.0, now_ts - _near_market_since[oid_str])
+
+
+def _build_replace_place_kwargs(
+    *,
+    replace_kind: str,
+    replace_post_only: bool,
+    replace_bypass_guards: list[str],
+    replace_wait_for_trend: bool,
+    escalate_to_market: bool,
+    bypass_as_set: bool = False,
+    extra: dict | None = None,
+) -> dict:
+    """Build canonical replacement kwargs shared across outbox lease, native replace, and cancel+place."""
+    kw = {
+        "smart": False,
+        "post_only": False if escalate_to_market else replace_post_only,
+        "kind": replace_kind,
+        "bypass_guards": set(replace_bypass_guards) if bypass_as_set else list(replace_bypass_guards),
+        "allow_math_reference_sell": True,
+        "wait_for_trend": replace_wait_for_trend,
+    }
+    if escalate_to_market:
+        kw["force"] = True
+        kw["market"] = True
+    if extra:
+        kw.update(extra)
+    return kw
+
+
+def _acquire_replacement_permit(
+    *,
+    symbol: str,
+    order_type: str,
+    quantity: float,
+    new_price: float,
+    provider_name: str,
+    replace_kind: str,
+    escalate_to_market: bool,
+    oid_str: str,
+    replacement_claim: dict,
+    preflight_qty=None,
+    check_filters: bool = True,
+    refusal_label: str = "before cancellation",
+):
+    """Verify exchange filters, venue cache freshness, and cache permit before mutating a live order."""
+    provider_obj = _resolve_provider(symbol, provider_name)
+    requires_permit = (
+        True
+        if provider_obj is None or not callable(getattr(provider_obj, "requires_cache_permit", None))
+        else bool(provider_obj.requires_cache_permit())
+    )
+    if preflight_qty is None and check_filters:
+        defers_qty = (
+            False
+            if provider_obj is None or not callable(getattr(provider_obj, "defers_preflight_quantity", None))
+            else bool(provider_obj.defers_preflight_quantity())
+        )
+        preflight_qty = None if defers_qty else quantity
+    try:
+        if check_filters:
+            filter_refusal = mkt.order_filter_refusal(
+                symbol,
+                order_type,
+                new_price,
+                quantity,
+                market=escalate_to_market,
+                enforce_business_minimum=True,
+                provider_name=provider_name,
+            )
+            if filter_refusal:
+                raise SubmissionRefused(filter_refusal)
+        if not requires_permit and provider_obj is not None:
+            venue_cache_gate = getattr(provider_obj, "require_account_cache_fresh_for_submit", None)
+            if callable(venue_cache_gate):
+                venue_cache_gate(symbol, order_type)
+        cache_permit = mkt.preflight_order(
+            symbol, order_type, preflight_qty, new_price,
+            market=escalate_to_market, kind=replace_kind,
+        )
+        if requires_permit and cache_permit is None:
+            raise SubmissionRefused("account_cache_not_fresh")
+    except Exception as exc:  # noqa: BLE001
+        order_retry.complete_claim(replacement_claim, "success")
+        refusal_reason = getattr(exc, "reason", str(exc))
+        cd_sec, cd_tier = _record_reprice_refusal_cooldown(oid_str, refusal_reason)
+        print(
+            f"The {order_type} replacement was refused {refusal_label}: "
+            f"{refusal_reason} (tier={cd_tier}, cooldown={cd_sec:.0f}s). The existing order remains active."
+        )
+        return None
+    return cache_permit, preflight_qty
 
 
 def _compute_reprice_target_price(
@@ -589,21 +865,23 @@ def _lease_replacement_and_preflight(
         or oid_str in custom_ttl_map
         or (cid and cid in custom_ttl_map)
     )
-    replacement_ttl = max(60.0, effective_ttl - age_sec) if has_explicit_ttl else None
-    outbox_kwargs = {
-        "smart": False,
-        "post_only": False if escalate_to_market else replace_post_only,
-        "kind": replace_kind,
-        "bypass_guards": list(replace_bypass_guards),
-        "allow_math_reference_sell": True,
-        "wait_for_trend": replace_wait_for_trend,
-        "prefix": replace_pfx,
-        "parent_client_order_id": cid,
-        "parent_owner": owner,
-    }
     if escalate_to_market:
-        outbox_kwargs["force"] = True
-        outbox_kwargs["market"] = True
+        rem_ttl = max(60.0, effective_ttl - age_sec) if has_explicit_ttl else MARKET_ESCALATION_RETRY_TTL_SEC
+        replacement_ttl = min(rem_ttl, MARKET_ESCALATION_RETRY_TTL_SEC)
+    else:
+        replacement_ttl = max(60.0, effective_ttl - age_sec) if has_explicit_ttl else None
+    outbox_kwargs = _build_replace_place_kwargs(
+        replace_kind=replace_kind,
+        replace_post_only=replace_post_only,
+        replace_bypass_guards=replace_bypass_guards,
+        replace_wait_for_trend=replace_wait_for_trend,
+        escalate_to_market=escalate_to_market,
+        extra={
+            "prefix": replace_pfx,
+            "parent_client_order_id": cid,
+            "parent_owner": owner,
+        },
+    )
     replacement_id = order_retry.enqueue(
         symbol, order_type, quantity,
         outbox_kwargs,
@@ -635,48 +913,22 @@ def _lease_replacement_and_preflight(
         )
         return None
 
-    provider_obj = _resolve_provider(symbol, provider_name)
-    requires_permit = (
-        True
-        if provider_obj is None or not callable(getattr(provider_obj, "requires_cache_permit", None))
-        else bool(provider_obj.requires_cache_permit())
+    permit_res = _acquire_replacement_permit(
+        symbol=symbol,
+        order_type=order_type,
+        quantity=quantity,
+        new_price=new_price,
+        provider_name=provider_name,
+        replace_kind=replace_kind,
+        escalate_to_market=escalate_to_market,
+        oid_str=oid_str,
+        replacement_claim=replacement_claim,
+        check_filters=True,
+        refusal_label="before cancellation",
     )
-    defers_qty = (
-        False
-        if provider_obj is None or not callable(getattr(provider_obj, "defers_preflight_quantity", None))
-        else bool(provider_obj.defers_preflight_quantity())
-    )
-    preflight_qty = None if defers_qty else quantity
-    try:
-        filter_refusal = mkt.order_filter_refusal(
-            symbol,
-            order_type,
-            new_price,
-            quantity,
-            market=escalate_to_market,
-            enforce_business_minimum=True,
-            provider_name=provider_name,
-        )
-        if filter_refusal:
-            raise SubmissionRefused(filter_refusal)
-        if not requires_permit and provider_obj is not None:
-            venue_cache_gate = getattr(provider_obj, "require_account_cache_fresh_for_submit", None)
-            if callable(venue_cache_gate):
-                venue_cache_gate(symbol, order_type)
-        cache_permit = mkt.preflight_order(
-            symbol, order_type, preflight_qty, new_price,
-            market=escalate_to_market, kind=replace_kind)
-        if requires_permit and cache_permit is None:
-            raise SubmissionRefused("account_cache_not_fresh")
-    except Exception as exc:  # noqa: BLE001
-        order_retry.complete_claim(replacement_claim, "success")
-        refusal_reason = getattr(exc, "reason", str(exc))
-        cd_sec, cd_tier = _record_reprice_refusal_cooldown(oid_str, refusal_reason)
-        print(
-            f"The {order_type} replacement was refused before cancellation: "
-            f"{refusal_reason} (tier={cd_tier}, cooldown={cd_sec:.0f}s). The existing order remains active."
-        )
+    if permit_res is None:
         return None
+    cache_permit, preflight_qty = permit_res
     return replacement_claim, client_order_id, cache_permit, preflight_qty
 
 
@@ -718,21 +970,24 @@ def _dispatch_native_or_cancel_replace(
         replacement_claim = refreshed_claim
         locked_balance = quantity if order_type == "SELL" else quantity * price_f
         native_outcome = {}
+        native_kw = _build_replace_place_kwargs(
+            replace_kind="monitor_order_replace",
+            replace_post_only=replace_post_only,
+            replace_bypass_guards=replace_bypass_guards,
+            replace_wait_for_trend=replace_wait_for_trend,
+            escalate_to_market=False,
+            bypass_as_set=True,
+            extra={
+                "caller_owns_retry": True,
+                "client_order_id": client_order_id,
+                "replaces_order_id": order_id,
+                "replaces_locked_balance": locked_balance,
+                "_outcome_context": native_outcome,
+                "cache_permit": cache_permit,
+            },
+        )
         try:
-            native_order = mkt.place(
-                symbol, order_type, new_price, quantity, smart=False,
-                post_only=replace_post_only,
-                kind="monitor_order_replace",
-                bypass_guards=set(replace_bypass_guards),
-                allow_math_reference_sell=True,
-                wait_for_trend=replace_wait_for_trend,
-                caller_owns_retry=True,
-                client_order_id=client_order_id,
-                replaces_order_id=order_id,
-                replaces_locked_balance=locked_balance,
-                _outcome_context=native_outcome,
-                cache_permit=cache_permit,
-            )
+            native_order = mkt.place(symbol, order_type, new_price, quantity, **native_kw)
         except Exception as exc:  # noqa: BLE001
             native_order = None
             native_outcome.update(state="unknown", reason=f"replacement_exception:{exc}")
@@ -800,12 +1055,6 @@ def _dispatch_native_or_cancel_replace(
             )
             return
         native_cancel_only = native_reason == "replace_cancel_only"
-        provider_obj = _resolve_provider(symbol, provider_name)
-        requires_permit = (
-            True
-            if provider_obj is None or not callable(getattr(provider_obj, "requires_cache_permit", None))
-            else bool(provider_obj.requires_cache_permit())
-        )
         if native_cancel_only:
             try:
                 cache_permit = mkt.preflight_order(
@@ -815,26 +1064,23 @@ def _dispatch_native_or_cancel_replace(
             except Exception:
                 cache_permit = None
         else:
-            try:
-                if not requires_permit and provider_obj is not None:
-                    venue_cache_gate = getattr(provider_obj, "require_account_cache_fresh_for_submit", None)
-                    if callable(venue_cache_gate):
-                        venue_cache_gate(symbol, order_type)
-                cache_permit = mkt.preflight_order(
-                    symbol, order_type, preflight_qty, new_price,
-                    market=False, kind="monitor_order_replace",
-                )
-                if requires_permit and cache_permit is None:
-                    raise SubmissionRefused("account_cache_not_fresh")
-            except Exception as exc:  # noqa: BLE001
-                order_retry.complete_claim(replacement_claim, "success")
-                refusal_reason = getattr(exc, "reason", str(exc))
-                cd_sec, cd_tier = _record_reprice_refusal_cooldown(oid_str, refusal_reason)
-                print(
-                    f"The {order_type} replacement was refused before fallback cancellation: "
-                    f"{refusal_reason} (tier={cd_tier}, cooldown={cd_sec:.0f}s). The existing order remains active."
-                )
+            fallback_permit = _acquire_replacement_permit(
+                symbol=symbol,
+                order_type=order_type,
+                quantity=quantity,
+                new_price=new_price,
+                provider_name=provider_name,
+                replace_kind="monitor_order_replace",
+                escalate_to_market=False,
+                oid_str=oid_str,
+                replacement_claim=replacement_claim,
+                preflight_qty=preflight_qty,
+                check_filters=False,
+                refusal_label="before fallback cancellation",
+            )
+            if fallback_permit is None:
                 return
+            cache_permit, _ = fallback_permit
 
     fallback_submission_kw = {"submission_state": "refused"} if native_refused else {}
     if native_cancel_only:
@@ -913,21 +1159,20 @@ def _dispatch_native_or_cancel_replace(
     replacement_claim = refreshed_claim
 
     outcome = {}
-    place_kw = {
-        "smart": False,
-        "post_only": False if escalate_to_market else replace_post_only,
-        "kind": replace_kind,
-        "bypass_guards": set(replace_bypass_guards),
-        "allow_math_reference_sell": True,
-        "wait_for_trend": replace_wait_for_trend,
-        "caller_owns_retry": True,
-        "client_order_id": client_order_id,
-        "_outcome_context": outcome,
-        "cache_permit": cache_permit,
-    }
-    if escalate_to_market:
-        place_kw["force"] = True
-        place_kw["market"] = True
+    place_kw = _build_replace_place_kwargs(
+        replace_kind=replace_kind,
+        replace_post_only=replace_post_only,
+        replace_bypass_guards=replace_bypass_guards,
+        replace_wait_for_trend=replace_wait_for_trend,
+        escalate_to_market=escalate_to_market,
+        bypass_as_set=True,
+        extra={
+            "caller_owns_retry": True,
+            "client_order_id": client_order_id,
+            "_outcome_context": outcome,
+            "cache_permit": cache_permit,
+        },
+    )
     try:
         new_order = mkt.place(symbol, order_type, new_price, quantity_rem, **place_kw)
     except Exception as exc:  # noqa: BLE001
@@ -1049,15 +1294,7 @@ def monitor_open_orders_by_type(
             custom_ttl_map, accepted_owner_map
         )
 
-    replace_bypass_guards = [
-        "G_PROF",
-        "GT_S",
-        "G_QLIMIT1",
-        "G_QLIMIT2",
-        "intelligence",
-        "llm",
-        "daily_limit",
-    ]
+    replace_bypass_guards = sorted(REPLACE_BYPASS_GUARDS)
     replace_wait_for_trend = False
 
     for order_id in list(orders.keys()):
@@ -1135,16 +1372,33 @@ def monitor_open_orders_by_type(
         # dip-buys and target limits stay resting untouched on the book.
         is_manual_owner = (clean_scalar_str(owner) or "").lower() == "manual"
         order_max_proc = eff_max_proc * 0.25 if is_manual_owner else eff_max_proc
+        is_close_now = are_close(current_price, price, order_max_proc)
+        now_eval_ts = time.time()
+        passive_target_skip, near_market_age_sec = _evaluate_near_market_state(
+            oid_str=oid_str,
+            is_manual_owner=is_manual_owner,
+            is_close_now=is_close_now,
+            order_ts=order_ts,
+            age_sec=age_sec,
+            now_ts=now_eval_ts,
+        )
+        if passive_target_skip:
+            diff_pct = diff_percent(current_price, price)
+            print(
+                f"{order_type.capitalize()} price {price}, current price {current_price} "
+                f"difference: {diff_pct:.2f}%, Order ID {order_id} (passive manual target; resting)"
+            )
+            continue
 
         escalate_to_market = False
         new_price = None
         if (
             MONITOR_MARKET_ESCALATION_ENABLED
             and order_ts > 0
-            and age_sec >= MONITOR_MARKET_ESCALATION_SEC
+            and is_close_now
+            and near_market_age_sec >= MONITOR_MARKET_ESCALATION_SEC
             and original_quantity
             and quantity
-            and are_close(current_price, price, order_max_proc)
         ):
             exec_policy = resolve_execution_policy(
                 owner,
@@ -1159,7 +1413,7 @@ def monitor_open_orders_by_type(
             esc_ok, esc_reason = should_escalate_to_market(
                 exec_policy,
                 side=order_type,
-                age_sec=age_sec,
+                age_sec=near_market_age_sec,
                 initial_price=init_px_f,
                 current_price=current_price,
                 remaining_qty=quantity,
@@ -1170,14 +1424,15 @@ def monitor_open_orders_by_type(
                 escalate_to_market = True
                 new_price = current_price
                 print(
-                    f"[MONITORORDER] Order {order_id} ({owner}) unfilled after {age_sec:.0f}s "
-                    f"(>= {MONITOR_MARKET_ESCALATION_SEC:.0f}s); escalating remaining {quantity} "
-                    f"{symbol} {order_type} to MARKET (ref={format_price_log(current_price)})."
+                    f"[MONITORORDER] Order {order_id} ({owner}) unfilled near-market for "
+                    f"{near_market_age_sec:.0f}s (total age={age_sec:.0f}s >= {MONITOR_MARKET_ESCALATION_SEC:.0f}s); "
+                    f"escalating remaining {quantity} {symbol} {order_type} to MARKET "
+                    f"(ref={format_price_log(current_price)})."
                 )
             elif esc_reason not in {"escalation_disabled", "timeout_not_reached"}:
                 print(
                     f"[MONITORORDER] Order {order_id} ({owner}) market escalation skipped "
-                    f"({esc_reason}; age={age_sec:.0f}s); continuing LIMIT monitor."
+                    f"({esc_reason}; near_age={near_market_age_sec:.0f}s); continuing LIMIT monitor."
                 )
 
         if not escalate_to_market:
@@ -1273,14 +1528,35 @@ def monitor_open_orders_by_type(
             initial_prices=initial_prices,
         )
 
-    for tracked_set in (_notified_placed_order_ids, _notified_expired_order_ids, _derived_replacement_order_ids):
+    for tracked_set in (
+        _notified_placed_order_ids,
+        _notified_expired_order_ids,
+        _derived_replacement_order_ids,
+        _passive_target_order_ids,
+        _seen_outside_band_order_ids,
+    ):
         if len(tracked_set) > MAX_TRACKED_ORDER_IDS:
             tracked_set.trim(5000)
+    save_monitororder_state()
 
 
 def _clear_initial_order_price(initial_prices: dict, order_id: object, oid_str: str) -> None:
-    initial_prices.pop(order_id, None)
-    initial_prices.pop(oid_str, None)
+    removed = False
+    for key in (order_id, oid_str):
+        if initial_prices.pop(key, None) is not None:
+            removed = True
+    if _near_market_since.pop(oid_str, None) is not None:
+        removed = True
+    if _reprice_refusal_cooldowns.pop(oid_str, None) is not None:
+        removed = True
+    if oid_str in _passive_target_order_ids:
+        _passive_target_order_ids.discard(oid_str)
+        removed = True
+    if oid_str in _seen_outside_band_order_ids:
+        _seen_outside_band_order_ids.discard(oid_str)
+        removed = True
+    if removed:
+        _mark_state_dirty()
 
 
 def _seed_warmup_orders(orders: dict) -> None:
@@ -1292,8 +1568,10 @@ def _seed_warmup_orders(orders: dict) -> None:
 
 
 def warmup_open_orders():
-    """Seed existing open orders into tracking sets to avoid notifying historical orders on startup."""
+    """Seed existing open orders into tracking sets and reload persisted drift/anti-churn state."""
     global _monitororder_initialized
+    if _monitororder_state_path is not None or not _api_is_mocked():
+        load_monitororder_state(_monitororder_state_path)
     _warmup_pending_pairs.clear()
     for symbol in sym.monitored_order_symbols():
         sym_key = clean_upper_scalar(symbol) or str(symbol).upper()

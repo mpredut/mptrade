@@ -239,22 +239,30 @@ class OrderExecutorEngine:
             else None
         )
 
+        retry_enabled = _parse_bool_flag(getattr(self.retry_mod, "RETRY_ENABLED", True), True)
+        seq_fn = getattr(self.retry_mod, "outbox_mutation_seq", None) if retry_enabled else None
+        seq_before = seq_fn() if callable(seq_fn) else None
+
         monitored, monitor_errors = self._run_monitor_phase()
 
-        # If monitoring enqueued a new pending replacement/escalation intent into the outbox,
+        # If monitoring wrote/updated any replacement or escalation intent in the outbox,
         # request an immediate retry pass on the next fast tick instead of waiting retry_poll_sec.
-        if (
-            prev_remaining is not None
-            and _parse_bool_flag(getattr(self.retry_mod, "RETRY_ENABLED", True), True)
-        ):
-            load_all_fn = getattr(self.retry_mod, "load_all", None)
-            if callable(load_all_fn):
+        if retry_enabled:
+            if callable(seq_fn) and seq_before is not None:
                 try:
-                    cur_records = load_all_fn()
-                    if isinstance(cur_records, list) and len(cur_records) > prev_remaining:
+                    if seq_fn() != seq_before:
                         self._immediate_retry_requested = True
                 except Exception:
                     pass
+            elif prev_remaining is not None:
+                load_all_fn = getattr(self.retry_mod, "load_all", None)
+                if callable(load_all_fn):
+                    try:
+                        cur_records = load_all_fn()
+                        if isinstance(cur_records, list) and len(cur_records) > prev_remaining:
+                            self._immediate_retry_requested = True
+                    except Exception:
+                        pass
 
         total_pairs = len(monitored) * 2
         if retry_corrupted:

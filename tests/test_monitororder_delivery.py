@@ -732,11 +732,23 @@ class TestOrderRetryTTL:
                 "clientOrderId": "TA_OR_abc_0",
             }
         }
-        with _replacement_env(active_orders, 100.5, order_id="711457501", silence_notify=True):
+        with patch.object(monitororder, "MONITOR_MARKET_ESCALATION_ENABLED", False), \
+             _replacement_env(dict(active_orders), 100.5, order_id="711457501", silence_notify=True):
             monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
             tracked = oq.load_all()
             assert len(tracked) == 1
             assert 5900.0 <= tracked[0]["ttl_sec"] <= 6005.0
+
+        # When MARKET escalation fires instead of LIMIT reprice, TTL is capped at MARKET_ESCALATION_RETRY_TTL_SEC (300s)
+        monitororder.reset_monitororder_state_for_test()
+        oq.rewrite([])
+        with patch.object(monitororder, "MONITOR_MARKET_ESCALATION_ENABLED", True), \
+             _replacement_env(dict(active_orders), 100.5, order_id="711457502", silence_notify=True):
+            monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
+            tracked_mkt = oq.load_all()
+            assert len(tracked_mkt) == 1
+            assert tracked_mkt[0]["kind"] == "monitor_order_replace_market"
+            assert tracked_mkt[0]["ttl_sec"] == pytest.approx(monitororder.MARKET_ESCALATION_RETRY_TTL_SEC)
 
     def test_order_guard_timestamp_and_qty_normalization(self):
         now_s = time.time()
