@@ -113,7 +113,7 @@ SIGNAL_CONFIG = vsignal.VSignalConfig(
 _STOP_EVENT = threading.Event()
 _LAST_SUBMIT_OUTCOME: dict = {}
 _LIFECYCLES: dict[tuple[str, float], object] = {}
-_OBSERVED_AT: dict[tuple[str, str], float] = {}
+_OBSERVED_AT: dict[tuple, float] = {}
 
 
 def evaluate_fall(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
@@ -130,23 +130,32 @@ def evaluate_fall(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
 
 
 def evaluate_rise(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
-    """Pure: the entry plan of a RISE leg as ``{window_min, rise_pct, price, validity_sec}``."""
+    """Pure: the entry plan of a RISE leg as ``{window_min, rise_pct, price, trigger_price, validity_sec}``.
+
+    ``trigger_price`` is the lowest price at which the leg still triggers.
+    """
     leg = vsignal.detect_leg(ts_sec, px, now_ts, anchor_pct, SIGNAL_CONFIG, vsignal.RISE)
     if leg is None:
         return None
+    trigger_pct = vsignal.window_trigger_pct(anchor_pct, leg["window_min"], ANCHOR_WINDOW_MIN)
     return {
         "window_min": leg["window_min"],
         "rise_pct": leg["move_pct"],
         "price": leg["price"],
+        "trigger_price": leg["price"] / (1.0 + leg["move_pct"] / 100.0) * (1.0 + trigger_pct / 100.0),
         "validity_sec": RISE_VALIDITY_SECONDS,
     }
 
 
 def _log_observed(symbol: str, observed: dict | None, now_ts: float) -> None:
-    """Log a pattern that carries no order, at most once per anchor window."""
-    if observed is None or now_ts - _OBSERVED_AT.get((symbol, observed["kind"]), 0.0) < ANCHOR_WINDOW_MIN * 60.0:
+    """Log a pattern that carries no order: a leg at most once per anchor window, a reversal once per extreme."""
+    if observed is None:
         return
-    _OBSERVED_AT[(symbol, observed["kind"])] = now_ts
+    key = (symbol, observed["kind"], observed.get("extreme_price"))
+    seen_at = _OBSERVED_AT.get(key)
+    if seen_at is not None and ("extreme_price" in observed or now_ts - seen_at < ANCHOR_WINDOW_MIN * 60.0):
+        return
+    _OBSERVED_AT[key] = now_ts
     retraced = (
         f", {observed['retraced']:.0%} retraced from {observed['extreme_price']:.8g}" if "retraced" in observed else ""
     )
@@ -287,6 +296,14 @@ def _submit_rise(symbol: str, budget_usd: float, rise: dict, episode_ts: float, 
     if free_cash is None:
         print(f"[{symbol}] rise {rise['rise_pct']:.2f}% in {rise['window_min']:g}m but no free {quote_asset}; skip.")
         return False
+    # The trigger comes from the cached series: one bad or stale sample must not buy a rise the market does not show.
+    spot = safe_pos_float(mkt.get_current_price(symbol), default=None)
+    if spot is None or spot < rise["trigger_price"]:
+        print(
+            f"[{symbol}] rise {rise['rise_pct']:.2f}% in {rise['window_min']:g}m not confirmed by the live price "
+            f"({spot} under {rise['trigger_price']:.8g}); skip."
+        )
+        return False
     pname = mkt.provider_name_for(symbol)
     crossing = allows_near_market_crossing(pname, symbol)
     price = rise["price"]
@@ -320,8 +337,12 @@ def _mark_trigger(entry: dict, now_ts: float) -> dict:
 
 def _evaluate_order(
     symbol: str, kind: str, budget_usd: float, plan: dict | None, root: dict, path: str, now_ts: float,
+    *, entry_window_sec: float | None = None,
 ) -> None:
-    """Run the episode of one armed leg: track its trigger, reconcile its resting order, submit once."""
+    """Run the episode of one armed leg: track its trigger, reconcile its resting order, submit once.
+
+    With ``entry_window_sec`` the order is owed only that long after the first trigger of the episode.
+    """
     key = _state_key(symbol, kind)
     if plan is not None:
         root[key] = _mark_trigger(root.get(key) or {}, now_ts)
@@ -341,6 +362,8 @@ def _evaluate_order(
     # One order per episode; a refused attempt leaves the episode open and is retried while the leg persists.
     if plan is None or entry.get("bid_episode_ts") == entry["episode_ts"]:
         return
+    if entry_window_sec is not None and now_ts - entry["episode_ts"] > entry_window_sec:
+        return
     if _SUBMITTERS[kind](symbol, budget_usd, plan, entry["episode_ts"], root, path):
         root[key] = {**root[key], "bid_episode_ts": entry["episode_ts"]}
         VexecutorStateStore.save_state(root, path)
@@ -358,7 +381,11 @@ def evaluate_symbol(
         _evaluate_order(symbol, vsignal.FALL, armed[vsignal.FALL][0], plan, root, path, now_ts)
     if vsignal.RISE in armed:
         plan = evaluate_rise(ts_sec, px, now_ts, anchors[vsignal.RISE])
-        _evaluate_order(symbol, vsignal.RISE, armed[vsignal.RISE][0], plan, root, path, now_ts)
+        # Only the first trigger of a rise episode was tested: a later one, hours on and higher, is not owed an entry.
+        _evaluate_order(
+            symbol, vsignal.RISE, armed[vsignal.RISE][0], plan, root, path, now_ts,
+            entry_window_sec=RISE_VALIDITY_SECONDS,
+        )
     for kind in ARMING_KEYS:
         if kind not in armed:
             _log_observed(symbol, vsignal.detect_leg(ts_sec, px, now_ts, anchors[kind], SIGNAL_CONFIG, kind), now_ts)

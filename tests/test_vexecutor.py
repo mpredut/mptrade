@@ -87,6 +87,7 @@ class _Venue:
         self.cancelled = []
         self.status = OrderStatus("open", 0.0, 0.0, 0.0)
         self.falling = True
+        self.spot = 105.0
         self.armed = {vsignal.FALL: (500.0, ANCHOR_PCT)}
 
     def place(self, symbol, side, price, qty, **kwargs):
@@ -134,6 +135,7 @@ def venue(monkeypatch):
     monkeypatch.setattr(vx.VexecutorStateStore, "save_state", lambda root, path: None)
     monkeypatch.setattr(vx, "_read_series", lambda symbol, symbols, now_ts: v.series())
     monkeypatch.setattr(vx.mkt, "place", v.place)
+    monkeypatch.setattr(vx.mkt, "get_current_price", lambda symbol: v.spot)
     monkeypatch.setattr(vx.mkt, "provider_name_for", lambda symbol: "binance")
     monkeypatch.setattr(vx.mkt, "provider_by_name", lambda name: SimpleNamespace(free_balance=lambda asset: 200.0))
     return v
@@ -238,6 +240,9 @@ def test_a_rise_and_a_v_are_logged_once_and_place_no_order(venue, monkeypatch, c
         venue.step(root)
     out = capsys.readouterr().out
     assert out.count("VSIGNAL RISE 5.00% in 60m") == 1 and out.count("VSIGNAL V 5.00% in 60m") == 1
+    # A reversal is reported once per extreme, however long it stays in the lookback.
+    venue.step(root, 2 * 3600.0)
+    assert "VSIGNAL V" not in capsys.readouterr().out
     assert "100% retraced from 95" in out and "observed, no order" in out
     assert venue.places == [] and root == {}
 
@@ -288,6 +293,40 @@ def test_a_rise_entry_rests_at_the_trigger_price_where_crossing_is_not_fee_eligi
     (order,) = venue.places
     assert order["price"] == pytest.approx(105.0) and order["post_only"] is True
     assert order["qty"] * order["price"] == pytest.approx(40.0)
+
+
+def test_a_rise_the_live_price_does_not_show_buys_nothing_until_it_does(venue, monkeypatch):
+    monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: False)
+    _rising(monkeypatch)
+    venue.armed = {vsignal.RISE: (40.0, ANCHOR_PCT)}
+    root = {}
+    # The cached series ends on a print the market does not confirm (the 4% trigger sits at 104).
+    venue.spot = 100.0
+    venue.step(root)
+    assert venue.places == [] and "bid_episode_ts" not in root["BTCUSDC:RISE"]
+    venue.spot = None
+    venue.step(root)
+    assert venue.places == []
+    venue.spot = 104.5
+    venue.step(root)
+    assert len(venue.places) == 1
+
+
+def test_a_rise_entry_is_owed_only_at_the_first_trigger_of_its_episode(venue, monkeypatch):
+    monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: False)
+    _rising(monkeypatch)
+    venue.armed = {vsignal.RISE: (40.0, ANCHOR_PCT)}
+    root = {}
+    venue.refuse_reason = "trend_deferred"
+    venue.step(root)
+    venue.step(root, vx.RISE_VALIDITY_SECONDS)
+    attempts = len(venue.places)
+    assert attempts >= 1
+    # The rise still triggers after the refusals clear, but its entry window is over: nothing is bought late.
+    venue.refuse_reason = None
+    venue.step(root)
+    venue.step(root, 3 * 3600.0)
+    assert len(venue.places) == attempts and "pending" not in root["BTCUSDC:RISE"]
 
 
 def test_fall_and_rise_episodes_of_one_instrument_are_independent(venue, monkeypatch):
