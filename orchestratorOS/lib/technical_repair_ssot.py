@@ -1656,8 +1656,9 @@ def apply_code_patch_safely(
     rationale: str,
     workspace_dir: str,
     log: Optional[Any] = None,
+    notify_error_fn: Optional[Any] = None,
 ) -> bool:
-    """Apply code or configuration patch, run pytest test suite, commit on 100% green or roll back immediately."""
+    """Apply code or configuration patch, run pytest test suite, commit & push (with rebase retry + error alerting) or roll back."""
     real_target, err_msg = resolve_patchable_target(target_file, workspace_dir)
     if real_target is None or not (
         isinstance(search_block, str) and isinstance(replace_block, str) and search_block and search_block != replace_block
@@ -1668,6 +1669,25 @@ def apply_code_patch_safely(
             else:
                 log.warning("Refusing empty or no-op autonomous patch on %s.", target_file)
         return False
+
+    def _git_err(res_obj: Any) -> str:
+        raw_out = (getattr(res_obj, "stderr", "") or getattr(res_obj, "stdout", "") or "").strip()
+        return raw_out[:300] or f"exit code {getattr(res_obj, 'returncode', 'unknown')}"
+
+    def _notify_git_failure(step_lbl: str, detail: str) -> None:
+        title = f"\U0001f6a8 [auto_technical_repair] Self-heal {step_lbl} FAILED"
+        body = f"Target: {target_file}\nRationale: {rationale[:180]}\nError: {detail}"
+        if log:
+            log.error("Self-healing %s failed for %s: %s", step_lbl, target_file, detail)
+        if callable(notify_error_fn):
+            try:
+                notify_error_fn(title, body)
+            except Exception as exc:
+                if log:
+                    log.debug("Self-heal error alert callback failed: %s", exc)
+
+    def _run_git(cmd: List[str], *, timeout: int = 30) -> Any:
+        return subprocess.run(cmd, cwd=workspace_dir, capture_output=True, text=True, check=False, timeout=timeout)
 
     content: Optional[str] = None
     try:
@@ -1690,27 +1710,76 @@ def apply_code_patch_safely(
 
         atomic_write_text(real_target, content.replace(search_block, replace_block, 1))
         pytest_bin = next((c_abs for c in (".venv/bin/pytest", "myenv/bin/pytest") if os.path.exists(c_abs := os.path.join(workspace_dir, c))), "pytest")
-        res = subprocess.run([pytest_bin, *select_patch_pytest_targets(real_target, workspace_dir)], cwd=workspace_dir, capture_output=True, text=True, timeout=240)
+        pytest_targets = select_patch_pytest_targets(real_target, workspace_dir)
+        res = subprocess.run([pytest_bin, *pytest_targets], cwd=workspace_dir, capture_output=True, text=True, timeout=240)
 
         if res.returncode == 0:
             if log:
                 log.info("Self-healing patch verified with 100%% green tests. Committing to git.")
-            for git_cmd in (
-                ["git", "add", real_target],
-                ["git", "commit", "-m", f"[AI-SUPERVISOR] Autonomous self-heal: {rationale}"],
-                ["git", "push", "origin", "main"],
-            ):
-                git_res = subprocess.run(git_cmd, cwd=workspace_dir, capture_output=True, text=True, check=False)
-                if getattr(git_res, "returncode", 0) != 0 and log:
-                    err_txt = (getattr(git_res, "stderr", "") or getattr(git_res, "stdout", "") or "").strip()[:300]
-                    log.warning(
-                        "Self-healing git step '%s' failed (rc=%s): %s",
-                        " ".join(git_cmd[:2]),
-                        git_res.returncode,
-                        err_txt or "no output",
+            pre_commit_sha = ""
+            if os.path.exists(os.path.join(workspace_dir, ".git")):
+                head_res = _run_git(["git", "rev-parse", "HEAD"], timeout=10)
+                cand_sha = (getattr(head_res, "stdout", "") or "").strip()
+                if getattr(head_res, "returncode", 1) == 0 and re.fullmatch(r"[0-9a-fA-F]{7,40}", cand_sha):
+                    pre_commit_sha = cand_sha
+
+            add_res = _run_git(["git", "add", real_target], timeout=15)
+            if getattr(add_res, "returncode", 0) != 0:
+                _notify_git_failure("git add", _git_err(add_res))
+            else:
+                commit_res = _run_git(
+                    ["git", "commit", "-m", f"[AI-SUPERVISOR] Autonomous self-heal: {rationale}"],
+                    timeout=120,
+                )
+                if getattr(commit_res, "returncode", 0) != 0:
+                    _run_git(["git", "reset", "HEAD", "--", real_target], timeout=15)
+                    _notify_git_failure("git commit (rolled back)", _git_err(commit_res))
+                else:
+                    push_res = _run_git(["git", "push", "origin", "main"], timeout=30)
+                    if getattr(push_res, "returncode", 0) == 0:
+                        return True
+                    first_push_err = _git_err(push_res)
+                    if log:
+                        log.warning(
+                            "Initial git push origin main failed (%s); attempting fetch + rebase + retry.",
+                            first_push_err,
+                        )
+                    fetch_res = _run_git(["git", "fetch", "origin", "main"], timeout=30)
+                    if getattr(fetch_res, "returncode", 0) == 0:
+                        rebase_res = _run_git(["git", "rebase", "origin/main"], timeout=30)
+                        if getattr(rebase_res, "returncode", 0) != 0:
+                            rebase_err = _git_err(rebase_res)
+                            _run_git(["git", "rebase", "--abort"], timeout=15)
+                            if pre_commit_sha:
+                                _run_git(["git", "reset", "--hard", pre_commit_sha], timeout=15)
+                            _notify_git_failure("git rebase conflict (rolled back)", rebase_err)
+                            return False
+                        retest_res = subprocess.run(
+                            [pytest_bin, *pytest_targets],
+                            cwd=workspace_dir,
+                            capture_output=True,
+                            text=True,
+                            timeout=240,
+                        )
+                        if getattr(retest_res, "returncode", 0) != 0:
+                            if pre_commit_sha:
+                                _run_git(["git", "reset", "--hard", pre_commit_sha], timeout=15)
+                            _notify_git_failure(
+                                "post-rebase pytest (rolled back)",
+                                f"pytest exited {getattr(retest_res, 'returncode', 'unknown')} after rebasing onto origin/main",
+                            )
+                            return False
+                    retry_push = _run_git(["git", "push", "origin", "main"], timeout=30)
+                    if getattr(retry_push, "returncode", 0) == 0:
+                        if log:
+                            log.info("Self-healing patch synced with origin/main and pushed on retry.")
+                        return True
+                    _notify_git_failure(
+                        "git push (kept verified local commit)",
+                        f"{_git_err(retry_push)} (initial: {first_push_err})",
                     )
-            return True
-        if log:
+                    return True
+        elif log:
             log.warning("Self-healing patch broke tests (exit code %d). Performing immediate rollback.", res.returncode)
     except Exception as e:
         if log:

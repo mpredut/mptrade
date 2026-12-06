@@ -2135,6 +2135,30 @@ def test_pass28_manage_backups_and_gitautodeploy_fail_closed_on_errors(tmp_path)
     assert "OK deployed" in res_ad_ok.stdout
     assert not curl_log.exists() or not curl_log.read_text(encoding="utf-8").strip()
 
+    # When origin/main moves while local HEAD diverged, manage_gitautodeploy.sh refuses AND alerts ntfy-error.
+    ad_peer = tmp_path / "ad_peer"
+    subprocess.run(["git", "clone", "-q", "-b", "main", str(ad_origin), str(ad_peer)], check=True)
+    subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=ad_peer, check=True)
+    subprocess.run(["git", "config", "user.name", "Dev"], cwd=ad_peer, check=True)
+    (ad_peer / "procs.conf").write_text("# remote change\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-q", "-am", "remote move"], cwd=ad_peer, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=ad_peer, check=True)
+    (ad_repo / "procs.conf").write_text("# local unpushed commit\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-q", "-am", "local diverge"], cwd=ad_repo, check=True)
+    res_ad_div = subprocess.run(
+        ["bash", str(ad_repo / "orchestratorOS" / "admin" / "manage_gitautodeploy.sh")],
+        env=ad_env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert res_ad_div.returncode == 0
+    assert "REFUSED: origin/main is not a fast-forward of HEAD (diverged)" in res_ad_div.stdout
+    div_curl = curl_log.read_text(encoding="utf-8")
+    assert "autodeploy FAILED" in div_curl
+    assert "diverged" in div_curl
+    assert "ntfy-err-p28" in div_curl
+
 
 def test_pass31_run_dev_regression_fail_closed_and_future_ts_age(tmp_path):
     """Pass 31 pure invariant + cross-check: run_dev_regression.sh rejects far-future status ts and fails closed when status is FAILED despite rc=0."""

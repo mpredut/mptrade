@@ -683,6 +683,21 @@ class AutonomousAIReconciler:
             log=logger,
         )
 
+    def _notify_self_heal_git_error(self, title: str, body: str) -> None:
+        if not self.notify_enabled:
+            return
+        send_supervisor_ntfy_http(
+            title,
+            body,
+            "high",
+            self.ntfy_topic_error,
+            True,
+            ntfy_url=self.ntfy_url,
+            ntfy_token=self.ntfy_token,
+            urlopen_fn=urllib.request.urlopen,
+            log=logger,
+        )
+
     def _apply_code_patch_safely(
         self,
         target_file: str,
@@ -690,7 +705,7 @@ class AutonomousAIReconciler:
         replace_block: str,
         rationale: str,
     ) -> bool:
-        """Applies code or configuration patch, executes pytest test suite, commits on 100% green or rolls back immediately."""
+        """Applies code or configuration patch, executes pytest test suite, commits & pushes on 100% green or rolls back immediately."""
         return apply_code_patch_safely(
             target_file,
             search_block,
@@ -698,6 +713,7 @@ class AutonomousAIReconciler:
             rationale,
             self.workspace_dir,
             log=logger,
+            notify_error_fn=self._notify_self_heal_git_error if self.notify_enabled else None,
         )
 
     def dispatch_notification(

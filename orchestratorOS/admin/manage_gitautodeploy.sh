@@ -65,6 +65,11 @@ remote_sha="$(g rev-parse "origin/$BRANCH" 2>/dev/null)"
 
 if [ -n "$(g status --porcelain -uno 2>/dev/null)" ]; then
     log "REFUSED: tracked working tree is dirty"
+    if [ "$local_sha" != "$remote_sha" ] && [ "$AUTODEPLOY_MODE" = on ]; then
+        alert "autodeploy FAILED ($(hostname))" \
+            "Tracked working tree is dirty; cannot deploy origin/$BRANCH -> ${remote_sha:0:9}." \
+            "high" "$(ntfy_error_topic)"
+    fi
     exit 0
 fi
 
@@ -79,6 +84,11 @@ fi
 if [ "$local_sha" != "$remote_sha" ]; then
     if [ "$(g merge-base HEAD "origin/$BRANCH" 2>/dev/null)" != "$local_sha" ]; then
         log "REFUSED: origin/$BRANCH is not a fast-forward of HEAD (diverged)"
+        if [ "$AUTODEPLOY_MODE" = on ]; then
+            alert "autodeploy FAILED ($(hostname))" \
+                "HEAD (${local_sha:0:9}) diverged from origin/$BRANCH (${remote_sha:0:9}); cannot fast-forward deploy." \
+                "high" "$(ntfy_error_topic)"
+        fi
         exit 0
     fi
     [ "$AUTODEPLOY_MODE" = shadow ] && shadow_report_and_exit "pull + restart python_orchestrator.service"

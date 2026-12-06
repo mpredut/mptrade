@@ -521,6 +521,94 @@ def test_apply_code_patch_safely_is_idempotent_for_additive_patches(tmp_path: Pa
     assert target.read_text() == first
 
 
+def test_apply_code_patch_safely_rebases_on_behind_origin_and_alerts_on_git_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Self-heal auto-rebases & pushes when origin/main moved, rolls back on commit/rebase errors, and alerts on any git failure."""
+    from orchestratorOS.lib import technical_repair_ssot as trs
+
+    real_subproc_run = subprocess.run
+
+    def _init_repo(name: str) -> tuple[Path, Path, Path]:
+        bare = tmp_path / f"{name}_origin.git"
+        ws = tmp_path / f"{name}_ws"
+        peer = tmp_path / f"{name}_peer"
+        real_subproc_run(["git", "init", "--bare", "-q", "-b", "main", str(bare)], check=True)
+        real_subproc_run(["git", "init", "-q", "-b", "main", str(ws)], check=True)
+        real_subproc_run(["git", "config", "user.email", "bot@example.com"], cwd=ws, check=True)
+        real_subproc_run(["git", "config", "user.name", "Bot"], cwd=ws, check=True)
+        (ws / "victim.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (ws / "other.py").write_text("OTHER = 1\n", encoding="utf-8")
+        real_subproc_run(["git", "add", "."], cwd=ws, check=True)
+        real_subproc_run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+        real_subproc_run(["git", "remote", "add", "origin", str(bare)], cwd=ws, check=True)
+        real_subproc_run(["git", "push", "-q", "-u", "origin", "main"], cwd=ws, check=True)
+        real_subproc_run(["git", "clone", "-q", str(bare), str(peer)], check=True)
+        real_subproc_run(["git", "config", "user.email", "dev@example.com"], cwd=peer, check=True)
+        real_subproc_run(["git", "config", "user.name", "Dev"], cwd=peer, check=True)
+        return bare, ws, peer
+
+    def _run_with_fake_pytest(cmd, *args, **kwargs):
+        if cmd and "pytest" in str(cmd[0]):
+            return subprocess.CompletedProcess(cmd, 0, "1 passed\n", "")
+        return real_subproc_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(trs.subprocess, "run", _run_with_fake_pytest)
+
+    # 1. Behind origin/main on a different file -> initial push rejected -> auto-fetch + rebase + re-test + push succeeds!
+    bare1, ws1, peer1 = _init_repo("rebase_ok")
+    (peer1 / "other.py").write_text("OTHER = 2\n", encoding="utf-8")
+    real_subproc_run(["git", "commit", "-q", "-am", "dev update other"], cwd=peer1, check=True)
+    real_subproc_run(["git", "push", "-q", "origin", "main"], cwd=peer1, check=True)
+    alerts1: list[tuple[str, str]] = []
+    assert trs.apply_code_patch_safely(
+        "victim.py", "VALUE = 1", "VALUE = 2", "fix value", str(ws1), notify_error_fn=lambda t, b: alerts1.append((t, b))
+    ) is True
+    assert alerts1 == []
+    # Verify origin/main now holds BOTH commits (rebased cleanly)
+    remote_log = real_subproc_run(["git", "--git-dir", str(bare1), "log", "--oneline", "main"], capture_output=True, text=True, check=True).stdout
+    assert "[AI-SUPERVISOR] Autonomous self-heal: fix value" in remote_log
+    assert "dev update other" in remote_log
+
+    # 2. git commit rejected by pre-commit hook -> rolls back file (clean tree), alerts error, returns False
+    _, ws2, _ = _init_repo("hook_fail")
+    hook_path = ws2 / ".git" / "hooks" / "pre-commit"
+    hook_path.write_text("#!/bin/sh\necho 'AST hygiene blocked' >&2\nexit 1\n", encoding="utf-8")
+    hook_path.chmod(0o755)
+    alerts2: list[tuple[str, str]] = []
+    assert trs.apply_code_patch_safely(
+        "victim.py", "VALUE = 1", "VALUE = 99", "bad ast", str(ws2), notify_error_fn=lambda t, b: alerts2.append((t, b))
+    ) is False
+    assert (ws2 / "victim.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+    assert real_subproc_run(["git", "status", "--porcelain"], cwd=ws2, capture_output=True, text=True, check=True).stdout.strip() == ""
+    assert len(alerts2) == 1 and "git commit" in alerts2[0][0] and "AST hygiene blocked" in alerts2[0][1]
+
+    # 3. Rebase conflict with newer origin/main -> aborts rebase, resets to pre-commit HEAD (not diverged), alerts error, returns False
+    _, ws3, peer3 = _init_repo("rebase_conflict")
+    pre_sha3 = real_subproc_run(["git", "rev-parse", "HEAD"], cwd=ws3, capture_output=True, text=True, check=True).stdout.strip()
+    (peer3 / "victim.py").write_text("VALUE = 777\n", encoding="utf-8")
+    real_subproc_run(["git", "commit", "-q", "-am", "dev fix same line"], cwd=peer3, check=True)
+    real_subproc_run(["git", "push", "-q", "origin", "main"], cwd=peer3, check=True)
+    alerts3: list[tuple[str, str]] = []
+    assert trs.apply_code_patch_safely(
+        "victim.py", "VALUE = 1", "VALUE = 2", "conflicting fix", str(ws3), notify_error_fn=lambda t, b: alerts3.append((t, b))
+    ) is False
+    post_sha3 = real_subproc_run(["git", "rev-parse", "HEAD"], cwd=ws3, capture_output=True, text=True, check=True).stdout.strip()
+    assert post_sha3 == pre_sha3
+    assert real_subproc_run(["git", "status", "--porcelain"], cwd=ws3, capture_output=True, text=True, check=True).stdout.strip() == ""
+    assert len(alerts3) == 1 and "rebase conflict" in alerts3[0][0]
+
+    # 4. Persistent push failure (broken remote) -> keeps verified local commit AND sends urgent error alert
+    _, ws4, _ = _init_repo("push_fail")
+    real_subproc_run(["git", "remote", "set-url", "origin", str(tmp_path / "missing_remote.git")], cwd=ws4, check=True)
+    alerts4: list[tuple[str, str]] = []
+    assert trs.apply_code_patch_safely(
+        "victim.py", "VALUE = 1", "VALUE = 3", "offline push", str(ws4), notify_error_fn=lambda t, b: alerts4.append((t, b))
+    ) is True
+    assert (ws4 / "victim.py").read_text(encoding="utf-8") == "VALUE = 3\n"
+    assert len(alerts4) == 1 and "git push" in alerts4[0][0]
+
+
 def test_monitortrades_npz_validation_worker_cap_and_chop_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
