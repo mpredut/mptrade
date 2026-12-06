@@ -8,6 +8,7 @@ from notify_engine import ntfyapi as alert
 from botcore import (
     _parse_bool_flag,
     bool_env,
+    clean_order_id,
     clean_scalar_str,
     clean_scale,
     extract_order_id,
@@ -46,6 +47,11 @@ from intelligence.internal.state.volatility import resolve_cached_volatility_1h 
 import intelligence.sentiment.guards.high_stake_guard as _high_stake_guard
 import intelligence.sentiment.guards.post_stop_reentry_guard as _post_stop_guard
 import order_guard
+from order_executor import (
+    OrderIntent,
+    build_intent_place_kwargs,
+    resolve_execution_policy,
+)
 from order_lifecycle import MONITOR_MIN_PROC
 import order_retry
 import pricewindow as pw
@@ -721,6 +727,73 @@ def compute_disaster_buffer(symbol: str, lost_threshold: float) -> Tuple[float, 
     )
 
 
+def _build_mt_place_kwargs(
+    *,
+    inst,
+    symbol: str,
+    side: str,
+    price: float,
+    qty: float,
+    kind: str,
+    is_forced: bool,
+    crossing_allowed: bool,
+    wait_for_trend: Optional[bool] = None,
+    bypass_guards=None,
+    intent_id: Optional[str] = None,
+    client_order_id: Optional[str] = None,
+    safeback_seconds: Optional[float] = None,
+    hours: Optional[float] = None,
+    cancelorders: bool = True,
+    outcome_context: Optional[dict] = None,
+    extra: Optional[dict] = None,
+) -> dict[str, Any]:
+    """Build canonical MonitorTrades placement kwargs from OrderIntent + ExecutionPolicy."""
+    prov_name = resolve_symbol_provider_name(
+        symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
+    ) or "default"
+    policy = resolve_execution_policy("monitortrades", kind=kind, is_forced=is_forced)
+    if isinstance(bypass_guards, str):
+        bypass_set = frozenset({bypass_guards})
+    elif bypass_guards:
+        bypass_set = frozenset(bypass_guards)
+    else:
+        bypass_set = frozenset()
+    clean_iid = clean_order_id(intent_id)
+    intent = OrderIntent(
+        intent_id=clean_iid or f"monitortrades:{kind}:{symbol}:{side}",
+        owner="monitortrades",
+        venue=prov_name,
+        symbol=symbol,
+        side=side,
+        order_type="MARKET" if is_forced else "LIMIT",
+        policy=policy,
+        qty=safe_pos_float(qty, default=None),
+        limit_price=None if is_forced else safe_pos_float(price, default=None),
+        reference_price=safe_pos_float(price, default=None),
+        client_order_id=client_order_id,
+        kind=kind,
+        bypass_guards=bypass_set,
+    )
+    place_kw = build_intent_place_kwargs(
+        intent,
+        crossing_allowed=crossing_allowed,
+        wait_for_trend=wait_for_trend,
+        force=True if is_forced else (False if kind == "TP" else None),
+        include_intent_id=bool(clean_iid),
+    )
+    if safeback_seconds is not None:
+        place_kw["safeback_seconds"] = safeback_seconds
+    if hours is not None:
+        place_kw["hours"] = hours
+    if cancelorders:
+        place_kw["cancelorders"] = True
+    if outcome_context is not None:
+        place_kw["_outcome_context"] = outcome_context
+    if extra:
+        place_kw.update(extra)
+    return place_kw
+
+
 def _place_guarded(inst, side, price, qty, min_qty, **kwargs):
     """Place only positive quantities meeting the venue minimum; return whether submitted."""
     qty_f = safe_pos_float(qty, default=None)
@@ -890,21 +963,26 @@ def _execute_take_profit(
     )
     if tp_price < snapshot.avg_buy_price and current_price >= snapshot.avg_buy_price and not bypass_pg:
         tp_price = current_price
-    place_kw = {
-        "safeback_seconds": sbs,
-        "force": is_forced_tp,
-        "smart": False,
-        "post_only": False if is_forced_tp else (not use_crossing),
-        "cancelorders": True,
-        "hours": MT_SELL_SAFEBACK_HOURS,
-        "bypass_guards": {"profit_guard"} if bypass_pg else None,
-        "wait_for_trend": gt_s_active,
-        "kind": "TP",
-        "intent_id": tp_intent_id,
-        "_outcome_context": tp_outcome_ctx,
-    }
-    if tp_cid:
-        place_kw["client_order_id"] = tp_cid
+    place_kw = _build_mt_place_kwargs(
+        inst=inst,
+        symbol=symbol,
+        side="SELL",
+        price=tp_price,
+        qty=sell_qty,
+        kind="TP",
+        is_forced=is_forced_tp,
+        crossing_allowed=use_crossing,
+        wait_for_trend=gt_s_active,
+        bypass_guards={"profit_guard"} if bypass_pg else None,
+        intent_id=tp_intent_id,
+        client_order_id=tp_cid,
+        safeback_seconds=sbs,
+        hours=MT_SELL_SAFEBACK_HOURS,
+        cancelorders=True,
+        outcome_context=tp_outcome_ctx,
+    )
+    if not bypass_pg:
+        place_kw.setdefault("bypass_guards", None)
     placed = _place_guarded(inst, "SELL", tp_price, sell_qty, min_qty, **place_kw)
     if placed:
         return _resolve_exit(symbol, inst, kind="TP")
@@ -995,16 +1073,24 @@ def _execute_stop_loss(
     stop_intent_id = (pending_stop or {}).get("intent_id") or f"mt_sl_{symbol}_{math.trunc(current_time_s)}"
     stop_cid = (pending_stop or {}).get("client_order_id")
     if sellable_qty > 0:
-        place_kw = {
-            "safeback_seconds": sbs, "force": True, "cancelorders": True,
-            "hours": MT_SELL_SAFEBACK_HOURS,
-            "bypass_guards": {"all"}, "wait_for_trend": gt_s_active,
-            "kind": "STOP",
-            "intent_id": stop_intent_id,
-            "_outcome_context": outcome_ctx,
-        }
-        if stop_cid:
-            place_kw["client_order_id"] = stop_cid
+        place_kw = _build_mt_place_kwargs(
+            inst=inst,
+            symbol=symbol,
+            side="SELL",
+            price=current_price,
+            qty=sellable_qty,
+            kind="STOP",
+            is_forced=True,
+            crossing_allowed=False,
+            wait_for_trend=gt_s_active,
+            bypass_guards={"all"},
+            intent_id=stop_intent_id,
+            client_order_id=stop_cid,
+            safeback_seconds=sbs,
+            hours=MT_SELL_SAFEBACK_HOURS,
+            cancelorders=True,
+            outcome_context=outcome_ctx,
+        )
         placed = _place_guarded(inst, "SELL", current_price, sellable_qty, min_qty, **place_kw)
 
     if placed:
@@ -1245,15 +1331,25 @@ def _execute_reentry_buy(
         symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
     ) or ""
     use_crossing = allows_near_market_crossing(prov_name, symbol)
-    placed = _place_guarded(
-        inst, "BUY", order_price, buy_qty, min_qty,
-        safeback_seconds=sbs, smart=False, post_only=not use_crossing,
-        cancelorders=True,
-        hours=MT_BUY_SAFEBACK_HOURS,
+    reentry_kw = _build_mt_place_kwargs(
+        inst=inst,
+        symbol=symbol,
+        side="BUY",
+        price=order_price,
+        qty=buy_qty,
+        kind="REENTRY",
+        is_forced=False,
+        crossing_allowed=use_crossing,
         bypass_guards=reentry_bypass,
-        _outcome_context=reentry_outcome_ctx,
-        **extra_kwargs,
+        safeback_seconds=sbs,
+        hours=MT_BUY_SAFEBACK_HOURS,
+        cancelorders=True,
+        outcome_context=reentry_outcome_ctx,
+        extra=extra_kwargs,
     )
+    if reentry_bypass is None:
+        reentry_kw.setdefault("bypass_guards", None)
+    placed = _place_guarded(inst, "BUY", order_price, buy_qty, min_qty, **reentry_kw)
     if placed or reentry_outcome_ctx.get("state") == "unknown":
         sell_t = safe_pos_float(
             prev_reentry_state.get("sell_time") if isinstance(prev_reentry_state, dict) else None, default=None

@@ -570,3 +570,112 @@ def test_bug4c_order_ledger_submit_ambiguous_and_venue_scoped_superseded_discard
     assert discarded == [rec_bn]
     assert [r["id"] for r in oq.load_all()] == [rec_kr]
     assert oq.discard_superseded_symbol_records("BTCUSDC", "BUY", provider_name=True) == []
+
+
+def test_step_5b2_assetguardian_and_monitortrades_emit_canonical_intent_kwargs() -> None:
+    import assetguardian as ag
+    import monitortrades as mt
+
+    # 1. AssetGuardian SELL tier and BUY drawdown emit canonical CALLER_OWNED FEE_AWARE kwargs
+    ag_sell = ag._build_assetguardian_place_kwargs(
+        venue="binance",
+        symbol="TAOUSDC",
+        side="SELL",
+        qty=1.5,
+        submit_price=155.0,
+        reference_price=155.2,
+        crossing_allowed=True,
+        wait_for_trend=False,
+        bypass_guards={"G_QLIMIT1"},
+        client_order_id="AGS_test_5b2",
+        motivation="assetguardian_growth_exit_tier_9",
+    )
+    assert ag_sell["module"] == "assetguardian"
+    assert ag_sell["caller_owns_retry"] is True
+    assert ag_sell["smart"] is False
+    assert ag_sell["force"] is False
+    assert ag_sell["post_only"] is False
+    assert ag_sell["wait_for_trend"] is False
+    assert ag_sell["bypass_guards"] == {"G_QLIMIT1"}
+    assert ag_sell["client_order_id"] == "AGS_test_5b2"
+    assert ag_sell["motivation"] == "assetguardian_growth_exit_tier_9"
+    assert "intent_id" not in ag_sell
+
+    ag_buy_maker = ag._build_assetguardian_place_kwargs(
+        venue="kraken",
+        symbol="TAOUSD",
+        side="BUY",
+        qty=2.0,
+        submit_price=150.0,
+        reference_price=150.0,
+        crossing_allowed=False,
+        wait_for_trend=True,
+        bypass_guards={"G_QLIMIT1"},
+        client_order_id="AGB_test_5b2",
+        motivation="assetguardian_drawdown_buy",
+    )
+    assert ag_buy_maker["post_only"] is True
+    assert ag_buy_maker["wait_for_trend"] is True
+
+    # 2. MonitorTrades STOP -> P0_PROTECTIVE MARKET; TP -> FEE_AWARE or MARKET; REENTRY -> FEE_AWARE LIMIT
+    fake_inst = SimpleNamespace(symbol="TAOUSDC", provider_name="binance")
+    mt_stop = mt._build_mt_place_kwargs(
+        inst=fake_inst,
+        symbol="TAOUSDC",
+        side="SELL",
+        price=145.0,
+        qty=2.0,
+        kind="STOP",
+        is_forced=True,
+        crossing_allowed=False,
+        wait_for_trend=False,
+        bypass_guards={"all"},
+        intent_id="mt_sl_TAOUSDC_100",
+        client_order_id="MT_SL_1",
+        safeback_seconds=3600.0,
+        hours=1.0,
+    )
+    assert mt_stop["module"] == "monitortrades"
+    assert mt_stop["force"] is True
+    assert mt_stop["post_only"] is False
+    assert mt_stop["kind"] == "STOP"
+    assert mt_stop["intent_id"] == "mt_sl_TAOUSDC_100"
+    assert mt_stop["bypass_guards"] == {"all"}
+    assert "caller_owns_retry" not in mt_stop
+
+    mt_tp = mt._build_mt_place_kwargs(
+        inst=fake_inst,
+        symbol="TAOUSDC",
+        side="SELL",
+        price=160.0,
+        qty=2.0,
+        kind="TP",
+        is_forced=False,
+        crossing_allowed=True,
+        wait_for_trend=False,
+        bypass_guards={"profit_guard"},
+        intent_id="mt_tp_TAOUSDC_100",
+    )
+    assert mt_tp["module"] == "monitortrades"
+    assert mt_tp["force"] is False
+    assert mt_tp["smart"] is False
+    assert mt_tp["post_only"] is False
+    assert mt_tp["kind"] == "TP"
+
+    mt_reentry = mt._build_mt_place_kwargs(
+        inst=fake_inst,
+        symbol="TAOUSDC",
+        side="BUY",
+        price=150.0,
+        qty=1.0,
+        kind="REENTRY",
+        is_forced=False,
+        crossing_allowed=False,
+        safeback_seconds=3600.0,
+        hours=1.0,
+    )
+    assert mt_reentry["module"] == "monitortrades"
+    assert mt_reentry["smart"] is False
+    assert mt_reentry["post_only"] is True
+    assert mt_reentry["kind"] == "REENTRY"
+    assert "intent_id" not in mt_reentry

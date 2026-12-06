@@ -20,6 +20,11 @@ from providers.market_api import api as mkt   # Single guarded proxy (Instrument
 api = mkt
 from providers.execution_audit import ExecutionAudit
 from providers.order_ohlc_utils import extract_remaining_qty
+from order_executor import (
+    OrderIntent,
+    build_intent_place_kwargs,
+    resolve_execution_policy,
+)
 from order_lifecycle import (
     OrderPreemptionTransaction,
     has_preemptible_open_orders,
@@ -56,6 +61,7 @@ from botcore import (
     FileLock,
     _parse_bool_flag,
     clamp_float,
+    clean_order_id,
     coerce_finite_float,
     exact_nonneg_int,
     extract_order_id,
@@ -1042,6 +1048,48 @@ def _refuse_submit(reason: str, ret_val=None, message: str | None = None):
     return ret_val
 
 
+def _build_assetguardian_place_kwargs(
+    *,
+    venue: str,
+    symbol: str,
+    side: str,
+    qty: float,
+    submit_price: float,
+    reference_price: float,
+    crossing_allowed: bool,
+    wait_for_trend: bool,
+    bypass_guards: set[str],
+    client_order_id,
+    motivation: str,
+) -> dict:
+    """Build canonical AssetGuardian placement kwargs from OrderIntent + ExecutionPolicy."""
+    policy = resolve_execution_policy("assetguardian", kind=motivation)
+    intent = OrderIntent(
+        intent_id=clean_order_id(client_order_id) or f"assetguardian:{side}:{symbol}",
+        owner="assetguardian",
+        venue=venue or "default",
+        symbol=symbol,
+        side=side,
+        order_type="LIMIT",
+        policy=policy,
+        qty=qty,
+        limit_price=submit_price,
+        reference_price=reference_price,
+        client_order_id=client_order_id,
+        motivation=motivation,
+        bypass_guards=frozenset(bypass_guards),
+    )
+    place_kw = build_intent_place_kwargs(
+        intent,
+        crossing_allowed=crossing_allowed,
+        wait_for_trend=wait_for_trend,
+        force=False,
+    )
+    place_kw.setdefault("client_order_id", client_order_id)
+    place_kw["_outcome_context"] = _LAST_SUBMIT_OUTCOME
+    return place_kw
+
+
 def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold):
     """Submit one explicit SELL tier and return the native order response."""
     _LAST_SUBMIT_OUTCOME.clear()
@@ -1079,14 +1127,20 @@ def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold):
         )
         submit_price = compute_near_market_limit_price("SELL", price, eff_min_proc / 100.0, crossing=True)
     try:
-        order = mkt.place(
-            symbol, "SELL", submit_price, qty_to_sell,
-            force=False, smart=False, post_only=not use_crossing, caller_owns_retry=True,
-            bypass_guards={"G_QLIMIT1"}, module="assetguardian",
-            wait_for_trend=_og.gt_s_enforce_sell_enabled(), client_order_id=client_order_id,
+        place_kw = _build_assetguardian_place_kwargs(
+            venue=pname,
+            symbol=symbol,
+            side="SELL",
+            qty=qty_to_sell,
+            submit_price=submit_price,
+            reference_price=price,
+            crossing_allowed=use_crossing,
+            wait_for_trend=_og.gt_s_enforce_sell_enabled(),
+            bypass_guards={"G_QLIMIT1"},
+            client_order_id=client_order_id,
             motivation=f"assetguardian_growth_exit_tier_{tier_threshold:g}",
-            _outcome_context=_LAST_SUBMIT_OUTCOME,
         )
+        order = mkt.place(symbol, "SELL", submit_price, qty_to_sell, **place_kw)
         if order:
             print(
                 f" SELL tier submitted: {symbol} requested={requested_qty:.8f} "
@@ -1162,14 +1216,20 @@ def buy_with_all_cash(
             if _parse_bool_flag(respect_guard, default=False)
             else {"G_PROF", "G_QLIMIT1", "G_QLIMIT2", "GI_OBOOK", "GI_WHALE", "GI_FUNDING", "GLLM1", "GLLM2", "GLLM3"}
         )
-        order = mkt.place(
-            buy_symbol, "BUY", submit_price, qty,
-            force=False, smart=False, post_only=not use_crossing, caller_owns_retry=True,
-            bypass_guards=bypass_guards, module="assetguardian",
-            wait_for_trend=bool(wait_for_trend), client_order_id=client_order_id,
+        place_kw = _build_assetguardian_place_kwargs(
+            venue=pname,
+            symbol=buy_symbol,
+            side="BUY",
+            qty=qty,
+            submit_price=submit_price,
+            reference_price=current_price,
+            crossing_allowed=use_crossing,
+            wait_for_trend=bool(wait_for_trend),
+            bypass_guards=bypass_guards,
+            client_order_id=client_order_id,
             motivation="assetguardian_drawdown_buy",
-            _outcome_context=_LAST_SUBMIT_OUTCOME,
         )
+        order = mkt.place(buy_symbol, "BUY", submit_price, qty, **place_kw)
         if order:
             print(f" BUY safe-order sent: {buy_symbol}, qty={qty:.8f}")
             return order
