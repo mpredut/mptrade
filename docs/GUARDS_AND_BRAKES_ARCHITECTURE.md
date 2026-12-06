@@ -147,11 +147,11 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   margin below spot fills only on a further drop and skips the trend gate. An order that passes is placed.
 - **Override lane:** an order refused by the profit gate is placed only when
   `confidence >= autonomous_trading_guard_override_min_confidence`. On `SELL` this is the stop-loss lane (an exit
-  below the profit gate). A refused order below that confidence is rejected with `ai_guard_lane(...)`. A failed gate
-  read on a `BUY` is a refusal that the confidence threshold can still lift (open gap: not fail closed yet). A failed
-  gate read on a `SELL` (`gate_unavailable`,
-  `invalid_order`) proceeds on the guarded verdict with lane `gate_read_failure`: it is an exit, not a stop-loss
-  override, so it never reaches the stop-loss deferral.
+  below the profit gate). A refused order below that confidence is rejected with `ai_guard_lane(...)`. Malformed
+  orders (`invalid_order`) and `trend_deferred` are non-overridable on both sides. A failed gate read
+  (`gate_unavailable`) fails closed on `BUY` at any confidence (so a probe error can never bypass `GT_S`), while on
+  `SELL` it proceeds with lane `gate_read_failure`: an exit is not trapped and is not mislabelled as a stop-loss
+  override.
 - **The short-trend gate is never overridable:** a `trend_deferred` verdict rejects the `BUY` at any confidence
   (`NON_OVERRIDABLE_GATE_REASONS`). On the AI's orders of 2 Nov - 4 Dec 2026 this turned the worst case of the
   lanes (the model declaring the override confidence whenever a gate refuses) from a loss into a small gain.
@@ -205,11 +205,8 @@ Canonical definition in [`intelligence/internal/guards/guard_decision.py`](file:
    $$\text{Final Scale} = \min(\text{Scale}_{\text{P1}}, \text{Scale}_{\text{P2}}, \text{Scale}_{\text{P3}})$$
 3. **Transient Deferral:** `DEFER_WAIT` routes the order into [`order_retry.py`](file:///home/predut/mptrade/order_retry.py), re-checking micro conditions on each cycle rather than discarding intent permanently.
 
-### Known Gap: Profit-Release Scale Is Lost Without a Regime Context
-* **Symptom:** when `regime_context` is `None` (new symbol, trend cache unavailable), a deep-profit `SELL` (`profit_depth >= profit_release_diff_mult`) gets the release scale (`profit_release_scale = 0.50`) from `check_intelligence_guards`, but `profit_guard` stores it only on the regime context (`if regime_context is not None`). `Instrument._apply_late_intelligence_scale` returns early without a regime context, so the `SELL` executes at 100% instead of 50%.
-* **Why not fixed:** the only way to carry the scale without a regime context is a per-thread side channel (a thread-local written by `profit_guard` and read by the late scale). That adds cross-call state for a rare case, so the gap is documented instead.
-* **Impact:** only the release path is affected; GI_WHALE/GI_OBOOK vetoes still hold for shallow-profit `SELL`s. Regimes exist for the usual symbols, so the case is rare.
-* **Revisit when:** `regime_context` becomes mandatory for `SELL` orders, or the scale is returned explicitly by `profit_guard` instead of through shared state.
+### Explicit Profit-Guard Verdict Propagation (`ProfitGuardVerdict`)
+* `order_guard.evaluate_profit_guard()` returns an explicit `ProfitGuardVerdict(allowed, reason, suggested_scale, profit_depth, intel_reason)` directly to `Instrument.place()`, eliminating thread-local side channels for `profit_depth` and `suggested_scale`. Deep-profit `SELL` partial exits (`profit_release_scale = 0.50`) therefore apply consistently even when `regime_context` is `None`.
 
 ---
 

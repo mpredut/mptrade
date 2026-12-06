@@ -1,13 +1,25 @@
-"""Regression tests for the profit-release guard fixes.
+"""Regression tests for the profit-release guard fixes and structured ProfitGuardVerdict.
 
-1. The intelligence cache key carries the profit-release state, so a deep-profit verdict never leaks to a shallow SELL.
+1. The intelligence cache key carries the profit-release state, so neither shallow->deep nor deep->shallow
+   SELL verdicts leak across the same regime context (even with legacy cache keys).
 2. ``profit_release_active`` is the single predicate shared by the cache key and the external guards.
-3. A failed gate read on a SELL is not labelled as a stop-loss override.
+3. ``evaluate_profit_guard`` returns an explicit ``ProfitGuardVerdict`` carrying ``suggested_scale`` even
+   when ``regime_context`` is None.
+4. ``evaluate_ai_guard_lane`` blocks ``invalid_order`` on both sides, fails closed on BUY ``gate_unavailable``,
+   and keeps SELL ``gate_unavailable`` on ``gate_read_failure`` (never ``override``).
 """
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import pytest
 
 import guard_hierarchy as gh
-from providers.ai_survival_guard import GATE_READ_FAILURE_REASONS, evaluate_ai_guard_lane
+import order_guard
+from providers.ai_survival_guard import (
+    GATE_READ_FAILURE_REASONS,
+    NON_OVERRIDABLE_GATE_REASONS,
+    evaluate_ai_guard_lane,
+)
 
 MARGINS = {"profit_release_diff_mult": 3.0, "profit_release_scale": 0.50}
 
@@ -38,20 +50,23 @@ def test_sell_gate_read_failure_proceeds_without_override_label(reason):
     assert metrics["guard_lane"] == "gate_read_failure"
 
 
-def test_sell_trend_deferred_still_blocks_at_any_confidence():
+@pytest.mark.parametrize("reason", sorted(NON_OVERRIDABLE_GATE_REASONS))
+@pytest.mark.parametrize("side", ("BUY", "SELL"))
+def test_non_overridable_reasons_block_both_sides_at_any_confidence(reason, side):
     ok, _usd, rsn, _metrics = evaluate_ai_guard_lane(
-        decision="SELL", symbol="BTC", venue="binance", confidence=0.99, gate_reason="trend_deferred",
+        decision=side, symbol="BTC", venue="binance", confidence=0.99, gate_reason=reason,
         effective_usd=800.0, min_notional_usd=10.0, override_min_confidence=0.85,
     )
     assert ok is False and "not overridable" in rsn
 
 
-def test_buy_gate_read_failure_keeps_confidence_gate():
-    ok, _usd, _rsn, _metrics = evaluate_ai_guard_lane(
-        decision="BUY", symbol="BTC", venue="binance", confidence=0.10, gate_reason="gate_unavailable",
-        effective_usd=800.0, min_notional_usd=10.0, override_min_confidence=0.85,
-    )
-    assert ok is False
+def test_buy_gate_read_failure_fails_closed_at_any_confidence():
+    for conf in (0.10, 0.99):
+        ok, _usd, rsn, _metrics = evaluate_ai_guard_lane(
+            decision="BUY", symbol="BTC", venue="binance", confidence=conf, gate_reason="gate_unavailable",
+            effective_usd=800.0, min_notional_usd=10.0, override_min_confidence=0.85,
+        )
+        assert ok is False and "fail-closed" in rsn
 
 
 def test_sell_profit_override_still_labelled_override():
@@ -61,3 +76,118 @@ def test_sell_profit_override_still_labelled_override():
     )
     assert ok is True
     assert metrics["guard_lane"] == "override"
+
+
+def test_check_intelligence_guards_shallow_and_deep_sell_isolated_on_same_regime_context(monkeypatch):
+    ctx = SimpleNamespace(
+        symbol="HYPEUSDC",
+        provider="hyperliquid",
+        is_valid_for=lambda **kw: True,
+        resolved_trend="bull",
+    )
+    margins = {
+        "intelligence_guards_mode": "enforce",
+        "internal_guard_mode": "off",
+        "external_guard_mode": "enforce",
+        "whale_guard_mode": "enforce",
+        "orderbook_wall_guard_mode": "off",
+        "funding_guard_mode": "off",
+        "llm_guard_mode": "off",
+        "geopolitical_guard_mode": "off",
+        "profit_release_diff_mult": 3.0,
+        "profit_release_scale": 0.50,
+    }
+    monkeypatch.setattr(order_guard, "_load_margins", lambda: margins)
+
+    def _fake_raw(_prov, _sym, side, _px, **kw):
+        if gh.profit_release_active(side, kw.get("profit_depth"), margins):
+            return True, "whale_squeeze (profit_release)", 0.50
+        return False, "whale_squeeze_or_accumulation_active", 0.0
+
+    monkeypatch.setattr(order_guard, "_evaluate_intelligence_guards_raw", _fake_raw)
+    monkeypatch.setattr(
+        order_guard._llm_order_guard,
+        "evaluate_and_merge_high_stake_guard",
+        lambda scale, reason, **kw: (True, reason, scale),
+    )
+
+    # Order 1: shallow SELL -> blocked, cached under base key ("SELL", frozenset()).
+    ok_shallow, rsn_shallow, sc_shallow = order_guard.check_intelligence_guards(
+        None, "HYPEUSDC", "SELL", 60.0, regime_context=ctx, qty=10.0, profit_depth=1.5
+    )
+    assert (ok_shallow, sc_shallow) == (False, 0.0)
+    assert "whale_squeeze" in rsn_shallow
+
+    # Order 2: deep SELL on the SAME regime_context -> must NOT inherit shallow legacy cache veto.
+    ok_deep, rsn_deep, sc_deep = order_guard.check_intelligence_guards(
+        None, "HYPEUSDC", "SELL", 66.0, regime_context=ctx, qty=10.0, profit_depth=4.0
+    )
+    assert (ok_deep, sc_deep) == (True, 0.50)
+    assert "profit_release" in rsn_deep
+
+    # Order 3: fresh regime_context in reverse order (deep -> shallow) must NOT leak release into shallow.
+    ctx2 = SimpleNamespace(
+        symbol="HYPEUSDC", provider="hyperliquid", is_valid_for=lambda **kw: True, resolved_trend="bull"
+    )
+    ok_d2, _, sc_d2 = order_guard.check_intelligence_guards(
+        None, "HYPEUSDC", "SELL", 66.0, regime_context=ctx2, qty=10.0, profit_depth=4.0
+    )
+    assert (ok_d2, sc_d2) == (True, 0.50)
+    ok_s2, _, sc_s2 = order_guard.check_intelligence_guards(
+        None, "HYPEUSDC", "SELL", 60.0, regime_context=ctx2, qty=10.0, profit_depth=1.5
+    )
+    assert (ok_s2, sc_s2) == (False, 0.0)
+
+
+def test_evaluate_profit_guard_explicit_scale_applies_without_regime_context(monkeypatch):
+    from instrument import Instrument
+
+    prov = SimpleNamespace(
+        name="binance",
+        last_opposite_fill=lambda sym, side: 100.0,
+        round_quantity=lambda sym, q: round(q, 4),
+    )
+    monkeypatch.setattr(
+        order_guard,
+        "get_profit_guard_mode_cfg",
+        lambda *_a, **_k: "last",
+    )
+    captured: dict = {}
+
+    def _fake_intel(_prov, _sym, _side, _px, **kw):
+        captured["profit_depth"] = kw.get("profit_depth")
+        return True, "whale_squeeze (profit_release)", 0.50
+
+    monkeypatch.setattr(order_guard, "check_intelligence_guards", _fake_intel)
+
+    verdict = order_guard.evaluate_profit_guard(
+        prov, "BTCUSDC", "SELL", 105.0, 1.0, regime_context=None, qty=2.0
+    )
+    assert verdict.allowed is True
+    assert verdict.suggested_scale == pytest.approx(0.50)
+    assert verdict.profit_depth == pytest.approx(5.0)
+    assert captured["profit_depth"] == pytest.approx(5.0)
+
+    # Instrument._apply_late_intelligence_scale applies explicit_scale even with regime_context=None.
+    inst = Instrument.__new__(Instrument)
+    inst._provider = prov
+    inst.symbol = "BTCUSDC"
+    monkeypatch.setattr("instrument.check_order_filter_refusal", lambda *a, **k: None)
+    scaled_qty, new_scale, err = inst._apply_late_intelligence_scale(
+        2.0, 105.0, False, False, None, 1.0, side_u="SELL", explicit_scale=verdict.suggested_scale
+    )
+    assert err is None
+    assert scaled_qty == pytest.approx(1.0)
+    assert new_scale == pytest.approx(0.50)
+
+
+def test_is_resting_limit_skips_price_lookup_on_sell():
+    from instrument import Instrument
+
+    inst = Instrument.__new__(Instrument)
+    inst._provider = SimpleNamespace(name="binance")
+    inst.symbol = "BTCUSDC"
+    inst.price = MagicMock(side_effect=AssertionError("price() must not be called for SELL"))
+    ctx = SimpleNamespace(is_market=False, side_u="SELL", price=100.0)
+    assert inst._is_resting_limit(ctx) is False
+    inst.price.assert_not_called()

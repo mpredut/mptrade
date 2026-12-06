@@ -901,11 +901,11 @@ def evaluate_ai_stop_loss_deferral(
     return True, "", metrics
 
 
-# Gate refusals the override confidence never lifts: the short-trend gate holds on both lanes.
-NON_OVERRIDABLE_GATE_REASONS: frozenset[str] = frozenset({"trend_deferred"})
-# Gate read failures (the probe raised or priced the order invalid). A SELL on these proceeds on the guarded
-# verdict but is not labelled an override, so it is not routed to the stop-loss deferral.
-GATE_READ_FAILURE_REASONS: frozenset[str] = frozenset({"gate_unavailable", "invalid_order"})
+# Gate refusals the override confidence never lifts: the short-trend gate and malformed orders hold on both lanes.
+NON_OVERRIDABLE_GATE_REASONS: frozenset[str] = frozenset({"trend_deferred", "invalid_order"})
+# Probe read failures (the gate read raised): fail closed on BUY (cannot bypass GT_S), while a SELL proceeds
+# under lane ``gate_read_failure`` instead of ``override`` so an exit is not trapped or mislabelled as a stop-loss.
+GATE_READ_FAILURE_REASONS: frozenset[str] = frozenset({"gate_unavailable"})
 
 
 def evaluate_ai_guard_lane(
@@ -925,13 +925,12 @@ def evaluate_ai_guard_lane(
 
     - Guarded lane (default): the order passed the deterministic profit/trend gates the bots obey
       (``gate_reason`` is None).
+    - Non-overridable refusals (``trend_deferred``, ``invalid_order``): block at any confidence on both sides.
+    - Gate read failures (``gate_unavailable``): fail closed on BUY at any confidence (prevents bypassing GT_S);
+      on SELL proceed with lane ``gate_read_failure``, not ``override``, so exits are not trapped or mislabelled.
     - Override lane: the profit gate refused it. A BUY needs ``confidence >= override_min_confidence`` and is
       blocked below it. A SELL is the stop-loss lane (an exit below the profit gate) and is never blocked on
       confidence: the declared number does not separate good stop-losses from bad ones.
-    - Gate read failure lane: a SELL refused by ``GATE_READ_FAILURE_REASONS`` (the probe raised or the price
-      was invalid) proceeds like the guarded lane but is labelled ``gate_read_failure``, not ``override``,
-      so it is not treated as a stop-loss. On BUY these reasons stay on the override lane.
-    - A refusal in ``NON_OVERRIDABLE_GATE_REASONS`` (the short-trend gate) blocks at any confidence.
     - BUY adds are capped by the per-symbol risk budget when the position is underwater or the order
       rides the override lane; an exhausted budget blocks, a partial one clamps ``effective_usd``.
     - ``override_min_confidence <= 0`` disables the lanes (legacy bypass-all); ``risk_budget_required``
@@ -951,14 +950,19 @@ def evaluate_ai_guard_lane(
             metrics["gate_reason"] = refusal
             if refusal in NON_OVERRIDABLE_GATE_REASONS:
                 return False, usd, f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, not overridable)", metrics
-            if side == "BUY" and conf < thr:
-                return (
-                    False,
-                    usd,
-                    f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, conf={conf:.2f}<override={thr:g})",
-                    metrics,
-                )
-            lane = "gate_read_failure" if (side == "SELL" and refusal in GATE_READ_FAILURE_REASONS) else "override"
+            if refusal in GATE_READ_FAILURE_REASONS:
+                if side == "BUY":
+                    return False, usd, f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, fail-closed)", metrics
+                lane = "gate_read_failure"
+            else:
+                if side == "BUY" and conf < thr:
+                    return (
+                        False,
+                        usd,
+                        f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, conf={conf:.2f}<override={thr:g})",
+                        metrics,
+                    )
+                lane = "override"
         metrics["guard_lane"] = lane
     if side != "BUY" or not (risk_budget_required or risk_budget is not None):
         return True, usd, "", metrics

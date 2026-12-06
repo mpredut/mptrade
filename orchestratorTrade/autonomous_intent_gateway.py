@@ -476,7 +476,7 @@ class AutonomousIntentGateway:
             vel = safe_float(win.get("vel_5m_pct_min"), default=None)
             acc = safe_float(win.get("accel_5m_pct_min2"), default=None)
             ts_s = safe_pos_float(win.get("ts"), default=None)
-            if vel is not None and acc is not None and ts_s is not None and abs(now_ts - ts_s) <= CacheShortTrendManager.TREND_STALE_SEC:
+            if vel is not None and ts_s is not None and abs(now_ts - ts_s) <= CacheShortTrendManager.TREND_STALE_SEC:
                 return vel, acc
         return None, None
 

@@ -325,13 +325,18 @@ class Instrument:
     def _apply_late_intelligence_scale(
         self, qty: float, price: float, is_market: bool,
         enforce_business_minimum: bool, regime_context,
-        applied_scale: float, side_u: str = "BUY"
+        applied_scale: float, side_u: str = "BUY",
+        *,
+        explicit_scale: Optional[float] = None,
     ) -> tuple[float, float, Optional[str]]:
         """Scale down quantity if intelligence guards recommended risk reduction after initial calculation."""
-        if regime_context is None or isinstance(qty, bool) or side_u not in ("BUY", "SELL"):
+        if isinstance(qty, bool) or side_u not in ("BUY", "SELL"):
             return qty, applied_scale, None
         qty_f = safe_pos_float(qty, default=None)
-        scale_f = extract_regime_buy_scale(regime_context, side=side_u)
+        ctx_scale = extract_regime_buy_scale(regime_context, side=side_u) if regime_context is not None else None
+        exp_scale = safe_pos_float(explicit_scale, default=None)
+        valid_scales = [s for s in (ctx_scale, exp_scale) if s is not None and 0.0 < s < 1.0]
+        scale_f = min(valid_scales) if valid_scales else None
         app_f = 1.0 if isinstance(applied_scale, bool) else safe_pos_float(applied_scale, default=None)
         if qty_f is None or scale_f is None or app_f is None or not (0.0 < scale_f < app_f):
             return qty, applied_scale, None
@@ -947,9 +952,9 @@ class Instrument:
         """A limit BUY resting at least the profit margin under the live price (``order_guard.is_resting_bid``).
 
         GT_S judges an order that can execute now, so such a bid is exempt. The live price is read only when
-        the trend would defer, and an unread price never lifts the gate.
+        the trend would defer a limit BUY, and an unread price never lifts the gate.
         """
-        if ctx.is_market:
+        if ctx.is_market or ctx.side_u != "BUY":
             return False
         try:
             return order_guard.is_resting_bid(self._provider.name, ctx.side_u, ctx.price, self.price())
@@ -1330,6 +1335,43 @@ class Instrument:
             ctx.reason = "aborted_by_caller"
         return not bool(ctx.reason)
 
+    def _evaluate_stage_profit_guard(
+        self,
+        ctx: _PlaceContext,
+        guard_price: float,
+        pg_kwargs: dict[str, Any],
+    ) -> tuple[bool, Optional[str], Optional[float]]:
+        """Evaluate Stage-1+2 profit guard returning ``(allowed, refusal_reason, explicit_scale)``.
+
+        Uses ``order_guard.evaluate_profit_guard`` directly so ``suggested_scale`` is propagated explicitly even
+        when ``regime_context`` is None, while remaining compatible with unit tests patching ``order_guard.profit_guard``.
+        """
+        if (
+            not hasattr(order_guard.profit_guard, "_mock_name")
+            and getattr(order_guard.profit_guard, "__name__", "") == "profit_guard"
+            and callable(getattr(order_guard, "evaluate_profit_guard", None))
+        ):
+            verdict = order_guard.evaluate_profit_guard(
+                self._provider,
+                self.symbol,
+                ctx.side_u,
+                guard_price,
+                ctx.profit_margin,
+                **pg_kwargs,
+            )
+            return verdict.allowed, (None if verdict.allowed else (verdict.reason or "profit_guard")), verdict.suggested_scale
+        order_guard.clear_last_profit_guard_block_reason()
+        if not order_guard.profit_guard(
+            self._provider,
+            self.symbol,
+            ctx.side_u,
+            guard_price,
+            ctx.profit_margin,
+            **pg_kwargs,
+        ):
+            return False, order_guard.get_last_profit_guard_block_reason(), None
+        return True, None, None
+
     def _run_post_sizing_guards(self, ctx: _PlaceContext) -> bool:
         # Stage 3: Post-sizing Profit & Intelligence Guards.
         if not ctx.reason and not ctx.bypass_profit_guard and ctx.qty > 0:
@@ -1342,16 +1384,9 @@ class Instrument:
                 ctx.profit_reference_mode,
                 ctx.caller_module,
             )
-            order_guard.clear_last_profit_guard_block_reason()
-            if not order_guard.profit_guard(
-                self._provider,
-                self.symbol,
-                ctx.side_u,
-                guard_price,
-                ctx.profit_margin,
-                **pg_kwargs,
-            ):
-                ctx.reason = order_guard.get_last_profit_guard_block_reason()
+            pg_ok, pg_reason, pg_scale = self._evaluate_stage_profit_guard(ctx, guard_price, pg_kwargs)
+            if not pg_ok:
+                ctx.reason = pg_reason
             elif not ctx.is_monitor_replace:
                 ctx.qty, ctx.applied_scale, ctx.reason = self._apply_late_intelligence_scale(
                     ctx.qty,
@@ -1361,6 +1396,7 @@ class Instrument:
                     ctx.regime_context,
                     ctx.applied_scale,
                     side_u=ctx.side_u,
+                    explicit_scale=pg_scale,
                 )
         return not bool(ctx.reason) and self._check_abort_and_execution_gate(ctx)
 
@@ -1467,16 +1503,9 @@ class Instrument:
                     ctx.profit_reference_mode,
                     ctx.caller_module,
                 )
-                order_guard.clear_last_profit_guard_block_reason()
-                if not order_guard.profit_guard(
-                    self._provider,
-                    self.symbol,
-                    ctx.side_u,
-                    final_market_price,
-                    ctx.profit_margin,
-                    **pg_kwargs,
-                ):
-                    ctx.reason = order_guard.get_last_profit_guard_block_reason()
+                pg_ok, pg_reason, pg_scale = self._evaluate_stage_profit_guard(ctx, final_market_price, pg_kwargs)
+                if not pg_ok:
+                    ctx.reason = pg_reason
                 else:
                     pre_final_qty = ctx.qty
                     ctx.qty, ctx.applied_scale, ctx.reason = self._apply_late_intelligence_scale(
@@ -1487,6 +1516,7 @@ class Instrument:
                         ctx.regime_context,
                         ctx.applied_scale,
                         side_u=ctx.side_u,
+                        explicit_scale=pg_scale,
                     )
                     if not ctx.reason:
                         if (

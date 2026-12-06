@@ -7289,6 +7289,10 @@ def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_sharp_fall(tem
         json.dump({"222": {"vel_5m_pct_min": -0.61, "accel_5m_pct_min2": 0.21, "ts": now_s}}, fh)
     assert gw._resolve_live_kinematics_5m("BTCUSDC", now_s) == (pytest.approx(-0.61), pytest.approx(0.21))
     assert gw._resolve_live_kinematics_5m("BTCUSDC", now_s + CacheShortTrendManager.TREND_STALE_SEC + 5.0) == (None, None)
+    # Missing accel_5m_pct_min2 must not discard a valid fresh vel_5m_pct_min
+    with open(live_path, "w", encoding="utf-8") as fh:
+        json.dump({"222": {"vel_5m_pct_min": -0.48, "ts": now_s}}, fh)
+    assert gw._resolve_live_kinematics_5m("BTCUSDC", now_s) == (pytest.approx(-0.48), None)
 
 
 def test_gateway_guard_lanes_skip_equities_and_legacy_default(temp_workspace):

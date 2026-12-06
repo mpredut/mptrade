@@ -351,6 +351,17 @@ def _load_registry_cached(path=None) -> tuple[tuple[str, int, int], dict]:
             if not 0 < spec.number("trailing.pct") < 100:
                 raise ValueError(f"instruments.conf [{name}]: trailing.pct must be in (0, 100)")
             spec.rebuy_mode()
+        has_fb_budget = "fallbuyer.budget_usd" in params
+        has_fb_pct = "fallbuyer.fall_pct" in params
+        if has_fb_budget != has_fb_pct:
+            raise ValueError(
+                f"instruments.conf [{name}]: fallbuyer.budget_usd and fallbuyer.fall_pct must be set together"
+            )
+        if has_fb_budget:
+            if spec.number("fallbuyer.budget_usd") <= 0:
+                raise ValueError(f"instruments.conf [{name}]: fallbuyer.budget_usd must be > 0")
+            if not 0 < spec.number("fallbuyer.fall_pct") < 100:
+                raise ValueError(f"instruments.conf [{name}]: fallbuyer.fall_pct must be in (0, 100)")
         result[name] = spec
     lru_dict_put(_REGISTRY_CACHE, cache_key, result, 16)
     return cache_key, result

@@ -15,6 +15,7 @@ Returns True when placement is allowed and False when blocked.
 The profit threshold is configured per venue in versioned, non-sensitive
 `order_guard.conf`. A missing file or required key aborts startup immediately."""
 from collections.abc import Iterable
+from dataclasses import dataclass
 from functools import partial
 import math
 import statistics
@@ -957,25 +958,30 @@ def check_intelligence_guards(
     computed_notional = resolve_order_notional(notional_eur, px_clean, qty, default=None)
     explicit_dur_sec = safe_pos_float(trend_duration_seconds, 0.0)
 
-    # Check if expensive static analysis is already cached on regime_context for this (side, intel_bypass) key
+    # Check if expensive static analysis is already cached on regime_context for this (side, intel_bypass) key.
     # The static verdict (GI_WHALE/GI_OBOOK release) depends on the profit depth; the GLLM1 verdict does not, so
     # the LLM keeps the base key and is never re-asked when a SELL crosses the release multiple.
+    is_profit_release = profit_release_active(side, profit_depth, m)
     base_cache_key = make_intel_cache_key(side, bypassed)
-    cache_key = make_intel_cache_key(
-        side, bypassed, profit_release=profit_release_active(side, profit_depth, m)
-    )
-    legacy_cache_key = (side, frozenset(bypassed))
+    cache_key = make_intel_cache_key(side, bypassed, profit_release=is_profit_release)
+    # Legacy (side, frozenset(bypassed)) entries never carry PROFIT_RELEASE: never fall back to them when
+    # profit_release is active, otherwise a cached shallow-profit SELL veto leaks into a deep-profit SELL.
+    legacy_cache_key = None if is_profit_release else (side, frozenset(bypassed))
     decisions_map = getattr(regime_context, "_intelligence_decisions_by_key", None) if valid_context else None
-    if isinstance(decisions_map, dict) and (cache_key in decisions_map or legacy_cache_key in decisions_map):
+    if isinstance(decisions_map, dict) and (
+        cache_key in decisions_map or (legacy_cache_key is not None and legacy_cache_key in decisions_map)
+    ):
         raw_entry = decisions_map.get(cache_key)
-        if not isinstance(raw_entry, dict):
+        if not isinstance(raw_entry, dict) and legacy_cache_key is not None:
             raw_entry = decisions_map.get(legacy_cache_key)
         cached_entry = raw_entry if isinstance(raw_entry, dict) else {}
         cached_res = cached_entry.get("decision")
         cached_price = cached_entry.get("price")
         cached_notional = cached_entry.get("notional")
         cached_dur = safe_pos_float(cached_entry.get("trend_duration_seconds"), 0.0)
-    elif valid_context and getattr(regime_context, "_intelligence_decision_key", cache_key) in (cache_key, legacy_cache_key):
+    elif valid_context and getattr(regime_context, "_intelligence_decision_key", cache_key) in (
+        (cache_key,) if legacy_cache_key is None else (cache_key, legacy_cache_key)
+    ):
         cached_res = getattr(regime_context, "_intelligence_decision", None)
         cached_price = getattr(regime_context, "_intelligence_price", None)
         cached_notional = getattr(regime_context, "_intelligence_notional", None)
@@ -1176,7 +1182,36 @@ def _evaluate_intelligence_guards_raw(
     return True, active_reason if effective_scale < 1.0 else "ok", effective_scale
 
 
-def check_math_profit_reference(
+@dataclass(frozen=True)
+class ProfitRefVerdict:
+    """Explicit Stage-1 deterministic profit-reference verdict (eliminates thread-local profit context)."""
+
+    allowed: bool
+    diff_pct: Optional[float] = None
+    threshold_pct: Optional[float] = None
+
+    @property
+    def profit_depth(self) -> Optional[float]:
+        """Return ``diff_pct / threshold_pct`` when both are valid and threshold > 0, else ``None``."""
+        thr = safe_pos_float(self.threshold_pct, default=None)
+        diff = safe_float(self.diff_pct, default=None)
+        if thr is None or diff is None:
+            return None
+        return diff / thr
+
+
+@dataclass(frozen=True)
+class ProfitGuardVerdict:
+    """Explicit combined Stage-1 + Stage-2 profit-guard verdict carrying ``suggested_scale`` without side channels."""
+
+    allowed: bool
+    reason: Optional[str] = None
+    suggested_scale: float = 1.0
+    profit_depth: Optional[float] = None
+    intel_reason: str = "ok"
+
+
+def evaluate_math_profit_reference(
     provider,
     symbol: str,
     order_type: str,
@@ -1187,11 +1222,12 @@ def check_math_profit_reference(
     regime_context=None,
     reference_mode: Optional[str] = None,
     module: Optional[str] = None,
-) -> bool:
-    """Evaluate deterministic price reference and margin percentage thresholds symmetrically
-    for BUY and SELL across all difficulty tiers ('off', 'hybrid', 'last', 'average', 'dynamic', 'on').
+) -> ProfitRefVerdict:
+    """Evaluate deterministic price reference and margin thresholds, returning a structured ``ProfitRefVerdict``.
 
     Pure mathematical calculation (0 tokens, deterministic, no AI or macro push alerts).
+    ``diff_pct``/``threshold_pct`` are populated only when a concrete historical reference cleared,
+    so bypassed/off/no-reference paths stay fail-closed (``profit_depth=None``) for profit release.
     """
     side = normalize_side(order_type)
     opp_side = opposite_side(order_type)
@@ -1203,12 +1239,12 @@ def check_math_profit_reference(
     if mode == "off":
         print(f"[GUARD] {side} {symbol}: the historical {opp_side.lower()} reference is off "
               f"for this venue/module (order_guard.conf); price {price} is not compared with past {opp_side.lower()}s")
-        return True
+        return ProfitRefVerdict(True)
 
     px_val = safe_pos_float(price, default=None)
     prof_pct = safe_float(profit_percentage, default=None)
     if px_val is None or prof_pct is None:
-        return False
+        return ProfitRefVerdict(False)
 
     if mode == "dynamic":
         trend = (
@@ -1232,67 +1268,64 @@ def check_math_profit_reference(
                 recent = provider.get_orders(symbol, opp_side, dyn_window_s)
             except (ProviderError, Exception) as exc:
                 print(f"[GUARD] {side} {symbol}: dynamic window history unavailable ({exc}) -> BLOCKED")
-                return False
+                return ProfitRefVerdict(False)
             if recent is None:
                 print(f"[GUARD] {side} {symbol}: dynamic window history unavailable -> BLOCKED")
-                return False
+                return ProfitRefVerdict(False)
             pos_window_ref = _resolve_window_ref_from_orders(
                 provider, symbol, side, dyn_window_s, recent, eff_mode="strict"
             )
             if pos_window_ref is not None:
                 diff = profit_diff_pct(side, px_val, pos_window_ref)
-                _record_profit_context(side, px_val, prof_pct, diff)
                 if diff < prof_pct:
                     print(
                         f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
                         f"found recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}%, threshold {prof_pct}%\n"
                         f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED."
                     )
-                    return False
+                    return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct)
                 print(f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
                       f"recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}% >= {prof_pct}%. Permitted.")
-                return True
+                return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
         if pos_window_ref is not None:
             diff = profit_diff_pct(side, px_val, pos_window_ref)
-            _record_profit_context(side, px_val, prof_pct, diff)
             if diff < prof_pct:
                 if hasattr(provider, "get_orders"):
                     try:
                         recent = provider.get_orders(symbol, opp_side, dyn_window_s)
                     except (ProviderError, Exception) as exc:
                         print(f"[GUARD] {side} {symbol}: dynamic window history unavailable ({exc}) -> BLOCKED")
-                        return False
+                        return ProfitRefVerdict(False)
                     if recent is None:
                         print(f"[GUARD] {side} {symbol}: dynamic window history unavailable -> BLOCKED")
-                        return False
+                        return ProfitRefVerdict(False)
                     resolved_dyn_ref = _resolve_window_ref_from_orders(
                         provider, symbol, side, dyn_window_s, recent, eff_mode="strict"
                     )
                     if resolved_dyn_ref is None:
                         print(f"[GUARD] {side} {symbol}: dynamic window ({dyn_hours:.1f}h, trend='{trend}') has no fills; "
                               f"anchor {pos_window_ref} from older period bypassed")
-                        return True
+                        return ProfitRefVerdict(True)
                     pos_window_ref = resolved_dyn_ref
                     diff = profit_diff_pct(side, px_val, pos_window_ref)
-                    _record_profit_context(side, px_val, prof_pct, diff)
                 elif _is_favorable_trend(side, trend):
                     print(f"[GUARD] {side} {symbol}: dynamic mode bypassed historical {opp_side.lower()} reference "
                           f"during confirmed {trend.upper()} trend; price {px_val} permitted")
-                    return True
+                    return ProfitRefVerdict(True)
                 if diff < prof_pct:
                     print(
                         f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
                         f"found recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}%, threshold {prof_pct}%\n"
                         f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED."
                     )
-                    return False
+                    return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct)
             print(f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
                   f"recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}% >= {prof_pct}%. Permitted.")
-            return True
+            return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
         else:
             print(f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
                   f"has no recent {opp_side.lower()} reference; price {px_val} permitted")
-            return True
+            return ProfitRefVerdict(True)
 
     if (
         (reference_mode is not None or module is not None or mode in ("average", "last", "hybrid"))
@@ -1306,7 +1339,7 @@ def check_math_profit_reference(
             )
         except ProviderError as exc:
             print(f"[GUARD] {side} {symbol} (mode={mode}): window history unavailable ({exc}) -> BLOCKED")
-            return False
+            return ProfitRefVerdict(False)
         except Exception:
             pass
 
@@ -1318,16 +1351,44 @@ def check_math_profit_reference(
 
     ref = safe_pos_float(raw_ref, default=None)
     if ref is None:
-        return True
+        return ProfitRefVerdict(True)
     diff = profit_diff_pct(side, px_val, ref)
-    _record_profit_context(side, px_val, prof_pct, diff)
     src = "the window" if window_ref is not None else "the provider"
     print(f"[GUARD] {side} {symbol} (mode={mode}): ref {ref} ({src}), price {px_val}, "
           f"diff {diff:.2f}%, threshold {prof_pct}%")
     if diff < prof_pct:
         print(f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED.")
-        return False
-    return True
+        return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct)
+    return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
+
+
+def check_math_profit_reference(
+    provider,
+    symbol: str,
+    order_type: str,
+    price: float,
+    profit_percentage: float,
+    window_ref=None,
+    *,
+    regime_context=None,
+    reference_mode: Optional[str] = None,
+    module: Optional[str] = None,
+) -> bool:
+    """Boolean compatibility wrapper around ``evaluate_math_profit_reference``."""
+    return evaluate_math_profit_reference(
+        provider,
+        symbol,
+        order_type,
+        price,
+        profit_percentage,
+        window_ref=window_ref,
+        regime_context=regime_context,
+        reference_mode=reference_mode,
+        module=module,
+    ).allowed
+
+
+_ORIG_CHECK_MATH_PROFIT_REFERENCE = check_math_profit_reference
 
 
 def unpack_daily_limit_result(
@@ -1353,22 +1414,94 @@ def unpack_daily_limit_result(
 _PROFIT_GUARD_LOCAL = threading.local()
 
 
-def _record_profit_context(side: str, px_val: float, prof_pct: float, diff: float) -> None:
-    """Single writer of the Stage-1 profit context (read by ``profit_guard`` for ``profit_depth``)."""
-    _PROFIT_GUARD_LOCAL.last_profit_context = {
-        "side": side, "price": px_val, "diff_pct": diff, "threshold_pct": prof_pct,
-    }
-
-
 def clear_last_profit_guard_block_reason() -> None:
-    """Clear the thread-local refusal reason and profit context recorded by ``profit_guard``."""
+    """Clear the thread-local refusal reason recorded by the legacy boolean ``profit_guard`` wrapper."""
     _PROFIT_GUARD_LOCAL.last_block_reason = None
-    _PROFIT_GUARD_LOCAL.last_profit_context = None
 
 
 def get_last_profit_guard_block_reason(default: str = "profit_guard") -> str:
     """Return the refusal reason recorded by the most recent ``profit_guard`` call on this thread."""
     return clean_scalar_str(getattr(_PROFIT_GUARD_LOCAL, "last_block_reason", None)) or default
+
+
+def evaluate_profit_guard(
+    provider,
+    symbol,
+    order_type,
+    price,
+    profit_percentage,
+    window_ref=None,
+    *,
+    regime_context=None,
+    qty: Optional[float] = None,
+    notional_eur: Optional[float] = None,
+    evaluate_intelligence: bool = True,
+    bypass_guards: Optional[set[str]] = None,
+    reference_mode: Optional[str] = None,
+    module: Optional[str] = None,
+) -> ProfitGuardVerdict:
+    """Evaluate Stage-1 (G_PROF) and Stage-2 (intelligence guards), returning an explicit ``ProfitGuardVerdict``.
+
+    Carries ``profit_depth`` from Stage 1 into Stage 2 and returns ``suggested_scale`` explicitly so callers
+    (including ``Instrument.place()`` without a ``regime_context``) never lose partial-exit scaling to a side channel.
+    """
+    bypassed = normalize_bypassed_guards(bypass_guards=bypass_guards)
+    if is_master_bypass(bypassed):
+        return ProfitGuardVerdict(True)
+
+    # Stage 1: Deterministic Mathematical Reference Check (G_PROF)
+    profit_depth: Optional[float] = None
+    if not GUARD_REGISTRY["G_PROF"].is_bypassed(bypassed):
+        cm_kwargs = dict(window_ref=window_ref, regime_context=regime_context)
+        if reference_mode is not None:
+            cm_kwargs["reference_mode"] = reference_mode
+        if module is not None:
+            cm_kwargs["module"] = module
+        if check_math_profit_reference is _ORIG_CHECK_MATH_PROFIT_REFERENCE:
+            ref_verdict = evaluate_math_profit_reference(
+                provider, symbol, order_type, price, profit_percentage,
+                **cm_kwargs,
+            )
+            if not ref_verdict.allowed:
+                return ProfitGuardVerdict(False, reason="profit_guard", profit_depth=ref_verdict.profit_depth)
+            profit_depth = ref_verdict.profit_depth
+        else:
+            if not check_math_profit_reference(
+                provider, symbol, order_type, price, profit_percentage,
+                **cm_kwargs,
+            ):
+                return ProfitGuardVerdict(False, reason="profit_guard")
+
+    has_valid_qty = safe_pos_float(qty, 0.0) > 0.0
+    has_valid_notional = safe_pos_float(notional_eur, 0.0) > 0.0
+    if not _parse_bool_flag(evaluate_intelligence, True) or (not has_valid_qty and not has_valid_notional):
+        return ProfitGuardVerdict(True, profit_depth=profit_depth)
+
+    # Stage 2: Intelligence, Macro & Sentiment Guards
+    intel_ok, intel_reason, suggested_scale = check_intelligence_guards(
+        provider, symbol, order_type, price, regime_context=regime_context, qty=qty, notional_eur=notional_eur,
+        bypass_guards=bypassed, profit_depth=profit_depth,
+    )
+    if not intel_ok:
+        print(f"[GUARD] {order_type} {symbol}: blocked by intelligence guard ({intel_reason})")
+        return ProfitGuardVerdict(
+            False, reason="intelligence_guard", suggested_scale=0.0, profit_depth=profit_depth, intel_reason=intel_reason
+        )
+
+    s_scale = clean_scale(suggested_scale, default=1.0)
+    if regime_context is not None and s_scale < 1.0:
+        _record_context_suggested_scale(
+            regime_context,
+            normalize_side(order_type),
+            s_scale,
+            intel_reason,
+            reason_attr="intelligence_scale_reason",
+            only_if_smaller=True,
+        )
+
+    return ProfitGuardVerdict(
+        True, suggested_scale=s_scale, profit_depth=profit_depth, intel_reason=intel_reason
+    )
 
 
 def profit_guard(
@@ -1387,73 +1520,26 @@ def profit_guard(
     reference_mode: Optional[str] = None,
     module: Optional[str] = None,
 ):
-    """Return whether the order is profitable relative to its reference.
-
-    Execution Pipeline:
-    - Emergency Stop-Loss exits or bypass_guards with 'all' bypass all guards.
-    - Stage 1 (Mathematical Reference): Deterministic profit margin vs historical reference.
-      Bypassed if bypass_guards contains 'math_reference' (or 'math_profit').
-    - Stage 2 (Intelligence, Macro & Sentiment): Evaluates Parabolic, Weibull, Gemini LLM,
-      and Geopolitical shock shield only on mathematically cleared orders when
-      evaluate_intelligence=True.
-    """
+    """Boolean compatibility wrapper around ``evaluate_profit_guard``."""
     _PROFIT_GUARD_LOCAL.last_block_reason = None
-    _PROFIT_GUARD_LOCAL.last_profit_context = None
-    bypassed = normalize_bypassed_guards(bypass_guards=bypass_guards)
-    if is_master_bypass(bypassed):
-        return True
-
-    # Stage 1: Deterministic Mathematical Reference Check (G_PROF)
-    if not GUARD_REGISTRY["G_PROF"].is_bypassed(bypassed):
-        cm_kwargs = dict(window_ref=window_ref, regime_context=regime_context)
-        if reference_mode is not None:
-            cm_kwargs["reference_mode"] = reference_mode
-        if module is not None:
-            cm_kwargs["module"] = module
-        if not check_math_profit_reference(
-            provider, symbol, order_type, price, profit_percentage,
-            **cm_kwargs,
-        ):
-            _PROFIT_GUARD_LOCAL.last_block_reason = "profit_guard"
-            return False
-
-    has_valid_qty = safe_pos_float(qty, 0.0) > 0.0
-    has_valid_notional = safe_pos_float(notional_eur, 0.0) > 0.0
-    if not _parse_bool_flag(evaluate_intelligence, True) or (not has_valid_qty and not has_valid_notional):
-        return True
-
-    # Profit depth (diff / margin threshold) from the Stage-1 reference, reused by the external
-    # guards to downgrade a deep-profit SELL veto to a partial exit. None when G_PROF was bypassed,
-    # off, or used a reference path that does not record a diff (fail-closed: no release).
-    profit_depth = None
-    prof_ctx = getattr(_PROFIT_GUARD_LOCAL, "last_profit_context", None)
-    if isinstance(prof_ctx, dict) and prof_ctx.get("side") == normalize_side(order_type):
-        ctx_thr = safe_pos_float(prof_ctx.get("threshold_pct"), default=None)
-        ctx_diff = safe_float(prof_ctx.get("diff_pct"), default=None)
-        if ctx_thr is not None and ctx_diff is not None and safe_pos_float(price, default=None) == prof_ctx.get("price"):
-            profit_depth = ctx_diff / ctx_thr
-
-    # Stage 2: Intelligence, Macro & Sentiment Guards
-    intel_ok, intel_reason, suggested_scale = check_intelligence_guards(
-        provider, symbol, order_type, price, regime_context=regime_context, qty=qty, notional_eur=notional_eur,
-        bypass_guards=bypassed, profit_depth=profit_depth,
+    verdict = evaluate_profit_guard(
+        provider,
+        symbol,
+        order_type,
+        price,
+        profit_percentage,
+        window_ref=window_ref,
+        regime_context=regime_context,
+        qty=qty,
+        notional_eur=notional_eur,
+        evaluate_intelligence=evaluate_intelligence,
+        bypass_guards=bypass_guards,
+        reference_mode=reference_mode,
+        module=module,
     )
-    if not intel_ok:
-        _PROFIT_GUARD_LOCAL.last_block_reason = "intelligence_guard"
-        print(f"[GUARD] {order_type} {symbol}: blocked by intelligence guard ({intel_reason})")
+    if not verdict.allowed:
+        _PROFIT_GUARD_LOCAL.last_block_reason = verdict.reason or "profit_guard"
         return False
-
-    s_scale = clean_scale(suggested_scale, default=1.0)
-    if regime_context is not None and s_scale < 1.0:
-        _record_context_suggested_scale(
-            regime_context,
-            normalize_side(order_type),
-            s_scale,
-            intel_reason,
-            reason_attr="intelligence_scale_reason",
-            only_if_smaller=True,
-        )
-
     return True
 
 

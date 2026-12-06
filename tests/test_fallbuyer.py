@@ -232,6 +232,48 @@ def test_only_opted_in_instruments_are_traded():
     assert fb._instruments() == {"BTCUSDC": (4000.0, 3.0)}
 
 
+def test_registry_validates_fallbuyer_paired_keys_and_bounds(tmp_path):
+    import instrument_registry as ir
+
+    base = (
+        "[btcusdc]\n"
+        "provider = binance\n"
+        "symbol = BTCUSDC\n"
+        "base = BTC\n"
+        "quote = USDC\n"
+        "enabled = true\n"
+        "isolation = own_ledger\n"
+        "market_hours = 24x7\n"
+        "role.mt = false\n"
+        "role.tradeall_fire = false\n"
+        "role.kalman_primary = false\n"
+        "role.trailing = false\n"
+        "role.assetguardian = false\n"
+        "role.archive = false\n"
+        "role.rtrade = false\n"
+        "ai.tradable = true\n"
+        "trend.step_wols_power = 2.0\n"
+        "trend.fast_window_sec = 90\n"
+    )
+    for idx, extra in enumerate(
+        (
+            "fallbuyer.budget_usd = 4000\n",
+            "fallbuyer.fall_pct = 3.0\n",
+            "fallbuyer.budget_usd = 0\nfallbuyer.fall_pct = 3.0\n",
+            "fallbuyer.budget_usd = 4000\nfallbuyer.fall_pct = 100.0\n",
+        )
+    ):
+        cfg = tmp_path / f"bad_{idx}.conf"
+        cfg.write_text(base + extra, encoding="utf-8")
+        with pytest.raises(ValueError, match="fallbuyer"):
+            ir.load_registry(cfg)
+    ok_cfg = tmp_path / "ok.conf"
+    ok_cfg.write_text(base + "fallbuyer.budget_usd = 4000\nfallbuyer.fall_pct = 3.0\n", encoding="utf-8")
+    specs = ir.load_registry(ok_cfg)
+    assert specs["btcusdc"].number(fb.BUDGET_KEY) == 4000.0
+    assert specs["btcusdc"].number(fb.FALL_PCT_KEY) == 3.0
+
+
 def test_profit_guard_mode_resolves_for_the_module():
     assert order_guard.get_profit_guard_mode_cfg("binance", "BUY", module=fb.MODULE) == order_guard.get_profit_guard_mode_cfg("binance", "BUY")
 
