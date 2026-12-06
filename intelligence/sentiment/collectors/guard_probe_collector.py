@@ -23,6 +23,7 @@ from botcore import (
 )
 from cachepaths import (
     cache_symbol_variants,
+    scoped_cache_symbol_variants,
     is_equity_venue_or_suffix,
     matches_asset_scope,
     normalize_venue_name,
@@ -129,7 +130,9 @@ def _lookup_symbol_entry(mapping: Any, venue: str, symbol: str) -> Optional[dict
     if ven:
         cands.append(f"{ven}:{sym}")
     cands.append(sym)
-    for var in cache_symbol_variants(sym, include_base=False):
+    for var in scoped_cache_symbol_variants(
+        sym, venue=ven, quote_isolated=True, include_original=False, include_base=False
+    ):
         if ven:
             cands.append(f"{ven}:{var}")
         cands.append(var)

@@ -30,6 +30,7 @@ from botcore import (
 )
 from cachepaths import (
     cache_symbol_variants,
+    scoped_cache_symbol_variants,
     matches_asset_scope,
     normalize_venue_name,
 )
@@ -650,7 +651,9 @@ def _resolve_live_price_for_symbol(
     if ven:
         cands.append(f"{ven}:{sym}")
     cands.append(sym)
-    for var in cache_symbol_variants(sym, include_base=True):
+    for var in scoped_cache_symbol_variants(
+        sym, venue=ven, quote_isolated=True, include_original=False, include_base=True
+    ):
         if ven:
             cands.append(f"{ven}:{var}")
         cands.append(var)

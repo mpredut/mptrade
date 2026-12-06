@@ -1079,3 +1079,160 @@ def test_pass11_platforms_newcoins_attribution_and_audit_invariants_and_crossche
     os.unlink(audit_file)
     assert ea._read_audit_intent_records(str(audit_file)) == []
     assert str(audit_file) not in ea._AUDIT_FILE_RECORDS_CACHE
+
+
+def test_wave_f_zone3_caches_state_funding_quota_cli_and_scorecard_regressions(tmp_path, monkeypatch):
+    """Wave F (Zone 3): quota runtime_unrecognized preservation, scoped symbol variants, funding cadence/HL fallback, atomic_write_jsonl allow_nan, drop_symbols-only upsert, clean disk reader, compact_jsonl lock, telemetry filename, scorecard positions, and CLI fallback."""
+    import threading
+    import time as _time
+    from types import SimpleNamespace
+    import cachepaths as cp
+    import cachetrend as ct
+    import state_io as sio
+    from cacheInterface import CacheManagerInterface
+    from intelligence.external.collectors.derivatives_telemetry_collector import DerivativesTelemetry
+    from intelligence.external.collectors.whale_positioning_collector import WhalePositioningCollector, WhalePositioningSnapshot
+    from intelligence.external.guards.funding_crowding_guard import FundingCrowdingGuard
+    from intelligence.internal.state import volatility as vol_mod
+    from intelligence.macro_sentiment_ssot import _load_cached_symbol_telemetry_dict, normalize_funding_8h_and_apr
+    from intelligence.sentiment.collectors import guard_probe_collector as gpc
+    from intelligence.sentiment.llm_client import LlmClient
+    from intelligence.sentiment.llm_quota_router import LlmQuotaRouterMixin, _resolve_oauth_account_fp
+    from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
+    from providers.ai_survival_guard import _resolve_live_price_for_symbol
+    from providers.portfolio_state_store import load_portfolio_positions_state_dict, upsert_portfolio_positions_snapshot
+
+    now_s = _time.time()
+
+    # 1. scoped_cache_symbol_variants prevents equity <-> crypto and pure-crypto <-> xStock cross-contamination
+    eq_vars = cp.scoped_cache_symbol_variants("COIN_US_EQ", venue="t212", include_base=True)
+    assert "COIN_US_EQ" in eq_vars and "COINUSDC" not in eq_vars and "COINxUSD" not in eq_vars
+    cr_vars = cp.scoped_cache_symbol_variants("COINUSDC", venue="binance", include_base=True)
+    assert "COINUSDC" in cr_vars and "COIN_US_EQ" not in cr_vars and "COINxUSD" not in cr_vars
+    xst_vars = cp.scoped_cache_symbol_variants("NVDAxUSD", venue="kraken")
+    assert "NVDAxUSD" in xst_vars and "NVDA_US_EQ" not in xst_vars
+    assert _resolve_live_price_for_symbol({"COINUSDC": 1.25}, "t212", "COIN_US_EQ") is None
+    assert _resolve_live_price_for_symbol({"COIN_US_EQ": 250.0}, "binance", "COINUSDC") is None
+    assert "COIN_US_EQ" not in vol_mod._vol_symbol_variants("COINUSDC")
+    assert gpc._lookup_symbol_entry({"COIN_US_EQ": {"price": 250.0}}, "binance", "COINUSDC") is None
+
+    # 2. normalize_funding_8h_and_apr + FundingCrowdingGuard 4h cadence + HL whale-fallback taker_ratio=9.99 & 1h interval
+    r8, apr = normalize_funding_8h_and_apr(0.0003, interval_hours=4.0)
+    assert r8 == pytest.approx(0.0006)
+    assert apr == pytest.approx(round(0.0003 * 6.0 * 365.0 * 100.0, 2))
+    fcg = FundingCrowdingGuard(max_long_funding_rate=0.0005, crowding_policy="defer")
+    dec_4h = fcg._evaluate_external_snapshot(
+        "BUY",
+        DerivativesTelemetry(
+            symbol="TAOUSDT",
+            funding_rate=0.0003,
+            predicted_funding_rate=0.0,
+            open_interest=0.0,
+            open_interest_usd=0.0,
+            funding_annualized_pct=0.0,
+            funding_interval_hours=4.0,
+            ts=now_s,
+        ),
+    )
+    assert dec_4h.allowed is False and "long_crowding_extreme" in dec_4h.reason
+    w_col = WhalePositioningCollector(cache_dir=str(tmp_path))
+    monkeypatch.setattr(w_col, "_fetch_json_dict", lambda *_a, **_kw: {"result_list": [{"px": "25.0", "sz": "4.0", "side": "B", "time": int(now_s * 1000)}]})
+    monkeypatch.setattr(w_col, "_resolve_cached_funding_rate", lambda _s, now=None: None)
+    monkeypatch.setattr(w_col, "_fetch_hyperliquid_asset_ctx", lambda _s, timeout=4.0: {"openInterest": "100", "markPx": "25.0", "funding": "0.0001"})
+    w_snap = w_col._fetch_hyperliquid_whale_fallback("HYPEUSDC", 0.0, now_s, cached=None)
+    assert w_snap is not None
+    assert w_snap.taker_buy_sell_ratio == pytest.approx(9.99)
+    assert w_snap.funding_interval_hours == pytest.approx(1.0)
+    assert WhalePositioningSnapshot.from_dict(w_snap.to_dict()).funding_interval_hours == pytest.approx(1.0)
+
+    # 3. state_io.atomic_write_jsonl rejects NaN by default
+    jsonl_p = tmp_path / "records.jsonl"
+    with pytest.raises(ValueError):
+        sio.atomic_write_jsonl(str(jsonl_p), [{"x": float("nan")}])
+    sio.atomic_write_jsonl(str(jsonl_p), [{"x": 1.5}])
+    assert json.loads(jsonl_p.read_text(encoding="utf-8").strip()) == {"x": 1.5}
+
+    # 4. PortfolioPositionsStateStore.upsert_locked honors drop_symbols even when updated_positions has no pos:* keys
+    cdb = tmp_path / "cachedb"
+    pos_path = tmp_path / "statedb" / "portfolio" / "portfolio_positions_state.json"
+    pos_path.parent.mkdir(parents=True, exist_ok=True)
+    assert upsert_portfolio_positions_snapshot(
+        str(pos_path),
+        {"pos:binance:ADAUSDC": {"venue": "binance", "symbol": "ADAUSDC", "value_usd": 50.0}},
+    ) is True
+    assert "pos:binance:ADAUSDC" in load_portfolio_positions_state_dict(str(cdb))
+    assert upsert_portfolio_positions_snapshot(str(pos_path), {}, drop_symbols={"ADAUSDC"}) is True
+    assert load_portfolio_positions_state_dict(str(cdb)) == {}
+
+    # 5. CacheShortTrendManager clean MODE_DISK_READER prefers fresh disk over stale _mem
+    st_file = tmp_path / "cache_short_trend.json"
+    st_file.write_text(json.dumps({"BTCUSDC": {"current_price": 71000.0, "ts": now_s}}), encoding="utf-8")
+    mgr = ct.CacheShortTrendManager(["BTCUSDC"], filename=str(st_file), data_sync_mode=ct.CacheShortTrendManager.MODE_DISK_READER)
+    mgr._mem["BTCUSDC"] = {"current_price": 50000.0, "ts": now_s - 500.0}
+    snap_disk = mgr.get_snapshot("BTCUSDC")
+    assert snap_disk is not None and snap_disk["current_price"] == pytest.approx(71000.0)
+
+    # 6. _load_cached_symbol_telemetry_dict preserves _US_EQ / mixed-case xStock filenames via telemetry_cache_file_path
+    eq_file = tmp_path / "whale_snapshot_NVDA_US_EQ.json"
+    eq_file.write_text(json.dumps({"symbol": "NVDA_US_EQ", "ts": now_s, "top_traders_long_pct": 0.61}), encoding="utf-8")
+    loaded_eq = _load_cached_symbol_telemetry_dict(str(tmp_path), "whale_snapshot_", symbols=["NVDA_US_EQ"])
+    assert loaded_eq is not None and loaded_eq["symbol"] == "NVDA_US_EQ"
+
+    # 7. CacheManagerInterface.compact_jsonl holds self.lock when calling _restore_memory_state_locked on exception
+    class _DummyCM(CacheManagerInterface):
+        def get_remote_items(self, *a, **kw):
+            return []
+
+    cm = object.__new__(_DummyCM)
+    cm.append_persist = True
+    cm.lock = threading.RLock()
+    lock_held_during_restore: list[bool] = []
+    cm._generation_lock = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    cm._restore_memory_state_locked = lambda _orig: lock_held_during_restore.append(cm.lock._is_owned())
+    cm._log_cache_file_error = lambda _op, _e: False
+    assert cm.compact_jsonl() is False
+    assert lock_held_during_restore == [True]
+
+    # 8. probe_live_model_quota preserves unexpired runtime_unrecognized across refreshes
+    tok_obj = {"access_token": "tok_1"}
+    (tmp_path / "antigravity-oauth-token").write_text(json.dumps(tok_obj), encoding="utf-8")
+    tok_fp = _resolve_oauth_account_fp(tok_obj, {}, "tok_1")
+    q_path = tmp_path / "llm_quota_state.json"
+    q_path.write_text(
+        json.dumps({
+            "oauth_token_fp": tok_fp,
+            "runtime_unrecognized": {"bad-model": now_s + 3600.0, "expired-model": now_s - 10.0},
+            "buckets": {},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(LlmQuotaRouterMixin, "_quota_io", classmethod(lambda cls: (str(q_path), sio.read_json_dict, sio.save_json_state)))
+    monkeypatch.setattr(
+        "intelligence.sentiment.llm_quota_router.fetch_json_post",
+        lambda url, payload=None, **_kw: (
+            {"paidTier": {"id": "pro"}, "cloudaicompanionProject": "proj_1"}
+            if "loadCodeAssist" in str(url)
+            else {"buckets": [{"modelId": "gemini-2.5-pro", "remainingFraction": 0.9}]}
+        ),
+    )
+    monkeypatch.setattr(LlmQuotaRouterMixin, "_maybe_notify_low_quota", classmethod(lambda cls, _s: None))
+    q_snap = LlmQuotaRouterMixin.probe_live_model_quota(bot_cli_base=str(tmp_path), force_refresh=True)
+    assert q_snap is not None
+    assert "bad-model" in (q_snap.get("runtime_unrecognized") or {})
+    assert "expired-model" not in (q_snap.get("runtime_unrecognized") or {})
+
+    # 9. LlmClient._resolve_agy_cli_fallback_model falls back to agy default model and never leaks external transport prefixes
+    cli = LlmClient(model="qwen_cli:coder-model", fallback_models=["claude_code:sonnet"])
+    fb_model = cli._resolve_agy_cli_fallback_model(base_cli_model="qwen_cli:coder-model", now=now_s)
+    assert fb_model and not fb_model.startswith(("qwen_cli:", "claude_code:", "openai_compat:"))
+
+    # 10. AutonomousIntentGateway._load_tradable_positions_for_scorecard reads Layer 5 positions for scorecard filtering
+    gw = object.__new__(AutonomousIntentGateway)
+    gw.cache_dir = str(cdb)
+    assert upsert_portfolio_positions_snapshot(
+        str(pos_path),
+        {"pos:binance:BTCUSDC": {"venue": "binance", "symbol": "BTCUSDC", "value_usd": 250.0, "locked_base_usd": 0.0}},
+    ) is True
+    sc_pos = gw._load_tradable_positions_for_scorecard()
+    assert sc_pos is not None and any(p["symbol"] == "BTCUSDC" and p["venue"] == "binance" for p in sc_pos)
+

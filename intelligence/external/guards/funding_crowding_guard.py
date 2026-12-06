@@ -26,6 +26,7 @@ from intelligence.external.collectors.derivatives_telemetry_collector import (
     DerivativesTelemetry,
     DerivativesTelemetryCollector,
 )
+from intelligence.macro_sentiment_ssot import normalize_funding_8h_and_apr
 
 
 class FundingCrowdingGuard(OrderGuardEvaluatorBase):
@@ -61,15 +62,18 @@ class FundingCrowdingGuard(OrderGuardEvaluatorBase):
     ) -> GuardDecision:
         raw_fr = safe_float(obj_attr(telemetry, "funding_rate"), default=0.0) or 0.0
         ann_pct = safe_float(obj_attr(telemetry, "funding_annualized_pct"), default=None)
-        if ann_pct is not None and (ann_pct != 0.0 or raw_fr == 0.0):
-            # Normalize to 8h-equivalent rate: annualized_pct / (3 * 365 * 100)
-            fr = ann_pct / (3.0 * 365.0 * 100.0)
-        else:
-            sym = obj_attr(telemetry, "symbol") or ""
-            has_l1 = (safe_pos_float(obj_attr(telemetry, "native_l1_oi_usd"), default=0.0) or 0.0) > 0.0
-            if not has_l1 and isinstance(sym, str) and sym.strip():
-                has_l1 = MarketDataProvider.has_native_l1_derivatives(venue_for_symbol(sym))
-            fr = raw_fr * 8.0 if has_l1 else raw_fr
+        f_itv = safe_pos_float(obj_attr(telemetry, "funding_interval_hours"), default=None)
+        sym = obj_attr(telemetry, "symbol") or ""
+        has_l1 = (safe_pos_float(obj_attr(telemetry, "native_l1_oi_usd"), default=0.0) or 0.0) > 0.0
+        if not has_l1 and isinstance(sym, str) and sym.strip():
+            has_l1 = MarketDataProvider.has_native_l1_derivatives(venue_for_symbol(sym))
+        eff_itv = f_itv if (f_itv is not None and f_itv != 8.0) else (1.0 if has_l1 else (f_itv or 8.0))
+        fr, _ = normalize_funding_8h_and_apr(
+            raw_fr,
+            interval_hours=eff_itv,
+            annualized_pct=ann_pct,
+            default_interval_hours=1.0 if has_l1 else 8.0,
+        )
         reason = (
             f"long_crowding_extreme (funding_rate={fr*100:.3f}% >= {self.max_long_funding_rate*100:.3f}%)"
             if side_norm == "BUY" and fr >= self.max_long_funding_rate

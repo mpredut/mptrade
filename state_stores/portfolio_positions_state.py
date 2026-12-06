@@ -58,7 +58,12 @@ class PortfolioPositionsStateStore(StateStoreBase):
             for k, v in updated_positions.items()
             if isinstance(k, str) and k.startswith("pos:") and isinstance(v, Mapping)
         }
-        if not pos_updates:
+        drop_upper = {
+            str(s).strip().upper()
+            for s in (drop_symbols or ())
+            if isinstance(s, str) and str(s).strip()
+        }
+        if not pos_updates and not drop_upper:
             return False
         resolved_path = cls._resolve_disk_path(pos_path)
         os.makedirs(os.path.dirname(os.path.abspath(resolved_path)), exist_ok=True)
@@ -83,11 +88,6 @@ class PortfolioPositionsStateStore(StateStoreBase):
                     if isinstance(k, str) and k.startswith("pos:") and isinstance(v, Mapping)
                 }
             )
-            drop_upper = {
-                str(s).strip().upper()
-                for s in (drop_symbols or ())
-                if isinstance(s, str) and str(s).strip()
-            }
             updated_upper = {k.upper() for k in pos_updates}
             base_pos: dict[str, Any] = {}
             for k, v in src_pos.items():

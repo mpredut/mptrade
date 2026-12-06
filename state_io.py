@@ -77,12 +77,14 @@ def _json_dump_kwargs(
     ensure_ascii: bool = True, allow_nan: bool = False, default: Any = None,
     include_format_opts: bool = True,
 ) -> dict[str, Any]:
-    kwargs: dict[str, Any] = {"ensure_ascii": _parse_bool_flag(ensure_ascii, True)}
+    kwargs: dict[str, Any] = {
+        "ensure_ascii": _parse_bool_flag(ensure_ascii, True),
+        "allow_nan": _parse_bool_flag(allow_nan, False),
+    }
     if include_format_opts:
         kwargs["indent"] = exact_nonneg_int(indent, default=None)
         kwargs["sort_keys"] = _parse_bool_flag(sort_keys, False)
         kwargs["separators"] = separators
-        kwargs["allow_nan"] = _parse_bool_flag(allow_nan, False)
     if default is not None:
         kwargs["default"] = default
     return kwargs
@@ -400,11 +402,13 @@ def atomic_write_json(path: str, value: Any, *, indent: int | None = None,
 
 
 def atomic_write_jsonl(path: str, items: Any, *, ensure_ascii: bool = True,
-                       default: Any = None) -> None:
+                       allow_nan: bool = False, default: Any = None) -> None:
     """Serialize an iterable of JSON-encodable objects to a JSONL file through ``atomic_text_writer``."""
     if items is not None and (isinstance(items, (bool, str, bytes, bytearray, dict)) or not hasattr(items, "__iter__")):
         raise TypeError("items must be an iterable of JSON records")
-    kwargs = _json_dump_kwargs(ensure_ascii=ensure_ascii, default=default, include_format_opts=False)
+    kwargs = _json_dump_kwargs(
+        ensure_ascii=ensure_ascii, allow_nan=allow_nan, default=default, include_format_opts=False
+    )
     with atomic_text_writer(path) as handle:
         for item in (items or ()):
             handle.write(json.dumps(item, **kwargs) + "\n")

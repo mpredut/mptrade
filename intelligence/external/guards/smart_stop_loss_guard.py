@@ -38,7 +38,12 @@ from botcore import (
     safe_nonneg_float,
     safe_pos_float,
 )
-from cachepaths import SMART_STOP_LOSS_STATE_FILENAME, cache_path, resolve_cachedb_filepath
+from cachepaths import (
+    SMART_STOP_LOSS_STATE_FILENAME,
+    cache_path,
+    resolve_cachedb_filepath,
+    venue_capabilities,
+)
 from guard_hierarchy import _load_margins
 import intelligence.external.collectors.base_collector as _base_collector
 from intelligence.internal.guards.guard_decision import (
@@ -67,6 +72,27 @@ def _effective_smart_sl_state_file() -> str:
 def _prov_tag(provider: Any, fallback: Any = None) -> Tuple[str, str]:
     p_str = str(provider or fallback or "").strip().upper()
     return p_str, (f" ({p_str})" if p_str else "")
+
+
+def _grace_tracker_key(sym_key: str, provider: Any = None) -> str:
+    """Scope grace state by venue for secondary venues while preserving legacy unscoped keys."""
+    prov_norm = str(provider or "").strip().lower()
+    if not prov_norm or _is_simulated_provider(prov_norm) or venue_capabilities(prov_norm).legacy_unscoped_health_keys:
+        return sym_key
+    return f"{prov_norm}:{sym_key}"
+
+
+def _normalize_grace_key(raw_key: Any) -> str:
+    """Normalize a tracker/disk key, preserving ``<venue>:<SYMBOL>`` scoping."""
+    if not isinstance(raw_key, str) or not raw_key.strip():
+        return ""
+    if ":" in raw_key:
+        prov_part, sym_part = raw_key.split(":", 1)
+        sym_norm = clean_guard_symbol_key(sym_part)
+        if not sym_norm:
+            return ""
+        return _grace_tracker_key(sym_norm, prov_part)
+    return clean_guard_symbol_key(raw_key)
 
 
 # In-memory grace tracker: symbol -> {start_ts, initial_loss, lost_threshold, provider, current_price, buy_price}
@@ -117,7 +143,7 @@ def _sanitize_grace_entries(data: Dict[str, Any], now_curr: float) -> Dict[str, 
             continue
         if not (-5.0 <= (now_curr - sts_sec) < 3600.0):
             continue
-        norm_k = clean_guard_symbol_key(k)
+        norm_k = _normalize_grace_key(k)
         if norm_k:
             out[norm_k] = dict(v, start_ts=sts_sec)
     return out
@@ -181,11 +207,11 @@ def _save_grace_state(
                     if not _is_simulated_provider(v.get("provider"))
                 }
                 for rm_key in remove:
-                    norm_rm = clean_guard_symbol_key(rm_key) or rm_key
+                    norm_rm = _normalize_grace_key(rm_key) or rm_key
                     persisted.pop(norm_rm, None)
                 for up_key, up_val in (upsert or {}).items():
                     if isinstance(up_val, dict) and not _is_simulated_provider(up_val.get("provider")):
-                        norm_up = clean_guard_symbol_key(up_key) or up_key
+                        norm_up = _normalize_grace_key(up_key) or up_key
                         persisted[norm_up] = dict(up_val)
             else:
                 persisted = {
@@ -208,13 +234,28 @@ def _save_grace_state(
         logger.warning("Could not persist smart stop-loss state: %s", e)
 
 
-def _clear_grace_entry(sym_key: str, *, is_sim: bool, now_ts: Optional[float] = None) -> None:
+def _clear_grace_entry(
+    sym_key: str,
+    *,
+    is_sim: bool,
+    now_ts: Optional[float] = None,
+    provider: Optional[str] = None,
+) -> None:
     tracker = _load_grace_state(is_sim=is_sim, now_ts=now_ts)
-    if sym_key in tracker:
-        grace_info = tracker.pop(sym_key, None)
-        is_sim_eff = is_sim or _is_simulated_provider(grace_info.get("provider") if isinstance(grace_info, dict) else None)
-        if not is_sim_eff:
-            _save_grace_state(remove=(sym_key,), now_ts=now_ts)
+    prov_norm = str(provider or "").strip().lower()
+    if prov_norm:
+        keys_to_clear = [_grace_tracker_key(sym_key, prov_norm)]
+    else:
+        keys_to_clear = [k for k in list(tracker) if k == sym_key or k.endswith(f":{sym_key}")]
+    removed_live: list[str] = []
+    for k in keys_to_clear:
+        if k in tracker:
+            grace_info = tracker.pop(k, None)
+            is_sim_eff = is_sim or _is_simulated_provider(grace_info.get("provider") if isinstance(grace_info, dict) else None)
+            if not is_sim_eff:
+                removed_live.append(k)
+    if removed_live:
+        _save_grace_state(remove=tuple(removed_live), now_ts=now_ts)
 
 
 def _is_simulated_provider(provider: Optional[str]) -> bool:
@@ -359,8 +400,9 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
         disaster_floor = lost_threshold + (eff_buf / 100.0)
         meta["disaster_floor_pct"] = round(disaster_floor * 100.0, 3)
         if price_decrease >= disaster_floor:
-            # Terminate grace immediately if active
-            _clear_grace_entry(sym_key, is_sim=is_sim, now_ts=now_ts)
+            # Terminate grace immediately if active (never mutate state in shadow mode)
+            if self.mode != "shadow":
+                _clear_grace_entry(sym_key, is_sim=is_sim, now_ts=now_ts, provider=provider)
             reason = f"hard_disaster_floor_breached (loss {price_decrease*100:.2f}% >= {disaster_floor*100:.2f}%)"
             print(f"\U0001f6d1 [P2 \u00b7 SMART-SL] EMERGENCY EXIT {sym_key}: {reason}")
             return True, reason, meta
@@ -397,7 +439,8 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
 
         # 4. Crash / Active Cascade Detection: dumping with heavy momentum
         if taker_ratio < 0.70 and divergence_regime == "aggressive_shorting":
-            _clear_grace_entry(sym_key, is_sim=is_sim, now_ts=now_ts)
+            if self.mode != "shadow":
+                _clear_grace_entry(sym_key, is_sim=is_sim, now_ts=now_ts, provider=provider)
             reason = f"active_crash_cascade (taker_ratio={taker_ratio:.2f}, regime={divergence_regime})"
             print(f"\U0001f6d1 [P2 \u00b7 SMART-SL] {sym_key}: {reason} -> executing stop-loss without delay")
             return True, reason, meta
@@ -407,8 +450,18 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
         has_absorption = taker_ratio >= self.min_taker_ratio or imbalance >= 0.70 or bid_wall >= 500_000.0
 
         if is_whale_supported and has_absorption:
+            if self.mode == "shadow":
+                reason = (
+                    f"suspected_wick_hunt (whales {top_long_pct*100:.1f}% long, taker_ratio={taker_ratio:.2f}, "
+                    f"loss={price_decrease*100:.2f}%) -> grace granted for {self.grace_seconds:.0f}s"
+                )
+                _, prov_tag = _prov_tag(provider)
+                print(f"\U0001f6e1 [SMART_SL_SHADOW] DEFER {sym_key}{prov_tag}: {reason}")
+                return True, f"shadow_defer: {reason}", meta
+
+            grace_key = _grace_tracker_key(sym_key, provider)
             tracker = _load_grace_state(is_sim=is_sim, now_ts=now_ts)
-            active_grace = tracker.get(sym_key) if isinstance(tracker.get(sym_key), dict) else None
+            active_grace = tracker.get(grace_key) if isinstance(tracker.get(grace_key), dict) else None
             if active_grace is not None:
                 existing_start = normalize_epoch_sec(
                     active_grace.get("start_ts"),
@@ -425,7 +478,7 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
                     active_grace = None
 
             cp_clean, bp_clean = safe_float(current_price, 0.0), safe_float(buy_price, 0.0)
-            prefix = "[SMART_SL_SHADOW]" if self.mode == "shadow" else "[SMART_SL_ENFORCE]"
+            prefix = "[SMART_SL_ENFORCE]"
             if active_grace is None:
                 new_entry = {
                     "start_ts": now_ts,
@@ -435,9 +488,9 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
                     "current_price": cp_clean if cp_clean > 0.0 else None,
                     "buy_price": bp_clean if bp_clean > 0.0 else None,
                 }
-                tracker[sym_key] = new_entry
+                tracker[grace_key] = new_entry
                 if not is_sim:
-                    _save_grace_state(upsert={sym_key: new_entry}, now_ts=now_ts)
+                    _save_grace_state(upsert={grace_key: new_entry}, now_ts=now_ts)
                 reason = (
                     f"suspected_wick_hunt (whales {top_long_pct*100:.1f}% long, taker_ratio={taker_ratio:.2f}, "
                     f"loss={price_decrease*100:.2f}%) -> grace granted for {self.grace_seconds:.0f}s"
@@ -445,7 +498,7 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
                 _, prov_tag = _prov_tag(provider)
                 print(f"\U0001f6e1 {prefix} DEFER {sym_key}{prov_tag}: {reason}")
 
-                if not is_sim and check_cooldown_gate(_LAST_DEFER_ALERT_TS, sym_key, now_ts, cooldown_sec=_RECOVERY_COOLDOWN_SEC):
+                if not is_sim and check_cooldown_gate(_LAST_DEFER_ALERT_TS, grace_key, now_ts, cooldown_sec=_RECOVERY_COOLDOWN_SEC):
                     body_lines = [
                         f"{sym_key}{prov_tag}{_format_price_part(current_price, buy_price)}",
                         f"Dip: {price_decrease*100:.2f}% (SL threshold: {threshold_pct:.2f}%).",
@@ -453,7 +506,7 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
                         f"Suspected wick hunt: granting {self.grace_seconds:.0f}s grace window.",
                     ]
                     _send_ntfy_alert(title=f"\U0001f6e1 [P2 \u00b7 SMART-SL] DEFER {sym_key}{prov_tag}", body="\n".join(body_lines), symbol=sym_key)
-                return (True, f"shadow_defer: {reason}", meta) if self.mode == "shadow" else (False, reason, meta)
+                return False, reason, meta
 
             if cp_clean > 0.0:
                 active_grace["current_price"] = cp_clean
@@ -474,7 +527,7 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
             if elapsed < self.grace_seconds:
                 reason = f"grace_active ({elapsed:.0f}s / {self.grace_seconds:.0f}s elapsed, loss={price_decrease*100:.2f}%)"
                 print(f"\U0001f6e1 {prefix} DEFER {sym_key}{prov_tag}: {reason}")
-                return (True, f"shadow_defer: {reason}", meta) if self.mode == "shadow" else (False, reason, meta)
+                return False, reason, meta
 
             # Grace period expired without bounce -> Execute Stop-Loss
             _, saved_prov_tag = _prov_tag(active_grace.get("provider"), provider)
@@ -482,13 +535,13 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
             b_p = buy_price if buy_price is not None else active_grace.get("buy_price")
             price_part = _format_price_part(c_p, b_p)
 
-            tracker.pop(sym_key, None)
+            tracker.pop(grace_key, None)
             if not is_sim:
-                _save_grace_state(remove=(sym_key,), now_ts=now_ts)
+                _save_grace_state(remove=(grace_key,), now_ts=now_ts)
             reason = f"grace_period_expired ({self.grace_seconds:.0f}s elapsed without bounce)"
             print(f"\U0001f6d1 [P2 \u00b7 SMART-SL] TIMEOUT {sym_key}{saved_prov_tag}: {reason} -> executing stop-loss")
 
-            if not is_sim and check_cooldown_gate(_LAST_TIMEOUT_ALERT_TS, sym_key, now_ts, cooldown_sec=_RECOVERY_COOLDOWN_SEC):
+            if not is_sim and check_cooldown_gate(_LAST_TIMEOUT_ALERT_TS, grace_key, now_ts, cooldown_sec=_RECOVERY_COOLDOWN_SEC):
                 body_lines = [
                     f"{sym_key}{saved_prov_tag}{price_part}",
                     f"Grace period of {self.grace_seconds:.0f}s expired without price recovery.",
@@ -499,7 +552,8 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
             return True, reason, meta
 
         # Microstructure not supportive of wick bounce
-        _clear_grace_entry(sym_key, is_sim=is_sim, now_ts=now_ts)
+        if self.mode != "shadow":
+            _clear_grace_entry(sym_key, is_sim=is_sim, now_ts=now_ts, provider=provider)
         return True, "microstructure_not_supportive", meta
 
     def on_recovered(
@@ -523,12 +577,17 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
         now_ts = resolve_now_ts(now, allow_zero=True)
         is_sim_call = _is_simulated_provider(provider)
         tracker = _load_grace_state(is_sim=is_sim_call, now_ts=now_ts)
-        grace_info = tracker.pop(sym_key, None)
+        grace_key = _grace_tracker_key(sym_key, provider)
+        if grace_key not in tracker and not str(provider or "").strip():
+            matched_keys = [k for k in tracker if k.endswith(f":{sym_key}")]
+            if len(matched_keys) == 1:
+                grace_key = matched_keys[0]
+        grace_info = tracker.pop(grace_key, None)
         if not isinstance(grace_info, dict):
             return False
         is_sim = is_sim_call or _is_simulated_provider(grace_info.get("provider"))
         if not is_sim:
-            _save_grace_state(remove=(sym_key,), now_ts=now_ts)
+            _save_grace_state(remove=(grace_key,), now_ts=now_ts)
         if _is_buy_price_changed(grace_info.get("buy_price"), buy_price):
             return False
         price_decrease, lost_threshold = safe_float(price_decrease, 0.0), safe_float(lost_threshold, 0.0)
@@ -548,7 +607,7 @@ class SmartStopLossGuard(OrderGuardEvaluatorBase):
         )
         if is_sim:
             return True
-        if not check_cooldown_gate(_LAST_RECOVERY_ALERT_TS, sym_key, now_ts, cooldown_sec=_RECOVERY_COOLDOWN_SEC):
+        if not check_cooldown_gate(_LAST_RECOVERY_ALERT_TS, grace_key, now_ts, cooldown_sec=_RECOVERY_COOLDOWN_SEC):
             logger.info("Smart SL recovery alert for %s in %.0fs cooldown; skipping push.", sym_key, _RECOVERY_COOLDOWN_SEC)
             return True
 
@@ -630,7 +689,7 @@ def clear_smart_stop_loss(symbol: str, *, provider: Optional[str] = None) -> Non
     """Clear any active grace state for symbol across in-memory tracker and persistent state."""
     sym_key = clean_guard_symbol_key(symbol)
     if sym_key:
-        _clear_grace_entry(sym_key, is_sim=_is_simulated_provider(provider))
+        _clear_grace_entry(sym_key, is_sim=_is_simulated_provider(provider), provider=provider)
 
 
 OrderGuardEvaluatorFactory.register(SmartStopLossGuard.GUARD_ID, SmartStopLossGuard)

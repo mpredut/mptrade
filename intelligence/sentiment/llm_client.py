@@ -883,7 +883,12 @@ class LlmClient(LlmQuotaRouterMixin):
             )
             run_env = clone_process_env({"AGY_BOT_HOME": os.path.dirname(os.path.dirname(bot_cli_base))})
 
-            raw_candidates = self.get_model_candidates(selected_model, topic_key=topic_key)
+            raw_candidates = [
+                m for m in self.get_model_candidates(selected_model, topic_key=topic_key)
+                if m and not is_external_transport_model(m)
+            ]
+            if not raw_candidates:
+                return True, None
             pre_quota_fn = getattr(self.probe_live_model_quota, "__func__", self.probe_live_model_quota)
             pre_quota_mocked = (
                 hasattr(self.probe_live_model_quota, "_mock_name")
@@ -1304,6 +1309,13 @@ class LlmClient(LlmQuotaRouterMixin):
                 (m for m in self.fallback_models if m and not is_external_transport_model(m)),
                 "" if is_external_transport_model(self.model) else self.model,
             )
+        if not eff_base or is_external_transport_model(eff_base):
+            env_default = (optional_env("LLM_DEFAULT_MODEL", "") or "").strip()
+            eff_base = (
+                env_default
+                if (env_default and not is_external_transport_model(env_default))
+                else ("" if is_external_transport_model(DEFAULT_MODEL) else DEFAULT_MODEL)
+            )
         want_high = bool(escalate_high_effort or escalate_xhigh)
         high_model = (optional_env("LLM_HIGH_STAKE_MODEL", "") or "").strip() if want_high else ""
         if not high_model and escalate_xhigh:
@@ -1331,7 +1343,7 @@ class LlmClient(LlmQuotaRouterMixin):
             openai_compat_model="",
             now_ts=now,
         )
-        return alt_cli_fb or eff_base
+        return alt_cli_fb if (alt_cli_fb and not is_external_transport_model(alt_cli_fb)) else eff_base
 
     def _query_stateless_topic_adapter(
         self,

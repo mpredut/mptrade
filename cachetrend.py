@@ -61,6 +61,7 @@ from cachepaths import (
     cache_24_price_filename,
     cache_path,
     cache_symbol_variants,
+    scoped_cache_symbol_variants,
     cachedb_root_for_file,
     clean_scalar_str,
     has_crypto_quote_suffix,
@@ -1995,6 +1996,11 @@ class CacheShortTrendManager(CacheTrendManagerBase):
 
     def get_snapshot(self, symbol):
         """Return local calculated/primed memory, or the file for a pure reader."""
+        if self._is_clean_disk_reader():
+            _, val = _find_by_symbol_variant(self._read_file(), symbol, expected_type=dict)
+            if val is not None:
+                return dict(val)
+            return self.get_cached_memory_snapshot(symbol)
         mem_snap = self.get_cached_memory_snapshot(symbol)
         if mem_snap is not None:
             return mem_snap
@@ -2420,7 +2426,7 @@ class KalmanStateTracker:
         if not isinstance(st, dict):
             st = casefold_get(self._state, symbol)
             if not isinstance(st, dict):
-                for cand in cache_symbol_variants(symbol):
+                for cand in scoped_cache_symbol_variants(symbol, include_original=False, include_base=False):
                     st = self._state.get(cand) if cand in self._state else casefold_get(self._state, cand)
                     if isinstance(st, dict):
                         break

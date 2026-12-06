@@ -195,6 +195,8 @@ from cachepaths import (
     compatible_quote_suffixes,
     is_kraken_tokenized_asset,
     resolve_cachedb_filepath,
+    scoped_cache_symbol_variants,
+    telemetry_cache_file_path,
 )
 from pricewindow import KALMAN_RESET_VEL_STD_PCT_MIN, filter_isolated_price_points
 from providers.portfolio_state_store import (
@@ -1460,6 +1462,26 @@ def load_cached_market_breadth_snapshot(
     return None
 
 
+def normalize_funding_8h_and_apr(
+    funding_rate: Any,
+    *,
+    interval_hours: Any = None,
+    annualized_pct: Any = None,
+    default_interval_hours: float = 8.0,
+) -> Tuple[float, float]:
+    """Return ``(rate_8h_equiv, annualized_pct)`` from raw funding rate, interval, or annualized APR."""
+    raw_fr = safe_float(funding_rate, default=0.0) or 0.0
+    ann_v = safe_float(annualized_pct, default=None)
+    if ann_v is not None and (ann_v != 0.0 or raw_fr == 0.0):
+        rate_8h = ann_v / (3.0 * 365.0 * 100.0)
+        return rate_8h, round(ann_v, 2)
+    eff_default = safe_pos_float(default_interval_hours, default=8.0) or 8.0
+    itv_h = safe_pos_float(interval_hours, default=eff_default) or eff_default
+    rate_8h = raw_fr * (8.0 / itv_h)
+    apr_pct = round(raw_fr * (24.0 / itv_h) * 365.0 * 100.0, 2)
+    return rate_8h, apr_pct
+
+
 def _load_cached_symbol_telemetry_dict(
     cache_dir: str,
     prefix: str,
@@ -1470,10 +1492,21 @@ def _load_cached_symbol_telemetry_dict(
     for sym in (parse_symbol_list(symbols) or ["BTCUSDC"]):
         best_d: Optional[Dict[str, Any]] = None
         best_ts = -1.0
-        for cand_sym in dict.fromkeys((sym, *cache_symbol_variants(sym))):
-            safe_sym = clean_symbol_key(cand_sym)
-            if safe_sym:
-                cand_d = reader(os.path.join(cache_dir, f"{prefix}{safe_sym}.json"))
+        seen_paths: set[str] = set()
+        clean_pfx = str(prefix or "").rstrip("_")
+        for cand_sym in scoped_cache_symbol_variants(
+            sym, quote_isolated=False, include_original=True, include_base=False
+        ):
+            cand_paths: list[str] = []
+            if clean_pfx and (p_tel := telemetry_cache_file_path(cache_dir, clean_pfx, cand_sym)):
+                cand_paths.append(p_tel)
+            if (safe_sym := clean_symbol_key(cand_sym)):
+                cand_paths.append(os.path.join(cache_dir, f"{prefix}{safe_sym}.json"))
+            for p_cand in cand_paths:
+                if p_cand in seen_paths:
+                    continue
+                seen_paths.add(p_cand)
+                cand_d = reader(p_cand)
                 if isinstance(cand_d, dict) and cand_d:
                     ts_v = first_epoch_sec(cand_d.get("ts"), cand_d.get("timestamp"), default=0.0, allow_iso=True) or 0.0
                     if best_d is None or ts_v > best_ts:

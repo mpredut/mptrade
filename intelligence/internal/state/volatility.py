@@ -10,6 +10,7 @@ from cachepaths import (
     CACHE_SHORT_TREND_FILENAME,
     cache_path,
     cache_symbol_variants,
+    scoped_cache_symbol_variants,
     canonical_symbol_key,
     resolve_cachedb_filepath,
 )
@@ -34,7 +35,7 @@ def _vol_symbol_variants(symbol: str) -> Tuple[str, ...]:
         return ()
     if canonical_symbol_key(symbol) == "USDCUSDT":
         return ("USDCUSDT",)
-    return tuple(cache_symbol_variants(symbol, include_base=True))
+    return tuple(scoped_cache_symbol_variants(symbol, quote_isolated=True, include_original=True, include_base=True))
 
 
 _VOL_FILE_CACHE: dict = {}

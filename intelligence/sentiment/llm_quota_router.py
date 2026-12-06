@@ -1737,6 +1737,14 @@ class LlmQuotaRouterMixin:
                     if exp_ts > now:
                         runtime_exhausted[str(m_name)] = exp_ts
 
+            runtime_unrecognized: Dict[str, float] = {}
+            prev_unrecognized = prev.get("runtime_unrecognized")
+            if same_oauth_account and isinstance(prev_unrecognized, dict):
+                for m_name, exp_val in prev_unrecognized.items():
+                    exp_ts = _normalize_expiry_ts(exp_val) or 0.0
+                    if exp_ts > now:
+                        runtime_unrecognized[str(m_name)] = exp_ts
+
             # External transport health & quotas are independent of the agy OAuth account: preserve active state.
             transport_health: Dict[str, Dict[str, Any]] = {}
             prev_health = prev.get("external_transport_health")
@@ -1814,6 +1822,8 @@ class LlmQuotaRouterMixin:
                 "last_alert_ts": prev_alert_ts,
                 "last_alert_tier": str(prev.get("last_alert_tier") or "ok") if same_oauth_account else "ok",
             }
+            if runtime_unrecognized:
+                snapshot["runtime_unrecognized"] = runtime_unrecognized
             if bucket_resets:
                 snapshot["bucket_resets"] = bucket_resets
             if latency_demoted:

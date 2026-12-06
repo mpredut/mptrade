@@ -74,6 +74,7 @@ class WhalePositioningSnapshot:
     taker_bar_ts_ms: Optional[int] = None
     open_interest_15m_change_pct: Optional[float] = None
     perp_flow_source: Optional[str] = None
+    funding_interval_hours: Optional[float] = None
 
     to_dict = asdict
 
@@ -113,6 +114,7 @@ class WhalePositioningSnapshot:
                 default=None,
             ),
             perp_flow_source=pfs_str,
+            funding_interval_hours=safe_pos_float(data.get("funding_interval_hours"), default=None),
         )
 
 
@@ -590,10 +592,11 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
         taker_ratio = (
             round(taker_buy / taker_sell, 4)
             if taker_buy > 0.0 and taker_sell > 0.0
-            else (0.0 if taker_sell > 0.0 else 1.0)
+            else (9.99 if taker_buy > 0.0 else (0.0 if taker_sell > 0.0 else 1.0))
         )
         oi_usd = 0.0
         funding_rate = self._resolve_cached_funding_rate(symbol, now=now)
+        funding_interval_hours: Optional[float] = 8.0 if funding_rate is not None else None
         funding_rate_8h_equiv = funding_rate
         try:
             ws_hub = getattr(self, "ws_hub", None)
@@ -606,6 +609,7 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
                 oi_usd = round(oi_c * m_px, 2)
                 if funding_rate is None:
                     funding_rate = _clean_dict_float(ctx, "funding", 0.0)
+                    funding_interval_hours = 1.0
                     # Hyperliquid quotes 1h funding; scale to 8h-equivalent only for classify_regime thresholds.
                     funding_rate_8h_equiv = funding_rate * 8.0
         except Exception:
@@ -637,6 +641,7 @@ class WhalePositioningCollector(_DiskBackedSymbolCollector):
             cvd_5m_usd=round(taker_buy - taker_sell, 0) if (taker_buy + taker_sell) > 0.0 else None,
             taker_bar_ts_ms=hl_last_trade_ts_ms,
             perp_flow_source="hl_recent_trades",
+            funding_interval_hours=funding_interval_hours,
         )
         return self._commit_snapshot(symbol, now, snapshot)
 

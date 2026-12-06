@@ -57,6 +57,7 @@ from cachepaths import (
     cache_24_price_filename,
     cache_path,
     cache_symbol_variants,
+    scoped_cache_symbol_variants,
     canonical_symbol_key,
     ensure_quote_suffix,
     get_cachedb_dir,
@@ -1012,7 +1013,7 @@ def _read_cached_price_history(
     )
     cutoff_ts = now_ts - win_sec
     history: List[Tuple[float, float]] = []
-    cand_symbols = cache_symbol_variants(symbol, include_base=True)
+    cand_symbols = scoped_cache_symbol_variants(symbol, quote_isolated=True, include_original=True, include_base=True)
 
     def _parse_tick(item: Any) -> Optional[Tuple[float, float]]:
         if isinstance(item, dict):

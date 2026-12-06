@@ -2371,6 +2371,48 @@ def filter_candidates_by_asset_class(candidates: object, *, is_equity: bool) -> 
     return [c for c in candidates if isinstance(c, str) and not has_equity_suffix(c)]
 
 
+def scoped_cache_symbol_variants(
+    symbol: object,
+    *,
+    venue: object = None,
+    quote_isolated: bool = True,
+    include_original: bool = True,
+    include_base: bool = False,
+    quotes: tuple[str, ...] | None = None,
+    include_compact_equity: bool = True,
+) -> list[str]:
+    """Return asset-class-isolated (and optionally quote-isolated) cache symbol lookup candidates."""
+    if not isinstance(symbol, str) or not symbol.strip():
+        return [symbol] if (include_original and isinstance(symbol, str)) else []
+    eff_quotes = (
+        quotes
+        if quotes is not None
+        else (
+            compatible_quote_suffixes(symbol, default_usd=DEFAULT_USD_QUOTES)
+            if quote_isolated
+            else ("USDC", "USDT", "USD", "EUR")
+        )
+    )
+    raw = cache_symbol_variants(
+        symbol,
+        include_original=include_original,
+        include_base=include_base,
+        quotes=eff_quotes,
+    )
+    is_eq = is_equity_venue_or_suffix(symbol, venue)
+    filtered = list(
+        filter_asset_class_variants(
+            symbol,
+            raw,
+            is_equity=is_eq,
+            include_compact_equity=include_compact_equity,
+        )
+    )
+    if not is_eq and not is_readonly_xstock_symbol(symbol):
+        filtered = [c for c in filtered if not is_readonly_xstock_symbol(c)]
+    return filtered
+
+
 def safe_float(val: object, default: float | None = 0.0) -> float | None:
     """Safely coerce ``val`` to finite float, rejecting booleans, None, non-finite values, and non-numeric objects."""
     if val is None or isinstance(val, bool):

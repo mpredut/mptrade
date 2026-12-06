@@ -80,6 +80,7 @@ from cachepaths import (
     cache_ohlc_24h_filename,
     cache_path,
     cache_symbol_variants,
+    scoped_cache_symbol_variants,
     cachedb_root_for_file,
     canonical_base_asset,
     canonical_symbol_key,
@@ -3871,7 +3872,18 @@ def resolve_ssot_price_from_cache(
     cands = list(
         dict.fromkeys(
             c
-            for c in (raw_s, sym_clean, sym_u, *cache_symbol_variants(raw_s, quotes=quotes))
+            for c in (
+                raw_s,
+                sym_clean,
+                sym_u,
+                *scoped_cache_symbol_variants(
+                    raw_s,
+                    quote_isolated=quote_isolated,
+                    include_original=False,
+                    include_base=False,
+                    quotes=quotes,
+                ),
+            )
             if isinstance(c, str) and c and "/" not in c
         )
     )

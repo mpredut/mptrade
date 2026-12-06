@@ -170,6 +170,7 @@ from intelligence.macro_sentiment_ssot import (
     load_microstructure_cycle_history,
     load_venue_balances_state,
     lookup_symbol_cache_items,
+    normalize_funding_8h_and_apr,
     resolve_read_json_cached,
     same_callable_anchor,
     save_microstructure_cycle_history,
@@ -823,6 +824,12 @@ def load_symbol_microstructure(
                         m_info["taker_ratio_5m"] = round(0.85 / 0.15, 4)
         if m_info.get("funding_rate") is None and (w_fr := safe_float(obj_attr(whale, "funding_rate"), default=None)) is not None:
             m_info["funding_rate"] = w_fr
+            if m_info.get("funding_interval_hours") is None:
+                w_fitv = safe_pos_float(obj_attr(whale, "funding_interval_hours"), default=None)
+                if w_fitv is not None:
+                    m_info["funding_interval_hours"] = w_fitv
+                elif str(m_info.get("perp_flow_source") or "").strip().lower() == "hl_recent_trades":
+                    m_info["funding_interval_hours"] = 1.0
     if is_equity_symbol(sym):
         for eq_zero_k in ("perp_spot_basis_bps", "funding_rate", "pred_funding_rate", "funding_annualized_pct"):
             if m_info.get(eq_zero_k) is not None:
@@ -867,8 +874,9 @@ def load_symbol_microstructure(
                         elif isinstance(rliq_src_s := rliq_doc.get("source"), str) and rliq_src_s.strip():
                             m_info["realized_liq_sources"] = [rliq_src_s.strip()]
     if m_info.get("funding_annualized_pct") is None and (fr_v := safe_float(m_info.get("funding_rate"), default=None)) is not None:
-        f_itv_fb = safe_pos_float(m_info.get("funding_interval_hours"), default=8.0) or 8.0
-        m_info["funding_annualized_pct"] = round(fr_v * (24.0 / f_itv_fb) * 365.0 * 100.0, 2)
+        default_itv = 1.0 if str(m_info.get("perp_flow_source") or "").strip().lower() == "hl_recent_trades" else 8.0
+        f_itv_fb = safe_pos_float(m_info.get("funding_interval_hours"), default=default_itv) or default_itv
+        _, m_info["funding_annualized_pct"] = normalize_funding_8h_and_apr(fr_v, interval_hours=f_itv_fb)
     for usd_k in ("oi_usd", "taker_buy_vol_usd", "taker_sell_vol_usd", "cvd_5m_usd", "cvd_15m_usd", "spot_cvd_15m_usd", "spot_vol_15m_usd", "agg_spot_cvd_15m_usd", "agg_spot_vol_15m_usd", "cvd_1h_usd", "cvd_4h_usd"):
         if (uv := safe_float(m_info.get(usd_k), default=None)) is not None:
             m_info[usd_k] = round(uv, 2)

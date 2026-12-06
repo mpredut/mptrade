@@ -20,6 +20,7 @@ from botcore import (
 )
 from cachepaths import (
     cache_symbol_variants,
+    scoped_cache_symbol_variants,
     compatible_quote_suffixes,
     filter_candidates_by_asset_class,
     is_equity_venue_or_suffix,
@@ -1073,7 +1074,9 @@ def summarize_active_ai_trade_plans(
             if (p_px := safe_pos_float(pos_hit.get("price"), default=None)) is not None:
                 return p_px
         if pt_map:
-            for cand in (sym, *cache_symbol_variants(sym, include_base=True)):
+            for cand in scoped_cache_symbol_variants(
+                sym, venue=ven, quote_isolated=True, include_original=True, include_base=True
+            ):
                 pinfo = casefold_get(pt_map, cand)
                 if isinstance(pinfo, dict):
                     if (c_px := safe_pos_float(pinfo.get("price"), default=None)) is not None:

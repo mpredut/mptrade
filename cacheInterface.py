@@ -1395,7 +1395,8 @@ class CacheManagerInterface(ABC):
                     )
                     return True
         except Exception as e:
-            self._restore_memory_state_locked(original_state)
+            with self.lock:
+                self._restore_memory_state_locked(original_state)
             return self._log_cache_file_error("compact JSONL", e)
 
     @staticmethod

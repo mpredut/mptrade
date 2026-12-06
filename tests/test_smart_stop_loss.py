@@ -772,3 +772,63 @@ def test_smartstoplossguard_helper_deduplications_iter182_s4():
     assert _format_price_part(None, None) == ""
     assert _is_buy_price_changed(100.0, 100.0) is False
     assert _is_buy_price_changed(100.0, 101.0) is True
+
+
+def test_wave_f_smart_sl_shadow_mode_pure_log_only_and_multi_venue_isolation(tmp_path, monkeypatch):
+    """Wave F: shadow mode never mutates grace tracker/disk/ntfy, and secondary venues isolate keys from Binance."""
+    state_file = tmp_path / "smart_stop_loss_state.json"
+    monkeypatch.setattr(ssl_guard, "_SMART_SL_STATE_FILE", str(state_file))
+    _clear_all_trackers()
+    ssl_guard._GRACE_FILE_MEMO.clear()
+    ssl_guard._LOADED_STATE_FILE_KEY = None
+
+    whale = _mock_whale(top_long=0.65, taker_ratio=1.10)
+    ob = _mock_ob()
+    now_s = time.time()
+
+    # 1. Shadow mode is purely log-only: zero tracker mutations, zero disk writes, zero ntfy alerts
+    with _capture_ntfy_alerts() as alerts:
+        shadow_g = SmartStopLossGuard(mode="shadow", grace_seconds=120.0)
+        ok_sh, reason_sh, _ = shadow_g.evaluate(
+            "HYPEUSDC", 0.030, 0.029, now=now_s, provider="binance",
+            current_price=30.0, buy_price=31.0, whale_snapshot=whale, orderbook_snapshot=ob,
+        )
+        assert ok_sh is True and "shadow_defer" in reason_sh
+        assert _GRACE_TRACKER == {}
+        assert not state_file.exists()
+        assert alerts == []
+
+        # 2. Enforce mode isolates Binance ('HYPEUSDC') and Hyperliquid ('hyperliquid:HYPEUSDC')
+        enf_g = SmartStopLossGuard(mode="enforce", grace_seconds=120.0)
+        ok_bn, _, _ = enf_g.evaluate(
+            "HYPEUSDC", 0.030, 0.029, now=now_s, provider="binance",
+            current_price=30.0, buy_price=31.0, whale_snapshot=whale, orderbook_snapshot=ob,
+        )
+        ok_hl, _, _ = enf_g.evaluate(
+            "HYPEUSDC", 0.031, 0.029, now=now_s + 5.0, provider="hyperliquid",
+            current_price=29.9, buy_price=31.5, whale_snapshot=whale, orderbook_snapshot=ob,
+        )
+        assert ok_bn is False and ok_hl is False
+        assert "HYPEUSDC" in _GRACE_TRACKER
+        assert "hyperliquid:HYPEUSDC" in _GRACE_TRACKER
+
+        # Shadow evaluation on disaster floor must NOT clear active enforce grace
+        ok_sh_df, _, _ = shadow_g.evaluate(
+            "HYPEUSDC", 0.050, 0.029, now=now_s + 10.0, provider="hyperliquid",
+            whale_snapshot=whale, orderbook_snapshot=ob,
+        )
+        assert ok_sh_df is True
+        assert "hyperliquid:HYPEUSDC" in _GRACE_TRACKER
+
+        # Disk reload preserves venue-scoped keys cleanly
+        _GRACE_TRACKER.clear()
+        ssl_guard._GRACE_FILE_MEMO.clear()
+        ssl_guard._LOADED_STATE_FILE_KEY = None
+        reloaded = ssl_guard._load_grace_state(is_sim=False, now_ts=now_s + 15.0)
+        assert "HYPEUSDC" in reloaded and "hyperliquid:HYPEUSDC" in reloaded
+
+        # Recovering Hyperliquid leaves Binance active
+        assert enf_g.on_recovered("HYPEUSDC", 0.020, 0.029, now=now_s + 20.0, provider="hyperliquid", batch=False) is True
+        assert "hyperliquid:HYPEUSDC" not in _GRACE_TRACKER
+        assert "HYPEUSDC" in _GRACE_TRACKER
+

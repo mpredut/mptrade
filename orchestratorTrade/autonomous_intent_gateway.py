@@ -179,7 +179,10 @@ from providers.order_id_context import (
 )
 from providers.order_ohlc_utils import extract_executed_qty, extract_remaining_qty
 from providers.order_status_ssot import is_non_fill_order_status
-from providers.portfolio_state_store import resolve_kraken_trade_cache_position
+from providers.portfolio_state_store import (
+    load_portfolio_positions_state_dict,
+    resolve_kraken_trade_cache_position,
+)
 from providers.quantity import clamp_notional_to_wallet_balance, resolve_assets
 from providers.venue_fee_maintenance import build_persisted_venue_fee_resolver, read_persisted_venue_fee_spec
 from state_io import cachedb_exists, read_json_dict
@@ -616,6 +619,30 @@ class AutonomousIntentGateway:
             if venue:
                 prices[f"{venue}:{symbol}"] = sp
         return prices
+
+    def _load_tradable_positions_for_scorecard(self) -> Optional[List[Dict[str, Any]]]:
+        """Load cached Layer 5 portfolio positions so scorecard skips externally closed BUY lots."""
+        try:
+            pos_map = load_portfolio_positions_state_dict(getattr(self, "cache_dir", None))
+        except Exception:
+            return None
+        if not isinstance(pos_map, dict) or not pos_map:
+            return None
+        rows: List[Dict[str, Any]] = []
+        for k, v in pos_map.items():
+            if not isinstance(k, str) or not k.startswith("pos:") or not isinstance(v, dict):
+                continue
+            parts = k.split(":", 2)
+            p_ven = str(v.get("venue") or (parts[1] if len(parts) >= 2 else "")).strip().lower()
+            p_sym = str(v.get("symbol") or (parts[2] if len(parts) >= 3 else "")).strip()
+            if not p_sym:
+                continue
+            row = dict(v)
+            row["symbol"] = p_sym
+            if p_ven:
+                row["venue"] = p_ven
+            rows.append(row)
+        return rows or None
 
     @staticmethod
     def _resolve_recent_bot_opposite_fill(
@@ -1428,6 +1455,7 @@ class AutonomousIntentGateway:
             sc_fee_resolver = build_persisted_round_trip_fee_resolver(
                 getattr(self, "cache_dir", None), now_ts=now_ts
             )
+            sc_positions = self._load_tradable_positions_for_scorecard()
             scorecard = evaluate_ai_decision_scorecard(
                 all_intents,
                 now_ts=now_ts,
@@ -1437,6 +1465,7 @@ class AutonomousIntentGateway:
                 cooldown_hours=sc_cd_h,
                 scope=sc_scope,
                 fee_resolver=sc_fee_resolver,
+                tradable_positions=sc_positions,
             )
             if scorecard.get("buy_shadow_active"):
                 sc_reason = str(scorecard.get("reason") or "ai_scorecard_buy_shadow_cooldown")
