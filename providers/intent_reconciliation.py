@@ -366,6 +366,21 @@ def _scan_matching_audit_records(
     return matched_records, matched_exec_records, submitted_qty_by_id, any_audit_seen_ids, submit_requested_by_id, has_audit_files
 
 
+def _build_submit_unknown_payload(symbol: Any, side: str, *, orig_qty: Any = None, client_order_id: Any = None, reason: Any = None) -> dict[str, Any]:
+    """Build canonical ``SUBMIT_UNKNOWN`` reconciliation ``execution_payload`` dict."""
+    payload: dict[str, Any] = {
+        "symbol": symbol, "side": side, "executedQty": "", "cummulativeQuoteQty": "",
+        "status": "UNKNOWN", "submission_state": "unknown", "reconciled_from_audit": True,
+    }
+    if orig_qty is not None:
+        payload["origQty"] = str(orig_qty)
+    if cid := clean_order_id(client_order_id):
+        payload["clientOrderId"] = cid
+    if clean_reason := clean_scalar_str(reason):
+        payload["reason"] = clean_reason
+    return payload
+
+
 def _apply_failed_intent_audit_record(
     intent: dict[str, Any],
     rec: dict[str, Any],
@@ -393,21 +408,10 @@ def _apply_failed_intent_audit_record(
     if ev == "submit_unknown":
         if st_up == "SUBMIT_UNKNOWN":
             return False
-        exec_payload: dict[str, Any] = {
-            "symbol": sym_val,
-            "side": side_u,
-            "executedQty": "",
-            "cummulativeQuoteQty": "",
-            "status": "UNKNOWN",
-            "submission_state": "unknown",
-            "reconciled_from_audit": True,
-        }
-        if orig_q is not None:
-            exec_payload["origQty"] = str(orig_q)
-        if cid_unk := clean_order_id(rec.get("client_order_id")):
-            exec_payload["clientOrderId"] = cid_unk
-        if reason_unk := (clean_scalar_str(rec.get("reason")) or clean_scalar_str(rec.get("failure_reason"))):
-            exec_payload["reason"] = reason_unk
+        exec_payload = _build_submit_unknown_payload(
+            sym_val, side_u, orig_qty=orig_q, client_order_id=rec.get("client_order_id"),
+            reason=rec.get("reason") or rec.get("failure_reason"),
+        )
         intent["execution_payload"] = exec_payload
         _record_intent_state(
             intent,
@@ -586,19 +590,11 @@ def reconcile_intents_from_execution_audit(
             ):
                 if iid_p in submit_requested_by_id:
                     req_rec = submit_requested_by_id[iid_p]
-                    exec_payload: dict[str, Any] = {
-                        "symbol": _clean_intent_symbol(req_rec.get("symbol")) or _clean_intent_symbol(item_p.get("symbol")) or None,
-                        "side": extract_intent_side(req_rec) or extract_intent_side(item_p) or "",
-                        "executedQty": "",
-                        "cummulativeQuoteQty": "",
-                        "status": "UNKNOWN",
-                        "submission_state": "unknown",
-                        "reconciled_from_audit": True,
-                    }
-                    if req_rec.get("qty") is not None:
-                        exec_payload["origQty"] = str(req_rec.get("qty"))
-                    if cid_req := clean_order_id(req_rec.get("client_order_id")):
-                        exec_payload["clientOrderId"] = cid_req
+                    exec_payload = _build_submit_unknown_payload(
+                        _clean_intent_symbol(req_rec.get("symbol")) or _clean_intent_symbol(item_p.get("symbol")) or None,
+                        extract_intent_side(req_rec) or extract_intent_side(item_p) or "",
+                        orig_qty=req_rec.get("qty"), client_order_id=req_rec.get("client_order_id"),
+                    )
                     item_p["execution_payload"] = exec_payload
                     _record_intent_state(
                         item_p,

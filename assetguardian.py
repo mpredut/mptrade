@@ -27,6 +27,7 @@ from order_lifecycle import (
     preempt_lower_priority_open_orders,
     propagate_submission_refusal,
     resolve_dynamic_reprice_bounds,
+    resolve_near_market_execution_price,
     restore_cancelled_instrument_orders,
 )
 from providers.venue_fee_maintenance import (
@@ -1075,6 +1076,45 @@ def _build_assetguardian_place_kwargs(
     return place_kw
 
 
+def _prepare_and_place_ag_order(
+    venue: str, provider, symbol: str, side: str, ref_price: float, qty_or_fn, *,
+    wait_for_trend: bool, bypass_guards: set[str], client_order_id, motivation: str,
+    refuse_return, before_log=None, ok_log=None, fail_log=None, err_prefix: str = "ERROR placing",
+):
+    """Resolve near-market crossing price, build AssetGuardian intent kwargs, and submit via ``mkt.place``."""
+    try:
+        skip_tick = hasattr(mkt.place, "_mock_name") or not callable(getattr(provider, "price_tick_size", None))
+        use_crossing, submit_price = resolve_near_market_execution_price(
+            venue, symbol, side, ref_price, market_api=mkt, skip_live_tick_lookup=skip_tick,
+            crossing_fn=allows_near_market_crossing, bounds_fn=resolve_dynamic_reprice_bounds,
+            price_fn=compute_near_market_limit_price,
+        )
+        qty = qty_or_fn(submit_price) if callable(qty_or_fn) else qty_or_fn
+        if qty <= 0:
+            return _refuse_submit("zero_qty", refuse_return, f"[{symbol}] Computed {side} qty <= 0; skip.")
+        place_kw = _build_assetguardian_place_kwargs(
+            venue=venue, symbol=symbol, side=side, qty=qty, submit_price=submit_price,
+            reference_price=ref_price, crossing_allowed=use_crossing, wait_for_trend=wait_for_trend,
+            bypass_guards=bypass_guards, client_order_id=client_order_id, motivation=motivation,
+        )
+    except Exception as e:
+        return _refuse_submit("prepare_error", refuse_return, f"ERROR building {side} intent for {symbol}: {e}")
+    if callable(before_log):
+        before_log(qty)
+    try:
+        order = mkt.place(symbol, side, submit_price, qty, **place_kw)
+        if order:
+            if callable(ok_log):
+                ok_log(qty)
+            return order
+        if callable(fail_log):
+            fail_log(qty)
+        return None
+    except Exception as e:
+        print(f"{err_prefix} {symbol}: {e}")
+        return None
+
+
 def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold, *, wait_for_trend=None):
     """Submit one explicit SELL tier and return the native order response."""
     _LAST_SUBMIT_OUTCOME.clear()
@@ -1083,9 +1123,7 @@ def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold, *, w
         pname = _provider_name_for(symbol)
         provider = mkt.provider_by_name(pname)
         if provider is None:
-            return _refuse_submit(
-                "provider_unavailable", None, f"[{symbol}] {pname} provider unavailable; skip SELL fail-closed."
-            )
+            return _refuse_submit("provider_unavailable", None, f"[{symbol}] {pname} provider unavailable; skip SELL fail-closed.")
         free_qty = _finite_float(provider.free_balance(base_asset), positive=True)
         requested_qty = _finite_float(qty, positive=True)
         price = _finite_float(current_price, positive=True)
@@ -1098,58 +1136,22 @@ def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold, *, w
     qty_to_sell = min(requested_qty, free_qty)
     if qty_to_sell <= 0:
         return _refuse_submit("zero_qty", None, f"[{symbol}] SELL tier has no reconciled free quantity.")
-    try:
-        use_crossing = allows_near_market_crossing(pname, symbol)
-        submit_price = price
-        if use_crossing:
-            eff_min_proc, _, _, _ = resolve_dynamic_reprice_bounds(
-                symbol,
-                price,
-                market_api=mkt,
-                skip_live_tick_lookup=(
-                    hasattr(mkt.place, "_mock_name")
-                    or not callable(getattr(provider, "price_tick_size", None))
-                ),
-            )
-            submit_price = compute_near_market_limit_price("SELL", price, eff_min_proc / 100.0, crossing=True)
-        eff_wait_trend = _og.gt_s_enforce_sell_enabled() if wait_for_trend is None else _parse_bool_flag(wait_for_trend, False)
-        place_kw = _build_assetguardian_place_kwargs(
-            venue=pname,
-            symbol=symbol,
-            side="SELL",
-            qty=qty_to_sell,
-            submit_price=submit_price,
-            reference_price=price,
-            crossing_allowed=use_crossing,
-            wait_for_trend=eff_wait_trend,
-            bypass_guards={"G_QLIMIT1"},
-            client_order_id=client_order_id,
-            motivation=f"assetguardian_growth_exit_tier_{tier_threshold:g}",
-        )
-    except Exception as e:
-        return _refuse_submit("prepare_error", None, f"ERROR building SELL intent for {symbol}: {e}")
-    try:
-        order = mkt.place(symbol, "SELL", submit_price, qty_to_sell, **place_kw)
-        if order:
-            print(
-                f" SELL tier submitted: {symbol} requested={requested_qty:.8f} "
-                f"free={free_qty:.8f} submitted_cap={qty_to_sell:.8f} clientOrderId={client_order_id}"
-            )
-            return order
-        print(f" SELL tier not accepted: {symbol} qty={qty_to_sell}")
-        return None
-    except Exception as e:
-        print(f"ERROR selling {symbol}: {e}")
-        return None
+    eff_wait_trend = _og.gt_s_enforce_sell_enabled() if wait_for_trend is None else _parse_bool_flag(wait_for_trend, False)
+    return _prepare_and_place_ag_order(
+        pname, provider, symbol, "SELL", price, qty_to_sell,
+        wait_for_trend=eff_wait_trend, bypass_guards={"G_QLIMIT1"}, client_order_id=client_order_id,
+        motivation=f"assetguardian_growth_exit_tier_{tier_threshold:g}", refuse_return=None,
+        ok_log=lambda q: print(
+            f" SELL tier submitted: {symbol} requested={requested_qty:.8f} "
+            f"free={free_qty:.8f} submitted_cap={q:.8f} clientOrderId={client_order_id}"
+        ),
+        fail_log=lambda q: print(f" SELL tier not accepted: {symbol} qty={q}"), err_prefix="ERROR selling",
+    )
 
 
 def buy_with_all_cash(
-    buy_symbol,
-    cash_ratio=BUY_USE_CASH_RATIO,
-    cash_amount=None,
-    client_order_id=None,
-    respect_guard=False,
-    wait_for_trend=True,
+    buy_symbol, cash_ratio=BUY_USE_CASH_RATIO, cash_amount=None,
+    client_order_id=None, respect_guard=False, wait_for_trend=True,
 ):
     _LAST_SUBMIT_OUTCOME.clear()
     try:
@@ -1160,76 +1162,36 @@ def buy_with_all_cash(
         pname = _provider_name_for(buy_symbol)
         provider = mkt.provider_by_name(pname)
         if provider is None:
-            return _refuse_submit(
-                "provider_unavailable", False, f"[{buy_symbol}] {pname} provider unavailable; skip BUY fail-closed."
-            )
+            return _refuse_submit("provider_unavailable", False, f"[{buy_symbol}] {pname} provider unavailable; skip BUY fail-closed.")
         free_cash = _finite_float(provider.free_balance(quote_asset), positive=True)
         current_price = _finite_float(api.get_current_price(buy_symbol), positive=True)
     except Exception as e:
         return _refuse_submit("prepare_error", False, f"ERROR preparing buy for {buy_symbol}: {e}")
     print(f"[DEBUG] buy check symbol={buy_symbol}, quote={quote_asset}, free_cash={free_cash}, current_price={current_price}")
-
     if free_cash is None:
         return _refuse_submit("no_free_cash", False, f" No valid available {quote_asset} balance; skip buy fail-closed.")
     if current_price is None:
         return _refuse_submit("invalid_price", False, f" Invalid current price for {buy_symbol}.")
-
     requested_cash = free_cash * cash_ratio if cash_amount is None else _finite_float(cash_amount, positive=True)
     if requested_cash is None:
         return _refuse_submit("invalid_requested_cash", False, " Invalid requested cash amount for buy.")
     cash_to_use = min(requested_cash, free_cash * BUY_USE_CASH_RATIO)
-    try:
-        use_crossing = allows_near_market_crossing(pname, buy_symbol)
-        submit_price = current_price
-        if use_crossing:
-            eff_min_proc, _, _, _ = resolve_dynamic_reprice_bounds(
-                buy_symbol,
-                current_price,
-                market_api=mkt,
-                skip_live_tick_lookup=(
-                    hasattr(mkt.place, "_mock_name")
-                    or not callable(getattr(provider, "price_tick_size", None))
-                ),
-            )
-            submit_price = compute_near_market_limit_price("BUY", current_price, eff_min_proc / 100.0, crossing=True)
-        qty = cash_to_use / submit_price
-        if qty <= 0:
-            return _refuse_submit("zero_qty", False, " Computed qty <= 0. Skip buy.")
-        bypass_guards = (
-            {"G_QLIMIT1"}
-            if _parse_bool_flag(respect_guard, default=False)
-            else {"G_PROF", "G_QLIMIT1", "G_QLIMIT2", "GI_OBOOK", "GI_WHALE", "GI_FUNDING", "GLLM1", "GLLM2", "GLLM3"}
-        )
-        place_kw = _build_assetguardian_place_kwargs(
-            venue=pname,
-            symbol=buy_symbol,
-            side="BUY",
-            qty=qty,
-            submit_price=submit_price,
-            reference_price=current_price,
-            crossing_allowed=use_crossing,
-            wait_for_trend=bool(wait_for_trend),
-            bypass_guards=bypass_guards,
-            client_order_id=client_order_id,
-            motivation="assetguardian_drawdown_buy",
-        )
-    except Exception as e:
-        return _refuse_submit("prepare_error", False, f"ERROR building BUY intent for {buy_symbol}: {e}")
-
-    print(
-        f" BUY trigger active -> symbol={buy_symbol}, using {cash_to_use:.6f} {quote_asset} "
-        f"(safe cap {cash_ratio*100:.2f}% of free cash), qty={qty:.8f}"
+    bypass_guards = (
+        {"G_QLIMIT1"}
+        if _parse_bool_flag(respect_guard, default=False)
+        else {"G_PROF", "G_QLIMIT1", "G_QLIMIT2", "GI_OBOOK", "GI_WHALE", "GI_FUNDING", "GLLM1", "GLLM2", "GLLM3"}
     )
-    try:
-        order = mkt.place(buy_symbol, "BUY", submit_price, qty, **place_kw)
-        if order:
-            print(f" BUY safe-order sent: {buy_symbol}, qty={qty:.8f}")
-            return order
-        print(f" BUY safe-order failed: {buy_symbol}, qty={qty:.8f}")
-        return None
-    except Exception as e:
-        print(f"ERROR buying {buy_symbol}: {e}")
-        return None
+    return _prepare_and_place_ag_order(
+        pname, provider, buy_symbol, "BUY", current_price, lambda px: cash_to_use / px,
+        wait_for_trend=bool(wait_for_trend), bypass_guards=bypass_guards, client_order_id=client_order_id,
+        motivation="assetguardian_drawdown_buy", refuse_return=False,
+        before_log=lambda q: print(
+            f" BUY trigger active -> symbol={buy_symbol}, using {cash_to_use:.6f} {quote_asset} "
+            f"(safe cap {cash_ratio*100:.2f}% of free cash), qty={q:.8f}"
+        ),
+        ok_log=lambda q: print(f" BUY safe-order sent: {buy_symbol}, qty={q:.8f}"),
+        fail_log=lambda q: print(f" BUY safe-order failed: {buy_symbol}, qty={q:.8f}"), err_prefix="ERROR buying",
+    )
 
 
 def _completed_tier_values(state):

@@ -66,7 +66,11 @@ from .order_status_ssot import (
 )
 from .quantity import _floor_qty_decimals, round_provider_qty
 from .strategy_executor import OrderNotFound
-from .venue_fee_maintenance import allows_near_market_crossing
+from .venue_fee_maintenance import (
+    DEFAULT_NEAR_MARKET_OFFSET_RATIO,
+    allows_near_market_crossing,
+    compute_near_market_limit_price,
+)
 
 # Protective IOC slippage ceiling (50 bps) for high-conviction AI MARKET orders on venues with IOC-based market orders.
 AI_MARKET_MAX_SLIPPAGE_RATIO: float = 0.005
@@ -559,6 +563,17 @@ def _call_inst_or_provider_order_lookup(
     return None
 
 
+def _extract_order_status_and_filled_qty(st: Any) -> tuple[str, Any]:
+    """Return ``(lower_status, filled_qty)`` from a dict or ``OrderStatus`` object."""
+    st_lc = (clean_scalar_str(st.get("status") if isinstance(st, dict) else getattr(st, "status", None)) or "").lower()
+    raw_fq = (
+        (extract_executed_qty(st) or safe_pos_float(st.get("filled_qty"), default=0.0) or 0.0)
+        if isinstance(st, dict)
+        else getattr(st, "filled_qty", 0.0)
+    )
+    return st_lc, raw_fq
+
+
 def _missing_target_order_blocks_replacement(
     inst: Any,
     order_id: str,
@@ -585,14 +600,9 @@ def _missing_target_order_blocks_replacement(
         )
         if st_side in ("BUY", "SELL") and st_side != want_side:
             return False
-    st_lc = (clean_scalar_str(st.get("status") if isinstance(st, dict) else getattr(st, "status", None)) or "").lower()
+    st_lc, raw_fq = _extract_order_status_and_filled_qty(st)
     if not st_lc:
         return bool(fail_closed_on_error)
-    raw_fq = (
-        (extract_executed_qty(st) or safe_pos_float(st.get("filled_qty"), default=0.0) or 0.0)
-        if isinstance(st, dict)
-        else getattr(st, "filled_qty", 0.0)
-    )
     return is_active_or_filled_status(st_lc, raw_fq)
 
 
@@ -1014,8 +1024,7 @@ def resolve_intent_execution_price(
                 })
             elif can_cross:
                 # Fee-eligible venue: urgent limit_price=null uses bounded crossing LIMIT.
-                cross_mult = 1.0008 if dec_norm == "BUY" else 0.9992
-                price = round(live_px * cross_mult, 8)
+                price = round(compute_near_market_limit_price(dec_norm, live_px, DEFAULT_NEAR_MARKET_OFFSET_RATIO, crossing=True), 8)
                 allow_crossing = True
         else:
             is_crossing_req = (dec_norm == "BUY" and limit_px > live_px) or (dec_norm == "SELL" and limit_px < live_px)
@@ -1031,8 +1040,7 @@ def resolve_intent_execution_price(
                 price = min(limit_px, cap_px) if dec_norm == "BUY" else max(limit_px, cap_px)
                 allow_crossing = True
     elif can_cross:
-        cross_mult = 1.0008 if dec_norm == "BUY" else 0.9992
-        price = round(live_px * cross_mult, 8)
+        price = round(compute_near_market_limit_price(dec_norm, live_px, DEFAULT_NEAR_MARKET_OFFSET_RATIO, crossing=True), 8)
         allow_crossing = True
     intent["order_type"] = "LIMIT"
     intent["limit_price"] = price
@@ -1269,12 +1277,7 @@ def reconcile_open_intent_by_client_id(
             })
             return True
         if st_check is not None:
-            chk_st = (
-                clean_scalar_str(
-                    st_check.get("status") if isinstance(st_check, dict) else getattr(st_check, "status", None)
-                )
-                or ""
-            ).lower()
+            chk_st, chk_fq = _extract_order_status_and_filled_qty(st_check)
             if not chk_st:
                 append_intent_history(intent, {
                     "ts": now_ts,
@@ -1282,11 +1285,6 @@ def reconcile_open_intent_by_client_id(
                     "reason": "order_status_empty",
                 })
                 return True
-            chk_fq = (
-                (extract_executed_qty(st_check) or safe_pos_float(st_check.get("filled_qty"), default=0.0) or 0.0)
-                if isinstance(st_check, dict)
-                else getattr(st_check, "filled_qty", 0.0)
-            )
             if is_active_or_filled_status(chk_st, chk_fq):
                 matched_cid = (clean_scalar_str(extract_client_order_id(found, default="")) or base_cid).lower()
                 return _adopt(found, matched_cid)

@@ -29,6 +29,7 @@ from order_executor.policy import (
     resolve_execution_policy,
     should_escalate_to_market,
 )
+from order_executor.submission import build_producer_place_kwargs
 import order_retry
 import order_lifecycle
 from state_stores.monitororder_state import MonitororderStateStore
@@ -337,29 +338,24 @@ def save_monitororder_state(
     target = path if path is not None else _monitororder_state_path
     if target is None and _api_is_mocked():
         return False
+    def _pos_float_map(src: dict) -> dict[str, float]:
+        return {
+            str(k): val
+            for k, v in src.items()
+            if (val := safe_pos_float(v, default=None)) is not None
+        }
+
     eff_now = safe_pos_float(now_ts, default=None) or time.time()
     payload = {
         "schema_version": 1,
-        "initial_sell_prices": {
-            str(k): px
-            for k, v in initial_sell_prices.items()
-            if (px := safe_pos_float(v, default=None)) is not None
-        },
-        "initial_buy_prices": {
-            str(k): px
-            for k, v in initial_buy_prices.items()
-            if (px := safe_pos_float(v, default=None)) is not None
-        },
+        "initial_sell_prices": _pos_float_map(initial_sell_prices),
+        "initial_buy_prices": _pos_float_map(initial_buy_prices),
         "reprice_refusal_cooldowns": {
             str(k): [until_f, str(reason_s), str(tier_s)]
             for k, (until_ts, reason_s, tier_s) in list(_reprice_refusal_cooldowns.items())
             if (until_f := safe_pos_float(until_ts, default=None)) is not None and until_f > eff_now
         },
-        "near_market_since": {
-            str(k): ts
-            for k, v in _near_market_since.items()
-            if (ts := safe_pos_float(v, default=None)) is not None
-        },
+        "near_market_since": _pos_float_map(_near_market_since),
         "seen_outside_band_order_ids": list(_seen_outside_band_order_ids),
         "derived_replacement_order_ids": list(_derived_replacement_order_ids),
     }
@@ -486,14 +482,10 @@ def _record_replacement_success(
         "price": new_price,
         "quantity": quantity,
     }
-    orig_init_px = None
-    for old_k in (order_id, oid_str, exact_nonneg_int(oid_str, default=None)):
-        if old_k is not None:
-            cand = safe_pos_float(initial_prices.pop(old_k, None), default=None)
-            if cand is not None and orig_init_px is None:
-                orig_init_px = cand
-    if orig_init_px is None:
-        orig_init_px = price_f
+    orig_init_px = (
+        _pop_order_id_float(initial_prices, order_id, oid_str, exact_nonneg_int(oid_str, default=None))[0]
+        or price_f
+    )
     lru_dict_put(initial_prices, raw_new_id, orig_init_px, MAX_TRACKED_ORDER_IDS)
     _mark_state_dirty()
     print(f"Updated order from {price} to {new_price}. New ID: {raw_new_id} (derived replacement)")
@@ -633,11 +625,9 @@ def _seed_initial_order_price(
     """Resolve and cache the original emission price for ``order_id`` across derived replacements."""
     init_px_f = safe_pos_float(initial_prices.get(order_id), default=None)
     if init_px_f is None:
-        for alt_k in (oid_str, exact_nonneg_int(oid_str, default=None), *_cid_lookup_keys(cid)):
-            if alt_k is not None and alt_k in initial_prices:
-                init_px_f = safe_pos_float(initial_prices.pop(alt_k, None), default=None)
-                if init_px_f is not None:
-                    break
+        init_px_f, _ = _pop_order_id_float(
+            initial_prices, oid_str, exact_nonneg_int(oid_str, default=None), *_cid_lookup_keys(cid)
+        )
     if init_px_f is not None:
         initial_prices[order_id] = init_px_f
         return init_px_f
@@ -709,30 +699,57 @@ def _evaluate_near_market_state(
     return max(0.0, now_ts - _near_market_since[oid_str])
 
 
+def _pop_order_id_float(mapping: dict, *keys) -> tuple[float | None, bool]:
+    """Pop all matching ``keys`` from ``mapping`` and return ``(first_positive_float, any_removed)``."""
+    found = None
+    removed = False
+    for key in keys:
+        if key is not None and key in mapping:
+            raw = mapping.pop(key, None)
+            removed = True
+            if found is None:
+                found = safe_pos_float(raw, default=None)
+    return found, removed
+
+
+def _improves_fill_monotonically(
+    symbol: str, order_type: str, target_price: float, current_order_price: float
+) -> tuple[bool, float]:
+    """Return ``(improves_toward_fill, rounded_target_price)`` without pushing an order away from spot."""
+    round_px = getattr(mkt, "round_price", None)
+    eff_px = (
+        safe_pos_float(round_px(symbol, target_price), default=target_price)
+        if (callable(round_px) and not hasattr(round_px, "_mock_name"))
+        else target_price
+    )
+    improves = (
+        (eff_px < current_order_price - 1e-12 and target_price < current_order_price - 1e-12)
+        if order_type == "SELL"
+        else (eff_px > current_order_price + 1e-12 and target_price > current_order_price + 1e-12)
+    )
+    return improves, eff_px
+
+
 def _build_replace_place_kwargs(
-    *,
-    replace_kind: str,
-    replace_post_only: bool,
-    replace_bypass_guards: list[str],
-    replace_wait_for_trend: bool,
-    escalate_to_market: bool,
-    bypass_as_set: bool = False,
-    extra: dict | None = None,
+    symbol: str, order_type: str, quantity: float, new_price: float, provider_name: str, *,
+    replace_kind: str, replace_post_only: bool, replace_bypass_guards: list[str],
+    replace_wait_for_trend: bool, escalate_to_market: bool,
+    owner: str = "monitororder", bypass_as_set: bool = False, extra: dict | None = None,
 ) -> dict:
-    """Build canonical replacement kwargs shared across outbox lease, native replace, and cancel+place."""
-    kw = {
-        "smart": False,
-        "post_only": False if escalate_to_market else replace_post_only,
-        "kind": replace_kind,
-        "bypass_guards": set(replace_bypass_guards) if bypass_as_set else list(replace_bypass_guards),
-        "allow_math_reference_sell": True,
-        "wait_for_trend": replace_wait_for_trend,
-    }
-    if escalate_to_market:
-        kw["force"] = True
-        kw["market"] = True
-    if extra:
-        kw.update(extra)
+    """Build canonical replacement kwargs via ``OrderIntent`` + ``ExecutionPolicy``."""
+    extra_kw: dict = {"allow_math_reference_sell": True, **({"market": True} if escalate_to_market else {}), **(extra or {})}
+    kw = build_producer_place_kwargs(
+        owner=owner or "monitororder", venue=provider_name, symbol=symbol, side=order_type,
+        qty=safe_pos_float(quantity, default=None),
+        limit_price=None if escalate_to_market else safe_pos_float(new_price, default=None),
+        reference_price=safe_pos_float(new_price, default=None),
+        is_market=escalate_to_market, crossing_allowed=not replace_post_only,
+        wait_for_trend=replace_wait_for_trend, kind=replace_kind,
+        bypass_guards=replace_bypass_guards, extra_kwargs=extra_kw,
+    )
+    if not (extra and "caller_owns_retry" in extra):
+        kw.pop("caller_owns_retry", None)
+    kw["bypass_guards"] = set(replace_bypass_guards) if bypass_as_set else list(replace_bypass_guards)
     return kw
 
 
@@ -843,15 +860,8 @@ def _compute_reprice_target_price(
         order_type, current_price, eff_reprice_offset, crossing=use_crossing
     )
 
-    effective_new_price = new_price
-    round_px = getattr(mkt, "round_price", None)
-    if callable(round_px) and not hasattr(round_px, "_mock_name"):
-        effective_new_price = safe_pos_float(round_px(symbol, new_price), default=new_price)
-    # Strictly monotonic toward execution: never push a SELL up or a BUY down away from fill.
-    moves_toward_fill = (
-        (effective_new_price < price_f - 1e-12 and new_price < price_f - 1e-12)
-        if order_type == "SELL"
-        else (effective_new_price > price_f + 1e-12 and new_price > price_f + 1e-12)
+    moves_toward_fill, effective_new_price = _improves_fill_monotonically(
+        symbol, order_type, new_price, price_f
     )
     if not moves_toward_fill:
         print(
@@ -898,16 +908,11 @@ def _lease_replacement_and_preflight(
     else:
         replacement_ttl = max(60.0, effective_ttl - age_sec) if has_explicit_ttl else None
     outbox_kwargs = _build_replace_place_kwargs(
-        replace_kind=replace_kind,
-        replace_post_only=replace_post_only,
-        replace_bypass_guards=replace_bypass_guards,
-        replace_wait_for_trend=replace_wait_for_trend,
+        symbol, order_type, quantity, new_price, provider_name, owner=owner,
+        replace_kind=replace_kind, replace_post_only=replace_post_only,
+        replace_bypass_guards=replace_bypass_guards, replace_wait_for_trend=replace_wait_for_trend,
         escalate_to_market=escalate_to_market,
-        extra={
-            "prefix": replace_pfx,
-            "parent_client_order_id": cid,
-            "parent_owner": owner,
-        },
+        extra={"prefix": replace_pfx, "parent_client_order_id": cid, "parent_owner": owner},
     )
     replacement_id = order_retry.enqueue(
         symbol, order_type, quantity,
@@ -990,6 +995,7 @@ def _dispatch_native_or_cancel_replace(
     replace_wait_for_trend: bool,
     replace_post_only: bool = True,
     escalate_to_market: bool = False,
+    owner: str = "monitororder",
     orders: dict,
     initial_prices: dict,
 ) -> None:
@@ -1011,19 +1017,14 @@ def _dispatch_native_or_cancel_replace(
         locked_balance = quantity if order_type == "SELL" else quantity * price_f
         native_outcome = {}
         native_kw = _build_replace_place_kwargs(
-            replace_kind="monitor_order_replace",
-            replace_post_only=replace_post_only,
-            replace_bypass_guards=replace_bypass_guards,
-            replace_wait_for_trend=replace_wait_for_trend,
-            escalate_to_market=False,
-            bypass_as_set=True,
+            symbol, order_type, quantity, new_price, provider_name, owner=owner,
+            replace_kind="monitor_order_replace", replace_post_only=replace_post_only,
+            replace_bypass_guards=replace_bypass_guards, replace_wait_for_trend=replace_wait_for_trend,
+            escalate_to_market=False, bypass_as_set=True,
             extra={
-                "caller_owns_retry": True,
-                "client_order_id": client_order_id,
-                "replaces_order_id": order_id,
-                "replaces_locked_balance": locked_balance,
-                "_outcome_context": native_outcome,
-                "cache_permit": cache_permit,
+                "caller_owns_retry": True, "client_order_id": client_order_id,
+                "replaces_order_id": order_id, "replaces_locked_balance": locked_balance,
+                "_outcome_context": native_outcome, "cache_permit": cache_permit,
             },
         )
         try:
@@ -1225,17 +1226,13 @@ def _dispatch_native_or_cancel_replace(
 
     outcome = {}
     place_kw = _build_replace_place_kwargs(
-        replace_kind=replace_kind,
-        replace_post_only=replace_post_only,
-        replace_bypass_guards=replace_bypass_guards,
-        replace_wait_for_trend=replace_wait_for_trend,
-        escalate_to_market=escalate_to_market,
-        bypass_as_set=True,
+        symbol, order_type, quantity_rem, new_price, provider_name, owner=owner,
+        replace_kind=replace_kind, replace_post_only=replace_post_only,
+        replace_bypass_guards=replace_bypass_guards, replace_wait_for_trend=replace_wait_for_trend,
+        escalate_to_market=escalate_to_market, bypass_as_set=True,
         extra={
-            "caller_owns_retry": True,
-            "client_order_id": client_order_id,
-            "_outcome_context": outcome,
-            "cache_permit": cache_permit,
+            "caller_owns_retry": True, "client_order_id": client_order_id,
+            "_outcome_context": outcome, "cache_permit": cache_permit,
         },
     )
     try:
@@ -1575,16 +1572,8 @@ def monitor_open_orders_by_type(
                 continue
 
             if not _reprice_clears_profit_reference(symbol, order_type, new_price, provider_name, effective_owner):
-                round_px = getattr(mkt, "round_price", None)
-                effective_spot = (
-                    safe_pos_float(round_px(symbol, current_price), default=current_price)
-                    if (callable(round_px) and not hasattr(round_px, "_mock_name"))
-                    else current_price
-                )
-                spot_improves_fill = (
-                    (effective_spot < price_f - 1e-12 and current_price < price_f - 1e-12)
-                    if order_type == "SELL"
-                    else (effective_spot > price_f + 1e-12 and current_price > price_f + 1e-12)
+                spot_improves_fill, _ = _improves_fill_monotonically(
+                    symbol, order_type, current_price, price_f
                 )
                 if (
                     use_crossing
@@ -1643,6 +1632,7 @@ def monitor_open_orders_by_type(
             replace_wait_for_trend=replace_wait_for_trend,
             replace_post_only=replace_post_only,
             escalate_to_market=escalate_to_market,
+            owner=effective_owner,
             orders=orders,
             initial_prices=initial_prices,
         )
@@ -1659,10 +1649,9 @@ def monitor_open_orders_by_type(
 
 
 def _clear_initial_order_price(initial_prices: dict, order_id: object, oid_str: str) -> None:
-    removed = False
-    for key in (order_id, oid_str, exact_nonneg_int(oid_str, default=None)):
-        if key is not None and initial_prices.pop(key, None) is not None:
-            removed = True
+    _, removed = _pop_order_id_float(
+        initial_prices, order_id, oid_str, exact_nonneg_int(oid_str, default=None)
+    )
     for tracking_map in (_near_market_since, _reprice_refusal_cooldowns):
         if tracking_map.pop(oid_str, None) is not None:
             removed = True

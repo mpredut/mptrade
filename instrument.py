@@ -345,8 +345,10 @@ class Instrument:
         applied_scale: float, side_u: str = "BUY",
         *,
         explicit_scale: Optional[float] = None,
+        zero_reason: str = "qty_zero_after_policy",
+        log_label: str = "late-scaled by intelligence guard",
     ) -> tuple[float, float, Optional[str]]:
-        """Scale down quantity if intelligence guards recommended risk reduction after initial calculation."""
+        """Scale down quantity if intelligence or trend guards recommended risk reduction."""
         if isinstance(qty, bool) or side_u not in ("BUY", "SELL"):
             return qty, applied_scale, None
         qty_f = safe_pos_float(qty, default=None)
@@ -357,18 +359,31 @@ class Instrument:
         app_f = 1.0 if isinstance(applied_scale, bool) else safe_pos_float(applied_scale, default=None)
         if qty_f is None or scale_f is None or app_f is None or not (0.0 < scale_f < app_f):
             return qty, applied_scale, None
-        scaled_qty = round_provider_qty(self._provider, self.symbol, qty_f * (scale_f / app_f))
+        scaled_qty = round_provider_qty(self._provider, self.symbol, max(0.0, qty_f * (scale_f / app_f)))
+        if scaled_qty <= 0.0:
+            return 0.0, applied_scale, zero_reason
         refusal = check_order_filter_refusal(
             self._provider, self.symbol, side_u, price, scaled_qty,
             market=is_market, enforce_business_minimum=enforce_business_minimum,
         )
         if refusal:
-            print(f"[{self.symbol}] {side_u} late-scaled qty {scaled_qty} refused by filter: {refusal}")
+            print(f"[{self.symbol}] {side_u} {log_label} qty {scaled_qty} refused by filter: {refusal}")
             return 0.0, applied_scale, refusal
-        if scaled_qty <= 0.0:
-            return 0.0, applied_scale, "qty_zero_after_policy"
-        print(f"[{self.symbol}] {side_u} late-scaled by intelligence guard: {qty} -> {scaled_qty} (scale={scale_f:.2f})")
+        print(f"[{self.symbol}] {side_u} {log_label}: {qty} -> {scaled_qty} (scale={scale_f:.2f})")
         return scaled_qty, scale_f, None
+
+    def _run_sell_fail_open_cache_gate(
+        self, ctx: _PlaceContext, fn: Callable[[], Any], *, fail_open_attr: str
+    ) -> None:
+        """Execute a cache-permit gate while failing OPEN on stale-cache refusals for SELL exits."""
+        try:
+            fn()
+        except SubmissionRefused as exc:
+            if ctx.side_u == "SELL" and exc.reason in _SELL_FAIL_OPEN_CACHE_REASONS:
+                print(f"[{self.symbol}] SELL failing OPEN on {exc.reason} so exit is not trapped")
+                setattr(ctx, fail_open_attr, None)
+            else:
+                raise
 
     def _init_and_gate_pre_pipeline(
         self,
@@ -785,24 +800,33 @@ class Instrument:
             getattr(ctx, "enqueued_intent_id", None)
         )
         ledger_cid = clean_order_id(ctx.prequeued_client_order_id) or clean_order_id(ctx.kwargs.get("client_order_id"))
+
+        def _record_ledger(ev_type: OrderEventType, *, src: str, fallback_orig: bool = False, **extra: Any) -> None:
+            get_default_ledger_writer().record_event(
+                ev_type,
+                venue=self.provider_name,
+                symbol=self.symbol,
+                owner=ctx.caller_module or caller,
+                side=ctx.side_u,
+                market=ctx.is_market,
+                qty=(ctx.qty if safe_pos_float(ctx.qty, default=None) is not None else ctx.orig_qty) if fallback_orig else ctx.qty,
+                px=(ctx.price if safe_pos_float(ctx.price, default=None) is not None else ctx.orig_price) if fallback_orig else ctx.price,
+                iid=ledger_iid,
+                cid=ledger_cid,
+                kind=ctx.order_kind,
+                src=src,
+                **extra,
+            )
+
         if ctx.order is None and not ctx.submit_attempted and not ctx.prequeued_intent_id:
             if is_venue_status_refusal and (ledger_iid or ledger_cid or ctx.venue_rejected_order_id):
-                get_default_ledger_writer().record_event(
+                _record_ledger(
                     OrderEventType.SUBMIT_REFUSED,
-                    venue=self.provider_name,
-                    symbol=self.symbol,
-                    owner=ctx.caller_module or caller,
-                    side=ctx.side_u,
-                    market=ctx.is_market,
-                    qty=ctx.qty if safe_pos_float(ctx.qty, default=None) is not None else ctx.orig_qty,
-                    px=ctx.price if safe_pos_float(ctx.price, default=None) is not None else ctx.orig_price,
-                    iid=ledger_iid,
-                    cid=ledger_cid,
+                    src="instrument_place",
+                    fallback_orig=True,
                     vid=ctx.venue_rejected_order_id,
                     vst=ctx.venue_rejected_status,
-                    kind=ctx.order_kind,
                     reason=ctx.reason,
-                    src="instrument_place",
                 )
             elif ctx.retry_enqueued or ledger_iid or ledger_cid:
                 dedup_key = (str(self.provider_name), str(self.symbol), ledger_iid or ledger_cid or "", str(ctx.reason or ""))
@@ -821,21 +845,12 @@ class Instrument:
                         lru_dict_put(dedup_map, dedup_key, now_mono, 512)
                         should_record = True
                 if should_record:
-                    get_default_ledger_writer().record_event(
+                    _record_ledger(
                         OrderEventType.GUARD_BLOCKED,
-                        venue=self.provider_name,
-                        symbol=self.symbol,
-                        owner=ctx.caller_module or caller,
-                        side=ctx.side_u,
-                        market=ctx.is_market,
-                        qty=ctx.qty if safe_pos_float(ctx.qty, default=None) is not None else ctx.orig_qty,
-                        px=ctx.price if safe_pos_float(ctx.price, default=None) is not None else ctx.orig_price,
-                        iid=ledger_iid,
-                        cid=ledger_cid,
-                        kind=ctx.order_kind,
+                        src="instrument_guard",
+                        fallback_orig=True,
                         reason=ctx.reason,
                         deferred=ctx.retry_enqueued,
-                        src="instrument_guard",
                     )
         elif ctx.order is not None and not ctx.prequeued_intent_id and not (ctx.caller_owns_retry and ledger_iid):
             ord_fq = safe_pos_float(extract_executed_qty(ctx.order), default=None) if isinstance(ctx.order, dict) else None
@@ -845,23 +860,13 @@ class Instrument:
                 ord_avg_px = (cumm_q / ord_fq) if cumm_q is not None else safe_pos_float(
                     ctx.order.get("avgPrice") or ctx.order.get("price"), default=None
                 )
-            get_default_ledger_writer().record_event(
+            _record_ledger(
                 OrderEventType.ACKED,
-                venue=self.provider_name,
-                symbol=self.symbol,
-                owner=ctx.caller_module or caller,
-                side=ctx.side_u,
-                market=ctx.is_market,
-                qty=ctx.qty,
-                px=ctx.price,
-                iid=ledger_iid,
-                cid=ledger_cid,
+                src="instrument_place",
                 vid=extract_order_id(ctx.order),
-                kind=ctx.order_kind,
                 vst=ctx.order.get("status") if isinstance(ctx.order, dict) else None,
                 **({"fq": ord_fq} if ord_fq is not None else {}),
                 **({"avg_px": ord_avg_px} if ord_avg_px is not None else {}),
-                src="instrument_place",
             )
 
     # -- Provider identity and access. -----------------------------------------
@@ -956,17 +961,12 @@ class Instrument:
                 if ctx.side_u != "SELL":
                     raise SubmissionRefused("account_cache_not_fresh")
             else:
-                try:
+                def _prepare_state() -> None:
                     ctx.guarded_order_state = prepare_order_state()
-                except SubmissionRefused as exc:
-                    if ctx.side_u == "SELL" and exc.reason in _SELL_FAIL_OPEN_CACHE_REASONS:
-                        print(f"[{self.symbol}] SELL failing OPEN on {exc.reason} so exit is not trapped")
-                        ctx.guarded_order_state = None
-                    else:
-                        raise
-                else:
                     if ctx.guarded_order_state is None and ctx.side_u != "SELL":
                         raise SubmissionRefused("account_cache_not_fresh")
+
+                self._run_sell_fail_open_cache_gate(ctx, _prepare_state, fail_open_attr="guarded_order_state")
         if not ctx.requires_permit:
             venue_cache_gate = getattr(self._provider, "require_account_cache_fresh_for_submit", None)
             if callable(venue_cache_gate):
@@ -1024,6 +1024,27 @@ class Instrument:
         except Exception:  # noqa: BLE001 -- Fail closed: the order stays deferred.
             return False
 
+    def _resolve_adverse_medium_trend(
+        self, ctx: _PlaceContext, *, allowed_actions: set[str], populate_context: bool = False
+    ) -> tuple[Optional[str], bool]:
+        """Return ``(medium_trend_action, is_adverse_medium_trend)`` for ``GT_M`` evaluation."""
+        if GUARD_REGISTRY["GT_M"].is_bypassed(ctx.bypassed_guards):
+            return None, False
+        action = (clean_scalar_str(ctx.medium_trend_action_cfg) or "").lower() or None
+        if action not in allowed_actions:
+            return action, False
+        gt2_ctx = ctx.regime_context
+        if gt2_ctx is None:
+            gt2_ctx = self._resolve_regime_context()
+            if populate_context and gt2_ctx is not None:
+                ctx.regime_context = gt2_ctx
+        if gt2_ctx is None:
+            return action, False
+        raw_reg = clean_scalar_str(obj_attr(gt2_ctx, "regime")) or clean_scalar_str(
+            obj_attr(gt2_ctx, "resolved_trend")
+        )
+        return action, bool(order_guard.is_adverse_trend(ctx.side_u, raw_reg.lower() if raw_reg else None))
+
     def _precheck_trend_deferral(self, ctx: _PlaceContext) -> Optional[str]:
         if ctx.wait_for_trend and not GUARD_REGISTRY["GT_S"].is_bypassed(ctx.bypassed_guards):
             try:
@@ -1031,17 +1052,8 @@ class Instrument:
                     return "trend_deferred"
             except Exception:
                 pass
-        check_mt = not GUARD_REGISTRY["GT_M"].is_bypassed(ctx.bypassed_guards)
-        mt_act = (clean_scalar_str(ctx.medium_trend_action_cfg) or "").lower() or None
-        if check_mt and mt_act == "defer":
-            gt2_ctx = ctx.regime_context or self._resolve_regime_context()
-            if gt2_ctx is not None:
-                raw_r = clean_scalar_str(obj_attr(gt2_ctx, "regime")) or clean_scalar_str(
-                    obj_attr(gt2_ctx, "resolved_trend")
-                )
-                if order_guard.is_adverse_trend(ctx.side_u, raw_r.lower() if raw_r else None):
-                    return "medium_trend_deferred"
-        return None
+        _, adverse_mt = self._resolve_adverse_medium_trend(ctx, allowed_actions={"defer"})
+        return "medium_trend_deferred" if adverse_mt else None
 
     def _preempt_and_refresh_balance(
         self,
@@ -1328,71 +1340,39 @@ class Instrument:
                 print(f"[{self.symbol}] {ctx.side_u} trend gate unavailable: {e}")
 
         if not ctx.reason:
-            check_medium_trend = not GUARD_REGISTRY["GT_M"].is_bypassed(ctx.bypassed_guards)
-            medium_trend_action = (clean_scalar_str(ctx.medium_trend_action_cfg) or "").lower() or None
-            gt2_context = ctx.regime_context
-            if check_medium_trend and gt2_context is None and medium_trend_action in {"defer", "scale"}:
-                gt2_context = self._resolve_regime_context()
-                if gt2_context is not None and ctx.regime_context is None:
-                    ctx.regime_context = gt2_context
-            if check_medium_trend and gt2_context is not None:
-                raw_reg = clean_scalar_str(obj_attr(gt2_context, "regime")) or clean_scalar_str(
-                    obj_attr(gt2_context, "resolved_trend")
+            medium_trend_action, adverse_medium_trend = self._resolve_adverse_medium_trend(
+                ctx, allowed_actions={"defer", "scale"}, populate_context=True
+            )
+            if medium_trend_action == "defer" and adverse_medium_trend:
+                regime_label = (
+                    "BEAR regime" if ctx.side_u == "BUY" else "BULL regime, riding trend"
                 )
-                resolved_regime = raw_reg.lower() if raw_reg is not None else None
-                adverse_medium_trend = order_guard.is_adverse_trend(ctx.side_u, resolved_regime)
-                if medium_trend_action == "defer" and adverse_medium_trend:
-                    regime_label = (
-                        "BEAR regime" if ctx.side_u == "BUY" else "BULL regime, riding trend"
+                print(
+                    f"[{self.symbol}] {ctx.side_u} deferred by medium-term trend "
+                    f"(4h-24h {regime_label})"
+                )
+                ctx.reason = "medium_trend_deferred"
+            elif (
+                medium_trend_action == "scale"
+                and adverse_medium_trend
+                and not ctx.is_monitor_replace
+            ):
+                scale_factor = parse_scale_factor(ctx.medium_trend_scale_cfg, default=0.5)
+                if scale_factor <= 0.0:
+                    ctx.reason = "medium_trend_qty_zero"
+                else:
+                    ctx.qty, ctx.applied_scale, ctx.reason = self._apply_late_intelligence_scale(
+                        ctx.qty,
+                        ctx.quantity_price if ctx.is_market else ctx.price,
+                        ctx.is_market,
+                        ctx.enforce_business_minimum,
+                        None,
+                        ctx.applied_scale,
+                        side_u=ctx.side_u,
+                        explicit_scale=scale_factor,
+                        zero_reason="medium_trend_qty_zero",
+                        log_label="medium-trend scaled",
                     )
-                    print(
-                        f"[{self.symbol}] {ctx.side_u} deferred by medium-term trend "
-                        f"(4h-24h {regime_label})"
-                    )
-                    ctx.reason = "medium_trend_deferred"
-                elif (
-                    medium_trend_action == "scale"
-                    and adverse_medium_trend
-                    and not ctx.is_monitor_replace
-                ):
-                    scale_factor = parse_scale_factor(ctx.medium_trend_scale_cfg, default=0.5)
-                    if scale_factor <= 0.0:
-                        ctx.reason = "medium_trend_qty_zero"
-                    else:
-                        curr_scale = safe_pos_float(ctx.applied_scale, default=1.0) or 1.0
-                        if scale_factor < curr_scale:
-                            ctx.qty = round_provider_qty(
-                                self._provider,
-                                self.symbol,
-                                max(0.0, ctx.qty * (scale_factor / curr_scale)),
-                            )
-                            print(
-                                f"[{self.symbol}] {ctx.side_u} scaled by medium-term trend "
-                                f"({scale_factor*100:.0f}%, new qty={ctx.qty})"
-                            )
-                            if ctx.qty <= 0:
-                                ctx.reason = "medium_trend_qty_zero"
-                            else:
-                                gt2_refusal = check_order_filter_refusal(
-                                    self._provider,
-                                    self.symbol,
-                                    ctx.side_u,
-                                    ctx.quantity_price if ctx.is_market else ctx.price,
-                                    ctx.qty,
-                                    market=ctx.is_market,
-                                    enforce_business_minimum=ctx.enforce_business_minimum,
-                                )
-                                if gt2_refusal:
-                                    print(
-                                        f"[{self.symbol}] {ctx.side_u} medium-trend scaled qty {ctx.qty} "
-                                        f"refused by filter: {gt2_refusal}"
-                                    )
-                                    ctx.reason = gt2_refusal
-                                else:
-                                    ctx.applied_scale = min(
-                                        safe_pos_float(ctx.applied_scale, default=1.0) or 1.0,
-                                        scale_factor,
-                                    )
 
         if not ctx.reason and _is_aborted(ctx.early_abort_if):
             ctx.reason = "aborted_by_caller"
@@ -1526,7 +1506,7 @@ class Instrument:
 
         ctx.permit_requested_price = None if ctx.is_market else ctx.orig_price
         if ctx.requires_permit and ctx.cache_permit is None:
-            try:
+            def _acquire_and_validate() -> None:
                 ctx.cache_permit = self._acquire_fresh_cache_permit(ctx)
                 ctx.permit_requested_price = None if ctx.is_market else ctx.price
                 validate_order_state = getattr(self._provider, "validate_order_state", None)
@@ -1534,12 +1514,8 @@ class Instrument:
                     raise SubmissionRefused("account_cache_not_fresh")
                 if ctx.guarded_order_state is not None:
                     validate_order_state(ctx.guarded_order_state)
-            except SubmissionRefused as exc:
-                if ctx.side_u == "SELL" and exc.reason in _SELL_FAIL_OPEN_CACHE_REASONS:
-                    print(f"[{self.symbol}] SELL failing OPEN on {exc.reason} so exit is not trapped")
-                    ctx.cache_permit = None
-                else:
-                    raise
+
+            self._run_sell_fail_open_cache_gate(ctx, _acquire_and_validate, fail_open_attr="cache_permit")
         return True
 
     def _revalidate_and_submit_to_venue(self, ctx: _PlaceContext):
@@ -1588,14 +1564,11 @@ class Instrument:
                             and not ctx.caller_supplied_cache_permit
                             and callable(ctx.preflight_order)
                         ):
-                            try:
-                                ctx.cache_permit = self._acquire_fresh_cache_permit(ctx)
-                            except SubmissionRefused as exc:
-                                if ctx.side_u == "SELL" and exc.reason in _SELL_FAIL_OPEN_CACHE_REASONS:
-                                    print(f"[{self.symbol}] SELL failing OPEN on {exc.reason} so exit is not trapped")
-                                    ctx.cache_permit = None
-                                else:
-                                    raise
+                            self._run_sell_fail_open_cache_gate(
+                                ctx,
+                                lambda: setattr(ctx, "cache_permit", self._acquire_fresh_cache_permit(ctx)),
+                                fail_open_attr="cache_permit",
+                            )
                         if ctx.prequeued_claim is not None:
                             ctx.prequeued_claim = self._sync_claimed_qty(
                                 ctx.prequeued_claim, ctx.qty, ctx.applied_scale

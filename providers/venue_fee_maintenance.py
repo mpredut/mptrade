@@ -1136,6 +1136,9 @@ def allows_near_market_crossing(
     return (taker_bps - maker_bps) <= threshold + 1e-9
 
 
+DEFAULT_NEAR_MARKET_OFFSET_RATIO: float = 0.0008
+
+
 def compute_near_market_limit_price(
     side: str,
     spot_price: float,
@@ -1318,6 +1321,7 @@ def run_venue_fee_maintenance(
 
 __all__ = [
     "BinanceFeeMaintainer",
+    "DEFAULT_NEAR_MARKET_OFFSET_RATIO",
     "HyperliquidFeeMaintainer",
     "KrakenFeeMaintainer",
     "T212FeeMaintainer",

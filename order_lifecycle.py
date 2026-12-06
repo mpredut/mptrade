@@ -1293,4 +1293,18 @@ def is_close_to_market(
     return bool(fn(current_price, order_price, tol))
 
 
+def resolve_near_market_execution_price(
+    venue: str, symbol: str, side: str, spot_price: float, *,
+    market_api: Any, skip_live_tick_lookup: bool = False,
+    crossing_fn: Callable[[str, str], bool],
+    bounds_fn: Callable[..., tuple[float, float, float, float]] = resolve_dynamic_reprice_bounds,
+    price_fn: Callable[..., float],
+) -> tuple[bool, float]:
+    """Resolve ``(crossing_allowed, submit_price)`` for a near-market LIMIT entry/exit."""
+    if not crossing_fn(venue, symbol):
+        return False, spot_price
+    min_proc = bounds_fn(symbol, spot_price, market_api=market_api, skip_live_tick_lookup=skip_live_tick_lookup)[0]
+    return True, price_fn(side, spot_price, min_proc / 100.0, crossing=True)
+
+
 

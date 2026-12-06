@@ -7,7 +7,7 @@ acyclic contract.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -20,9 +20,44 @@ from botcore import (
     normalize_side,
     safe_nonneg_float,
     safe_pos_float,
+    split_csv,
 )
 from cachepaths import normalize_venue_name
 from providers.order_ledger import OrderLedgerState
+
+
+def normalize_bypass_tokens(
+    raw: Any,
+    *,
+    allow_bool_all: bool = False,
+    split_csv_str: bool = False,
+    coerce_objects: bool = False,
+) -> frozenset[str]:
+    """Normalize guard-bypass flags, strings, objects, or iterables into a canonical ``frozenset``."""
+    if raw is None or raw is False:
+        return frozenset()
+    if raw is True:
+        return frozenset({"all"}) if allow_bool_all else frozenset()
+
+    def _one_token(item: Any) -> Optional[str]:
+        if item is None or item is False:
+            return None
+        if item is True:
+            return "all" if allow_bool_all else None
+        if coerce_objects:
+            code = clean_scalar_str(getattr(item, "code", None))
+            return code if code else clean_scalar_str(str(item))
+        return clean_scalar_str(item)
+
+    if isinstance(raw, str):
+        if split_csv_str:
+            return frozenset(tok for s in split_csv(raw) if (tok := _one_token(s)))
+        tok = _one_token(raw)
+        return frozenset({tok}) if tok else frozenset()
+    if isinstance(raw, Iterable) and not isinstance(raw, (bytes, bytearray, Mapping)):
+        return frozenset(tok for item in raw if (tok := _one_token(item)))
+    tok = _one_token(raw)
+    return frozenset({tok}) if tok else frozenset()
 
 
 class PriorityLane(StringEnum):
@@ -360,10 +395,7 @@ class OrderIntent:
             raise ValueError(f"OrderIntent.created_ts must be finite non-negative: {self.created_ts!r}")
         object.__setattr__(self, "created_ts", ts_f)
 
-        norm_bypasses = frozenset(
-            tok for item in (self.bypass_guards or ()) if (tok := clean_scalar_str(item))
-        )
-        object.__setattr__(self, "bypass_guards", norm_bypasses)
+        object.__setattr__(self, "bypass_guards", normalize_bypass_tokens(self.bypass_guards))
 
     @property
     def effective_ttl_sec(self) -> Optional[float]:
@@ -435,4 +467,5 @@ __all__ = [
     "is_active_execution_state",
     "is_deferred_execution_state",
     "is_terminal_execution_state",
+    "normalize_bypass_tokens",
 ]

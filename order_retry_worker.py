@@ -33,11 +33,10 @@ from botcore import (
     safe_nonneg_float,
     safe_nonneg_int,
     safe_pos_float,
-    split_csv,
 )
 from cachepaths import ORDER_RETRY_QUARANTINE_ALERTS_FILENAME, resolve_cachedb_filepath, split_symbol_assets
 from instrument_registry import resolve_symbol_identity
-from order_executor.models import RefusalDisposition
+from order_executor.models import RefusalDisposition, normalize_bypass_tokens
 from order_executor.policy import (
     REPLACE_BYPASS_GUARDS,
     classify_refusal_disposition,
@@ -54,7 +53,10 @@ from providers.order_status_ssot import (
     parse_venue_status_reason,
 )
 from providers.quantity import resolve_assets
-from providers.venue_fee_maintenance import compute_near_market_limit_price
+from providers.venue_fee_maintenance import (
+    DEFAULT_NEAR_MARKET_OFFSET_RATIO,
+    compute_near_market_limit_price,
+)
 from state_io import (
     discard_generation_file,
     encode_json_payload,
@@ -126,8 +128,7 @@ _ALERTED_TERMINALS = _PersistentQuarantineSet("terminal")
 
 
 def _normalize_bypass_set(raw_bg) -> set[str]:
-    items = split_csv(raw_bg) if isinstance(raw_bg, str) else (raw_bg if isinstance(raw_bg, (list, tuple, set, frozenset)) else ())
-    return {tok for s in items if (tok := clean_scalar_str(s)) is not None}
+    return set(normalize_bypass_tokens(raw_bg, allow_bool_all=False, split_csv_str=True))
 
 
 def _hydrate_missing_order_orig_qty(mkt, symbol, order, *, provider_name=None):
@@ -626,7 +627,9 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     if oq.is_fixed_limit_record(r):
         submit_px = safe_pos_float(r.get("requested_price"), default=price_f)
     elif is_post_only_passive_retry and price_f is not None:
-        submit_px = compute_near_market_limit_price(side_u, price_f, 0.0008, crossing=False)
+        submit_px = compute_near_market_limit_price(
+            side_u, price_f, DEFAULT_NEAR_MARKET_OFFSET_RATIO, crossing=False
+        )
     else:
         submit_px = price
     try:

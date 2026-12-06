@@ -6,7 +6,7 @@ this module depends only on ``botcore`` and sibling ``order_executor`` domain mo
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
 from botcore import (
@@ -33,6 +33,7 @@ from .models import (
     OrderIntent,
     RefusalDisposition,
     RetryMode,
+    normalize_bypass_tokens,
 )
 from .policy import classify_refusal_disposition, resolve_execution_policy
 
@@ -191,27 +192,7 @@ def submit_order_intent(
 
 def _normalize_bypass_guards(bypass_guards: Any) -> frozenset[str]:
     """Normalize bool, guard object, string, or iterable bypass tokens into a canonical ``frozenset``."""
-    if bypass_guards is None or bypass_guards is False:
-        return frozenset()
-    if bypass_guards is True:
-        return frozenset({"all"})
-    if isinstance(bypass_guards, str):
-        tok = clean_scalar_str(bypass_guards)
-        return frozenset({tok}) if tok else frozenset()
-    if isinstance(bypass_guards, Iterable) and not isinstance(bypass_guards, (bytes, bytearray, Mapping)):
-        out: set[str] = set()
-        for item in bypass_guards:
-            if item is True:
-                out.add("all")
-            elif item is not None and item is not False:
-                code = clean_scalar_str(getattr(item, "code", None))
-                tok = code if code else clean_scalar_str(str(item))
-                if tok:
-                    out.add(tok)
-        return frozenset(out)
-    code = clean_scalar_str(getattr(bypass_guards, "code", None))
-    tok = code if code else clean_scalar_str(str(bypass_guards))
-    return frozenset({tok}) if tok else frozenset()
+    return normalize_bypass_tokens(bypass_guards, allow_bool_all=True, coerce_objects=True)
 
 
 def build_producer_intent_and_kwargs(

@@ -1192,6 +1192,44 @@ class AutonomousIntentGateway:
             replace_min_price_delta_pct=getattr(self, "replace_min_price_delta_pct", DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT),
             max_daily_buy_notional_usd=getattr(self, "max_daily_buy_notional_usd", DEFAULT_MAX_DAILY_BUY_NOTIONAL_USD),
         )
+        def _block(reason_str: str, metrics_dict: Any):
+            return (
+                self._block_by_circuit_breaker(
+                    inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
+                    confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
+                    is_limit=is_limit, reason_str=reason_str, metrics_dict=metrics_dict,
+                ),
+                effective_usd,
+            )
+
+        def _downgrade_shadow(guard_reason: str, intent_flag: str, guard_label: str):
+            intent[intent_flag] = guard_reason
+            shadow_qty = effective_usd / price if (effective_usd > 0.0 and price > 0.0) else 0.0
+            logger.warning(
+                "[LLM TRADER] Downgrading BUY %s to shadow via %s: %s",
+                inst.symbol, guard_label, guard_reason,
+            )
+            return (
+                record_shadow_intent_observation(
+                    inst,
+                    intent,
+                    decision=decision,
+                    target_qty=shadow_qty,
+                    price=price,
+                    effective_usd=effective_usd,
+                    confidence=confidence,
+                    guard_allowed=False,
+                    guard_reason=guard_reason,
+                    thesis=thesis,
+                    trade_tag=trade_tag,
+                    now_ts=now_ts,
+                    is_limit=is_limit,
+                    dispatch_notify_fn=self._dispatch_notify,
+                    log=logger,
+                ),
+                effective_usd,
+            )
+
         if cb_allowed and cb_reason and cb_usd < effective_usd:
             logger.info(
                 "[LLM TRADER] Clamped %s %s notional from $%.2f to $%.2f (%s).",
@@ -1200,14 +1238,7 @@ class AutonomousIntentGateway:
             effective_usd = cb_usd
             intent["circuit_breaker_clamped"] = cb_reason
         elif not cb_allowed:
-            return (
-                self._block_by_circuit_breaker(
-                    inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
-                    confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
-                    is_limit=is_limit, reason_str=cb_reason, metrics_dict=cb_metrics,
-                ),
-                effective_usd,
-            )
+            return _block(cb_reason, cb_metrics)
 
         live_rt_fee_bps = self._resolve_live_round_trip_fee_bps(
             venue, symbol, is_limit=is_limit, now_ts=now_ts
@@ -1223,14 +1254,7 @@ class AutonomousIntentGateway:
             round_trip_fee_bps=live_rt_fee_bps,
         )
         if not ev_allowed:
-            return (
-                self._block_by_circuit_breaker(
-                    inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
-                    confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
-                    is_limit=is_limit, reason_str=ev_reason, metrics_dict=ev_metrics,
-                ),
-                effective_usd,
-            )
+            return _block(ev_reason, ev_metrics)
 
         if (
             decision == "SELL"
@@ -1264,14 +1288,7 @@ class AutonomousIntentGateway:
                 ),
             )
             if not xs_allowed:
-                return (
-                    self._block_by_circuit_breaker(
-                        inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
-                        confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
-                        is_limit=is_limit, reason_str=xs_reason, metrics_dict=xs_metrics,
-                    ),
-                    effective_usd,
-                )
+                return _block(xs_reason, xs_metrics)
 
         live_spot_px = price
         if is_limit:
@@ -1316,14 +1333,7 @@ class AutonomousIntentGateway:
                 if lane_metrics.get(lane_key):
                     intent[lane_key if lane_key == "guard_lane" else "guard_gate_reason"] = lane_metrics[lane_key]
             if not lane_ok:
-                return (
-                    self._block_by_circuit_breaker(
-                        inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
-                        confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
-                        is_limit=is_limit, reason_str=lane_reason, metrics_dict=lane_metrics,
-                    ),
-                    effective_usd,
-                )
+                return _block(lane_reason, lane_metrics)
             if lane_reason and lane_usd < effective_usd:
                 logger.info(
                     "[LLM TRADER] Clamped %s %s notional from $%.2f to $%.2f (%s).",
@@ -1363,14 +1373,7 @@ class AutonomousIntentGateway:
                     margin_pct=margin_pct,
                 )
                 if not sl_ok:
-                    return (
-                        self._block_by_circuit_breaker(
-                            inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
-                            confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
-                            is_limit=is_limit, reason_str=sl_reason, metrics_dict=sl_metrics,
-                        ),
-                        effective_usd,
-                    )
+                    return _block(sl_reason, sl_metrics)
 
         recent_bot_fill = self._resolve_recent_bot_opposite_fill(inst, decision, now_ts, all_intents)
         pp_allowed, pp_reason, pp_metrics = evaluate_ai_ping_pong_guard(
@@ -1391,14 +1394,7 @@ class AutonomousIntentGateway:
             flip_cooldown_mode=getattr(self, "flip_cooldown_mode", DEFAULT_ADVISORY_MODE),
         )
         if not pp_allowed:
-            return (
-                self._block_by_circuit_breaker(
-                    inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
-                    confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
-                    is_limit=is_limit, reason_str=pp_reason, metrics_dict=pp_metrics,
-                ),
-                effective_usd,
-            )
+            return _block(pp_reason, pp_metrics)
 
         # Inside the two-lane scope a loss exit is the stop-loss lane, which is not confidence-gated.
         if decision == "SELL" and not self._is_guard_lane_scope(symbol, venue):
@@ -1420,14 +1416,7 @@ class AutonomousIntentGateway:
                     min_confidence=getattr(self, "annual_low_sell_min_confidence", DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE),
                 )
                 if not ann_allowed:
-                    return (
-                        self._block_by_circuit_breaker(
-                            inst, intent, mode=mode, decision=decision, price=price, effective_usd=effective_usd,
-                            confidence=confidence, thesis=thesis, trade_tag=trade_tag, now_ts=now_ts,
-                            is_limit=is_limit, reason_str=ann_reason, metrics_dict=ann_metrics,
-                        ),
-                        effective_usd,
-                    )
+                    return _block(ann_reason, ann_metrics)
 
         sc_win = getattr(self, "scorecard_window_trades", DEFAULT_SCORECARD_WINDOW_TRADES)
         sc_streak = getattr(self, "scorecard_max_loss_streak", DEFAULT_SCORECARD_MAX_LOSS_STREAK)
@@ -1461,32 +1450,7 @@ class AutonomousIntentGateway:
                         inst.symbol, sc_reason,
                     )
                 else:
-                    intent["scorecard_downgraded_to_shadow"] = sc_reason
-                    sc_qty = effective_usd / price if (effective_usd > 0.0 and price > 0.0) else 0.0
-                    logger.warning(
-                        "[LLM TRADER] Downgrading BUY %s to shadow via AI decision scorecard: %s",
-                        inst.symbol, sc_reason,
-                    )
-                    return (
-                        record_shadow_intent_observation(
-                            inst,
-                            intent,
-                            decision=decision,
-                            target_qty=sc_qty,
-                            price=price,
-                            effective_usd=effective_usd,
-                            confidence=confidence,
-                            guard_allowed=False,
-                            guard_reason=sc_reason,
-                            thesis=thesis,
-                            trade_tag=trade_tag,
-                            now_ts=now_ts,
-                            is_limit=is_limit,
-                            dispatch_notify_fn=self._dispatch_notify,
-                            log=logger,
-                        ),
-                        effective_usd,
-                    )
+                    return _downgrade_shadow(sc_reason, "scorecard_downgraded_to_shadow", "AI decision scorecard")
 
         nav_dd_mode = getattr(self, "daily_nav_dd_mode", DEFAULT_DAILY_NAV_DD_MODE)
         nav_dd_limit = getattr(self, "daily_nav_dd_limit_pct", DEFAULT_DAILY_NAV_DD_LIMIT_PCT)
@@ -1507,32 +1471,7 @@ class AutonomousIntentGateway:
                         inst.symbol, nav_reason,
                     )
                 else:
-                    intent["daily_nav_dd_downgraded_to_shadow"] = nav_reason
-                    nav_qty = effective_usd / price if (effective_usd > 0.0 and price > 0.0) else 0.0
-                    logger.warning(
-                        "[LLM TRADER] Downgrading BUY %s to shadow via daily NAV drawdown guard: %s",
-                        inst.symbol, nav_reason,
-                    )
-                    return (
-                        record_shadow_intent_observation(
-                            inst,
-                            intent,
-                            decision=decision,
-                            target_qty=nav_qty,
-                            price=price,
-                            effective_usd=effective_usd,
-                            confidence=confidence,
-                            guard_allowed=False,
-                            guard_reason=nav_reason,
-                            thesis=thesis,
-                            trade_tag=trade_tag,
-                            now_ts=now_ts,
-                            is_limit=is_limit,
-                            dispatch_notify_fn=self._dispatch_notify,
-                            log=logger,
-                        ),
-                        effective_usd,
-                    )
+                    return _downgrade_shadow(nav_reason, "daily_nav_dd_downgraded_to_shadow", "daily NAV drawdown guard")
         return None, effective_usd
 
     def _unlock_and_clamp_wallet_notional(

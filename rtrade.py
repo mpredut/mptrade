@@ -218,6 +218,17 @@ class _IntentRecoveryPending(RuntimeError):
     """A persisted venue intent is not yet safe to submit or discard."""
 
 
+def _preflight_with_sell_fail_open(symbol: str, side: str, fn):
+    """Run ``fn()`` preflight, failing OPEN on stale account cache for SELL exits."""
+    try:
+        return fn()
+    except SubmissionRefused as exc:
+        if normalize_side(side) == "SELL" and exc.reason in STALE_ACCOUNT_CACHE_REASONS:
+            print(f"[{symbol}] SELL preflight failing OPEN on {exc.reason} so exit is not trapped")
+            return None
+        raise
+
+
 class _LivePairVenue:
     """Thin adapter between the pure coordinator and the current Binance venue."""
 
@@ -289,15 +300,13 @@ class _LivePairVenue:
         return mkt.get_current_price(self.symbol)
 
     def preflight_order(self, side, qty, price=None, *, market=False, kind=None):
-        try:
-            return self.audited_executor.preflight_order(
+        return _preflight_with_sell_fail_open(
+            self.symbol,
+            side,
+            lambda: self.audited_executor.preflight_order(
                 self.symbol, side, qty, price, market=_parse_bool_flag(market, default=False), kind=kind
-            )
-        except SubmissionRefused as exc:
-            if normalize_side(side) == "SELL" and exc.reason in STALE_ACCOUNT_CACHE_REASONS:
-                print(f"[{self.symbol}] SELL preflight failing OPEN on {exc.reason} so exit is not trapped")
-                return None
-            raise
+            ),
+        )
 
     @staticmethod
     def _intent_id(pair_id, side, kind):
@@ -952,13 +961,9 @@ def _preflight_routed_order(symbol, side, qty, price=None, *, market=False, kind
     preflight = getattr(executor, "preflight_order", None)
     if not callable(preflight):
         raise RuntimeError(f"{provider_name} preflight unavailable for {symbol}")
-    try:
-        return preflight(symbol, side, qty, price, market=market, kind=kind)
-    except SubmissionRefused as exc:
-        if normalize_side(side) == "SELL" and exc.reason in STALE_ACCOUNT_CACHE_REASONS:
-            print(f"[{symbol}] SELL preflight failing OPEN on {exc.reason} so exit is not trapped")
-            return None
-        raise
+    return _preflight_with_sell_fail_open(
+        symbol, side, lambda: preflight(symbol, side, qty, price, market=market, kind=kind)
+    )
 
 
 def _cancel_order_confirmed(symbol, order_id):

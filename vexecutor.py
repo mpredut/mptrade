@@ -47,7 +47,11 @@ from cacheprice import (
 )
 from instrument_registry import casefold_get, select_instruments
 from order_executor import build_producer_place_kwargs
-from order_lifecycle import propagate_submission_refusal, resolve_dynamic_reprice_bounds
+from order_lifecycle import (
+    propagate_submission_refusal,
+    resolve_dynamic_reprice_bounds,
+    resolve_near_market_execution_price,
+)
 from providers.execution_audit import ExecutionAudit
 from providers.market_api import api as mkt   # Single guarded proxy (Instrument.place).
 from providers.quantity import resolve_assets
@@ -307,14 +311,12 @@ def _submit_rise(symbol: str, budget_usd: float, rise: dict, episode_ts: float, 
         print(f"[{symbol}] rise {rise['rise_pct']:.2f}% in {rise['window_min']:g}m but no free {quote_asset}; skip.")
         return False
     pname = mkt.provider_name_for(symbol)
-    crossing = allows_near_market_crossing(pname, symbol)
-    price = rise["price"]
-    if crossing:  # The same bounded step through the spot that every near-market order of the fleet uses.
-        offset_pct = resolve_dynamic_reprice_bounds(
-            symbol, price, market_api=mkt,
-            skip_live_tick_lookup=not callable(getattr(mkt.provider_by_name(pname), "price_tick_size", None)),
-        )[0]
-        price = compute_near_market_limit_price("BUY", price, offset_pct / 100.0, crossing=True)
+    skip_tick = not callable(getattr(mkt.provider_by_name(pname), "price_tick_size", None))
+    crossing, price = resolve_near_market_execution_price(
+        pname, symbol, "BUY", rise["price"], market_api=mkt, skip_live_tick_lookup=skip_tick,
+        crossing_fn=allows_near_market_crossing, bounds_fn=resolve_dynamic_reprice_bounds,
+        price_fn=compute_near_market_limit_price,
+    )
     qty = min(budget_usd, free_cash * MAX_FREE_CASH_RATIO) / price
     result = _submit_order(
         symbol, vsignal.RISE, rise, episode_ts, root, path,
