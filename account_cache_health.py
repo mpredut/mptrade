@@ -23,6 +23,7 @@ from botcore import (
     clean_scalar_str,
     exact_pos_int,
     load_dotenv,
+    load_layered_env_config,
     normalize_class_name,
     require_int,
     require_pos_float,
@@ -44,21 +45,23 @@ from state_io import atomic_write_json, parse_proc_stat_fields, read_json_dict, 
 
 load_dotenv()
 _BINANCE_CAPS = venue_capabilities("binance")
-if _BINANCE_CAPS.code_dir and _BINANCE_CAPS.provider_config_filename:
-    load_dotenv(
-        os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            _BINANCE_CAPS.code_dir,
-            _BINANCE_CAPS.provider_config_filename,
-        )
+_BINANCE_CONF_PATH = (
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        _BINANCE_CAPS.code_dir,
+        _BINANCE_CAPS.provider_config_filename,
     )
+    if (_BINANCE_CAPS.code_dir and _BINANCE_CAPS.provider_config_filename)
+    else ""
+)
+_BINANCE_CACHE_CFG = load_layered_env_config(_BINANCE_CONF_PATH, override_all_env=True) if _BINANCE_CONF_PATH else None
 
 MAX_AGE_SEC = require_pos_float(
-    required_float_env("CM_BINANCE_ACCOUNT_CACHE_MAX_AGE_SEC"),
+    required_float_env("CM_BINANCE_ACCOUNT_CACHE_MAX_AGE_SEC", _BINANCE_CACHE_CFG),
     "CM_BINANCE_ACCOUNT_CACHE_MAX_AGE_SEC",
 )
 SUBMIT_PERMIT_TTL_SEC = require_pos_float(
-    required_float_env("CM_BINANCE_ACCOUNT_CACHE_PERMIT_TTL_SEC"),
+    required_float_env("CM_BINANCE_ACCOUNT_CACHE_PERMIT_TTL_SEC", _BINANCE_CACHE_CFG),
     "CM_BINANCE_ACCOUNT_CACHE_PERMIT_TTL_SEC",
 )
 if SUBMIT_PERMIT_TTL_SEC >= MAX_AGE_SEC:

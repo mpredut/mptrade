@@ -60,7 +60,7 @@ CACHE_TREND = cache_path(CACHE_SHORT_TREND_FILENAME)
 
 # Match launch order used by every Kraken process: real env, secrets, versioned policy,
 # then dedicated trailing policy layer.
-load_env_stack(os.path.join(_HERE, ".env"), "kraken_bot.conf")
+load_env_stack(os.path.join(_HERE, ".env"))
 load_dotenv(os.path.join(_HERE, "trailing_stop.conf"))
 load_env_stack()
 

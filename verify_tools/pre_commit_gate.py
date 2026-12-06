@@ -25,7 +25,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from botcore import load_ini_config, parse_nonneg_cli_int
+from botcore import load_ini_config, parse_dotenv, parse_nonneg_cli_int
+from cachepaths import VENUE_CAPABILITIES
 from core.config import load_key_value_conf
 from instrument_registry import load_registry
 from state_io import parse_json_payload, read_bytes_file, read_text_file
@@ -315,6 +316,25 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
                 violations.append("212trading/t212_bot.conf: missing required [strategy_defaults] section")
         except Exception as exc:
             violations.append(f"212trading/t212_bot.conf: invalid INI syntax ({exc})")
+
+    provider_conf_rels = [
+        f"{caps.code_dir}/{caps.provider_config_filename}"
+        for caps in VENUE_CAPABILITIES.values()
+        if caps.code_dir and caps.provider_config_filename
+    ]
+    prov_targets = (
+        [r for r in provider_conf_rels if r in rel_set and (root / r).is_file()]
+        if rel_paths is not None
+        else [r for r in provider_conf_rels if (root / r).is_file()]
+    )
+    for rel_s in prov_targets:
+        try:
+            kv_prov = parse_dotenv(root / rel_s, strict=True)
+            strat_leaks = sorted(k for k in kv_prov if k.startswith("STRAT_"))
+            if strat_leaks:
+                violations.append(f"{rel_s}: contains strategy-only key(s) {strat_leaks} (belong in *_bot.conf)")
+        except Exception as exc:
+            violations.append(f"{rel_s}: invalid provider config ({exc})")
 
     return violations
 

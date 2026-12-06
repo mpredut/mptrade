@@ -804,7 +804,7 @@ def run_trial(client: KrakenClient, desktop: bool) -> int:
 
 
 def main() -> int:
-    load_env_stack(os.path.join(_HERE, ".env"), "kraken_bot.conf")
+    load_env_stack(os.path.join(_HERE, ".env"))
 
     ap = argparse.ArgumentParser(description="xStocks allocation watcher (Kraken).")
     add_once_status_cli_args(

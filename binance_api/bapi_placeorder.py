@@ -18,7 +18,7 @@ from botcore import (
     extract_order_id,
     extract_order_price,
     extract_order_side,
-    load_dotenv,
+    load_layered_env_config,
     opposite_side,
     require_buy_sell_side,
     require_finite_float,
@@ -52,15 +52,17 @@ from providers.quantity import (
 from providers.strategy_executor import SubmissionRefused
 import account_cache_health
 
-# Load versioned, non-secret Binance provider parameters before reading the environment below.
-# ``botcore.load_dotenv`` never overwrites variables already set in the real environment.
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "binance.conf"))
+# Load versioned Binance provider parameters into an isolated map (external os.environ overrides win).
+_BINANCE_ORDER_CFG = load_layered_env_config(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "binance.conf"),
+    override_all_env=True,
+)
 
 # Order policy is mandatory; missing configuration aborts startup.
-PLACE_ORDER_FEE_PCT = required_float_env("PLACE_ORDER_FEE_PCT")
-PLACE_ORDER_HOURS = required_int_env("PLACE_ORDER_HOURS")
-PLACE_ORDER_SAFEBACK_SEC = required_int_env("PLACE_ORDER_SAFEBACK_SEC")
-PLACE_ORDER_MIN_NOTIONAL = required_float_env("PLACE_ORDER_MIN_NOTIONAL")
+PLACE_ORDER_FEE_PCT = required_float_env("PLACE_ORDER_FEE_PCT", _BINANCE_ORDER_CFG)
+PLACE_ORDER_HOURS = required_int_env("PLACE_ORDER_HOURS", _BINANCE_ORDER_CFG)
+PLACE_ORDER_SAFEBACK_SEC = required_int_env("PLACE_ORDER_SAFEBACK_SEC", _BINANCE_ORDER_CFG)
+PLACE_ORDER_MIN_NOTIONAL = required_float_env("PLACE_ORDER_MIN_NOTIONAL", _BINANCE_ORDER_CFG)
 
 
 _CACHE_SUBMIT_PERMIT_ISSUER = object()
