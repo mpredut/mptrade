@@ -41,6 +41,11 @@ from botcore import (
 )
 from cachepaths import ORDER_RETRY_QUARANTINE_ALERTS_FILENAME, resolve_cachedb_filepath, split_symbol_assets
 from instrument_registry import resolve_symbol_identity
+from order_executor.models import RefusalDisposition
+from order_executor.policy import (
+    classify_refusal_disposition,
+    resolve_execution_policy,
+)
 import order_retry as oq
 from providers.execution_audit import ExecutionAudit
 from providers.market_api import api as mkt, resolve_symbol_provider_name
@@ -238,6 +243,12 @@ def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: f
     retry_stage = "standard"
     eff_kind = clean_scalar_str(r.get("kind")) or clean_scalar_str(kwargs.get("kind")) or ""
     is_replace = "monitor_order_replace" in eff_kind
+    owner = oq.infer_concrete_record_owner(r)
+    policy = resolve_execution_policy(
+        owner,
+        kind=eff_kind,
+        is_forced=_parse_bool_flag(kwargs.get("force"), False),
+    )
     if is_replace or fixed_limit:
         kwargs["wait_for_trend"] = _parse_bool_flag(kwargs.get("wait_for_trend"), not fixed_limit)
     else:
@@ -251,7 +262,7 @@ def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: f
             retry_stage = "salvage" if age_progress >= 0.75 else "breakeven"
             if cur_pm_f is None or cur_pm_f > 0.15:
                 kwargs["profit_margin"] = 0.15
-    if is_replace or (retry_stage == "salvage" and side_u == "SELL"):
+    if is_replace or (retry_stage == "salvage" and side_u == "SELL" and policy.allow_salvage_loss_bypass):
         kwargs["bypass_guards"] = sorted(_normalize_bypass_set(kwargs.get("bypass_guards")) | {"G_PROF", "math_reference"})
         if side_u == "SELL":
             kwargs["allow_math_reference_sell"] = True
@@ -591,16 +602,19 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     refusal_reason = outcome_context.get("reason") or (
         "pre_submit_refused" if submission_state == "refused" else "submit_ambiguous"
     )
+    disposition = classify_refusal_disposition(
+        refusal_reason, submit_attempted=(submission_state != "refused")
+    )
     if (
-        (
-            refusal_reason in {"execution_disabled", "trading_disabled", "aborted_by_caller", "invalid_price"}
+        submission_state == "refused"
+        and (
+            disposition == RefusalDisposition.REJECTED_PERMANENT
             or oq.is_terminal_filter_refusal(refusal_reason)
         )
-        and submission_state == "refused"
     ):
         oq.complete_claim(r, "success", now)
         stats["terminal_failed"] += 1
-    elif oq.is_non_failure_deferral(refusal_reason):
+    elif disposition == RefusalDisposition.DEFERRED or oq.is_non_failure_deferral(refusal_reason):
         oq.complete_claim(
             r, "deferred", now, failure_reason=refusal_reason, submission_state=submission_state
         )
@@ -655,7 +669,17 @@ def process_once(mkt, now=None):
     }
     _reconcile_live_producer_records(mkt, live_producer_reconciliation, now, stats)
 
-    for r in claimed:
+    def _claim_priority_key(rec: dict) -> tuple[int, float]:
+        owner = oq.infer_concrete_record_owner(rec)
+        raw_pk = rec.get("place_kwargs")
+        pk = raw_pk if isinstance(raw_pk, dict) else {}
+        eff_kind = clean_scalar_str(rec.get("kind")) or clean_scalar_str(pk.get("kind")) or ""
+        is_forced = _parse_bool_flag(pk.get("force"), False) or _parse_bool_flag(pk.get("market"), False)
+        pol = resolve_execution_policy(owner, kind=eff_kind, is_forced=is_forced)
+        created = safe_nonneg_float(rec.get("created_ts"), default=0.0) or 0.0
+        return (pol.lane_rank, created)
+
+    for r in sorted(claimed, key=_claim_priority_key):
         lifecycle, symbol = oq.record_lifecycle(r), r.get("symbol")
         provider_name = _provider_name(mkt, r)
         if lifecycle == "awaiting_cancel":

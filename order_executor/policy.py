@@ -44,13 +44,11 @@ DEFERRAL_REASONS: frozenset[str] = frozenset({
     "account_cache_snapshot_changed",
     "retry_price_unfavorable",
     "defer_wait",
-    "cooldown_active",
     "market_closed",
 })
 
 DEFERRAL_SUBSTRINGS: tuple[str, ...] = (
     "defer_wait",
-    "cooldown",
     "trend_deferred",
     "daily_limit",
     "account_cache_not_fresh",
@@ -74,11 +72,8 @@ PERMANENT_REFUSAL_EXACT: frozenset[str] = frozenset({
     "execution_disabled",
     "trading_disabled",
     "aborted_by_caller",
-    "no_free_balance",
-    "no_free_cash",
     "zero_qty",
     "hard_veto",
-    "profit_guard",
 })
 
 PERMANENT_REFUSAL_PREFIXES: tuple[str, ...] = (
@@ -91,9 +86,6 @@ PERMANENT_REFUSAL_PREFIXES: tuple[str, ...] = (
 
 PERMANENT_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
     "_filter_refused:",
-    "insufficient funds",
-    "insufficient balance",
-    "insufficient margin",
     "order minimum not met",
     "volume minimum not met",
     "cost minimum not met",
@@ -109,11 +101,18 @@ PERMANENT_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
     "lot_size",
     "price_filter",
     "hard_veto",
-    "profit_guard",
     *POST_ONLY_CROSS_TOKENS,
 )
 
 TRANSIENT_RETRY_SUBSTRINGS: tuple[str, ...] = (
+    "profit_guard",
+    "cooldown",
+    "insufficient_funds",
+    "insufficient funds",
+    "insufficient balance",
+    "insufficient margin",
+    "no_free_balance",
+    "no_free_cash",
     "timeout",
     "timed out",
     "temporarily unavailable",
@@ -190,7 +189,7 @@ def classify_refusal_disposition(
         return RefusalDisposition.RETRY_TRANSIENT
     if attempted:
         return RefusalDisposition.AMBIGUOUS
-    return RefusalDisposition.REJECTED_PERMANENT
+    return RefusalDisposition.RETRY_TRANSIENT
 
 
 def _reprice_mode_for_owner(owner_key: str) -> RepriceMode:

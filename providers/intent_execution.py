@@ -462,7 +462,7 @@ def execute_enforce_intent_order(
             if sub_state:
                 extra_cat["submission_state"] = sub_state
             _record_intent_state(intent, "FAILED", now_ts, reason=refusal_reason, **extra_cat)
-            if outcome_ctx.get("state") == "refused":
+            if outcome_ctx.get("state") == "refused" or outcome_ctx.get("category") == "refused_pre_submit":
                 _cleanup_refused_retry_records()
     except Exception as e:
         if log:

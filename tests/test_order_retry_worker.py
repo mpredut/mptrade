@@ -1243,6 +1243,8 @@ class ProcessOnceTest(TempDirTestCase):
             self.assertTrue(kw2.get("wait_for_trend"))
 
             # 3. Controlled Salvage (Stage 3): 70 hours in (progress ~ 0.833 >= 0.75)
+            # Tightens profit_margin to breakeven (0.15) WITHOUT silently bypassing G_PROF/math_reference
+            # unless policy.allow_salvage_loss_bypass=True (or monitor_order_replace after preflight).
             oq.rewrite([])
             oq.enqueue("TAOUSDC", "SELL", 1.0, {"bypass_guards": ["GO1"], "profit_margin": None}, requested_price=500.0, now=t0)
             mkt3 = FakeMkt(price=500.0, succeed=True)
@@ -1251,11 +1253,27 @@ class ProcessOnceTest(TempDirTestCase):
             self.assertEqual(stats3["succeeded"], 1)
             self.assertEqual(len(mkt3.calls), 1)
             kw3 = mkt3.calls[0]["kw"]
-            self.assertIn("math_reference", kw3.get("bypass_guards", []))
-            self.assertTrue(kw3.get("allow_math_reference_sell"))
+            self.assertNotIn("G_PROF", kw3.get("bypass_guards", []))
+            self.assertNotIn("math_reference", kw3.get("bypass_guards", []))
+            self.assertFalse(kw3.get("allow_math_reference_sell", False))
             self.assertEqual(kw3.get("profit_margin"), 0.15)
             # Crucial requirement: wait_for_trend MUST REMAIN TRUE!
             self.assertTrue(kw3.get("wait_for_trend"))
+
+            # 3b. monitor_order_replace already preflighted G_PROF so it preserves G_PROF/math_reference bypass
+            oq.rewrite([])
+            oq.enqueue(
+                "TAOUSDC", "SELL", 1.0,
+                {"bypass_guards": ["GO1"], "kind": "monitor_order_replace"},
+                requested_price=500.0, kind="monitor_order_replace", now=t0,
+            )
+            mkt3b = FakeMkt(price=500.0, succeed=True)
+            stats3b = worker.process_once(mkt3b, now=t0 + 600.0)
+            self.assertEqual(stats3b["succeeded"], 1)
+            kw3b = mkt3b.calls[0]["kw"]
+            self.assertIn("G_PROF", kw3b.get("bypass_guards", []))
+            self.assertIn("math_reference", kw3b.get("bypass_guards", []))
+            self.assertTrue(kw3b.get("allow_math_reference_sell"))
 
             # 4. Non-failure deferral (e.g. trend_deferred / GT_S) must NOT consume age_progress
             # or prematurely trigger Stage 2 breakeven / Stage 3 salvage before active TTL starts.
@@ -1981,5 +1999,62 @@ def test_pass24_worker_hb_forces_transitions_and_digest_heals_future_next_at(mon
     # After interval elapses, healed BTCUSDC group expires cleanly and file unlinks
     assert digest.collect([], now=1061.0) == []
     assert not digest_path.exists()
+
+
+def test_order_retry_worker_priority_lanes_and_refusal_dispositions(tmp_path, monkeypatch):
+    """P0_PROTECTIVE dispatches ahead of P1_ACTIVE/P2_PASSIVE; HARD_VETO drops permanently; DEFER_WAIT pauses TTL."""
+    qfile = str(tmp_path / "queue.jsonl")
+    lfile = str(tmp_path / "queue.lock")
+    monkeypatch.setattr(oq, "QUEUE_FILE", qfile)
+    monkeypatch.setattr(oq, "LOCK_FILE", lfile)
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+    monkeypatch.setattr(oq, "RETRY_DEDUP", False)
+    monkeypatch.setattr(worker, "alert", type("_A", (), {"notify": staticmethod(lambda *a, **k: None)})())
+
+    t0 = 10000.0
+    # Enqueue P2_PASSIVE earliest, then P1_ACTIVE, then P0_PROTECTIVE latest
+    oq.enqueue(
+        "ETHUSDC", "BUY", 1.0,
+        {"client_order_id": "FB_1", "module": "fallbuyer"},
+        requested_price=2000.0, kind="FALLBUYER", now=t0,
+    )
+    oq.enqueue(
+        "BTCUSDC", "BUY", 0.01,
+        {"client_order_id": "TA_1", "module": "tradeall"},
+        requested_price=70000.0, kind="trend_signal", now=t0 + 10.0,
+    )
+    oq.enqueue(
+        "TAOUSDC", "SELL", 1.0,
+        {"client_order_id": "MT_1", "module": "monitortrades", "force": True},
+        requested_price=300.0, kind="STOP", now=t0 + 20.0,
+    )
+    mkt_prio = FakeMkt(price=300.0, succeed=True)
+    # Return exact requested price per symbol so price_gate_ok passes for all 3
+    prices_by_sym = {"ETHUSDC": 2000.0, "BTCUSDC": 70000.0, "TAOUSDC": 300.0}
+    mkt_prio.get_current_price = lambda sym, provider_name=None: prices_by_sym[sym]
+    res_prio = worker.process_once(mkt_prio, now=t0 + 400.0)
+    assert res_prio["succeeded"] == 3
+    assert [c["symbol"] for c in mkt_prio.calls] == ["TAOUSDC", "BTCUSDC", "ETHUSDC"]
+
+    # HARD_VETO pre-submit refusal is REJECTED_PERMANENT -> dropped immediately (remaining=0)
+    oq.rewrite([])
+    oq.enqueue("TAOUSDC", "BUY", 1.0, {"client_order_id": "TA_VETO"}, requested_price=300.0, now=t0)
+    mkt_veto = FakeMkt(price=300.0, refuse_reason="HARD_VETO: sentiment_shock")
+    res_veto = worker.process_once(mkt_veto, now=t0 + 400.0)
+    assert res_veto["terminal_failed"] == 1
+    assert res_veto["remaining"] == 0
+
+    # DEFER_WAIT pre-submit refusal is DEFERRED -> stays queued with attempts=0 (does not burn retry budget)
+    oq.rewrite([])
+    rid_def = oq.enqueue("TAOUSDC", "BUY", 1.0, {"client_order_id": "TA_DEFER"}, requested_price=300.0, now=t0)
+    mkt_def = FakeMkt(price=300.0, refuse_reason="DEFER_WAIT: whale_imbalance")
+    res_def = worker.process_once(mkt_def, now=t0 + 400.0)
+    assert res_def["terminal_failed"] == 0
+    assert res_def["remaining"] == 1
+    rec_def = oq.get(rid_def)
+    assert rec_def is not None
+    assert rec_def["attempts"] == 0
+    assert rec_def["last_failure_reason"] == "DEFER_WAIT: whale_imbalance"
+
 
 

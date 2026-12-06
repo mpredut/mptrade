@@ -41,6 +41,12 @@ from cachepaths import (
     canonical_symbol_key,
     normalize_venue_name,
 )
+from order_executor.models import RefusalDisposition
+from order_executor.policy import (
+    AMBIGUOUS_SUBMIT_REASONS,
+    DEFERRAL_REASONS,
+    classify_refusal_disposition,
+)
 from providers import order_id_context as rc
 from providers.base import MarketDataProvider
 from providers.execution_audit import ExecutionAudit, find_order_audit_record
@@ -82,10 +88,7 @@ _INVALID_RETRY_CONFIG = [
 if _INVALID_RETRY_CONFIG:
     raise ValueError("Invalid order-retry configuration: " + "; ".join(_INVALID_RETRY_CONFIG))
 
-NON_FAILURE_DEFERRAL_REASONS = frozenset({
-    "daily_limit", "trend_deferred", "medium_trend_deferred",
-    "account_cache_not_fresh", "account_cache_snapshot_changed", "retry_price_unfavorable",
-})
+NON_FAILURE_DEFERRAL_REASONS = DEFERRAL_REASONS
 TERMINAL_FILTER_REFUSAL_REASONS = frozenset({"below_min_notional", "qty_zero_or_negative"})
 TERMINAL_FILTER_REFUSAL_PREFIXES = ("binance_filter_refused:", "filter_")
 TERMINAL_FILTER_REFUSAL_SUBSTRINGS = (
@@ -105,7 +108,7 @@ def is_terminal_filter_refusal(reason) -> bool:
     )
 
 
-POSSIBLY_SUBMITTED_REASONS = frozenset({"", "submit_pending", "submit_ambiguous", "response_without_order_id"})
+POSSIBLY_SUBMITTED_REASONS = frozenset({""}) | AMBIGUOUS_SUBMIT_REASONS
 
 
 def _record_lifecycle(rec: object, default: str = "submit_pending") -> str:
@@ -141,7 +144,7 @@ def is_possibly_submitted(rec):
 
 def is_non_failure_deferral(reason):
     """Return whether a pre-submit refusal pauses attempts and retry TTL."""
-    return reason in NON_FAILURE_DEFERRAL_REASONS
+    return classify_refusal_disposition(reason) == RefusalDisposition.DEFERRED
 
 
 _DEFAULT_QUEUE_FILE = OrderRetryQueueStore.default_queue_file()
