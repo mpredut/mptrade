@@ -45,6 +45,11 @@ if _ROOT not in sys.path:
 
 import instrument_registry as sym
 from instrument_registry import select_instruments
+from order_executor import (
+    OrderIntent,
+    build_intent_place_kwargs,
+    resolve_execution_policy,
+)
 from order_lifecycle import (
     MONITOR_MIN_PROC,
     TrackedOrderLifecycle,
@@ -62,7 +67,7 @@ from trailing_core import (  # noqa: E402
     load_trailing_common_env,
     parse_trailing_cli_args,
 )
-from botcore import (_parse_bool_flag, clean_upper_scalar, load_dotenv, log, required_bool_env,
+from botcore import (_parse_bool_flag, clean_order_id, clean_upper_scalar, load_dotenv, log, required_bool_env,
                      required_float_env, required_int_env, safe_float, safe_nonneg_float, safe_pos_float)  # noqa: E402
 from cachepaths import resolve_venue_trailing_state_path  # noqa: E402
 
@@ -346,15 +351,23 @@ class TrailingStop(TrailingAdapterBase):
                 cand = price_f
             submit_price = cand
 
+        place_kw = _build_trailing_place_kwargs(
+            pair=pair,
+            side=side,
+            qty=qty,
+            submit_price=submit_price,
+            reference_price=price_f,
+            kind=kind,
+            is_market=is_market,
+            crossing_allowed=use_crossing,
+            bypass_guards=bypass_guards,
+            intent_id=intent.get("intent_id") if isinstance(intent, dict) else None,
+            client_order_id=intent.get("client_order_id") if isinstance(intent, dict) else None,
+            outcome_context=outcome_context,
+        )
+
         def submit_once():
-            response = self.po.place(
-                pair, side, submit_price, qty, force=is_market,
-                kind=kind,
-                bypass_guards=bypass_guards, smart=False,
-                post_only=(False if is_market else (not use_crossing)),
-                caller_owns_retry=True, wait_for_trend=(side != "SELL"),
-                client_order_id=intent["client_order_id"],
-                _outcome_context=outcome_context)
+            response = self.po.place(pair, side, submit_price, qty, **place_kw)
             return propagate_submission_refusal(response, outcome_context)
 
         return self._submit_and_clear_if_refused(intent, persist, submit_once)
@@ -369,6 +382,60 @@ class TrailingStop(TrailingAdapterBase):
                 + ", ".join(f"{symbol}={trail}%" for symbol, _asset, _pair, trail in self.assets()),
             ],
         )
+
+
+def _build_trailing_place_kwargs(
+    *,
+    pair: str,
+    side: str,
+    qty,
+    submit_price,
+    reference_price,
+    kind: str,
+    is_market: bool,
+    crossing_allowed: bool,
+    bypass_guards,
+    intent_id,
+    client_order_id,
+    outcome_context: dict,
+) -> dict:
+    """Build canonical Binance TrailingStop placement kwargs from OrderIntent + ExecutionPolicy."""
+    side_u = clean_upper_scalar(side) or "SELL"
+    market_flag = _parse_bool_flag(is_market, False)
+    policy = resolve_execution_policy("trailing_stop", kind=kind, is_forced=market_flag)
+    sub_px = safe_pos_float(submit_price, default=None)
+    ref_px = safe_pos_float(reference_price, default=None)
+    qty_f = safe_pos_float(qty, default=None)
+    clean_iid = (
+        clean_order_id(intent_id)
+        or clean_order_id(client_order_id)
+        or f"trailing_stop:{kind or 'TRAIL'}:{side_u}:{pair}"
+    )
+    intent = OrderIntent(
+        intent_id=clean_iid,
+        owner="trailing_stop",
+        venue="binance",
+        symbol=pair,
+        side=side_u,
+        order_type="MARKET" if market_flag else "LIMIT",
+        policy=policy,
+        qty=qty_f,
+        limit_price=None if market_flag else sub_px,
+        reference_price=ref_px if ref_px is not None else sub_px,
+        client_order_id=client_order_id,
+        kind=kind,
+        bypass_guards=frozenset(bypass_guards) if bypass_guards else frozenset(),
+    )
+    place_kw = build_intent_place_kwargs(
+        intent,
+        crossing_allowed=crossing_allowed,
+        wait_for_trend=(side_u != "SELL"),
+        force=market_flag,
+    )
+    if client_order_id:
+        place_kw.setdefault("client_order_id", client_order_id)
+    place_kw["_outcome_context"] = outcome_context
+    return place_kw
 
 
 def main() -> int:

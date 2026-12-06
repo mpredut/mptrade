@@ -679,3 +679,150 @@ def test_step_5b2_assetguardian_and_monitortrades_emit_canonical_intent_kwargs()
     assert mt_reentry["post_only"] is True
     assert mt_reentry["kind"] == "REENTRY"
     assert "intent_id" not in mt_reentry
+
+
+def test_step_5b3_rtrade_and_trailing_stop_emit_canonical_intent_kwargs() -> None:
+    import rtrade
+    from binance_api import trailing_stop as binance_ts
+
+    # 1. rtrade pair quote (LIMIT, CALLER_OWNED, FEE_AWARE) + forced MARKET followup
+    rt_pair_cross = rtrade._build_rtrade_place_kwargs(
+        venue="binance",
+        symbol="TAOUSDC",
+        side="BUY",
+        price=150.0,
+        qty=1.2,
+        is_forced=False,
+        crossing_allowed=True,
+        bypass_guards={"G_PROF", "GLLM1"},
+        intent_id="rtrade:pair-1:limit:buy",
+        client_order_id="RT_test_pair_1",
+        motivation="rtrade_pair_quote",
+        hours=2.0,
+        cancelorders=False,
+        allow_math_reference_sell=False,
+        include_cache_permit=True,
+        outcome_context={},
+    )
+    assert rt_pair_cross["module"] == "rtrade"
+    assert rt_pair_cross["caller_owns_retry"] is True
+    assert rt_pair_cross["force"] is False
+    assert rt_pair_cross["smart"] is False
+    assert rt_pair_cross["post_only"] is False
+    assert rt_pair_cross["wait_for_trend"] is False
+    assert rt_pair_cross["cancelorders"] is False
+    assert rt_pair_cross["bypass_guards"] == {"G_PROF", "GLLM1"}
+    assert rt_pair_cross["client_order_id"] == "RT_test_pair_1"
+    assert rt_pair_cross["motivation"] == "rtrade_pair_quote"
+    assert rt_pair_cross["hours"] == 2.0
+    assert rt_pair_cross["allow_math_reference_sell"] is False
+    assert "cache_permit" in rt_pair_cross
+    assert "intent_id" not in rt_pair_cross
+
+    rt_pair_passive = rtrade._build_rtrade_place_kwargs(
+        venue="kraken",
+        symbol="TAOUSD",
+        side="SELL",
+        price=160.0,
+        qty=1.0,
+        is_forced=False,
+        crossing_allowed=False,
+        bypass_guards={"GLLM1"},
+        kind="rtrade_legacy_quote",
+        hours=1.5,
+        cancelorders=True,
+    )
+    assert rt_pair_passive["module"] == "rtrade"
+    assert rt_pair_passive["post_only"] is True
+    assert rt_pair_passive["smart"] is False
+    assert rt_pair_passive["cancelorders"] is True
+    assert rt_pair_passive["kind"] == "rtrade_legacy_quote"
+
+    rt_followup_market = rtrade._build_rtrade_place_kwargs(
+        venue="binance",
+        symbol="TAOUSDC",
+        side="SELL",
+        price=152.0,
+        qty=1.2,
+        is_forced=True,
+        crossing_allowed=True,
+        bypass_guards={"G_PROF", "GLLM1"},
+        kind="rtrade_followup",
+        hours=1.0,
+        cancelorders=True,
+        extra={"allow_math_reference_sell": True},
+    )
+    assert rt_followup_market["module"] == "rtrade"
+    assert rt_followup_market["force"] is True
+    assert rt_followup_market["post_only"] is False
+    assert rt_followup_market["caller_owns_retry"] is True
+    assert rt_followup_market["kind"] == "rtrade_followup"
+    assert rt_followup_market["allow_math_reference_sell"] is True
+
+    # 2. Binance TrailingStop SELL (MARKET P0_PROTECTIVE) + REBUY (LIMIT FEE_AWARE, wait_for_trend=True)
+    ts_ctx: dict = {}
+    ts_sell_mkt = binance_ts._build_trailing_place_kwargs(
+        pair="TAOUSDC",
+        side="SELL",
+        qty=2.0,
+        submit_price=145.0,
+        reference_price=145.0,
+        kind="TRAIL_SELL",
+        is_market=True,
+        crossing_allowed=False,
+        bypass_guards={"all"},
+        intent_id="trail_sell_1",
+        client_order_id="TS_SELL_1",
+        outcome_context=ts_ctx,
+    )
+    assert ts_sell_mkt["module"] == "trailing_stop"
+    assert ts_sell_mkt["force"] is True
+    assert ts_sell_mkt["post_only"] is False
+    assert ts_sell_mkt["caller_owns_retry"] is True
+    assert ts_sell_mkt["wait_for_trend"] is False
+    assert ts_sell_mkt["kind"] == "TRAIL_SELL"
+    assert ts_sell_mkt["bypass_guards"] == {"all"}
+    assert ts_sell_mkt["client_order_id"] == "TS_SELL_1"
+    assert ts_sell_mkt["_outcome_context"] is ts_ctx
+    assert "intent_id" not in ts_sell_mkt
+
+    ts_rebuy_cross = binance_ts._build_trailing_place_kwargs(
+        pair="TAOUSDC",
+        side="BUY",
+        qty=2.0,
+        submit_price=142.4,
+        reference_price=142.0,
+        kind="TRAIL_REBUY",
+        is_market=False,
+        crossing_allowed=True,
+        bypass_guards={"math_reference"},
+        intent_id="trail_rebuy_1",
+        client_order_id="TS_BUY_1",
+        outcome_context={},
+    )
+    assert ts_rebuy_cross["module"] == "trailing_stop"
+    assert ts_rebuy_cross["force"] is False
+    assert ts_rebuy_cross["smart"] is False
+    assert ts_rebuy_cross["post_only"] is False
+    assert ts_rebuy_cross["caller_owns_retry"] is True
+    assert ts_rebuy_cross["wait_for_trend"] is True
+    assert ts_rebuy_cross["kind"] == "TRAIL_REBUY"
+    assert ts_rebuy_cross["bypass_guards"] == {"math_reference"}
+
+    ts_rebuy_passive = binance_ts._build_trailing_place_kwargs(
+        pair="TAOUSDC",
+        side="BUY",
+        qty=2.0,
+        submit_price=142.0,
+        reference_price=142.0,
+        kind="TRAIL_REBUY",
+        is_market=False,
+        crossing_allowed=False,
+        bypass_guards={"math_reference"},
+        intent_id="trail_rebuy_2",
+        client_order_id="TS_BUY_2",
+        outcome_context={},
+    )
+    assert ts_rebuy_passive["post_only"] is True
+    assert ts_rebuy_passive["smart"] is False
+    assert ts_rebuy_passive["wait_for_trend"] is True
