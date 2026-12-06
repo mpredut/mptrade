@@ -208,7 +208,11 @@ def _build_rtrade_place_kwargs(
         client_order_id=client_order_id,
         kind=kind,
         motivation=motivation,
-        bypass_guards=frozenset(bypass_guards) if bypass_guards else frozenset(),
+        bypass_guards=(
+            frozenset({bypass_guards})
+            if isinstance(bypass_guards, str)
+            else (frozenset(bypass_guards) if bypass_guards else frozenset())
+        ),
     )
     place_kw = build_intent_place_kwargs(
         intent,
@@ -407,27 +411,30 @@ class _LivePairVenue:
             self.symbol, market_api=mkt, explicit_venue=getattr(self, "provider_name", None), lowercase=True
         ) or ""
         crossing_allowed = allows_near_market_crossing(venue_name, self.symbol)
-        place_kw = _build_rtrade_place_kwargs(
-            venue=venue_name,
-            symbol=self.symbol,
-            side=side,
-            price=price,
-            qty=qty,
-            is_forced=False,
-            crossing_allowed=crossing_allowed,
-            bypass_guards={"G_PROF", "GLLM1"} if RTRADE_BYPASS_PROFIT_GUARD else {"GLLM1"},
-            intent_id=intent.get("intent_id") if isinstance(intent, dict) else None,
-            client_order_id=client_id,
-            motivation="rtrade_pair_quote",
-            hours=hours,
-            cancelorders=False,
-            allow_math_reference_sell=bool(RTRADE_BYPASS_PROFIT_GUARD and side == "SELL"),
-            cache_permit=cache_permit,
-            include_cache_permit=True,
-            outcome_context=outcome_context,
-        )
 
         def submit_once():
+            if safe_pos_float(price, default=None) is None:
+                outcome_context.update(accepted=False, state="refused", reason="invalid_price")
+                raise SubmissionRefused("invalid_price")
+            place_kw = _build_rtrade_place_kwargs(
+                venue=venue_name,
+                symbol=self.symbol,
+                side=side,
+                price=price,
+                qty=qty,
+                is_forced=False,
+                crossing_allowed=crossing_allowed,
+                bypass_guards={"G_PROF", "GLLM1"} if RTRADE_BYPASS_PROFIT_GUARD else {"GLLM1"},
+                intent_id=intent.get("intent_id") if isinstance(intent, dict) else None,
+                client_order_id=client_id,
+                motivation="rtrade_pair_quote",
+                hours=hours,
+                cancelorders=False,
+                allow_math_reference_sell=bool(RTRADE_BYPASS_PROFIT_GUARD and side == "SELL"),
+                cache_permit=cache_permit,
+                include_cache_permit=True,
+                outcome_context=outcome_context,
+            )
             response = mkt.place(self.symbol, side, price, qty, **place_kw)
             return propagate_submission_refusal(response, outcome_context)
 
@@ -1117,6 +1124,9 @@ class TradingBot:
         adjustment_percent: float, failure_count: int, desp_hours_base: float, normal_hours: float,
         submit_cache_permit, outcome_context: dict,
     ):
+        if safe_pos_float(target_price, default=None) is None:
+            outcome_context.update(accepted=False, state="refused", reason="invalid_price")
+            return None
         venue_name = resolve_symbol_provider_name(self.symbol, market_api=mkt, lowercase=True) or ""
         crossing_allowed = allows_near_market_crossing(venue_name, self.symbol)
         if is_opp_filled():
@@ -1221,23 +1231,24 @@ class TradingBot:
             opp_price = _followup_exit_price(self.symbol, opp_side, avg_px)
             followup_extra = {"allow_math_reference_sell": True} if opp_side == "SELL" else {}
             followup_forced = _parse_bool_flag(_followup_force(self.symbol, opp_side), False)
-            venue_name = resolve_symbol_provider_name(self.symbol, market_api=mkt, lowercase=True) or ""
-            followup_crossing = allows_near_market_crossing(venue_name, self.symbol)
-            followup_kw = _build_rtrade_place_kwargs(
-                venue=venue_name,
-                symbol=self.symbol,
-                side=opp_side,
-                price=opp_price,
-                qty=total_qty,
-                is_forced=followup_forced,
-                crossing_allowed=followup_crossing,
-                bypass_guards={"G_PROF", "GLLM1"},
-                kind="rtrade_followup",
-                hours=RTRADE_FOLLOWUP_HOURS,
-                cancelorders=True,
-                extra=followup_extra,
-            )
-            mkt.place(self.symbol, opp_side, opp_price, total_qty, **followup_kw)
+            if followup_forced or safe_pos_float(opp_price, default=None) is not None:
+                venue_name = resolve_symbol_provider_name(self.symbol, market_api=mkt, lowercase=True) or ""
+                followup_crossing = allows_near_market_crossing(venue_name, self.symbol)
+                followup_kw = _build_rtrade_place_kwargs(
+                    venue=venue_name,
+                    symbol=self.symbol,
+                    side=opp_side,
+                    price=opp_price,
+                    qty=total_qty,
+                    is_forced=followup_forced,
+                    crossing_allowed=followup_crossing,
+                    bypass_guards={"G_PROF", "GLLM1"},
+                    kind="rtrade_followup",
+                    hours=RTRADE_FOLLOWUP_HOURS,
+                    cancelorders=True,
+                    extra=followup_extra,
+                )
+                mkt.place(self.symbol, opp_side, opp_price, total_qty, **followup_kw)
             completed = True
             return mark_filled(avg_px)
 

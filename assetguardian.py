@@ -1078,7 +1078,11 @@ def _build_assetguardian_place_kwargs(
         reference_price=reference_price,
         client_order_id=client_order_id,
         motivation=motivation,
-        bypass_guards=frozenset(bypass_guards),
+        bypass_guards=(
+            frozenset({bypass_guards})
+            if isinstance(bypass_guards, str)
+            else (frozenset(bypass_guards) if bypass_guards else frozenset())
+        ),
     )
     place_kw = build_intent_place_kwargs(
         intent,
@@ -1091,7 +1095,7 @@ def _build_assetguardian_place_kwargs(
     return place_kw
 
 
-def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold):
+def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold, *, wait_for_trend=None):
     """Submit one explicit SELL tier and return the native order response."""
     _LAST_SUBMIT_OUTCOME.clear()
     try:
@@ -1114,20 +1118,21 @@ def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold):
     qty_to_sell = min(requested_qty, free_qty)
     if qty_to_sell <= 0:
         return _refuse_submit("zero_qty", None, f"[{symbol}] SELL tier has no reconciled free quantity.")
-    use_crossing = allows_near_market_crossing(pname, symbol)
-    submit_price = price
-    if use_crossing:
-        eff_min_proc, _, _, _ = resolve_dynamic_reprice_bounds(
-            symbol,
-            price,
-            market_api=mkt,
-            skip_live_tick_lookup=(
-                hasattr(mkt.place, "_mock_name")
-                or not callable(getattr(provider, "price_tick_size", None))
-            ),
-        )
-        submit_price = compute_near_market_limit_price("SELL", price, eff_min_proc / 100.0, crossing=True)
     try:
+        use_crossing = allows_near_market_crossing(pname, symbol)
+        submit_price = price
+        if use_crossing:
+            eff_min_proc, _, _, _ = resolve_dynamic_reprice_bounds(
+                symbol,
+                price,
+                market_api=mkt,
+                skip_live_tick_lookup=(
+                    hasattr(mkt.place, "_mock_name")
+                    or not callable(getattr(provider, "price_tick_size", None))
+                ),
+            )
+            submit_price = compute_near_market_limit_price("SELL", price, eff_min_proc / 100.0, crossing=True)
+        eff_wait_trend = _og.gt_s_enforce_sell_enabled() if wait_for_trend is None else _parse_bool_flag(wait_for_trend, False)
         place_kw = _build_assetguardian_place_kwargs(
             venue=pname,
             symbol=symbol,
@@ -1136,11 +1141,14 @@ def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold):
             submit_price=submit_price,
             reference_price=price,
             crossing_allowed=use_crossing,
-            wait_for_trend=_og.gt_s_enforce_sell_enabled(),
+            wait_for_trend=eff_wait_trend,
             bypass_guards={"G_QLIMIT1"},
             client_order_id=client_order_id,
             motivation=f"assetguardian_growth_exit_tier_{tier_threshold:g}",
         )
+    except Exception as e:
+        return _refuse_submit("prepare_error", None, f"ERROR building SELL intent for {symbol}: {e}")
+    try:
         order = mkt.place(symbol, "SELL", submit_price, qty_to_sell, **place_kw)
         if order:
             print(
@@ -1190,28 +1198,23 @@ def buy_with_all_cash(
     if requested_cash is None:
         return _refuse_submit("invalid_requested_cash", False, " Invalid requested cash amount for buy.")
     cash_to_use = min(requested_cash, free_cash * BUY_USE_CASH_RATIO)
-    use_crossing = allows_near_market_crossing(pname, buy_symbol)
-    submit_price = current_price
-    if use_crossing:
-        eff_min_proc, _, _, _ = resolve_dynamic_reprice_bounds(
-            buy_symbol,
-            current_price,
-            market_api=mkt,
-            skip_live_tick_lookup=(
-                hasattr(mkt.place, "_mock_name")
-                or not callable(getattr(provider, "price_tick_size", None))
-            ),
-        )
-        submit_price = compute_near_market_limit_price("BUY", current_price, eff_min_proc / 100.0, crossing=True)
-    qty = cash_to_use / submit_price
-    if qty <= 0:
-        return _refuse_submit("zero_qty", False, " Computed qty <= 0. Skip buy.")
-
-    print(
-        f" BUY trigger active -> symbol={buy_symbol}, using {cash_to_use:.6f} {quote_asset} "
-        f"(safe cap {cash_ratio*100:.2f}% of free cash), qty={qty:.8f}"
-    )
     try:
+        use_crossing = allows_near_market_crossing(pname, buy_symbol)
+        submit_price = current_price
+        if use_crossing:
+            eff_min_proc, _, _, _ = resolve_dynamic_reprice_bounds(
+                buy_symbol,
+                current_price,
+                market_api=mkt,
+                skip_live_tick_lookup=(
+                    hasattr(mkt.place, "_mock_name")
+                    or not callable(getattr(provider, "price_tick_size", None))
+                ),
+            )
+            submit_price = compute_near_market_limit_price("BUY", current_price, eff_min_proc / 100.0, crossing=True)
+        qty = cash_to_use / submit_price
+        if qty <= 0:
+            return _refuse_submit("zero_qty", False, " Computed qty <= 0. Skip buy.")
         bypass_guards = (
             {"G_QLIMIT1"}
             if _parse_bool_flag(respect_guard, default=False)
@@ -1230,6 +1233,14 @@ def buy_with_all_cash(
             client_order_id=client_order_id,
             motivation="assetguardian_drawdown_buy",
         )
+    except Exception as e:
+        return _refuse_submit("prepare_error", False, f"ERROR building BUY intent for {buy_symbol}: {e}")
+
+    print(
+        f" BUY trigger active -> symbol={buy_symbol}, using {cash_to_use:.6f} {quote_asset} "
+        f"(safe cap {cash_ratio*100:.2f}% of free cash), qty={qty:.8f}"
+    )
+    try:
         order = mkt.place(buy_symbol, "BUY", submit_price, qty, **place_kw)
         if order:
             print(f" BUY safe-order sent: {buy_symbol}, qty={qty:.8f}")
@@ -2199,14 +2210,16 @@ def _submit_campaign_tier(
     return result.order_known
 
 
-def _submit_sell_tier(symbol, current_price, tier, state):
+def _submit_sell_tier(symbol, current_price, tier, state, *, wait_for_trend=None):
     threshold, allocation, qty = tier
+    sell_kw = {} if wait_for_trend is None else {"wait_for_trend": wait_for_trend}
     return _submit_campaign_tier(
         symbol, "sell", state, threshold, qty, current_price,
         {"threshold": threshold, "allocation": allocation},
         lambda client_order_id: sell_asset(
             symbol, qty=qty, current_price=current_price,
             client_order_id=client_order_id, tier_threshold=threshold,
+            **sell_kw,
         ),
     )
 
@@ -2416,7 +2429,11 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
             if not ready:
                 sell_tx.set_reason("assetguardian_sell_trend_deferred")
                 return False
-            if _submit_sell_tier(symbol, current_price=current_price, tier=sell_tier, state=sell_state):
+            sell_defer_timed_out = bool(sell_state.pop("_trend_defer_timed_out", False))
+            sell_wait = False if sell_defer_timed_out else _og.gt_s_enforce_sell_enabled()
+            if _submit_sell_tier(
+                symbol, current_price=current_price, tier=sell_tier, state=sell_state, wait_for_trend=sell_wait
+            ):
                 sell_tx.commit()
                 evaluation["pending_tier"] = _has_pending_campaign(_symbol_campaign(symbol, "sell"))
                 return True
@@ -2441,6 +2458,7 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
         restore_fn=lambda orders, reason: _restore_preempted_orders(symbol, orders, reason),
         default_reason="assetguardian_buy_aborted",
     ) as buy_tx:
+        preempt_defer_timed_out = False
         if provider is not None:
             existing_buy = _symbol_campaign(symbol, "buy")
             due_buy_tier = _first_due_buy_tier(
@@ -2463,8 +2481,12 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
                 if _is_short_trend_waiting(symbol, "BUY"):
                     evaluation["pending_tier"] = True
                     if existing_buy:
-                        _trend_defer_ready(symbol, "buy", "BUY", due_buy_tier[0], existing_buy)
-                    return False
+                        ready_pre, pre_state = _trend_defer_ready(symbol, "buy", "BUY", due_buy_tier[0], existing_buy)
+                        if not ready_pre:
+                            return False
+                        preempt_defer_timed_out = bool(pre_state.pop("_trend_defer_timed_out", False))
+                    else:
+                        return False
                 if preempt_lower_priority_open_orders(
                     provider,
                     symbol,
@@ -2503,11 +2525,14 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
             buy_tx.set_reason("assetguardian_buy_already_funded")
             return False
         print(f"[{symbol}] BUY tier -{threshold:.2f}% allocation={allocation:.3f} cash_remaining={cash_amount:.6f}/{target_cash:.6f} USDC")
-        ready, campaign = _trend_defer_ready(symbol, "buy", "BUY", threshold, campaign)
-        if not ready:
-            buy_tx.set_reason("assetguardian_buy_trend_deferred")
-            return False
-        defer_timed_out = bool(campaign.pop("_trend_defer_timed_out", False))
+        if preempt_defer_timed_out:
+            defer_timed_out = True
+        else:
+            ready, campaign = _trend_defer_ready(symbol, "buy", "BUY", threshold, campaign)
+            if not ready:
+                buy_tx.set_reason("assetguardian_buy_trend_deferred")
+                return False
+            defer_timed_out = bool(campaign.pop("_trend_defer_timed_out", False))
         if _submit_buy_tier(
             symbol, current_price, cash_amount, tier, campaign, wait_for_trend=not defer_timed_out
         ):

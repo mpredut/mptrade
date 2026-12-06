@@ -56,6 +56,7 @@ from order_lifecycle import (
     propagate_submission_refusal,
 )
 from providers.market_api import api as po   # single guarded .place() proxy; formerly bapi_placeorder
+from providers.strategy_executor import SubmissionRefused
 from providers.venue_fee_maintenance import (
     allows_near_market_crossing,
     compute_near_market_limit_price,
@@ -351,22 +352,28 @@ class TrailingStop(TrailingAdapterBase):
                 cand = price_f
             submit_price = cand
 
-        place_kw = _build_trailing_place_kwargs(
-            pair=pair,
-            side=side,
-            qty=qty,
-            submit_price=submit_price,
-            reference_price=price_f,
-            kind=kind,
-            is_market=is_market,
-            crossing_allowed=use_crossing,
-            bypass_guards=bypass_guards,
-            intent_id=intent.get("intent_id") if isinstance(intent, dict) else None,
-            client_order_id=intent.get("client_order_id") if isinstance(intent, dict) else None,
-            outcome_context=outcome_context,
-        )
-
         def submit_once():
+            side_u = clean_upper_scalar(side) or ""
+            if side_u not in {"BUY", "SELL"}:
+                outcome_context.update(accepted=False, state="refused", reason="invalid_side")
+                raise SubmissionRefused("invalid_side")
+            if not is_market and safe_pos_float(submit_price, default=None) is None:
+                outcome_context.update(accepted=False, state="refused", reason="invalid_price")
+                raise SubmissionRefused("invalid_price")
+            place_kw = _build_trailing_place_kwargs(
+                pair=pair,
+                side=side_u,
+                qty=qty,
+                submit_price=submit_price,
+                reference_price=price_f,
+                kind=kind,
+                is_market=is_market,
+                crossing_allowed=use_crossing,
+                bypass_guards=bypass_guards,
+                intent_id=intent.get("intent_id") if isinstance(intent, dict) else None,
+                client_order_id=intent.get("client_order_id") if isinstance(intent, dict) else None,
+                outcome_context=outcome_context,
+            )
             response = self.po.place(pair, side, submit_price, qty, **place_kw)
             return propagate_submission_refusal(response, outcome_context)
 
@@ -424,7 +431,11 @@ def _build_trailing_place_kwargs(
         reference_price=ref_px if ref_px is not None else sub_px,
         client_order_id=client_order_id,
         kind=kind,
-        bypass_guards=frozenset(bypass_guards) if bypass_guards else frozenset(),
+        bypass_guards=(
+            frozenset({bypass_guards})
+            if isinstance(bypass_guards, str)
+            else (frozenset(bypass_guards) if bypass_guards else frozenset())
+        ),
     )
     place_kw = build_intent_place_kwargs(
         intent,

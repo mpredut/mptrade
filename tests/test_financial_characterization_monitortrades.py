@@ -331,7 +331,8 @@ class MonitorTradesFinancialCharacterization(TempDirTestCase):
             order = inst.placed[0]
             self.assertEqual(order["side"], "BUY")
             self.assertEqual(order["qty"], 2.5)
-            self.assertEqual(order["price"], 90 + mt.MT_BUY_PRICE_OFFSET)
+            expected_offset = min(mt.MT_BUY_PRICE_OFFSET, 90.0 * (mt.MONITOR_MIN_PROC / 100.0))
+            self.assertAlmostEqual(order["price"], 90.0 + expected_offset, places=6)
 
         with self.subTest(msg="buyback_is_blocked_when_existing_free_position_reaches_budget"):
             inst = FakeInstrument(

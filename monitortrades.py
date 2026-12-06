@@ -963,6 +963,8 @@ def _execute_take_profit(
     )
     if tp_price < snapshot.avg_buy_price and current_price >= snapshot.avg_buy_price and not bypass_pg:
         tp_price = current_price
+    if not is_forced_tp and safe_pos_float(tp_price, default=None) is None:
+        return False
     place_kw = _build_mt_place_kwargs(
         inst=inst,
         symbol=symbol,
@@ -1307,14 +1309,26 @@ def _execute_reentry_buy(
     sell_price: Optional[float] = None,
 ) -> bool:
     """Submit guarded re-entry BUY order and clear tracking state upon submission."""
-    _default_offset = min(MT_BUY_PRICE_OFFSET, current_price * 0.01)
-    order_price = current_price + inst.param("mt", "buy_price_offset", _default_offset, float)
+    prov_name = resolve_symbol_provider_name(
+        symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
+    ) or ""
+    use_crossing = allows_near_market_crossing(prov_name, symbol)
+    cp_pos = safe_pos_float(current_price, default=None)
+    if cp_pos is None:
+        _restore_reentry_state(symbol, prev_reentry_state)
+        return False
+    _default_offset = (
+        min(MT_BUY_PRICE_OFFSET, cp_pos * (MONITOR_MIN_PROC / 100.0))
+        if use_crossing
+        else 0.0
+    )
+    order_price = cp_pos + inst.param("mt", "buy_price_offset", _default_offset, float)
     reentry_outcome_ctx = {}
     sell_price_f = safe_float(sell_price, 0.0)
-    below_sell = 0.0 < safe_float(current_price, 0.0) < sell_price_f
+    below_sell = 0.0 < cp_pos < sell_price_f
     if below_sell:
         if order_price >= sell_price_f:
-            order_price = current_price
+            order_price = cp_pos
         _POST_STOP_AI_NOT_ENFORCED.discard(symbol)
         reentry_bypass = set(_REENTRY_BELOW_SELL_BYPASS_GUARDS)
     elif last_exit_kind == "STOP":
@@ -1327,10 +1341,9 @@ def _execute_reentry_buy(
     applied_scale_f = safe_float(applied_scale, 1.0)
     if applied_scale_f is not None and 0.0 < applied_scale_f < 1.0 and not _is_simulated_env_or_inst(inst):
         extra_kwargs["applied_scale"] = applied_scale_f
-    prov_name = resolve_symbol_provider_name(
-        symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
-    ) or ""
-    use_crossing = allows_near_market_crossing(prov_name, symbol)
+    if safe_pos_float(order_price, default=None) is None:
+        _restore_reentry_state(symbol, prev_reentry_state)
+        return False
     reentry_kw = _build_mt_place_kwargs(
         inst=inst,
         symbol=symbol,

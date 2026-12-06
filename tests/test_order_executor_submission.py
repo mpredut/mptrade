@@ -826,3 +826,69 @@ def test_step_5b3_rtrade_and_trailing_stop_emit_canonical_intent_kwargs() -> Non
     assert ts_rebuy_passive["post_only"] is True
     assert ts_rebuy_passive["smart"] is False
     assert ts_rebuy_passive["wait_for_trend"] is True
+
+
+def test_audit_wave_b_producer_safety_guards(monkeypatch) -> None:
+    import assetguardian as ag
+    import monitortrades as mt
+    import rtrade
+    from binance_api import trailing_stop as binance_ts
+    from providers.strategy_executor import SubmissionRefused
+
+    # 1. String bypass_guards normalized cleanly (never split into single characters)
+    ag_kw = ag._build_assetguardian_place_kwargs(
+        venue="binance", symbol="TAOUSDC", side="SELL", qty=1.0,
+        submit_price=150.0, reference_price=150.0, crossing_allowed=True,
+        wait_for_trend=False, bypass_guards="G_QLIMIT1",
+        client_order_id="AGS_str_1", motivation="tier_9",
+    )
+    assert ag_kw["bypass_guards"] == {"G_QLIMIT1"}
+
+    rt_kw = rtrade._build_rtrade_place_kwargs(
+        venue="binance", symbol="TAOUSDC", side="BUY", price=150.0, qty=1.0,
+        bypass_guards="GLLM1",
+    )
+    assert rt_kw["bypass_guards"] == {"GLLM1"}
+    assert rt_kw["post_only"] is True  # rtrade is PASSIVE_ONLY on LIMIT quotes
+
+    ts_kw = binance_ts._build_trailing_place_kwargs(
+        pair="TAOUSDC", side="SELL", qty=1.0, submit_price=150.0, reference_price=150.0,
+        kind="TRAIL_SELL", is_market=True, crossing_allowed=False,
+        bypass_guards="all", intent_id="ts_1", client_order_id="TS_1", outcome_context={},
+    )
+    assert ts_kw["bypass_guards"] == {"all"}
+    assert ts_kw["smart"] is False
+
+    # 2. Non-positive LIMIT prices fail cleanly without uncaught OrderIntent ValueError
+    assert mt._execute_reentry_buy(
+        SimpleNamespace(
+            symbol="TAOUSDC", provider_name="binance",
+            param=lambda *_a, **_kw: -1000.0,
+            place=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not place")),
+        ),
+        "TAOUSDC", 150.0, 1.0, 0.01, 60.0, "TP", {},
+    ) is False
+
+    # 3. AssetGuardian pre-submit prepare error records explicit refusal (never empty -> unknown)
+    monkeypatch.setattr(ag, "allows_near_market_crossing", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("fee_err")))
+    monkeypatch.setattr(ag, "_provider_name_for", lambda _s: "binance")
+    monkeypatch.setattr(ag.mkt, "provider_by_name", lambda _p: SimpleNamespace(free_balance=lambda _a: 10.0))
+    assert ag.sell_asset("TAOUSDC", 1.0, 150.0, "AGS_prep_err", 9.0) is None
+    assert ag._LAST_SUBMIT_OUTCOME.get("state") == "refused"
+    assert ag._LAST_SUBMIT_OUTCOME.get("reason") == "prepare_error"
+
+    # 4. Binance trailing_stop invalid LIMIT price propagates SubmissionRefused cleanly inside submit_once
+    ts_inst = binance_ts.TrailingStop.__new__(binance_ts.TrailingStop)
+    ts_inst.po = SimpleNamespace(place=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not place")))
+    captured_exc = []
+    monkeypatch.setattr(
+        ts_inst,
+        "_submit_and_clear_if_refused",
+        lambda _intent, _persist, fn: captured_exc.append(fn()),
+    )
+    with pytest.raises(SubmissionRefused) as exc_ts:
+        ts_inst._submit_lifecycle_order(
+            {"intent_id": "t1", "client_order_id": "TS_BAD"}, lambda _x: None,
+            "TAOUSDC", "BUY", 1.0, 0.0, kind="TRAIL_REBUY", market=False,
+        )
+    assert exc_ts.value.reason == "invalid_price"
