@@ -13,7 +13,6 @@ from providers.market_api import (  # Single guarded proxy (Instrument.place).
     resolve_symbol_provider_name,
 )
 api = mkt
-from providers.ohlc_utils import ProviderError
 from providers.order_status_ssot import (
     is_confirmed_cancel_order_status,
     parse_venue_status_reason,
@@ -55,10 +54,8 @@ from botcore import (
     required_env,
     required_float_env,
     required_int_env,
-    resolve_health_label,
     safe_pos_float,
     split_csv,
-    touch_module_heartbeat,
 )
 
 load_dotenv()
@@ -1707,58 +1704,5 @@ def warmup_open_orders():
     _monitororder_initialized = True
 
 
-def monitor_orders():
-    import log  # noqa: F401 -- ensure stdout timestamps and daily logger file from startup
-
-    # Warm up existing open orders so existing orders don't spam notifications on startup
-    warmup_open_orders()
-
-    monitor_open_orders_lasttime = time.time() - MONITOR_OPEN_ORDER_INTERVAL - TIME_SLEEP_ERROR
-    monitored = sym.monitored_order_symbols()
-    touch_module_heartbeat(
-        "monitororder", force=True, symbols=monitored, intervals={"open_order": MONITOR_OPEN_ORDER_INTERVAL}
-    )
-
-    while not _parse_bool_flag(getattr(api, "stop", False), False):
-        try:
-            monitored = sym.monitored_order_symbols()
-            currenttime = time.time()
-            if currenttime < monitor_open_orders_lasttime:
-                monitor_open_orders_lasttime = currenttime - MONITOR_OPEN_ORDER_INTERVAL - TIME_SLEEP_ERROR
-            cycle_errors: list[str] = []
-            total_pairs = len(monitored) * 2
-            if currenttime - monitor_open_orders_lasttime > MONITOR_OPEN_ORDER_INTERVAL:
-                cycle_maps: list[tuple[dict, dict]] = []
-                for symbol in monitored:
-                    for side in ("SELL", "BUY"):
-                        try:
-                            monitor_open_orders_by_type(symbol, side, _cycle_maps=cycle_maps)
-                        except Exception as exc:
-                            err_prefix = "Provider API error" if isinstance(exc, ProviderError) else "Error"
-                            err_detail = f"{symbol} {side} {type(exc).__name__}: {exc}"
-                            print(f"{err_prefix} ({symbol} {side}): {exc}")
-                            cycle_errors.append(err_detail)
-                if not cycle_errors:
-                    monitor_open_orders_lasttime = currenttime
-
-            if cycle_errors:
-                hb_state = resolve_health_label(len(cycle_errors), total_pairs)
-                touch_module_heartbeat(
-                    "monitororder",
-                    symbols=monitored,
-                    status={"status": hb_state, "errors": len(cycle_errors), "last_error": cycle_errors[-1]},
-                )
-                time.sleep(TIME_SLEEP_ERROR)
-            else:
-                touch_module_heartbeat("monitororder", symbols=monitored, status={"status": "ok"})
-                time.sleep(MONITOR_OPEN_ORDER_INTERVAL)
-
-        except Exception as e:
-            err_prefix = "Provider API error" if isinstance(e, ProviderError) else "Error"
-            print(f"{err_prefix}: {e}")
-            touch_module_heartbeat("monitororder", status={"status": "error", "error": f"{type(e).__name__}: {e}"})
-            time.sleep(TIME_SLEEP_ERROR)
-
-
 if __name__ == "__main__":
-    monitor_orders()
+    raise SystemExit("monitororder standalone loop is retired; run order_executor_worker.py instead.")

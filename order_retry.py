@@ -716,14 +716,43 @@ def enqueue_claimed(
     )
 
 
-def _matches_exact_claim(record: dict, claim_snapshot: dict, snapshot_client_id: str) -> bool:
-    return (
-        record.get("id") == claim_snapshot.get("id")
-        and record.get("claim_token") == claim_snapshot.get("claim_token")
-        and exact_int(record.get("revision"), 0) == exact_int(claim_snapshot.get("claim_revision"), -1)
-        and exact_int(record.get("claim_revision"), -1) == exact_int(claim_snapshot.get("claim_revision"), -2)
-        and record_client_order_id(record) == snapshot_client_id
+def _matches_exact_claim(
+    record: dict,
+    claim_snapshot: dict,
+    snapshot_client_id: Optional[str] = None,
+    *,
+    require_client_id: bool = True,
+    require_record_claim_revision: bool = True,
+) -> bool:
+    if (
+        record.get("id") != claim_snapshot.get("id")
+        or record.get("claim_token") != claim_snapshot.get("claim_token")
+        or exact_int(record.get("revision"), 0) != exact_int(claim_snapshot.get("claim_revision"), -1)
+    ):
+        return False
+    if require_record_claim_revision and (
+        exact_int(record.get("claim_revision"), -1) != exact_int(claim_snapshot.get("claim_revision"), -2)
+    ):
+        return False
+    if require_client_id:
+        return snapshot_client_id is not None and record_client_order_id(record) == snapshot_client_id
+    return True
+
+
+def _rotate_record_client_order_id(rec: dict, *, sync_claim: Optional[dict] = None) -> tuple[int, str]:
+    """Increment ``rec['revision']`` and mint a fresh revision-scoped ``client_order_id``."""
+    revision = max(0, exact_int(rec.get("revision"), 0)) + 1
+    rec["revision"] = revision
+    placement = dict(rec.get("place_kwargs") or {})
+    new_cid = _client_order_id(
+        rec.get("id", ""), revision, prefix=rec.get("prefix") or placement.get("prefix") or "OR"
     )
+    rec["place_kwargs"] = {**placement, "client_order_id": new_cid}
+    if isinstance(sync_claim, dict):
+        sync_claim["revision"] = revision
+        sync_claim["claim_revision"] = revision
+        sync_claim["place_kwargs"] = dict(rec["place_kwargs"])
+    return revision, new_cid
 
 
 def _set_record_qty(rec: dict, qty: float) -> None:
@@ -1162,12 +1191,8 @@ def complete_claim(
     with _locked_queue() as existing:
         remaining = []
         for rec in existing:
-            if (
-                rec.get("id") != claimed.get("id")
-                or rec.get("claim_token") != claimed.get("claim_token")
-                or exact_int(rec.get("revision"), 0) != exact_int(claimed.get("claim_revision"), -1)
-                or claimed_client_id is None
-                or record_client_order_id(rec) != claimed_client_id
+            if not _matches_exact_claim(
+                rec, claimed, claimed_client_id, require_record_claim_revision=False
             ):
                 remaining.append(rec)
                 continue
@@ -1231,8 +1256,7 @@ def complete_claim(
                 rec["delivered_qty"] = safe_nonneg_float(rec.get("delivered_qty"), default=0.0) + min(current_qty, filled_qty)
                 if remaining_qty <= max(1e-12, current_qty * 1e-9):
                     continue
-                revision = max(0, exact_int(rec.get("revision"), 0)) + 1
-                rec["revision"] = revision
+                _rotate_record_client_order_id(rec)
                 rec["qty"] = remaining_qty
                 rec["attempts"] = 0
                 rec["last_attempt_ts"] = now
@@ -1248,13 +1272,6 @@ def complete_claim(
                 rec["submission_state"] = "refused"
                 for key in _TERMINAL_RESET_KEYS:
                     rec.pop(key, None)
-                placement = dict(rec.get("place_kwargs") or {})
-                rec["place_kwargs"] = {
-                    **placement,
-                    "client_order_id": _client_order_id(
-                        rec.get("id", ""), revision, prefix=rec.get("prefix") or placement.get("prefix") or "OR"
-                    ),
-                }
             elif outcome == "release":
                 if clear_status_error:
                     rec.pop("status_error", None)
@@ -1272,15 +1289,7 @@ def complete_claim(
                 )
                 rec["last_failure_reason"] = next_reason
                 if rotate_client_order_id:
-                    revision = max(0, exact_int(rec.get("revision"), 0)) + 1
-                    rec["revision"] = revision
-                    placement = dict(rec.get("place_kwargs") or {})
-                    rec["place_kwargs"] = {
-                        **placement,
-                        "client_order_id": _client_order_id(
-                            rec.get("id", ""), revision, prefix=rec.get("prefix") or placement.get("prefix") or "OR"
-                        ),
-                    }
+                    _rotate_record_client_order_id(rec)
             elif outcome == "deferred":
                 prev_last_ts = safe_pos_float(rec.get("last_attempt_ts"), default=None)
                 if safe_pos_float(rec.get("deferred_since_ts"), default=None) is None:
@@ -1313,10 +1322,8 @@ def mark_claimed_submission_absent(claimed):
     updated = None
     with _locked_queue() as existing:
         for rec in existing:
-            if not (
-                rec.get("id") == claimed.get("id")
-                and rec.get("claim_token") == claimed.get("claim_token")
-                and exact_int(rec.get("revision"), 0) == exact_int(claimed.get("claim_revision"), -1)
+            if not _matches_exact_claim(
+                rec, claimed, require_client_id=False, require_record_claim_revision=False
             ):
                 continue
             lifecycle = record_lifecycle(rec, default="")
@@ -1356,10 +1363,8 @@ def activate_claimed_replacement(claimed, qty, now=None, *, rotate_client_order_
     replaced_symbol = None
     with _locked_queue() as existing:
         for index, rec in enumerate(existing):
-            if not (
-                rec.get("id") == claimed.get("id")
-                and rec.get("claim_token") == claimed.get("claim_token")
-                and exact_int(rec.get("revision"), 0) == exact_int(claimed.get("claim_revision"), -1)
+            if not _matches_exact_claim(
+                rec, claimed, require_client_id=False, require_record_claim_revision=False
             ):
                 continue
             if record_lifecycle(rec, default="") != "awaiting_cancel":
@@ -1382,16 +1387,7 @@ def activate_claimed_replacement(claimed, qty, now=None, *, rotate_client_order_
                     last_attempt_ts=0.0,
                 )
                 if rotate_client_order_id:
-                    revision = max(0, exact_int(rec.get("revision"), 0)) + 1
-                    rec["revision"] = revision
-                    placement = dict(rec.get("place_kwargs") or {})
-                    new_cid = _client_order_id(
-                        rec.get("id", ""), revision, prefix=rec.get("prefix") or placement.get("prefix") or "OR"
-                    )
-                    rec["place_kwargs"] = {**placement, "client_order_id": new_cid}
-                    claimed["revision"] = revision
-                    claimed["claim_revision"] = revision
-                    claimed["place_kwargs"] = dict(rec["place_kwargs"])
+                    _rotate_record_client_order_id(rec, sync_claim=claimed)
                 if rec.get("ttl_sec") is not None:
                     rec["expires_at_ts"] = now + resolve_record_ttl(rec)
                 rec.pop("status_error", None)
@@ -1638,17 +1634,7 @@ def rewrite(items):
         _write_nolock(items)
 
 
-_FAST_IMPULSE_KIND_PREFIXES = (
-    "small_window_",
-    "accel_surge_",
-    "accel_plunge_",
-    "kalman_primary_",
-    "trend_confirmed_",
-    "consistent_or_old_",
-    "trend_signal",
-    "slope<=",
-    "slope>=",
-)
+_FAST_IMPULSE_KIND_PREFIXES = (*_TRADEALL_KIND_PREFIXES, "trend_signal")
 
 
 def _explicit_record_ttl(rec: dict) -> Optional[float]:

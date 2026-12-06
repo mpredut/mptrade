@@ -6,7 +6,6 @@ Model B uses multiple writers (Instrument.place -> durable pre-submit outbox) an
 ONE reader: this process. It scans the queue and advances each DUE order by at most
 one bounded lifecycle step per pass.
 """
-import argparse
 from datetime import datetime
 import os
 import sys
@@ -20,7 +19,6 @@ from notify_engine import ntfyapi as alert
 from botcore import (
     FileLock,
     _parse_bool_flag,
-    add_store_true_cli_args,
     clean_order_id,
     clean_scalar_str,
     clean_upper_scalar,
@@ -35,9 +33,7 @@ from botcore import (
     safe_nonneg_float,
     safe_nonneg_int,
     safe_pos_float,
-    single_instance,
     split_csv,
-    touch_module_heartbeat,
 )
 from cachepaths import ORDER_RETRY_QUARANTINE_ALERTS_FILENAME, resolve_cachedb_filepath, split_symbol_assets
 from instrument_registry import resolve_symbol_identity
@@ -238,12 +234,7 @@ def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: f
         or now
     )
     age_sec = 0.0 if oq.is_non_failure_deferral(r.get("last_failure_reason")) else max(0.0, now - ttl_started)
-    effective_ttl = (
-        oq.resolve_record_ttl(r)
-        if hasattr(oq, "resolve_record_ttl")
-        else safe_pos_float(oq.RETRY_TTL_SEC, default=302400.0)
-    )
-    total_ttl = safe_pos_float(effective_ttl, default=302400.0)
+    total_ttl = safe_pos_float(oq.resolve_record_ttl(r), default=302400.0)
     age_progress = min(1.0, max(0.0, age_sec / total_ttl))
     side_u = normalize_side(r.get("side")) or (clean_upper_scalar(r.get("side")) or "")
 
@@ -360,6 +351,80 @@ def _fetch_claimed_order_status(
         return None
 
 
+def _defer_reconciliation_quarantine(
+    r,
+    now: float,
+    stats: dict,
+    *,
+    reconciliation_state: str,
+    quarantine_reason: str,
+) -> None:
+    """Release an unreconcilable claim into quarantine and emit its first audit event."""
+    reason = quarantine_reason or "lookup_unavailable"
+    stats["quarantined"] += 1
+    newly_quarantined = _alert_reconciliation_quarantine(r, reason=reason)
+    oq.complete_claim(r, "release", now)
+    if newly_quarantined:
+        _audit_event(
+            r,
+            "reconciliation_deferred",
+            failure_reason=r.get("last_failure_reason"),
+            reconciliation_state=reconciliation_state,
+            quarantine_reason=reason,
+        )
+
+
+def _reconcile_pending_submission(
+    mkt,
+    r,
+    symbol: str,
+    provider_name,
+    now: float,
+    stats: dict,
+    *,
+    unavailable_as_status_error: bool = False,
+) -> tuple[bool, dict]:
+    """Reconcile a claimed record by ``client_order_id``; return ``(handled, updated_record)``."""
+    reconciliation_state, existing_order = _reconcile_client_order(
+        mkt, symbol, record_client_order_id(r), provider_name=provider_name
+    )
+    if reconciliation_state == _RECONCILE_FOUND:
+        if _complete_reconciled_order(mkt, r, existing_order, now, provider_name=provider_name):
+            stats["succeeded"] += 1
+            stats["reconciled"] += 1
+        return True, r
+    if reconciliation_state != _RECONCILE_NOT_FOUND:
+        if unavailable_as_status_error:
+            oq.complete_claim(
+                r, "status_error", now, failure_reason="replacement_client_lookup_unavailable"
+            )
+        else:
+            _defer_reconciliation_quarantine(
+                r,
+                now,
+                stats,
+                reconciliation_state=reconciliation_state,
+                quarantine_reason="lookup_unavailable",
+            )
+        return True, r
+    absence_reliable, not_found_reason = _is_not_found_absence_reliable(
+        mkt, r, symbol, provider_name, now
+    )
+    if not absence_reliable:
+        _defer_reconciliation_quarantine(
+            r,
+            now,
+            stats,
+            reconciliation_state=reconciliation_state,
+            quarantine_reason=not_found_reason or "lookup_unavailable",
+        )
+        return True, r
+    cleared = oq.mark_claimed_submission_absent(r)
+    if isinstance(cleared, dict):
+        r = cleared
+    return False, r
+
+
 def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
     """Advance an ``awaiting_cancel`` replacement claim once the replaced order cancels or terminates."""
     confirmed_child_absent = False
@@ -374,55 +439,22 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
             return
         if not caps.lookup_by_client_order_id:
             if sub_state == "unknown":
-                quarantine_reason = "lookup_unavailable"
-                stats["quarantined"] += 1
-                newly_quarantined = _alert_reconciliation_quarantine(r, reason=quarantine_reason)
-                oq.complete_claim(r, "release", now)
-                if newly_quarantined:
-                    _audit_event(
-                        r, "reconciliation_deferred",
-                        failure_reason=r.get("last_failure_reason"),
-                        reconciliation_state=_RECONCILE_UNAVAILABLE,
-                        quarantine_reason=quarantine_reason,
-                    )
+                _defer_reconciliation_quarantine(
+                    r,
+                    now,
+                    stats,
+                    reconciliation_state=_RECONCILE_UNAVAILABLE,
+                    quarantine_reason="lookup_unavailable",
+                )
                 return
             clear_producer_claim_if_open = True
         else:
-            reconciliation_state, existing_order = _reconcile_client_order(
-                mkt, symbol, record_client_order_id(r), provider_name=provider_name
+            handled, r = _reconcile_pending_submission(
+                mkt, r, symbol, provider_name, now, stats, unavailable_as_status_error=True
             )
-            if reconciliation_state == _RECONCILE_FOUND:
-                if _complete_reconciled_order(mkt, r, existing_order, now, provider_name=provider_name):
-                    stats["succeeded"] += 1
-                    stats["reconciled"] += 1
-                return
-            if reconciliation_state != _RECONCILE_NOT_FOUND:
-                oq.complete_claim(
-                    r, "status_error", now, failure_reason="replacement_client_lookup_unavailable"
-                )
-                return
-            absence_reliable, not_found_reason = _is_not_found_absence_reliable(
-                mkt, r, symbol, provider_name, now
-            )
-            if not absence_reliable:
-                quarantine_reason = not_found_reason or "lookup_unavailable"
-                stats["quarantined"] += 1
-                newly_quarantined = _alert_reconciliation_quarantine(r, reason=quarantine_reason)
-                oq.complete_claim(r, "release", now)
-                if newly_quarantined:
-                    _audit_event(
-                        r, "reconciliation_deferred",
-                        failure_reason=r.get("last_failure_reason"),
-                        reconciliation_state=reconciliation_state,
-                        quarantine_reason=quarantine_reason,
-                    )
+            if handled:
                 return
             confirmed_child_absent = True
-            mark_absent_fn = getattr(oq, "mark_claimed_submission_absent", None)
-            if callable(mark_absent_fn):
-                cleared = mark_absent_fn(r)
-                if isinstance(cleared, dict):
-                    r = cleared
     replaced_order_id = clean_order_id(r.get("replaces_order_id")) or ""
     status = _fetch_claimed_order_status(
         mkt,
@@ -544,36 +576,11 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     prev_failure_reason = clean_scalar_str(r.get("last_failure_reason")) or ""
     prev_submission_state = (clean_scalar_str(r.get("submission_state")) or "").lower()
     if oq.submission_requires_reconciliation(r):
-        reconciliation_state, existing_order = _reconcile_client_order(
-            mkt, symbol, client_order_id, provider_name=provider_name
+        handled, r = _reconcile_pending_submission(
+            mkt, r, symbol, provider_name, now, stats, unavailable_as_status_error=False
         )
-        if reconciliation_state == _RECONCILE_FOUND:
-            if _complete_reconciled_order(mkt, r, existing_order, now, provider_name=provider_name):
-                stats["succeeded"] += 1
-                stats["reconciled"] += 1
+        if handled:
             return
-        if reconciliation_state == _RECONCILE_NOT_FOUND:
-            absence_reliable, not_found_reason = _is_not_found_absence_reliable(mkt, r, symbol, provider_name, now)
-        else:
-            absence_reliable, not_found_reason = False, "lookup_unavailable"
-        if not absence_reliable:
-            quarantine_reason = not_found_reason or "lookup_unavailable"
-            stats["quarantined"] += 1
-            newly_quarantined = _alert_reconciliation_quarantine(r, reason=quarantine_reason)
-            oq.complete_claim(r, "release", now)
-            if newly_quarantined:
-                _audit_event(
-                    r, "reconciliation_deferred",
-                    failure_reason=r.get("last_failure_reason"),
-                    reconciliation_state=reconciliation_state,
-                    quarantine_reason=quarantine_reason,
-                )
-            return
-        mark_absent_fn = getattr(oq, "mark_claimed_submission_absent", None)
-        if callable(mark_absent_fn):
-            cleared = mark_absent_fn(r)
-            if isinstance(cleared, dict):
-                r = cleared
         # Re-check expiry immediately after clearing submission_state="unknown" so an already
         # expired or attempt-exhausted intent is never dispatched live to the exchange.
         if oq.is_expired({**r, "claim_until": 0.0}, now):
@@ -810,8 +817,9 @@ def _format_ts(ts):
 
 
 def _concrete_record_owner(rec) -> str:
-    fn = getattr(oq, "infer_concrete_record_owner", None) or getattr(oq, "infer_record_owner", None)
-    _, owner_body = alert.format_owner_tags(fn(rec) if callable(fn) and isinstance(rec, dict) else None)
+    _, owner_body = alert.format_owner_tags(
+        oq.infer_concrete_record_owner(rec) if isinstance(rec, dict) else None
+    )
     return owner_body.strip(" ()")
 
 
@@ -1195,68 +1203,5 @@ def _alert_giveups(records, now):
         print(f"[order_retry] the giveup digest failed (ignored): {exc}")
 
 
-def _touch_worker_hb(status, *, poll: float = WORKER_POLL_SEC, force: bool = False) -> None:
-    touch_module_heartbeat("order_retry", force=force, status=status, intervals={"poll": poll})
-
-
-def main():
-    import log  # noqa: F401 -- ensure stdout timestamps and daily logger file from startup
-
-    args = add_store_true_cli_args(
-        argparse.ArgumentParser(description=__doc__), ("--once", "a single step, then exit")
-    ).parse_args()
-
-    def _log_queue_corruption(exc, prefix: str = "queue corruption; pass aborted") -> None:
-        _alert_queue_corruption(exc)
-        print(f"[order_retry] {prefix}: {exc}")
-
-    if args.once:
-        if not oq.RETRY_ENABLED:
-            print("[order_retry] RETRY_ENABLED=false \u2014 nothing to do (--once).")
-            return 0
-        try:
-            print(f"[order_retry] single pass: {process_once(mkt)}")
-            return 0
-        except oq.RetryQueueCorruptionError as exc:
-            _log_queue_corruption(exc)
-            return 2
-
-    single_instance("order_retry_worker")
-
-    if not oq.RETRY_ENABLED:
-        print("[order_retry] RETRY_ENABLED=false \u2014 worker ALIVE but inactive (idle).")
-        _touch_worker_hb({"retry_enabled": False}, poll=60.0, force=True)
-        while True:
-            _touch_worker_hb({"retry_enabled": False}, poll=60.0)
-            time.sleep(60)
-
-    try:
-        consolidated = oq.consolidate_deferred_streams()
-        if consolidated:
-            print(
-                f"[order_retry] startup consolidation removed {len(consolidated)} "
-                "superseded trend-deferred record(s)"
-            )
-    except oq.RetryQueueCorruptionError as exc:
-        _log_queue_corruption(exc, "startup consolidation aborted")
-
-    print(f"[order_retry] start (poll={WORKER_POLL_SEC:.0f}s, interval={oq.RETRY_INTERVAL_SEC:.0f}s, TTL={oq.RETRY_TTL_SEC:.0f}s)")
-    _touch_worker_hb({"retry_enabled": True}, force=True)
-    while True:
-        try:
-            hb_status = process_once(mkt)
-            if hb_status["attempted"] or hb_status["expired"] or hb_status["observed"]:
-                print(f"[order_retry] {hb_status}")
-        except oq.RetryQueueCorruptionError as exc:
-            hb_status = {"retry_enabled": True, "status": "corrupted", "error": f"{exc.__class__.__name__}: {exc}"}
-            _log_queue_corruption(exc)
-        except Exception as exc:
-            hb_status = {"retry_enabled": True, "status": "error", "error": f"{exc.__class__.__name__}: {exc}"}
-            print(f"[order_retry] pass error (continuing): {exc}")
-        _touch_worker_hb(hb_status)
-        time.sleep(WORKER_POLL_SEC)
-    return 0
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit("order_retry_worker standalone loop is retired; run order_executor_worker.py instead.")

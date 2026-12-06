@@ -187,3 +187,73 @@ def test_engine_run_forever_and_worker_once_cli(monkeypatch) -> None:
     monkeypatch.setattr(oew, "build_default_engine", lambda *, emit_legacy_heartbeats=True: _StubEngine(emit_legacy_heartbeats=emit_legacy_heartbeats))
     assert oew.main(["--once", "--no-legacy-heartbeats"]) == 0
     assert ran == [("init", False), ("startup", None), ("run_cycle", True, True)]
+
+
+def test_engine_isolates_monitor_symbol_failure_and_reports_degraded_error_ok_transitions() -> None:
+    """Ported from retired monitororder.monitor_orders(): degraded -> error -> ok transitions and error sleep."""
+    from providers.ohlc_utils import ProviderError
+
+    cycle_num = {"n": 0}
+    visited: list[tuple[int, str, str]] = []
+
+    def _mon_fail(symbol, side, _maps):
+        c = cycle_num["n"]
+        visited.append((c, symbol, side))
+        if c == 0 and symbol == "BTCUSDC" and side == "SELL":
+            raise ProviderError("binance timeout")
+        if c == 1:
+            raise ProviderError("all venues down")
+
+    engine, _, heartbeats, sleeps, now_box, _ = _make_engine(
+        symbols=("BTCUSDC", "ETHUSDC"),
+        retry_enabled=False,
+        monitor_interval_sec=3.0,
+        monitor_side_effect=_mon_fail,
+    )
+    orig_sleep = engine.sleep_fn
+
+    def _advancing_sleep(sec: float) -> None:
+        orig_sleep(sec)
+        cycle_num["n"] += 1
+        now_box[0] += 5.0
+
+    engine.sleep_fn = _advancing_sleep
+    assert engine.run_forever(max_cycles=3) == 0
+
+    c0_pairs = [(s, side) for c, s, side in visited if c == 0]
+    assert c0_pairs == [("BTCUSDC", "SELL"), ("BTCUSDC", "BUY"), ("ETHUSDC", "SELL"), ("ETHUSDC", "BUY")]
+
+    mon_hbs = [kw for name, kw in heartbeats if name == "monitororder" and not kw.get("force")]
+    assert [hb["status"]["status"] for hb in mon_hbs] == ["degraded", "error", "ok"]
+    assert mon_hbs[0]["status"]["errors"] == 1
+    assert mon_hbs[1]["status"]["errors"] == 4
+    assert sleeps == [1.0, 1.0]
+
+
+def test_engine_reports_retry_ok_error_corrupted_ok_heartbeat_transitions() -> None:
+    """Ported from retired order_retry_worker.main(): ok -> error -> corrupted -> ok heartbeat transitions."""
+    outcomes = iter([
+        {"attempted": 0, "expired": 0, "observed": 0},
+        RuntimeError("net_down"),
+        RuntimeError("net_still_down"),
+        _CorruptQueueError("bad jsonl"),
+        {"attempted": 0, "expired": 0, "observed": 0},
+    ])
+
+    def _retry_seq(_mkt, now=None):
+        nxt = next(outcomes)
+        if isinstance(nxt, BaseException):
+            raise nxt
+        return nxt
+
+    engine, _, heartbeats, _, now_box, _ = _make_engine(
+        retry_poll_sec=1.0,
+        retry_side_effect=_retry_seq,
+    )
+    for idx in range(5):
+        engine.run_cycle(now=1000.0 + idx * 5.0, force_retry=True)
+
+    retry_hbs = [kw["status"] for name, kw in heartbeats if name == "order_retry" and not kw.get("force")]
+    assert [st.get("status") for st in retry_hbs] == [None, "error", "error", "corrupted", None]
+    assert "net_down" in retry_hbs[1]["error"]
+    assert "_CorruptQueueError" in retry_hbs[3]["error"]

@@ -1897,94 +1897,10 @@ def test_fixed_limit_record_preserves_limit_price_and_fast_cache_deferral_retry(
     assert oq.get(rid)["lifecycle"] == "accepted"
 
 
-def test_order_retry_worker_main_heartbeat_reports_error_and_corruption_status(monkeypatch):
-    """Worker loop heartbeat must report status=corrupted / status=error on pass exceptions instead of clean ok."""
-    import pytest
-
-    monkeypatch.setattr(worker, "single_instance", lambda *_a, **_kw: None)
-    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
-    monkeypatch.setattr(oq, "consolidate_deferred_streams", lambda: [])
-    monkeypatch.setattr(worker, "_alert_queue_corruption", lambda _exc: False)
-    monkeypatch.setattr(worker.sys, "argv", ["order_retry_worker.py"])
-
-    # Case 1: RetryQueueCorruptionError -> status="corrupted"
-    hb_corrupt: list[dict] = []
-    monkeypatch.setattr(worker, "_touch_worker_hb", lambda st, **kw: hb_corrupt.append(dict(st)))
-    monkeypatch.setattr(
-        worker,
-        "process_once",
-        lambda _mkt: (_ for _ in ()).throw(oq.RetryQueueCorruptionError("q.jsonl", 1, "{bad", "json")),
-    )
-    monkeypatch.setattr(worker.time, "sleep", lambda _s: (_ for _ in ()).throw(SystemExit(0)))
-    with pytest.raises(SystemExit):
-        worker.main()
-    assert hb_corrupt[-1]["status"] == "corrupted"
-    assert "RetryQueueCorruptionError" in hb_corrupt[-1]["error"]
-
-    # Case 2: Generic pass Exception -> status="error"
-    hb_err: list[dict] = []
-    monkeypatch.setattr(worker, "_touch_worker_hb", lambda st, **kw: hb_err.append(dict(st)))
-    monkeypatch.setattr(
-        worker,
-        "process_once",
-        lambda _mkt: (_ for _ in ()).throw(RuntimeError("exchange_timeout")),
-    )
-    with pytest.raises(SystemExit):
-        worker.main()
-    assert hb_err[-1]["status"] == "error"
-    assert "exchange_timeout" in hb_err[-1]["error"]
-
-
-def test_pass24_worker_hb_forces_transitions_and_digest_heals_future_next_at(monkeypatch, tmp_path):
-    """[Pass 24] main() reports heartbeat state transitions and IncidentDigest heals far-future next_at."""
-    import pytest
+def test_pass24_digest_heals_future_next_at(tmp_path):
+    """[Pass 24] IncidentDigest heals far-future next_at (both pending alert & empty stale prune)."""
     from state_io import save_json_state
 
-    # 1. Pure invariant: main() reports ok->error->corrupted->ok labels; touch_module_heartbeat forces the changes
-    monkeypatch.setattr(worker, "single_instance", lambda *_a, **_kw: None)
-    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
-    monkeypatch.setattr(oq, "consolidate_deferred_streams", lambda: [])
-    monkeypatch.setattr(worker, "_alert_queue_corruption", lambda _exc: False)
-    monkeypatch.setattr(worker.sys, "argv", ["order_retry_worker.py"])
-
-    hb_calls: list[tuple[dict, bool]] = []
-    monkeypatch.setattr(
-        worker,
-        "_touch_worker_hb",
-        lambda st, **kw: hb_calls.append((dict(st), bool(kw.get("force", False)))),
-    )
-    outcomes = iter([
-        {"attempted": 0, "expired": 0, "observed": 0},  # ok (steady)
-        RuntimeError("net_down"),                       # ok -> error
-        RuntimeError("net_still_down"),                 # error (steady)
-        oq.RetryQueueCorruptionError("q.jsonl", 1, "{", "json"),  # error -> corrupted
-        {"attempted": 0, "expired": 0, "observed": 0},  # corrupted -> ok
-    ])
-
-    def _fake_process_once(_mkt):
-        nxt = next(outcomes)
-        if isinstance(nxt, BaseException):
-            raise nxt
-        return nxt
-
-    sleeps = [0]
-
-    def _fake_sleep(_sec):
-        sleeps[0] += 1
-        if sleeps[0] >= 5:
-            raise SystemExit(0)
-
-    monkeypatch.setattr(worker, "process_once", _fake_process_once)
-    monkeypatch.setattr(worker.time, "sleep", _fake_sleep)
-    with pytest.raises(SystemExit):
-        worker.main()
-
-    # hb_calls[0] is startup force=True; hb_calls[1..5] correspond to the 5 loop ticks, which never pass force
-    assert len(hb_calls) == 6
-    assert [force for _st, force in hb_calls] == [True, False, False, False, False, False]
-    assert [st.get("status") for st, _force in hb_calls[1:]] == [None, "error", "error", "corrupted", None]
-
-    # 2. Dependent cross-check: IncidentDigest heals far-future next_at (both pending alert & empty stale prune)
     digest_path = tmp_path / "future_digest.json"
     save_json_state(
         str(digest_path),
