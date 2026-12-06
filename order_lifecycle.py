@@ -1258,7 +1258,7 @@ def resolve_near_market_band_pct(
     eff_floor = safe_pos_float(floor_pct, default=NEAR_MARKET_BAND_FLOOR_PCT) or NEAR_MARKET_BAND_FLOOR_PCT
     eff_cap = max(eff_floor, safe_pos_float(cap_pct, default=NEAR_MARKET_BAND_CAP_PCT) or NEAR_MARKET_BAND_CAP_PCT)
     eff_mult = safe_pos_float(atr_mult, default=NEAR_MARKET_ATR_15M_MULT) or NEAR_MARKET_ATR_15M_MULT
-    vol_f = safe_pos_float(vol_1h_pct, default=None)
+    vol_f = safe_nonneg_float(vol_1h_pct, default=None)
     if vol_f is not None:
         base_band = max(eff_floor, min(eff_cap, (vol_f * 0.5) * eff_mult))
     else:

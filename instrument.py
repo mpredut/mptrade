@@ -923,8 +923,8 @@ class Instrument:
                 kind=ctx.order_kind,
             )
 
-        # 0. Compute smart venue pricing before the guards.
-        if ctx.smart and not isinstance(ctx.price, bool):
+        # 0. Compute smart venue pricing before the guards (LIMIT orders only; never mutate/cancel on MARKET).
+        if ctx.smart and not ctx.is_market and not isinstance(ctx.price, bool):
             ctx.price = self._provider.adjust_order_price(
                 self.symbol,
                 ctx.side_u,
@@ -1583,7 +1583,7 @@ class Instrument:
         if ctx.cache_permit is not None:
             provider_kwargs["permit_requested_price"] = ctx.permit_requested_price
             provider_kwargs["cache_permit"] = ctx.cache_permit
-        if ctx.smart and ctx.defers_smart_cancel:
+        if ctx.smart and not ctx.is_market and ctx.defers_smart_cancel:
             provider_kwargs["_cancel_opposite_requested_price"] = ctx.orig_price
         if ctx.native_replace_oid and safe_pos_float(ctx.orig_qty, default=None) is not None:
             provider_kwargs.setdefault("replaces_qty", ctx.orig_qty)

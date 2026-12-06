@@ -30,6 +30,19 @@ _FILLED_VENUE_STATUSES: frozenset[str] = frozenset({
     "CLOSED",
 })
 
+_PARTIAL_VENUE_STATUSES: frozenset[str] = frozenset({
+    "PARTIALLY_FILLED",
+    "PARTIAL",
+})
+
+_TERMINAL_NON_FILL_VENUE_STATES: dict[str, ExecutionState] = {
+    "REJECTED": ExecutionState.REJECTED_PERMANENT,
+    "CANCELED": ExecutionState.CANCELED,
+    "CANCELLED": ExecutionState.CANCELED,
+    "EXPIRED": ExecutionState.EXPIRED,
+    "FAILED": ExecutionState.FAILED,
+}
+
 _DISPOSITION_TO_EXECUTION_STATE: dict[RefusalDisposition, ExecutionState] = {
     RefusalDisposition.DEFERRED: ExecutionState.DEFERRED,
     RefusalDisposition.AMBIGUOUS: ExecutionState.SUBMIT_AMBIGUOUS,
@@ -63,13 +76,19 @@ def build_intent_place_kwargs(
 
     policy = intent.policy
     is_market = intent.order_type == "MARKET" or policy.crossing_mode == CrossingMode.MARKET
-    kwargs: dict[str, Any] = {}
+    if force is not None:
+        force_flag = _parse_bool_flag(force, is_market)
+        if is_market and not force_flag:
+            raise ValueError("Cannot override MARKET OrderIntent with force=False")
+        if not is_market and force_flag and policy.crossing_mode == CrossingMode.PASSIVE_ONLY:
+            raise ValueError("Cannot override PASSIVE_ONLY LIMIT OrderIntent with force=True")
+
+    kwargs: dict[str, Any] = {"smart": False}
 
     if is_market:
-        kwargs["force"] = True if force is None else _parse_bool_flag(force, True)
+        kwargs["force"] = True
         kwargs["post_only"] = False
     else:
-        kwargs["smart"] = False
         if force is not None:
             kwargs["force"] = _parse_bool_flag(force, False)
         if policy.crossing_mode == CrossingMode.PASSIVE_ONLY:
@@ -112,6 +131,10 @@ def classify_submission_outcome(
             venue_status = clean_upper_scalar(order_res.get("status")) or ""
         if venue_status in _FILLED_VENUE_STATUSES:
             return ExecutionState.FILLED, None
+        if venue_status in _PARTIAL_VENUE_STATUSES:
+            return ExecutionState.PARTIAL, None
+        if venue_status in _TERMINAL_NON_FILL_VENUE_STATES:
+            return _TERMINAL_NON_FILL_VENUE_STATES[venue_status], venue_status.lower()
         return ExecutionState.OPEN, None
 
     ctx = outcome_context if isinstance(outcome_context, Mapping) else {}
@@ -119,11 +142,7 @@ def classify_submission_outcome(
     category_s = (clean_scalar_str(ctx.get("category")) or "").lower()
     reason_s = clean_scalar_str(ctx.get("reason"))
     pre_submit_refused = state_s == "refused" or category_s == "refused_pre_submit"
-    submit_attempted = not pre_submit_refused and (
-        state_s in {"unknown", "ambiguous", "submit_unknown", "submit_ambiguous"}
-        or category_s in {"submit_unknown", "submit_ambiguous"}
-        or (not ctx)
-    )
+    submit_attempted = not pre_submit_refused
     disposition = classify_refusal_disposition(reason_s, submit_attempted=submit_attempted)
     return _DISPOSITION_TO_EXECUTION_STATE[disposition], reason_s
 

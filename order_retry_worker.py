@@ -51,6 +51,7 @@ import order_retry as oq
 from providers.execution_audit import ExecutionAudit
 from providers.market_api import api as mkt, resolve_symbol_provider_name
 from providers.order_id_context import record_client_order_id
+from providers.order_ohlc_utils import is_post_only_cross_refusal
 from providers.order_status_ssot import is_confirmed_cancel_order_status
 from providers.quantity import resolve_assets
 from state_io import (
@@ -365,6 +366,7 @@ def _fetch_claimed_order_status(
 
 def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
     """Advance an ``awaiting_cancel`` replacement claim once the replaced order cancels or terminates."""
+    confirmed_child_absent = False
     if (
         (clean_scalar_str(r.get("submission_state")) or "").lower() in {"producer_claimed", "unknown"}
         and (caps := _reconciliation_capabilities(mkt, symbol, provider_name)) is not None
@@ -383,6 +385,28 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
                 r, "status_error", now, failure_reason="replacement_client_lookup_unavailable"
             )
             return
+        absence_reliable, not_found_reason = _is_not_found_absence_reliable(
+            mkt, r, symbol, provider_name, now
+        )
+        if not absence_reliable:
+            quarantine_reason = not_found_reason or "lookup_unavailable"
+            stats["quarantined"] += 1
+            newly_quarantined = _alert_reconciliation_quarantine(r, reason=quarantine_reason)
+            oq.complete_claim(r, "release", now)
+            if newly_quarantined:
+                _audit_event(
+                    r, "reconciliation_deferred",
+                    failure_reason=r.get("last_failure_reason"),
+                    reconciliation_state=reconciliation_state,
+                    quarantine_reason=quarantine_reason,
+                )
+            return
+        confirmed_child_absent = True
+        mark_absent_fn = getattr(oq, "mark_claimed_submission_absent", None)
+        if callable(mark_absent_fn):
+            cleared = mark_absent_fn(r)
+            if isinstance(cleared, dict):
+                r = cleared
     replaced_order_id = clean_order_id(r.get("replaces_order_id")) or ""
     status = _fetch_claimed_order_status(
         mkt,
@@ -422,7 +446,8 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
             status=status.status, venue_status=venue_status, filled_qty=status.filled_qty,
         )
     else:
-        oq.complete_claim(r, "release", now)
+        release_kw = {"submission_state": "refused"} if confirmed_child_absent else {}
+        oq.complete_claim(r, "release", now, **release_kw)
 
 
 def _process_accepted_claim(mkt, r, symbol, provider_name, now, stats):
@@ -533,6 +558,11 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
             cleared = mark_absent_fn(r)
             if isinstance(cleared, dict):
                 r = cleared
+        # Re-check expiry immediately after clearing submission_state="unknown" so an already
+        # expired or attempt-exhausted intent is never dispatched live to the exchange.
+        if oq.is_expired({**r, "claim_until": 0.0}, now):
+            oq.complete_claim(r, "release", now)
+            return
 
     price = None
     try:
@@ -612,8 +642,17 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     disposition = classify_refusal_disposition(
         refusal_reason, submit_attempted=(submission_state != "refused")
     )
+    rec_kind_lc = (clean_scalar_str(r.get("kind")) or "").lower()
+    retryable_post_only_cross = (
+        is_post_only_cross_refusal(refusal_reason)
+        and (
+            rec_kind_lc in {"monitor_order_replace", "monitor_order_replace_market"}
+            or not oq.is_fixed_limit_record(r)
+        )
+    )
     if (
         submission_state == "refused"
+        and not retryable_post_only_cross
         and (
             disposition == RefusalDisposition.REJECTED_PERMANENT
             or oq.is_terminal_filter_refusal(refusal_reason)

@@ -847,9 +847,40 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         except Exception as exc:  # noqa: BLE001
             print(f"[HL] replace_order({symbol},{oid_i}) preflight failed: {exc}")
             raise SubmissionRefused("replace_not_attempted") from exc
-        def _is_transient_err(val) -> bool:
+        def _is_definitive_replace_rejection(val) -> bool:
             low = str(val or "").lower()
-            return any(t in low for t in ("timed out", "timeout", "connection", "reset by peer", "eof"))
+            if any(
+                t in low
+                for t in (
+                    "timed out", "timeout", "time-out", "connection", "reset by peer",
+                    "eof", "502", "503", "504", "429", "bad gateway", "service unavailable",
+                    "rate limit", "too many requests", "jsondecodeerror", "expecting value",
+                )
+            ):
+                return False
+            if self._is_definitive_refusal(low):
+                return True
+            return any(
+                tok in low
+                for tok in (
+                    "cannot modify",
+                    "could not be modified",
+                    "never placed",
+                    "unknown oid",
+                    "does not exist",
+                    "already filled",
+                    "already canceled",
+                    "already cancelled",
+                    "order has zero size",
+                    "invalid price",
+                    "invalid size",
+                    "min value",
+                    "must be a valid",
+                    "badalopx",
+                    "post only",
+                    "rejected",
+                )
+            )
 
         try:
             ok, new_oid, msg = signer.modify_spot_order(
@@ -866,14 +897,14 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             raise
         except Exception as exc:  # noqa: BLE001
             print(f"[HL] replace_order({symbol},{oid_i}) failed: {exc}")
-            if _is_transient_err(exc):
-                return None
-            raise SubmissionRefused("replace_not_attempted") from exc
+            if _is_definitive_replace_rejection(exc):
+                raise SubmissionRefused("replace_not_attempted") from exc
+            return None
         if not ok:
             print(f"[HL] replace_order({symbol},{oid_i}) rejected: {msg}")
-            if _is_transient_err(msg):
-                return None
-            raise SubmissionRefused("replace_not_attempted")
+            if _is_definitive_replace_rejection(msg):
+                raise SubmissionRefused("replace_not_attempted")
+            return None
         clean_oid = extract_order_id(new_oid, default=None)
         if not clean_oid and client_order_id is not None:
             try:
@@ -942,6 +973,26 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         try:
             signer = self._signer()
         except Exception as exc:  # noqa: BLE001
+            exc_low = str(exc).lower()
+            is_key_err = isinstance(exc, ValueError) or any(
+                tok in exc_low
+                for tok in (
+                    "hl_secret_key missing",
+                    "non-hexadecimal",
+                    "odd-length",
+                    "private key",
+                    "invalid key",
+                    "hex",
+                )
+            )
+            if not is_key_err:
+                return {
+                    "venue": "hyperliquid",
+                    "status": "check_error",
+                    "severity": "ok",
+                    "alert": False,
+                    "message": f"Hyperliquid signer initialization failed transiently ({type(exc).__name__}: {exc}).",
+                }
             return {
                 "venue": "hyperliquid",
                 "status": "invalid_key",
@@ -955,11 +1006,20 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         exch = getattr(signer, "exchange", None)
         wallet = getattr(exch, "wallet", None)
         signer_addr = clean_scalar_str(getattr(wallet, "address", None)) or ""
-        acct_addr = (
-            clean_scalar_str(getattr(exch, "account_address", None))
-            or self._env_account_address(env=self._hl_env_map())
-            or ""
-        )
+        exch_acct = clean_scalar_str(getattr(exch, "account_address", None)) or ""
+        env_acct = self._env_account_address(env=self._hl_env_map()) or ""
+        if exch_acct and signer_addr and exch_acct.lower() != signer_addr.lower():
+            acct_addr = exch_acct
+        elif env_acct:
+            acct_addr = env_acct
+        else:
+            return {
+                "venue": "hyperliquid",
+                "status": "check_error",
+                "severity": "ok",
+                "alert": False,
+                "message": "Hyperliquid HL_ACCOUNT_ADDRESS is not explicitly configured; cannot verify API agent expiry.",
+            }
         if not signer_addr or not acct_addr:
             return {
                 "venue": "hyperliquid",

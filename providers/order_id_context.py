@@ -267,13 +267,15 @@ def is_order_repriceable_by_monitororder(
     - Unspecified/empty clientOrderId (e.g. legacy test mocks) is allowed for test compatibility.
     """
     owner = resolve_order_owner(client_order_id)
-    eff_owner = (
-        resolved_owner.strip().lower()
-        if isinstance(resolved_owner, str)
-        and resolved_owner.strip()
-        and resolved_owner.strip().lower() not in ("unspecified", "unknown", "monitororder")
-        else owner
-    )
+    resolved_lc = resolved_owner.strip().lower() if isinstance(resolved_owner, str) else ""
+    if resolved_lc and resolved_lc not in ("unspecified", "unknown", "monitororder"):
+        eff_owner = resolved_lc
+    elif resolved_lc == "monitororder" and owner.startswith("alt:"):
+        # Venue-hashed 128-bit CIDs (Hyperliquid/Kraken) cannot carry the MO_ prefix on-chain,
+        # so trust accepted-order tracking when it explicitly resolves to monitororder.
+        eff_owner = "monitororder"
+    else:
+        eff_owner = owner
     if eff_owner == "unspecified":
         return True
     return eff_owner in REPRICEABLE_BOTS

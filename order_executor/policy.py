@@ -175,6 +175,7 @@ _OWNER_ALIASES: dict[str, str] = {
     "trailing": "trailing_stop",
     "spot_dca": "trailing_stop",
     "fee_maintenance": "venue_fee_maintenance",
+    "fallbuyer": "vexecutor",
 }
 
 
@@ -204,11 +205,13 @@ def classify_refusal_disposition(
 ) -> RefusalDisposition:
     """Classify an order refusal or failure reason into its canonical lifecycle disposition."""
     attempted = _parse_bool_flag(submit_attempted, False)
+    if attempted:
+        return RefusalDisposition.AMBIGUOUS
     raw = clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or ""
     low = raw.lower()
 
     if not low:
-        return RefusalDisposition.AMBIGUOUS if attempted else RefusalDisposition.RETRY_TRANSIENT
+        return RefusalDisposition.RETRY_TRANSIENT
     if low in AMBIGUOUS_SUBMIT_REASONS:
         return RefusalDisposition.AMBIGUOUS
     if low in DEFERRAL_REASONS or any(tok in low for tok in DEFERRAL_SUBSTRINGS):
@@ -221,8 +224,6 @@ def classify_refusal_disposition(
         return RefusalDisposition.REJECTED_PERMANENT
     if any(tok in low for tok in TRANSIENT_RETRY_SUBSTRINGS):
         return RefusalDisposition.RETRY_TRANSIENT
-    if attempted:
-        return RefusalDisposition.AMBIGUOUS
     return RefusalDisposition.RETRY_TRANSIENT
 
 
@@ -274,7 +275,12 @@ POLICY_PROFILES: dict[str, ExecutionPolicy] = {
         market_escalation_respect_profit_guard=False,
     ),
     "monitortrades": _make_profile("monitortrades"),
-    "rtrade": _make_profile("rtrade", guard_profile="rtrade_scalp", retry_mode=RetryMode.CALLER_OWNED),
+    "rtrade": _make_profile(
+        "rtrade",
+        guard_profile="rtrade_scalp",
+        crossing_mode=CrossingMode.PASSIVE_ONLY,
+        retry_mode=RetryMode.CALLER_OWNED,
+    ),
     "tradeall": _make_profile("tradeall"),
     "monitororder": _make_profile("monitororder"),
     "assetguardian": _make_profile("assetguardian", guard_profile="assetguardian", retry_mode=RetryMode.CALLER_OWNED),
@@ -311,10 +317,18 @@ POLICY_PROFILES: dict[str, ExecutionPolicy] = {
         quantity_policy_exempt_buy=True,
         allow_terminal_resubmit=False,
     ),
-    "manual": _make_profile("manual"),
+    "manual": _make_profile(
+        "manual",
+        allow_terminal_resubmit=False,
+        market_escalation_respect_profit_guard=False,
+    ),
 }
 
-DEFAULT_EXECUTION_POLICY = _make_profile("default", reprice_mode=RepriceMode.NONE, quantity_policy_exempt_buy=False)
+DEFAULT_EXECUTION_POLICY = _make_profile(
+    "default",
+    reprice_mode=RepriceMode.NONE,
+    quantity_policy_exempt_buy=False,
+)
 
 
 def resolve_execution_policy(
@@ -362,6 +376,7 @@ def resolve_execution_policy(
         esc_sec is not None
         and esc_drift is not None
         and crossing_mode == CrossingMode.FEE_AWARE
+        and reprice_mode == RepriceMode.CHASE
         and not deep_passive
         and owner_key not in _PASSIVE_ONLY_OWNERS
     )
@@ -436,7 +451,7 @@ def should_escalate_to_market(
     if not _parse_bool_flag(crossing_fee_eligible, True) and not _parse_bool_flag(allow_high_fee_escalation, False):
         return False, "high_fee_venue_blocked"
 
-    if side_u == "SELL" and policy.market_escalation_respect_profit_guard and not _parse_bool_flag(profit_guard_ok, True):
+    if policy.market_escalation_respect_profit_guard and not _parse_bool_flag(profit_guard_ok, True):
         return False, "profit_guard_blocked"
 
     adverse_drift_pct = (

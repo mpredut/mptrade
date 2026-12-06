@@ -295,7 +295,7 @@ def valid_record(rec):
 
 
 _CONSOLIDATED_DEFERRAL_REASONS = frozenset({
-    "balance_unavailable", "daily_limit", "insufficient_funds", "trend_deferred",
+    "balance_unavailable", "daily_limit", "defer_wait", "insufficient_funds", "trend_deferred",
     "medium_trend_deferred", "medium_trend_qty_zero", "profit_guard",
     "intelligence_guard", "qty_zero_after_policy", "qty_zero_after_weight",
 })
@@ -1363,6 +1363,8 @@ def activate_claimed_replacement(claimed, qty, now=None):
                     ttl_started_ts=now,
                     last_attempt_ts=0.0,
                 )
+                if rec.get("ttl_sec") is not None:
+                    rec["expires_at_ts"] = now + resolve_record_ttl(rec)
                 _set_safe_to_discard(rec, False)
                 result = "activated"
             break
@@ -1473,10 +1475,15 @@ def advance_claimed_status(claimed: dict, status: OrderStatus, now=None) -> Outb
     # short-horizon / passive policies (ai_executor, vexecutor, venue_fee_maintenance) disable
     # terminal resubmission so expired/rejected orders are never resurrected up to RETRY_TTL_SEC.
     rec_owner = infer_concrete_record_owner(claimed)
-    rec_policy = resolve_execution_policy(rec_owner, kind=claimed.get("kind"))
+    rec_pk = claimed.get("place_kwargs") if isinstance(claimed.get("place_kwargs"), dict) else {}
+    rec_kind = claimed.get("kind") or rec_pk.get("kind")
+    rec_cid_low = (clean_scalar_str(record_client_order_id(claimed)) or "").lower()
+    unowned_non_resubmittable_cid = (not rec_owner) and rec_cid_low.startswith(("0x", "fb_", "fee_"))
+    rec_policy = resolve_execution_policy(rec_owner, kind=rec_kind)
     if (
         (str(status.venue_status or "").upper() in {"REJECTED", "EXPIRED"} or status.status == "expired")
         and rec_policy.allow_terminal_resubmit
+        and not unowned_non_resubmittable_cid
         and not MarketDataProvider.uses_day_order_validity(claimed.get("provider_name"))
     ):
         complete_claim(claimed, "retry_terminal", now, status=status)
@@ -1567,9 +1574,13 @@ def resolve(symbol, side):
 _OUTBOX_MUTATION_SEQ = 0
 
 
-def outbox_mutation_seq() -> int:
-    """Return monotonic in-process sequence counter bumped on every queue write."""
-    return _OUTBOX_MUTATION_SEQ
+def outbox_mutation_seq() -> tuple[int, int, int, int]:
+    """Return a cross-process signature combining in-process writes with on-disk queue stat metadata."""
+    try:
+        st = os.stat(resolve_queue_filepath())
+        return (_OUTBOX_MUTATION_SEQ, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (_OUTBOX_MUTATION_SEQ, 0, 0, 0)
 
 
 def _write_nolock(items):
@@ -1714,11 +1725,34 @@ def is_due(rec, now=None, *, poll_interval_sec=None):
             return False
         base = max(last_att, created)
     eff_interval = RETRY_INTERVAL_SEC
-    if lifecycle == "submit_pending" and rec.get("last_failure_reason") in {
-        "account_cache_not_fresh",
-        "account_cache_snapshot_changed",
-        "trend_deferred",
-    }:
+    rec_kind = (clean_scalar_str(rec.get("kind")) or "").lower()
+    rec_reason = (clean_scalar_str(rec.get("last_failure_reason")) or "").lower()
+    rec_sub_state = (clean_scalar_str(rec.get("submission_state")) or "").lower()
+    needs_fast_poll = (
+        (
+            lifecycle == "submit_pending"
+            and (
+                rec_reason in {
+                    "account_cache_not_fresh",
+                    "account_cache_snapshot_changed",
+                    "trend_deferred",
+                    "defer_wait",
+                }
+                or rec_kind in {"monitor_order_replace", "monitor_order_replace_market"}
+                or resolve_record_ttl(rec) <= RETRY_INTERVAL_SEC
+            )
+        )
+        or (
+            lifecycle == "awaiting_cancel"
+            and (
+                rec_sub_state in {"producer_claimed", "unknown"}
+                or rec_kind in {"monitor_order_replace", "monitor_order_replace_market"}
+                or bool(rec.get("status_error"))
+                or resolve_record_ttl(rec) <= RETRY_INTERVAL_SEC
+            )
+        )
+    )
+    if needs_fast_poll:
         eff_poll = (
             safe_pos_float(poll_interval_sec, default=None)
             or safe_pos_float(optional_env("RETRY_WORKER_POLL_SEC"), default=RETRY_INTERVAL_SEC)

@@ -316,6 +316,11 @@ def load_monitororder_state(path: str | None = None, *, now_ts: float | None = N
             for raw_id in raw_ids[-MAX_TRACKED_ORDER_IDS:]:
                 if (clean_id := clean_order_id_str(raw_id)):
                     _seen_outside_band_order_ids.add(clean_id)
+    raw_derived = data.get("derived_replacement_order_ids")
+    if isinstance(raw_derived, list):
+        for raw_id in raw_derived[-MAX_TRACKED_ORDER_IDS:]:
+            if (clean_id := clean_order_id_str(raw_id)):
+                _derived_replacement_order_ids.add(clean_id)
     _monitororder_state_dirty = False
     return True
 
@@ -358,6 +363,7 @@ def save_monitororder_state(
             if (ts := safe_pos_float(v, default=None)) is not None
         },
         "seen_outside_band_order_ids": list(_seen_outside_band_order_ids),
+        "derived_replacement_order_ids": list(_derived_replacement_order_ids),
     }
     try:
         MonitororderStateStore.save_state(payload, target)
@@ -469,6 +475,8 @@ def _record_replacement_success(
     _notified_placed_order_ids.add(new_oid)
     _reprice_refusal_cooldowns.pop(oid_str, None)
     _reprice_refusal_cooldowns.pop(new_oid, None)
+    if new_oid != oid_str and oid_str in _seen_outside_band_order_ids:
+        _seen_outside_band_order_ids.discard(oid_str)
     prev_near_ts = safe_pos_float(_near_market_since.pop(oid_str, None), default=None)
     if escalate_to_market:
         _clear_initial_order_price(initial_prices, order_id, oid_str)
@@ -480,9 +488,12 @@ def _record_replacement_success(
         "price": new_price,
         "quantity": quantity,
     }
-    orig_init_px = safe_pos_float(initial_prices.pop(order_id, None), default=None)
-    if orig_init_px is None:
-        orig_init_px = safe_pos_float(initial_prices.pop(oid_str, None), default=None)
+    orig_init_px = None
+    for old_k in (order_id, oid_str, exact_nonneg_int(oid_str, default=None)):
+        if old_k is not None:
+            cand = safe_pos_float(initial_prices.pop(old_k, None), default=None)
+            if cand is not None and orig_init_px is None:
+                orig_init_px = cand
     if orig_init_px is None:
         orig_init_px = price_f
     lru_dict_put(initial_prices, raw_new_id, orig_init_px, MAX_TRACKED_ORDER_IDS)
@@ -636,6 +647,7 @@ def _is_manual_order(owner: object, cid: str = "") -> bool:
 def _evaluate_near_market_state(
     *,
     oid_str: str,
+    cid: str = "",
     is_manual_owner: bool,
     is_close_now: bool,
     order_ts: float,
@@ -655,22 +667,37 @@ def _evaluate_near_market_state(
     if not is_close_now:
         if _near_market_since.pop(oid_str, None) is not None:
             _mark_state_dirty()
+        if cid:
+            if _near_market_since.pop(cid, None) is not None:
+                _mark_state_dirty()
         if oid_str not in _seen_outside_band_order_ids:
             _seen_outside_band_order_ids.add(oid_str)
             _mark_state_dirty()
         return 0.0
 
     if oid_str not in _near_market_since:
-        cold_start_old_manual = (
-            is_manual_owner
-            and oid_str not in _derived_replacement_order_ids
-            and order_ts > 0
-            and age_sec > MONITOR_MARKET_ESCALATION_SEC
-        )
-        if oid_str in _seen_outside_band_order_ids or cold_start_old_manual or order_ts <= 0:
-            start_ts = now_ts
+        carried_ts = None
+        if cid:
+            cid_base = cid.rsplit("_", 1)[0] if "_" in cid else None
+            for alt_k in (cid, cid_base):
+                if alt_k and alt_k in _near_market_since:
+                    carried_ts = safe_pos_float(_near_market_since.pop(alt_k, None), default=None)
+                    if carried_ts is not None:
+                        _derived_replacement_order_ids.add(oid_str)
+                        break
+        if carried_ts is not None:
+            start_ts = carried_ts
         else:
-            start_ts = order_ts
+            cold_start_old_manual = (
+                is_manual_owner
+                and oid_str not in _derived_replacement_order_ids
+                and order_ts > 0
+                and age_sec > MONITOR_MARKET_ESCALATION_SEC
+            )
+            if oid_str in _seen_outside_band_order_ids or cold_start_old_manual or order_ts <= 0:
+                start_ts = now_ts
+            else:
+                start_ts = order_ts
         lru_dict_put(_near_market_since, oid_str, start_ts, MAX_TRACKED_ORDER_IDS)
         _mark_state_dirty()
     return max(0.0, now_ts - _near_market_since[oid_str])
@@ -898,6 +925,17 @@ def _lease_replacement_and_preflight(
         )
         return None
     replacement_claim = claimed[0]
+    claim_sub_state = (clean_scalar_str(replacement_claim.get("submission_state")) or "").lower()
+    if claim_sub_state in {"unknown", "producer_claimed"} or bool(replacement_claim.get("status_error")):
+        # Never re-submit or delete an unreconciled in-flight/ambiguous replacement claim;
+        # release it immediately for order_retry_worker reconciliation and apply cooldown.
+        order_retry.complete_claim(replacement_claim, "release")
+        _record_reprice_refusal_cooldown(oid_str, f"reconciliation_pending:{claim_sub_state or 'status_error'}")
+        print(
+            f"The {order_type} replacement for order {order_id} has pending reconciliation "
+            f"(submission_state={claim_sub_state or 'none'}); deferring to outbox reconciler."
+        )
+        return None
     client_order_id = rc.record_client_order_id(replacement_claim)
     if not client_order_id:
         order_retry.complete_claim(replacement_claim, "success")
@@ -952,6 +990,7 @@ def _dispatch_native_or_cancel_replace(
     """Execute atomic native replace when supported, else cancel + reconcile status + submit replacement."""
     native_cancel_only = False
     native_refused = False
+    lookup_confirmed_absent = False
     replace_kind = "monitor_order_replace_market" if escalate_to_market else "monitor_order_replace"
     if not escalate_to_market and _native_replace_enabled_for(symbol, provider_name):
         refreshed_claim = order_retry.begin_claimed_submit(replacement_claim)
@@ -1034,6 +1073,7 @@ def _dispatch_native_or_cancel_replace(
                 failure_reason=unk_reason,
                 submission_state="unknown",
             )
+            _record_reprice_refusal_cooldown(oid_str, unk_reason)
             print(
                 f"The native {order_type} replacement for order {order_id} returned an ambiguous "
                 f"outcome ({unk_reason}); reconciling child client_order_id={client_order_id} "
@@ -1076,7 +1116,9 @@ def _dispatch_native_or_cancel_replace(
                 return
             cache_permit, _ = fallback_permit
 
-    fallback_submission_kw = {"submission_state": "refused"} if native_refused else {}
+    fallback_submission_kw = (
+        {"submission_state": "refused"} if (native_refused or lookup_confirmed_absent) else {}
+    )
     if native_cancel_only:
         cancel_confirmed = True
     else:
@@ -1095,6 +1137,7 @@ def _dispatch_native_or_cancel_replace(
             replacement_claim, "status_error",
             failure_reason=str(exc),
             **fallback_submission_kw)
+        _record_reprice_refusal_cooldown(oid_str, "cancel_status_error")
         print(
             f"The cancellation of {order_id} is ambiguous and status "
             f"reconciliation failed: {exc}. The durable replacement "
@@ -1224,6 +1267,28 @@ def _dispatch_native_or_cancel_replace(
                 f"after old order {order_id} was canceled; the stale "
                 f"replacement intent was removed ({failure_reason}).")
         else:
+            # Preserve anchor price and near-market dwell clock under child client_order_id
+            # (and venue 128-bit CID) so outbox-retried replacements inherit them cleanly.
+            orig_init_px = safe_pos_float(initial_prices.get(order_id), default=None)
+            if orig_init_px is None:
+                orig_init_px = safe_pos_float(initial_prices.get(oid_str), default=None) or price_f
+            prev_near_ts = safe_pos_float(_near_market_since.get(oid_str), default=None)
+            child_cids = [client_order_id] if client_order_id else []
+            prov_obj = _resolve_provider(symbol, provider_name)
+            derive_fn = getattr(prov_obj, "derive_client_order_id", None) if prov_obj is not None else None
+            if client_order_id and callable(derive_fn):
+                try:
+                    venue_cid = clean_scalar_str(derive_fn(client_order_id))
+                    if venue_cid and venue_cid not in child_cids:
+                        child_cids.append(venue_cid)
+                except Exception:
+                    pass
+            for c_key in child_cids:
+                lru_dict_put(initial_prices, c_key, orig_init_px, MAX_TRACKED_ORDER_IDS)
+                if prev_near_ts is not None:
+                    lru_dict_put(_near_market_since, c_key, prev_near_ts, MAX_TRACKED_ORDER_IDS)
+            if child_cids:
+                _mark_state_dirty()
             print(
                 f"The {order_type} replacement was not accepted immediately; "
                 "the persisted intent stays in the shared outbox for a retry."
@@ -1330,8 +1395,12 @@ def monitor_open_orders_by_type(
             event_ts_s=order_ts if order_ts > 0 else None,
             accepted_owner_map=accepted_owner_map,
         )
+        is_manual_owner = _is_manual_order(owner, cid)
+        effective_owner = "manual" if is_manual_owner else owner
 
-        if rc.order_matches_owner(cid, "monitororder"):
+        if rc.order_matches_owner(cid, "monitororder") or (
+            cid and (cid in _near_market_since or cid in initial_prices)
+        ):
             _derived_replacement_order_ids.add(oid_str)
         already_notified = oid_str in _notified_placed_order_ids
         _notified_placed_order_ids.add(oid_str)
@@ -1351,7 +1420,7 @@ def monitor_open_orders_by_type(
             order_id=order_id,
             oid_str=oid_str,
             cid=cid,
-            owner=owner,
+            owner=effective_owner,
             order=order,
             price=price,
             order_ts=order_ts,
@@ -1362,9 +1431,27 @@ def monitor_open_orders_by_type(
         if expired_handled:
             continue
 
-        if not rc.is_order_repriceable_by_monitororder(cid, resolved_owner=owner):
-            print(f"Order {order_id} (owner='{owner}', cid='{cid}') is protected from monitororder repricing; skipping.")
+        if not rc.is_order_repriceable_by_monitororder(cid, resolved_owner=effective_owner):
+            print(f"Order {order_id} (owner='{effective_owner}', cid='{cid}') is protected from monitororder repricing; skipping.")
             continue
+
+        price_f = safe_pos_float(price, default=0.0) or 0.0
+        original_quantity = extract_order_qty(order, default=None)
+        quantity = extract_remaining_qty(order, default=original_quantity)
+        init_px_f = _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
+        is_close_now = order_lifecycle.is_close_to_market(
+            current_price, price, band_pct=near_market_band_pct, close_fn=are_close
+        )
+        now_eval_ts = time.time()
+        near_market_age_sec = _evaluate_near_market_state(
+            oid_str=oid_str,
+            cid=cid,
+            is_manual_owner=is_manual_owner,
+            is_close_now=is_close_now,
+            order_ts=order_ts,
+            age_sec=age_sec,
+            now_ts=now_eval_ts,
+        )
 
         if (cooldown_info := _active_reprice_refusal_cooldown(oid_str)) is not None:
             rem_s, prev_reason, prev_tier = cooldown_info
@@ -1374,44 +1461,22 @@ def monitor_open_orders_by_type(
             )
             continue
 
-        price_f = safe_pos_float(price, default=0.0) or 0.0
-        original_quantity = extract_order_qty(order, default=None)
-        quantity = extract_remaining_qty(order, default=original_quantity)
-        init_px_f = _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
-        is_manual_owner = _is_manual_order(owner, cid)
-        effective_profit_owner = "manual" if is_manual_owner else owner
-        is_close_now = order_lifecycle.is_close_to_market(
-            current_price, price, band_pct=near_market_band_pct, close_fn=are_close
-        )
-        now_eval_ts = time.time()
-        near_market_age_sec = _evaluate_near_market_state(
-            oid_str=oid_str,
-            is_manual_owner=is_manual_owner,
-            is_close_now=is_close_now,
-            order_ts=order_ts,
-            age_sec=age_sec,
-            now_ts=now_eval_ts,
-        )
-
         escalate_to_market = False
         new_price = None
         if (
             MONITOR_MARKET_ESCALATION_ENABLED
-            and order_ts > 0
             and is_close_now
             and near_market_age_sec >= MONITOR_MARKET_ESCALATION_SEC
             and original_quantity
             and quantity
         ):
             exec_policy = resolve_execution_policy(
-                owner,
+                effective_owner,
                 market_escalation_sec=MONITOR_MARKET_ESCALATION_SEC,
                 market_escalation_max_drift_pct=MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT,
             )
-            pg_ok = (
-                _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, effective_profit_owner)
-                if order_type == "SELL"
-                else True
+            pg_ok = _reprice_clears_profit_reference(
+                symbol, order_type, current_price, provider_name, effective_owner
             )
             esc_ok, esc_reason = should_escalate_to_market(
                 exec_policy,
@@ -1427,14 +1492,14 @@ def monitor_open_orders_by_type(
                 escalate_to_market = True
                 new_price = current_price
                 print(
-                    f"[MONITORORDER] Order {order_id} ({owner}) unfilled near-market for "
+                    f"[MONITORORDER] Order {order_id} ({effective_owner}) unfilled near-market for "
                     f"{near_market_age_sec:.0f}s (total age={age_sec:.0f}s >= {MONITOR_MARKET_ESCALATION_SEC:.0f}s); "
                     f"escalating remaining {quantity} {symbol} {order_type} to MARKET "
                     f"(ref={format_price_log(current_price)})."
                 )
             elif esc_reason not in {"escalation_disabled", "timeout_not_reached"}:
                 print(
-                    f"[MONITORORDER] Order {order_id} ({owner}) market escalation skipped "
+                    f"[MONITORORDER] Order {order_id} ({effective_owner}) market escalation skipped "
                     f"({esc_reason}; near_age={near_market_age_sec:.0f}s); continuing LIMIT monitor."
                 )
 
@@ -1464,16 +1529,22 @@ def monitor_open_orders_by_type(
                 )
                 continue
 
-            if not _reprice_clears_profit_reference(symbol, order_type, new_price, provider_name, effective_profit_owner):
+            if not _reprice_clears_profit_reference(symbol, order_type, new_price, provider_name, effective_owner):
+                round_px = getattr(mkt, "round_price", None)
+                effective_spot = (
+                    safe_pos_float(round_px(symbol, current_price), default=current_price)
+                    if (callable(round_px) and not hasattr(round_px, "_mock_name"))
+                    else current_price
+                )
                 spot_improves_fill = (
-                    (current_price < price_f - 1e-12)
+                    (effective_spot < price_f - 1e-12 and current_price < price_f - 1e-12)
                     if order_type == "SELL"
-                    else (current_price > price_f + 1e-12)
+                    else (effective_spot > price_f + 1e-12 and current_price > price_f + 1e-12)
                 )
                 if (
                     use_crossing
                     and spot_improves_fill
-                    and _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, effective_profit_owner)
+                    and _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, effective_owner)
                 ):
                     new_price = current_price
                 else:
@@ -1489,7 +1560,7 @@ def monitor_open_orders_by_type(
             order_id=order_id,
             oid_str=oid_str,
             cid=cid,
-            owner=owner,
+            owner=effective_owner,
             quantity=quantity,
             original_quantity=original_quantity,
             new_price=new_price,
@@ -1544,8 +1615,8 @@ def monitor_open_orders_by_type(
 
 def _clear_initial_order_price(initial_prices: dict, order_id: object, oid_str: str) -> None:
     removed = False
-    for key in (order_id, oid_str):
-        if initial_prices.pop(key, None) is not None:
+    for key in (order_id, oid_str, exact_nonneg_int(oid_str, default=None)):
+        if key is not None and initial_prices.pop(key, None) is not None:
             removed = True
     if _near_market_since.pop(oid_str, None) is not None:
         removed = True
@@ -1553,6 +1624,9 @@ def _clear_initial_order_price(initial_prices: dict, order_id: object, oid_str: 
         removed = True
     if oid_str in _seen_outside_band_order_ids:
         _seen_outside_band_order_ids.discard(oid_str)
+        removed = True
+    if oid_str in _derived_replacement_order_ids:
+        _derived_replacement_order_ids.discard(oid_str)
         removed = True
     if removed:
         _mark_state_dirty()

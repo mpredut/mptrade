@@ -659,3 +659,125 @@ def test_step_5b1_hl_agent_wallet_expiry_health_and_email_alert(monkeypatch, tmp
         mock_notify.assert_called_once()
         assert mock_notify.call_args.kwargs["email"] is True
         assert "HYPERLIQUID" in mock_notify.call_args.kwargs["title"]
+
+
+def test_audit_wave_a_core_monitororder_retry_and_hl_fixes(tmp_path, monkeypatch) -> None:
+    """Regression coverage for Wave A audit fixes across OrderedIdSet, monitororder, policy, submission, retry, and HL."""
+    import order_lifecycle
+    from botcore import OrderedIdSet
+    from order_executor import (
+        ExecutionState,
+        OrderIntent,
+        RefusalDisposition,
+        build_intent_place_kwargs,
+        classify_refusal_disposition,
+        classify_submission_outcome,
+        resolve_execution_policy,
+        should_escalate_to_market,
+    )
+    from providers import order_id_context as rc
+    from providers.hyperliquid_provider import HyperliquidProvider
+
+    # 1. OrderedIdSet.discard() works cleanly without AttributeError
+    s = OrderedIdSet()
+    s.add("101")
+    s.discard("101")
+    s.discard("missing")
+    assert "101" not in s
+
+    # 2. vol_1h_pct = 0.0 clamps to 0.35% floor (not 1.0% fallback)
+    assert order_lifecycle.resolve_near_market_band_pct("BTCUSDC", 50000.0, vol_1h_pct=0.0, tick_size=0.0) == pytest.approx(0.35)
+
+    # 3. Post-submit timeout/502/503 is AMBIGUOUS (never RETRY_TRANSIENT); terminal venue statuses mapped
+    assert classify_refusal_disposition("Read timed out", submit_attempted=True) == RefusalDisposition.AMBIGUOUS
+    assert classify_refusal_disposition("502 Bad Gateway", submit_attempted=True) == RefusalDisposition.AMBIGUOUS
+    assert classify_submission_outcome(None, {"state": "unknown", "reason": "Read timed out"}) == (
+        ExecutionState.SUBMIT_AMBIGUOUS, "Read timed out"
+    )
+    assert classify_submission_outcome({"orderId": "1", "status": "REJECTED"}) == (
+        ExecutionState.REJECTED_PERMANENT, "rejected"
+    )
+    assert classify_submission_outcome({"orderId": "1", "status": "PARTIALLY_FILLED"}) == (
+        ExecutionState.PARTIAL, None
+    )
+
+    # 4. BUY MARKET escalation honors profit_guard_ok on tradeall; manual bypasses G_PROF; non-repriceable cannot escalate
+    p_ta = resolve_execution_policy("tradeall", market_escalation_sec=180.0, market_escalation_max_drift_pct=1.5)
+    assert should_escalate_to_market(
+        p_ta, side="BUY", age_sec=200.0, initial_price=100.0, current_price=100.4, remaining_qty=1.0, profit_guard_ok=False
+    ) == (False, "profit_guard_blocked")
+    p_mn = resolve_execution_policy("manual", market_escalation_sec=180.0, market_escalation_max_drift_pct=1.5)
+    assert p_mn.allow_terminal_resubmit is False
+    assert should_escalate_to_market(
+        p_mn, side="BUY", age_sec=200.0, initial_price=100.0, current_price=100.4, remaining_qty=1.0, profit_guard_ok=False
+    ) == (True, "escalate_market_timeout")
+    p_ag = resolve_execution_policy("assetguardian", market_escalation_sec=180.0, market_escalation_max_drift_pct=1.5)
+    assert p_ag.market_escalation_enabled is False
+    assert resolve_execution_policy("fallbuyer").profile_name == "vexecutor"
+    assert resolve_execution_policy("fallbuyer").allow_terminal_resubmit is False
+
+    # 5. Contradictory force overrides raise ValueError in build_intent_place_kwargs
+    mkt_intent = OrderIntent(
+        intent_id="mkt_1", owner="monitortrades", venue="binance", symbol="TAOUSDC",
+        side="SELL", order_type="MARKET", policy=resolve_execution_policy("monitortrades", is_forced=True),
+        qty=1.0, reference_price=150.0,
+    )
+    with pytest.raises(ValueError):
+        build_intent_place_kwargs(mkt_intent, crossing_allowed=False, force=False)
+    passive_intent = OrderIntent(
+        intent_id="pass_1", owner="vexecutor", venue="binance", symbol="TAOUSDC",
+        side="BUY", order_type="LIMIT", policy=resolve_execution_policy("vexecutor"),
+        qty=1.0, limit_price=140.0,
+    )
+    with pytest.raises(ValueError):
+        build_intent_place_kwargs(passive_intent, crossing_allowed=True, force=True)
+
+    # 6. Hashed 128-bit HL/Kraken CID with resolved_owner="monitororder" stays repriceable
+    assert rc.is_order_repriceable_by_monitororder("0x674480abcdef1234567890abcdef1234", resolved_owner="monitororder") is True
+
+    # 7. order_retry: defer_wait consolidates with RETRY_DEDUP=False; fast-poll on 300s MARKET escalation; activate refreshes expires_at_ts
+    _isolated_queue(tmp_path, monkeypatch)
+    monkeypatch.setattr(oq, "RETRY_DEDUP", False)
+    r1 = oq.enqueue("TAOUSDC", "BUY", 1.0, {}, requested_price=100.0, failure_reason="defer_wait", provider_name="binance", kind="trend_signal", now=1000.0)
+    r2 = oq.enqueue("TAOUSDC", "BUY", 1.1, {}, requested_price=101.0, failure_reason="defer_wait", provider_name="binance", kind="trend_signal", now=1010.0)
+    assert r1 is not None and r2 is not None
+    all_deferred = oq.load_all()
+    assert len(all_deferred) == 1
+    assert all_deferred[0]["id"] == r2
+    assert all_deferred[0]["qty"] == pytest.approx(1.1)
+
+    oq.rewrite([])
+    esc_id = oq.enqueue(
+        "TAOUSDC", "SELL", 1.0, {"force": True, "market": True}, requested_price=150.0,
+        failure_reason="submit_pending", provider_name="binance", kind="monitor_order_replace_market",
+        lifecycle="awaiting_cancel", replaces_order_id="555", replaces_original_qty=1.0,
+        ttl_sec=300.0, now=1000.0,
+    )
+    rec_esc = oq.get(esc_id)
+    assert oq.is_due(rec_esc, now=1035.0, poll_interval_sec=30.0) is True
+    cl = oq.claim([esc_id], now=1290.0)[0]
+    assert oq.activate_claimed_replacement(cl, 1.0, now=1290.0) == "activated"
+    activated_rec = oq.get(esc_id)
+    assert activated_rec["expires_at_ts"] == pytest.approx(1590.0)
+
+    # 8. Hyperliquid replace_order fails closed (returns None) on 502/504/429/JSONDecodeError, and auth health treats network error as check_error
+    hp = HyperliquidProvider(token="HYPE", live_enabled=True)
+    hp._env_loaded = True
+    hp._client_tried = True
+    monkeypatch.setattr(hp, "_pair", lambda: "@107")
+    monkeypatch.setattr(hp, "round_quantity", lambda _s, q: q)
+    monkeypatch.setattr(hp, "round_price", lambda _s, p: p)
+    for transient_msg in ("502 Bad Gateway", "504 Gateway Time-out", "429 Too Many Requests", "JSONDecodeError: Expecting value"):
+        monkeypatch.setattr(
+            hp, "_signer",
+            lambda msg=transient_msg: SimpleNamespace(
+                sz_decimals=lambda _t: 2,
+                modify_spot_order=lambda *_a, **_kw: (False, None, msg),
+            ),
+        )
+        assert hp.replace_order("HYPEUSDC", "88801", "SELL", 25.5, 2.0) is None
+
+    monkeypatch.setattr(hp, "_signer", lambda: (_ for _ in ()).throw(ConnectionError("VPN blip")))
+    net_rep = hp.check_execution_auth_health(now_ts=1_796_570_000.0)
+    assert net_rep["status"] == "check_error"
+    assert net_rep["alert"] is False

@@ -82,6 +82,7 @@ class OrderExecutorEngine:
     emit_legacy_heartbeats: bool = True
     _last_retry_ts: float = field(default=0.0, init=False, repr=False)
     _immediate_retry_requested: bool = field(default=False, init=False, repr=False)
+    _last_retry_outbox_sig: Any = field(default=None, init=False, repr=False)
     _started: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -160,9 +161,14 @@ class OrderExecutorEngine:
             return True, None, err_msg, is_corrupt
 
     def _run_monitor_phase(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        monitored = tuple(self.symbols_fn() or ())
-        cycle_maps: list[tuple[dict, dict]] = []
         errors: list[str] = []
+        try:
+            monitored = tuple(self.symbols_fn() or ())
+        except Exception as exc:  # noqa: BLE001
+            err_detail = f"symbols_fn {type(exc).__name__}: {exc}"
+            print(f"[order_executor:monitor] Symbol resolution error: {exc}")
+            return (), (err_detail,)
+        cycle_maps: list[tuple[dict, dict]] = []
         for symbol in monitored:
             for side in ("SELL", "BUY"):
                 try:
@@ -220,6 +226,17 @@ class OrderExecutorEngine:
                 intervals={"poll": self.retry_poll_sec},
             )
 
+    def _read_outbox_sig(self, retry_enabled: bool) -> Any:
+        if not retry_enabled:
+            return None
+        seq_fn = getattr(self.retry_mod, "outbox_mutation_seq", None)
+        if not callable(seq_fn):
+            return None
+        try:
+            return seq_fn()
+        except Exception:
+            return None
+
     def run_cycle(
         self,
         *,
@@ -229,6 +246,12 @@ class OrderExecutorEngine:
     ) -> ExecutorCycleReport:
         """Execute one serialized single-writer cycle: outbox pass first, then open-order monitor pass."""
         now_ts = resolve_now_ts(now if now is not None else self.clock_fn())
+        retry_enabled = _parse_bool_flag(getattr(self.retry_mod, "RETRY_ENABLED", True), True)
+
+        # Detect cross-process outbox mutations that arrived while sleeping between cycles.
+        pre_sig = self._read_outbox_sig(retry_enabled)
+        if pre_sig is not None and self._last_retry_outbox_sig is not None and pre_sig != self._last_retry_outbox_sig:
+            self._immediate_retry_requested = True
 
         retry_ran, retry_stats, retry_err, retry_corrupted = self._run_retry_phase(
             now_ts, force_retry=force_retry
@@ -239,21 +262,19 @@ class OrderExecutorEngine:
             else None
         )
 
-        retry_enabled = _parse_bool_flag(getattr(self.retry_mod, "RETRY_ENABLED", True), True)
-        seq_fn = getattr(self.retry_mod, "outbox_mutation_seq", None) if retry_enabled else None
-        seq_before = seq_fn() if callable(seq_fn) else None
+        post_retry_sig = self._read_outbox_sig(retry_enabled)
+        if retry_ran or self._last_retry_outbox_sig is None:
+            self._last_retry_outbox_sig = post_retry_sig
 
         monitored, monitor_errors = self._run_monitor_phase()
 
-        # If monitoring wrote/updated any replacement or escalation intent in the outbox,
+        # If monitoring (or a concurrent producer process) wrote/updated any intent in the outbox,
         # request an immediate retry pass on the next fast tick instead of waiting retry_poll_sec.
         if retry_enabled:
-            if callable(seq_fn) and seq_before is not None:
-                try:
-                    if seq_fn() != seq_before:
-                        self._immediate_retry_requested = True
-                except Exception:
-                    pass
+            post_mon_sig = self._read_outbox_sig(retry_enabled)
+            if post_mon_sig is not None and self._last_retry_outbox_sig is not None:
+                if post_mon_sig != self._last_retry_outbox_sig:
+                    self._immediate_retry_requested = True
             elif prev_remaining is not None:
                 load_all_fn = getattr(self.retry_mod, "load_all", None)
                 if callable(load_all_fn):
@@ -290,7 +311,10 @@ class OrderExecutorEngine:
             next_sleep_sec=next_sleep,
         )
         if touch_heartbeats:
-            self._touch_heartbeats(report)
+            try:
+                self._touch_heartbeats(report)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[order_executor] heartbeat update error (continuing): {exc}")
         return report
 
     def run_forever(self, *, max_cycles: Optional[int] = None) -> int:
@@ -302,11 +326,18 @@ class OrderExecutorEngine:
         )
         cycles = 0
         while not _parse_bool_flag(getattr(self.mkt_api, "stop", False), False):
-            report = self.run_cycle(force_retry=(cycles == 0), touch_heartbeats=True)
+            try:
+                report = self.run_cycle(force_retry=(cycles == 0), touch_heartbeats=True)
+                corrupted = report.retry_corrupted
+                sleep_sec = report.next_sleep_sec
+            except Exception as exc:  # noqa: BLE001
+                print(f"[order_executor] unexpected cycle error (continuing): {exc}")
+                corrupted = False
+                sleep_sec = self.error_sleep_sec
             cycles += 1
             if max_cycles is not None and cycles >= max_cycles:
-                return 2 if report.retry_corrupted else 0
-            self.sleep_fn(report.next_sleep_sec)
+                return 2 if corrupted else 0
+            self.sleep_fn(sleep_sec)
         return 0
 
 

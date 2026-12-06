@@ -825,19 +825,24 @@ class ProcessOnceTest(TempDirTestCase):
 
         with self.subTest("boundary_can_submit"):
             oq.rewrite([])
-            oq.enqueue(
-                "BTCUSDC", "BUY", 1.0, {}, requested_price=100.0,
-                failure_reason="submit_ambiguous", provider_name="Binance",
-                now=1000.0)
-            mkt = FakeMkt(price=100.0)
+            prev_ttl = oq.RETRY_TTL_SEC
+            oq.RETRY_TTL_SEC = oq.RETRY_NOT_FOUND_MAX_AGE_SEC + 60.0
+            try:
+                oq.enqueue(
+                    "BTCUSDC", "BUY", 1.0, {}, requested_price=100.0,
+                    failure_reason="submit_ambiguous", provider_name="Binance",
+                    now=1000.0)
+                mkt = FakeMkt(price=100.0)
 
-            stats = worker.process_once(
-                mkt, now=1000.0 + oq.RETRY_NOT_FOUND_MAX_AGE_SEC)
+                stats = worker.process_once(
+                    mkt, now=1000.0 + oq.RETRY_NOT_FOUND_MAX_AGE_SEC)
 
-            self.assertEqual(stats["attempted"], 1)
-            self.assertEqual(stats["succeeded"], 1)
-            self.assertEqual(len(mkt.lookup_calls), 1)
-            self.assertEqual(len(mkt.calls), 1)
+                self.assertEqual(stats["attempted"], 1)
+                self.assertEqual(stats["succeeded"], 1)
+                self.assertEqual(len(mkt.lookup_calls), 1)
+                self.assertEqual(len(mkt.calls), 1)
+            finally:
+                oq.RETRY_TTL_SEC = prev_ttl
 
         for horizon in (None, float("nan"), float("inf"), 0.0):
             with self.subTest(horizon=horizon):

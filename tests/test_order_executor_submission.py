@@ -105,7 +105,7 @@ def test_build_intent_place_kwargs_crossing_modes_and_retry_modes() -> None:
     assert kw_mkt["force"] is True
     assert kw_mkt["post_only"] is False
     assert kw_mkt["intent_id"] == "mt_stop_1"
-    assert "smart" not in kw_mkt
+    assert kw_mkt["smart"] is False
 
 
 def test_classify_submission_outcome_and_submit_order_intent() -> None:
@@ -708,7 +708,7 @@ def test_step_5b3_rtrade_and_trailing_stop_emit_canonical_intent_kwargs() -> Non
     assert rt_pair_cross["caller_owns_retry"] is True
     assert rt_pair_cross["force"] is False
     assert rt_pair_cross["smart"] is False
-    assert rt_pair_cross["post_only"] is False
+    assert rt_pair_cross["post_only"] is True
     assert rt_pair_cross["wait_for_trend"] is False
     assert rt_pair_cross["cancelorders"] is False
     assert rt_pair_cross["bypass_guards"] == {"G_PROF", "GLLM1"}

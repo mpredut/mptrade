@@ -137,6 +137,9 @@ class OrderedIdSet:
         self._d[item] = None
         self._d.move_to_end(item)
 
+    def discard(self, item: str) -> None:
+        self._d.pop(item, None)
+
     def clear(self) -> None:
         self._d.clear()
 
