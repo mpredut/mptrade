@@ -1,7 +1,7 @@
 """Macro Intelligence Analyzer Daemon.
 
 Periodically synthesizes macro threat state and market sentiment using Google Gemini:
-- Pillar 4: Geopolitical and energy shock threat assessment (Stage 1-3 filtering + Gemini Flash).
+- Pillar 4: Geopolitical and energy shock threat assessment (Stage 1-3 filtering + Gemini Neon).
 - Pillar 3: Qualitative market advisor synthesis (Fear & Greed + Breadth + Whale flow).
 - Housekeeping: Periodic cleanup of automated CLI threads (autonommptrade).
 

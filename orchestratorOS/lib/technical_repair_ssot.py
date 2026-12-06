@@ -670,22 +670,30 @@ def compute_recommended_llm_config_updates(
     def _eligible(fam: str) -> bool:
         return not any(tok in fam for tok in _EXCLUDED_AUTO_MODEL_TOKENS)
 
-    paid_gemini_fams = [
-        fam
-        for fam, slugs in families.items()
-        if fam.startswith("gemini-")
-        and "flash" not in fam
-        and _eligible(fam)
-        and {f"{fam}-low", f"{fam}-medium", f"{fam}-high"}.issubset(set(slugs))
-    ]
-    flash_fams = [
-        fam
-        for fam, slugs in families.items()
-        if fam.startswith("gemini-")
-        and "flash" in fam
-        and _eligible(fam)
-        and {f"{fam}-low", f"{fam}-medium"}.issubset(set(slugs))
-    ]
+    def _paid_gemini_rank(fam: str) -> tuple[int, int]:
+        # Strictly prioritize top-tier Neon and Carbon families over secondary tiers (e.g. hydrogen).
+        if "neon" in fam:
+            tier = 0
+        elif "carbon" in fam:
+            tier = 1
+        elif "hydrogen" in fam:
+            tier = 3
+        else:
+            tier = 2
+        return (tier, 0 if fam in new_fams else 1)
+
+    paid_gemini_fams = sorted(
+        (
+            fam
+            for fam, slugs in families.items()
+            if fam.startswith("gemini-")
+            and "flash" not in fam
+            and _eligible(fam)
+            and {f"{fam}-low", f"{fam}-medium", f"{fam}-high"}.issubset(set(slugs))
+        ),
+        key=_paid_gemini_rank,
+    )
+    carbon_gemini_fams = [fam for fam in paid_gemini_fams if "carbon" in fam]
     claude_sonnet_fams = [
         fam
         for fam, slugs in families.items()
@@ -738,32 +746,38 @@ def compute_recommended_llm_config_updates(
         return slug.startswith("gemini-") and "flash" not in slug
 
     cur_primary_fam = _fam_of(cur_default)
-    cur_flash_fam = _fam_of(cur_compact)
+    cur_carbon_fams = [_fam_of(m) for m in all_fb_models if _is_paid_gemini(m) and "carbon" in m]
+    cur_carbon_fam = cur_carbon_fams[0] if cur_carbon_fams else ""
     cur_claude_fams = [_fam_of(m) for m in all_fb_models if m.startswith("claude-sonnet-")]
     cur_claude_fam = cur_claude_fams[0] if cur_claude_fams else ""
     cur_claude_opus_fams = [_fam_of(m) for m in all_fb_models if m.startswith("claude-opus-")]
     cur_claude_opus_fam = cur_claude_opus_fams[0] if cur_claude_opus_fams else ""
 
     primary_missing = (
-        any(m and _is_paid_gemini(m) and m not in avail_set for m in (cur_default, cur_high, cur_low))
+        any(m and _is_paid_gemini(m) and m not in avail_set for m in (cur_default, cur_high, cur_low, cur_compact))
         or any(_is_paid_gemini(m) and m not in avail_set for m in all_fb_models)
         or any(_is_paid_gemini(m) and m not in avail_set for m in cur_overrides.values())
     )
     target_primary_fam = cur_primary_fam
-    if primary_missing and paid_gemini_fams:
-        newest_new_primary = next((f for f in paid_gemini_fams if f in new_fams), None)
-        target_primary_fam = newest_new_primary or paid_gemini_fams[0]
+    if (primary_missing or (cur_compact and "flash" in cur_compact and cur_compact not in avail_set)) and paid_gemini_fams:
+        target_primary_fam = paid_gemini_fams[0]
 
+    carbon_missing = (
+        any(_is_paid_gemini(m) and "carbon" in m and m not in avail_set for m in all_fb_models)
+        or any(_is_paid_gemini(m) and "carbon" in m and m not in avail_set for m in cur_overrides.values())
+    )
+    target_carbon_fam = cur_carbon_fam
+    if carbon_missing:
+        target_carbon_fam = carbon_gemini_fams[0] if carbon_gemini_fams else target_primary_fam
+
+    # Legacy Flash models are never auto-migrated onto newer Flash tiers: any retired Flash slug
+    # is remapped onto the top paid Gemini Neon/Carbon family.
     flash_missing = (
-        bool(cur_compact and cur_compact not in avail_set)
+        bool(cur_compact and "flash" in cur_compact and cur_compact not in avail_set)
         or bool(cur_low and "flash" in cur_low and cur_low not in avail_set)
         or any("flash" in m and m not in avail_set for m in all_fb_models)
         or any("flash" in m and m not in avail_set for m in cur_overrides.values())
     )
-    target_flash_fam = cur_flash_fam
-    if flash_missing and flash_fams:
-        newest_new_flash = next((f for f in flash_fams if f in new_fams), None)
-        target_flash_fam = newest_new_flash or flash_fams[0]
 
     claude_missing = (
         any(m.startswith("claude-sonnet-") and m not in avail_set for m in all_fb_models)
@@ -789,8 +803,8 @@ def compute_recommended_llm_config_updates(
         if slug in avail_set:
             return slug
         suf = _extract_effort_suffix(slug) or default_suf
-        if "flash" in slug and target_flash_fam:
-            return _pick_family_tier(target_flash_fam, suf, avail_set)
+        if "flash" in slug:
+            return _pick_family_tier(target_primary_fam, suf, avail_set) if target_primary_fam else None
         if slug.startswith("claude-opus-"):
             if target_claude_opus_fam:
                 if remapped := _pick_family_tier(target_claude_opus_fam, suf, avail_set):
@@ -800,6 +814,9 @@ def compute_recommended_llm_config_updates(
             return None
         if slug.startswith("claude-") and target_claude_fam:
             return _pick_family_tier(target_claude_fam, suf, avail_set)
+        if _is_paid_gemini(slug) and "carbon" in slug and target_carbon_fam:
+            if remapped := _pick_family_tier(target_carbon_fam, suf, avail_set):
+                return remapped
         if _is_paid_gemini(slug) and target_primary_fam:
             return _pick_family_tier(target_primary_fam, suf, avail_set)
         return None
@@ -816,14 +833,18 @@ def compute_recommended_llm_config_updates(
             if new_lo := _pick_family_tier(target_primary_fam, _extract_effort_suffix(cur_low) or "-low", avail_set):
                 if new_lo != cur_low:
                     updates["LLM_LOW_STAKE_MODEL"] = new_lo
+        if cur_compact and not ("flash" in cur_compact) and cur_compact not in avail_set:
+            if new_cmp := _pick_family_tier(target_primary_fam, _extract_effort_suffix(cur_compact) or "-low", avail_set):
+                if new_cmp != cur_compact:
+                    updates["LLM_COMPACT_MODEL"] = new_cmp
 
-    if flash_missing and target_flash_fam:
-        if cur_low and "flash" in cur_low:
-            if new_lo := _pick_family_tier(target_flash_fam, _extract_effort_suffix(cur_low) or "-low", avail_set):
+    if flash_missing and target_primary_fam:
+        if cur_low and "flash" in cur_low and cur_low not in avail_set:
+            if new_lo := _pick_family_tier(target_primary_fam, _extract_effort_suffix(cur_low) or "-low", avail_set):
                 if new_lo != cur_low:
                     updates["LLM_LOW_STAKE_MODEL"] = new_lo
-        if cur_compact:
-            if new_cmp := _pick_family_tier(target_flash_fam, _extract_effort_suffix(cur_compact) or "-low", avail_set):
+        if cur_compact and "flash" in cur_compact and cur_compact not in avail_set:
+            if new_cmp := _pick_family_tier(target_primary_fam, _extract_effort_suffix(cur_compact) or "-low", avail_set):
                 if new_cmp != cur_compact:
                     updates["LLM_COMPACT_MODEL"] = new_cmp
 

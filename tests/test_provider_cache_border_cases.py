@@ -5062,18 +5062,19 @@ def test_wave29_ssot_price_candidates_t212_peek_lexicon_and_border_cases(tmp_pat
         assert tc_stub._resolve_regime_context("btcusdc").regime == "bull"
     assert reg_calls == ["BTCUSDC", "BTCUSDC"]
 
-    # 6. LlmQuotaRouterMixin string _custom_fallbacks, model_unrecognized="false", bool model_name rejection, and non-clobbering alert merge
+    # 6. LlmQuotaRouterMixin excludes Flash from model & compact candidates, prioritizes Neon/Carbon, rejects bool model_name
     router = lqr_mod.LlmQuotaRouterMixin()
     router.model = "gemini-4-neon-high"
-    router.fallback_models = ("gemini-4-neon-medium", "gemini-3.8-flash-medium", "gemini-3.8-flash-low")
+    router.fallback_models = ("gemini-4-neon-medium", "gemini-4-carbon-medium", "gemini-3.8-flash-medium", "gemini-3.8-flash-low")
     router._custom_fallbacks = "false"  # type: ignore[assignment]
     cands_hi = router.get_model_candidates("gemini-4-neon-high")
-    assert "gemini-3.8-flash-high" in cands_hi
-    # The live config retired gemini-3.8-flash slugs (AI-SUPERVISOR self-heal 318cfbae); pin the
-    # compact preference so the configured-first ordering mechanics stay covered.
+    assert cands_hi == ["gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-carbon-medium"]
+    assert all("flash" not in m for m in cands_hi)
     with monkeypatch.context() as mp:
         mp.setenv("LLM_COMPACT_MODEL", "gemini-3.8-flash-low")
-        assert router.get_compact_model_candidates(cands_hi, attempt_idx=None)[0] == "gemini-3.8-flash-low"  # type: ignore[arg-type]
+        assert all("flash" not in m for m in router.get_compact_model_candidates(cands_hi, attempt_idx=None))  # type: ignore[arg-type]
+        mp.setenv("LLM_COMPACT_MODEL", "gemini-4-neon-low")
+        assert router.get_compact_model_candidates(cands_hi, attempt_idx=None)[0] == "gemini-4-neon-low"  # type: ignore[arg-type]
 
     q_path = tmp_path / "llm_quota_status.json"
     with monkeypatch.context() as mp:

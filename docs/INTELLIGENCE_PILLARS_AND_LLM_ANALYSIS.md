@@ -82,7 +82,7 @@ flowchart TD
 
 ## 3. Where and How the LLM Is Used (Google Gemini via `agy CLI`)
 
-The LLM (tiered Gemini 4 Neon via the isolated `agy-bot` CLI: `gemini-4-neon-xhigh` for nightly `auto_technical_repair`, `gemini-4-neon-high` for `guard_high_stake`, `auto_sharetrade_executor`, and `macro_sentiment`, `gemini-4-neon-medium` for `auto_cryptotrade_executor` and `guard_post_stop`, `gemini-4-neon-low` for `macro_geopolitical`, with `/compact` on `gemini-3.8-flash-low` and paid-only quota-aware fallback to Claude Sonnet 5.5 Medium; weak `-low`/Flash models are excluded from trading fallbacks and auto-downgraded to `shadow`) is invoked in the system **strictly in the following components**:
+The LLM (tiered Gemini 4 Neon & Carbon via the isolated `agy-bot` CLI: `gemini-4-neon-xhigh` for nightly `auto_technical_repair` with dedicated `claude-opus-5-5-high` / `gemini-4-carbon-high` / `claude-sonnet-5-5-high` AGY fallbacks and read-only Claude Code Opus / Qwen4-Max resilience, `gemini-4-neon-high` for `guard_high_stake`, `auto_sharetrade_executor`, and `macro_sentiment`, `gemini-4-neon-medium` for `auto_cryptotrade_executor` and `guard_post_stop`, `gemini-4-neon-low` for `macro_geopolitical` and `/compact`, with paid-only quota-aware fallback to `gemini-4-carbon-medium` and `claude-sonnet-5-5-medium`; all Flash models are completely excluded from selection/fallback and weak `-low`/Flash models are auto-downgraded to `shadow`) is invoked in the system **strictly in the following components**:
 
 ### A. Periodic Market Sentiment Advisor (`SentimentAdvisor`) - Pillar 3
 - **Source file**: `intelligence/sentiment/sentiment_advisor.py`

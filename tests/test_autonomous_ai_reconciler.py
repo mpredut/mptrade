@@ -5666,8 +5666,8 @@ def test_per_topic_neon_high_vs_medium_vs_low_routing_and_120s_timeouts():
     assert geo_spec.preferred_model == cfg_low
     assert geo_spec.default_timeout_sec == 240.0
 
-    # 4. Weak -low and Flash models are permanently excluded from LLM_FALLBACK_MODELS
-    assert cfg_fbs == [cfg_med, "claude-sonnet-5-5-medium"]
+    # 4. Weak -low and Flash models are permanently excluded from LLM_FALLBACK_MODELS (Neon + Carbon + Claude only)
+    assert cfg_fbs == [cfg_med, "gemini-4-carbon-medium", "claude-sonnet-5-5-medium"]
     assert all(not m.endswith("-low") and "flash" not in m for m in cfg_fbs)
 
     # 5. LlmClient fallback chain deduplicates primary model, excludes weak models, and preserves /compact on LLM_COMPACT_MODEL
@@ -5681,7 +5681,7 @@ def test_per_topic_neon_high_vs_medium_vs_low_routing_and_120s_timeouts():
     client = LlmClient(custom_runner=_runner, project_id="autonommptrade")
     primary_base = cfg_med.rsplit("-", 1)[0]
     xhigh_chain = client.get_model_candidates(f"{primary_base}-xhigh")
-    assert xhigh_chain == [f"{primary_base}-xhigh", f"{primary_base}-high", f"{primary_base}-medium", "claude-sonnet-5-5-medium"]
+    assert xhigh_chain == [f"{primary_base}-xhigh", f"{primary_base}-high", f"{primary_base}-medium", "gemini-4-carbon-medium", "claude-sonnet-5-5-medium"]
     assert "gpt-oss-120b-medium" not in xhigh_chain
 
     high_chain = client.get_model_candidates(cfg_high)
@@ -5734,12 +5734,13 @@ def test_config_only_llm_model_migration_and_catalog_audit_auto_update(tmp_path,
     )
     from orchestratorOS.supervisor.prompt_sections import _format_sre_and_fleet_section
 
-    # 1. Switching to a brand-new Gemini + Flash + Claude generation purely via env vars (0 Python edits)
+    # 1. Switching to a brand-new Gemini + Claude generation purely via env vars (0 Python edits); Flash excluded from /compact
     monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR", raising=False)
+    monkeypatch.delenv("LLM_TOPIC_FALLBACK_MODELS_AUTO_TECHNICAL_REPAIR", raising=False)
     monkeypatch.setenv("LLM_DEFAULT_MODEL", "gemini-5-aurora-medium")
     monkeypatch.setenv("LLM_HIGH_STAKE_MODEL", "gemini-5-aurora-xhigh")
     monkeypatch.setenv("LLM_LOW_STAKE_MODEL", "gemini-5-aurora-low")
-    monkeypatch.setenv("LLM_COMPACT_MODEL", "gemini-4.2-flash-low")
+    monkeypatch.setenv("LLM_COMPACT_MODEL", "gemini-5-aurora-low")
     monkeypatch.setenv(
         "LLM_FALLBACK_MODELS",
         "gemini-5-aurora-medium,claude-sonnet-6-medium",
@@ -5764,13 +5765,13 @@ def test_config_only_llm_model_migration_and_catalog_audit_auto_update(tmp_path,
     ]
     med_cands = dyn_client.get_model_candidates("gemini-5-aurora-medium")
     assert dyn_client.get_compact_model_candidates(med_cands, 0) == [
-        "gemini-4.2-flash-low",
+        "gemini-5-aurora-low",
         "gemini-5-aurora-medium",
         "claude-sonnet-6-medium",
     ]
     paid_pool, flash_pool, claude_pool = LlmClient._resolve_model_pools()
     assert "gemini-5-aurora-xhigh" in paid_pool and "gemini-5-aurora-low" in paid_pool
-    assert "gemini-4.2-flash-high" in flash_pool and "gemini-4.2-flash-low" in flash_pool
+    assert flash_pool == ()
     assert "claude-sonnet-6-medium" in claude_pool
 
     # 2. Spinner-prefixed `agy models` parser
@@ -6005,7 +6006,7 @@ def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quo
     out = rest_client.query_json("Evaluate BTC")
     assert out == {"decision": "HOLD"}
     assert rest_bodies and rest_bodies[0][1]["generationConfig"]["maxOutputTokens"] == 4096
-    assert rest_client.last_model_used == "gemini-2.5-flash"
+    assert rest_client.last_model_used == "gemini-2.5-pro"
 
     # 4. Bug 5B: Paid Neon vs Flash quota pool isolation (probe & runtime exhaustion).
     # The live config retired gemini-3.8-flash slugs (AI-SUPERVISOR self-heal 318cfbae); inject a

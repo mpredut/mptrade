@@ -551,3 +551,34 @@ def test_auto_technical_repair_opus_fallback_and_claude_readonly_tools(dual_tran
     )
     assert updates["LLM_FALLBACK_MODELS"] == "gemini-4-neon-medium,claude-sonnet-6-medium"
     assert updates["LLM_TOPIC_FALLBACK_MODELS_AUTO_TECHNICAL_REPAIR"] == "claude-opus-6-high,claude-sonnet-6-high"
+
+    # 6. Flash models completely excluded from REST mapping and auto-migration; Neon/Carbon prioritized ahead of Hydrogen
+    from intelligence.sentiment.llm_quota_router import canonical_rest_model
+
+    assert canonical_rest_model("gemini-4-neon-high") == "gemini-2.5-pro"
+    assert canonical_rest_model("gemini-2.5-flash") == "gemini-2.5-pro"
+    assert canonical_rest_model("") == "gemini-2.5-pro"
+    neon_carbon_updates = compute_recommended_llm_config_updates(
+        [
+            "gemini-4-hydrogen-low",
+            "gemini-4-hydrogen-medium",
+            "gemini-4-hydrogen-high",
+            "gemini-4-carbon-low",
+            "gemini-4-carbon-medium",
+            "gemini-4-carbon-high",
+            "gemini-3.8-flash-low",
+            "gemini-3.8-flash-medium",
+            "claude-sonnet-5-5-medium",
+        ],
+        {
+            "LLM_DEFAULT_MODEL": "gemini-4-neon-medium",
+            "LLM_HIGH_STAKE_MODEL": "gemini-4-neon-high",
+            "LLM_LOW_STAKE_MODEL": "gemini-4-neon-low",
+            "LLM_COMPACT_MODEL": "gemini-3.5-flash-low",
+            "LLM_FALLBACK_MODELS": "gemini-4-neon-medium,gemini-4-carbon-medium,claude-sonnet-5-5-medium",
+        },
+    )
+    assert neon_carbon_updates["LLM_DEFAULT_MODEL"] == "gemini-4-carbon-medium"
+    assert neon_carbon_updates["LLM_HIGH_STAKE_MODEL"] == "gemini-4-carbon-high"
+    assert neon_carbon_updates["LLM_COMPACT_MODEL"] == "gemini-4-carbon-low"
+    assert all("flash" not in v and "hydrogen" not in v for v in neon_carbon_updates.values())

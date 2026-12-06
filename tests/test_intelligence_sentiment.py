@@ -953,7 +953,7 @@ class TestEnrichedPretradeTelemetry:
             assert res == "ok"
             assert mock_open.call_count == 1
             call_url = mock_open.call_args[0][0].full_url
-            assert "gemini-2.5-flash" in call_url
+            assert "gemini-2.5-pro" in call_url
         finally:
             urllib.request.urlopen = orig_urlopen
 
@@ -1300,7 +1300,8 @@ def test_llm_client_pre_call_quota_filter_and_dynamic_topup_restoration(tmp_path
     restored_med = LlmClient.filter_models_with_confirmed_credits(med_candidates, snap2)
     assert restored_med[0] == "gemini-4-neon-medium"
 
-    # Phase 3: Consumer free-tier passes cloudaicompanionProject to retrieveUserQuota and routes directly to gemini-3.8-flash-*
+    # Phase 3: Consumer free-tier passes cloudaicompanionProject to retrieveUserQuota, keeps paid Neon isolated at 0.0,
+    # and Flash models are permanently excluded from get_model_candidates (never routed to Flash).
     api_state["tier"] = "free-tier"
     api_state["companionProject"] = "aicode-consumers"
     api_state["availableCredits"] = []
@@ -1313,24 +1314,9 @@ def test_llm_client_pre_call_quota_filter_and_dynamic_topup_restoration(tmp_path
     assert quota_req_bodies == [{"project": "aicode-consumers"}]
     assert snap3["buckets"]["gemini-4-neon-medium"] == 0.0
     assert snap3["buckets"]["gemini-4-neon-xhigh"] == 0.0
-    assert snap3["buckets"]["gemini-3.8-flash-medium"] == 0.83
-    assert snap3["buckets"]["gemini-3.8-flash-high"] == 0.83
-    assert LlmClient.filter_models_with_confirmed_credits(med_candidates, snap3) == [
-        "gemini-3.8-flash-medium",
-        "gemini-3.8-flash-low",
-    ]
-    high_candidates = client.get_model_candidates("gemini-4-neon-high")
-    assert LlmClient.filter_models_with_confirmed_credits(high_candidates, snap3) == [
-        "gemini-3.8-flash-high",
-        "gemini-3.8-flash-medium",
-        "gemini-3.8-flash-low",
-    ]
-    xhigh_candidates = client.get_model_candidates("gemini-4-neon-xhigh")
-    assert LlmClient.filter_models_with_confirmed_credits(xhigh_candidates, snap3) == [
-        "gemini-3.8-flash-high",
-        "gemini-3.8-flash-medium",
-        "gemini-3.8-flash-low",
-    ]
+    assert all("flash" not in m for m in med_candidates)
+    assert all("flash" not in m for m in client.get_model_candidates("gemini-4-neon-high"))
+    assert all("flash" not in m for m in client.get_model_candidates("gemini-4-neon-xhigh"))
 
 
 def test_llm_client_low_quota_error_ntfy_alert_and_cooldown(tmp_path, monkeypatch):
@@ -1375,11 +1361,12 @@ def test_llm_client_low_quota_error_ntfy_alert_and_cooldown(tmp_path, monkeypatc
     LlmClient._maybe_notify_low_quota(snap_low)
     assert len(alerts) == 1
 
-    # 3. Escalation: Claude also drops to 5% (<= 10%) -> alerts immediately despite cooldown
+    # 3. Escalation: Claude also drops to 5% (<= 10%) -> alerts immediately despite cooldown (no Flash pool configured -> all_exhausted)
     snap_low["buckets"]["claude-sonnet-5-5-medium"] = 0.05
     LlmClient._maybe_notify_low_quota(snap_low)
     assert len(alerts) == 2
-    assert snap_low["last_alert_tier"] == "all_paid_low"
+    assert snap_low["last_alert_tier"] == "all_exhausted"
+    assert "gemini-flash" not in alerts[1]["message"]
 
     # 4. User tops up credits -> alert tier resets to "ok"
     snap_low["available_credits"] = 50.0

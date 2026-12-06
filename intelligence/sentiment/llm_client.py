@@ -1450,7 +1450,7 @@ class LlmClient(LlmQuotaRouterMixin):
             rc = canonical_rest_model(mc)
             if rc not in rest_candidates:
                 rest_candidates.append(rc)
-        for r_default in ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"):
+        for r_default in ("gemini-2.5-pro",):
             if r_default not in rest_candidates:
                 rest_candidates.append(r_default)
 

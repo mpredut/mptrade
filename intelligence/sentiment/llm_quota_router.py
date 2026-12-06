@@ -1092,13 +1092,13 @@ def resolve_stateless_topic_soft_conserve_model(
 
 
 def canonical_rest_model(model_name: str) -> str:
-    """Map arbitrary LLM model names (Gemini, Claude, etc.) to a canonical Google AI Studio REST model."""
+    """Map arbitrary LLM model names (Gemini, Claude, etc.) to a non-Flash Google AI Studio REST model."""
     if not isinstance(model_name, str) or not model_name.strip():
-        return "gemini-2.5-flash"
+        return "gemini-2.5-pro"
     base = model_family_base(model_name)
-    if base.startswith(("gemini-2.5", "gemini-2.0", "gemini-1.5")):
+    if base.startswith(("gemini-2.5", "gemini-2.0", "gemini-1.5")) and not is_gemini_flash_model(base):
         return base
-    return "gemini-2.5-flash"
+    return "gemini-2.5-pro"
 
 
 class LlmQuotaRouterMixin:
@@ -1162,7 +1162,7 @@ class LlmQuotaRouterMixin:
                 effective_fallbacks = topic_fb
         if selected.endswith("-low") and not custom_fb:
             for fb in effective_fallbacks:
-                if fb and fb not in candidates and fb.endswith("-low"):
+                if fb and fb not in candidates and fb.endswith("-low") and not is_gemini_flash_model(fb):
                     candidates.append(fb)
         if selected.endswith("-xhigh") and not custom_fb:
             high_step = f"{selected[:-6]}-high"
@@ -1171,15 +1171,8 @@ class LlmQuotaRouterMixin:
         for fb in effective_fallbacks:
             if not fb or fb in candidates:
                 continue
-            if (
-                selected.endswith(("-high", "-xhigh"))
-                and not custom_fb
-                and is_gemini_flash_model(fb)
-                and fb.endswith("-medium")
-            ):
-                flash_high = f"{fb[:-7]}-high"
-                if flash_high not in candidates:
-                    candidates.append(flash_high)
+            if not custom_fb and is_gemini_flash_model(fb):
+                continue
             candidates.append(fb)
         return candidates
 
@@ -1189,22 +1182,21 @@ class LlmQuotaRouterMixin:
         attempt_idx: int = 0,
         quota_snapshot: Optional[Dict[str, Any]] = None,
     ) -> list[str]:
-        """Return ordered models for in-place /compact summarization (configured LLM_COMPACT_MODEL first)."""
+        """Return ordered models for in-place /compact summarization (configured paid Neon/Carbon LLM_COMPACT_MODEL first, Flash excluded)."""
         idx = safe_nonneg_int(attempt_idx, default=0)
         failed_earlier = {m for m in models_to_try[:idx] if m}
-        remaining = [m for m in models_to_try[idx:] if m]
+        remaining = [m for m in models_to_try[idx:] if m and not is_gemini_flash_model(m)]
         if _parse_bool_flag(getattr(self, "_custom_fallbacks", False), False):
-            return remaining
+            return remaining or [m for m in models_to_try[idx:] if m]
         preferred_compact = (optional_env("LLM_COMPACT_MODEL", "") or "").strip()
         allowed = set(remaining)
         low_remaining = [m for m in remaining if m.endswith("-low")]
         ordered_lows = [
-            *(m for m in low_remaining if is_gemini_flash_model(m)),
             *(m for m in low_remaining if is_gemini_paid_model(m)),
-            *(m for m in low_remaining if not is_gemini_flash_model(m) and not is_gemini_paid_model(m)),
+            *(m for m in low_remaining if not is_gemini_paid_model(m)),
         ]
         compact_chain: list[str] = []
-        if preferred_compact and preferred_compact not in failed_earlier:
+        if preferred_compact and not is_gemini_flash_model(preferred_compact) and preferred_compact not in failed_earlier:
             compact_chain.append(preferred_compact)
         for low_m in ordered_lows:
             if low_m and low_m not in compact_chain and (not allowed or low_m in allowed):
@@ -2307,7 +2299,8 @@ class LlmQuotaRouterMixin:
             if snapshot.get("last_alert_tier") not in (None, "", "ok"):
                 alert_updates = {"last_alert_tier": "ok"}
         else:
-            if claude_rem <= warn_threshold and flash_rem <= warn_threshold:
+            has_flash_pool = bool(flash_gemini_models)
+            if claude_rem <= warn_threshold and (not has_flash_pool or flash_rem <= warn_threshold):
                 alert_tier, severity_rank = "all_exhausted", 3
             elif claude_rem <= warn_threshold:
                 alert_tier, severity_rank = "all_paid_low", 2
@@ -2350,7 +2343,11 @@ class LlmQuotaRouterMixin:
                 else (model_family_base(paid_gemini_models[0]) if paid_gemini_models else "primary-llm")
             )
             claude_family = model_family_base(claude_models[0]) if claude_models else "claude"
-            flash_family = model_family_base(flash_gemini_models[0]) if flash_gemini_models else "gemini-flash"
+            flash_part = (
+                f" | {model_family_base(flash_gemini_models[0])} (fallback): {flash_rem * 100:.0f}%"
+                if flash_gemini_models
+                else ""
+            )
             title = (
                 "\U0001f6d1 ERROR: AI LLM Quota Near Zero"
                 if primary_rem > 0.0
@@ -2359,8 +2356,7 @@ class LlmQuotaRouterMixin:
             msg = (
                 f"Available credits: {available_credits:.0f} | "
                 f"{primary_family} (primary): {primary_rem * 100:.0f}% | "
-                f"{claude_family} (paid fallback): {claude_rem * 100:.0f}% | "
-                f"{flash_family} (fallback): {flash_rem * 100:.0f}%. "
+                f"{claude_family} (paid fallback): {claude_rem * 100:.0f}%{flash_part}. "
                 f"Automatic routing activated on first model with confirmed quota; "
                 f"immediate dynamic recovery to {primary_family} upon top-up/reset."
             )
