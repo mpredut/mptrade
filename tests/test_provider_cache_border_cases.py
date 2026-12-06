@@ -8432,7 +8432,6 @@ def test_wave47_order_gateway_guards_registry_and_retry_scalar_border_cases(monk
     assert stored["intent_id"] == f"outbox-{enq_id}"
 
     assert order_retry.claim([{"bad": 1}, "null", "0"], now=1005.0) == []
-    assert order_retry.discard([{"bad": 1}, "null", "0"]) == []
     assert order_retry.producer_claim_owner_state(None) == "unknown"
     assert order_retry.producer_claim_owner_state({"producer_pid": 1, "producer_process_start_id": "null"}) == "unknown"
     assert (
@@ -8821,8 +8820,9 @@ def test_wave50_anchored_id_memos_and_market_regime_scalar_ssot(tmp_path, monkey
     with monkeypatch.context() as mp:
         mp.setattr(ir_mod, "load_registry", lambda path=None: fake_reg)
         assert ir_mod.venue_for_symbol("CUSTOMUSDC") == "kraken"
-    assert oq_mod.is_terminal_filter_refusal(SubmissionRefused("below_min_notional")) is True
-    assert oq_mod.is_terminal_filter_refusal(SubmissionRefused("trend_deferred")) is False
+    from order_executor.policy import is_terminal_filter_refusal
+    assert is_terminal_filter_refusal(SubmissionRefused("below_min_notional")) is True
+    assert is_terminal_filter_refusal(SubmissionRefused("trend_deferred")) is False
 
     # 6. resolve_kraken_tokenized_pair SSOT & _without_superseded_accepted scalar order_id guard
     assert ir_mod.resolve_kraken_tokenized_pair("SPCXXUSD") == ("SPCXxUSD", True)

@@ -26,6 +26,7 @@ from botcore import (
 )
 from guard_hierarchy import GUARD_REGISTRY
 from order_executor import build_producer_place_kwargs
+from order_executor.policy import is_terminal_filter_refusal
 import order_guard
 import order_retry
 from order_lifecycle import restore_cancelled_orders
@@ -225,12 +226,7 @@ def _mt_attr(attr_name: str, current_val: Any) -> Any:
 
 def _is_terminal_dust_refusal(reason: Optional[str]) -> bool:
     """Return True if an order refusal reason indicates un-sellable dust."""
-    if not reason:
-        return False
-    try:
-        return _mt_attr("order_retry", order_retry).is_terminal_filter_refusal(str(reason))
-    except Exception:
-        return order_retry.is_terminal_filter_refusal(str(reason))
+    return bool(reason) and is_terminal_filter_refusal(str(reason))
 
 
 _ORIG_MT_ATTRS["_is_terminal_dust_refusal"] = _is_terminal_dust_refusal

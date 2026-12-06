@@ -17,7 +17,6 @@ from order_executor import (
     build_intent_place_kwargs,
     classify_submission_outcome,
     resolve_execution_policy,
-    submit_order_intent,
 )
 from providers.hyperliquid_provider import HyperliquidProvider
 from providers.intent_execution import execute_enforce_intent_order
@@ -109,7 +108,7 @@ def test_build_intent_place_kwargs_crossing_modes_and_retry_modes() -> None:
     assert kw_mkt["smart"] is False
 
 
-def test_classify_submission_outcome_and_submit_order_intent() -> None:
+def test_classify_submission_outcome() -> None:
     assert classify_submission_outcome({"orderId": "10", "status": "FILLED"}) == (ExecutionState.FILLED, None)
     assert classify_submission_outcome({"orderId": "11", "status": "NEW"}) == (ExecutionState.OPEN, None)
     assert classify_submission_outcome(
@@ -125,42 +124,6 @@ def test_classify_submission_outcome_and_submit_order_intent() -> None:
         None, {"state": "unknown", "reason": "submit_ambiguous"}
     ) == (ExecutionState.SUBMIT_AMBIGUOUS, "submit_ambiguous")
     assert classify_submission_outcome(None, {}) == (ExecutionState.SUBMIT_AMBIGUOUS, None)
-
-    pol = resolve_execution_policy("tradeall")
-    intent = OrderIntent(
-        intent_id="ta_submit_1",
-        owner="tradeall",
-        venue="binance",
-        symbol="TAOUSDC",
-        side="BUY",
-        order_type="LIMIT",
-        policy=pol,
-        limit_price=155.0,
-        motivation="breakout",
-    )
-    seen = {}
-
-    def _fake_place(symbol, side, price, qty, **kw):
-        seen.update(symbol=symbol, side=side, price=price, qty=qty, kw=dict(kw))
-        kw["_outcome_context"].update(state="refused", reason="trend_deferred")
-        return None
-
-    res, state, reason = submit_order_intent(
-        _fake_place,
-        intent,
-        crossing_allowed=True,
-        wait_for_trend=False,
-        extra_kwargs={"provider_name": "binance"},
-    )
-    assert res is None
-    assert state == ExecutionState.DEFERRED
-    assert reason == "trend_deferred"
-    assert seen["symbol"] == "TAOUSDC"
-    assert seen["side"] == "BUY"
-    assert seen["price"] == pytest.approx(155.0)
-    assert seen["qty"] is None
-    assert seen["kw"]["post_only"] is False
-    assert seen["kw"]["provider_name"] == "binance"
 
 
 def test_tradeall_and_vexecutor_emit_canonical_policy_kwargs(monkeypatch) -> None:
@@ -577,20 +540,18 @@ def test_step_5b2_assetguardian_and_monitortrades_emit_canonical_intent_kwargs()
     import assetguardian as ag
     import monitortrades as mt
 
-    # 1. AssetGuardian SELL tier and BUY drawdown emit canonical CALLER_OWNED FEE_AWARE kwargs
-    ag_sell = ag._build_assetguardian_place_kwargs(
-        venue="binance",
-        symbol="TAOUSDC",
-        side="SELL",
-        qty=1.5,
-        submit_price=155.0,
-        reference_price=155.2,
-        crossing_allowed=True,
-        wait_for_trend=False,
-        bypass_guards={"G_QLIMIT1"},
-        client_order_id="AGS_test_5b2",
-        motivation="assetguardian_growth_exit_tier_9",
-    )
+    # 1. AssetGuardian SELL tier and BUY drawdown emit canonical CALLER_OWNED FEE_AWARE kwargs via _prepare_and_place_ag_order
+    ag_placed: list[dict] = []
+    with (
+        patch.object(ag.mkt, "place", side_effect=lambda *_a, **kw: ag_placed.append(dict(kw)) or {"orderId": "ag1"}),
+        patch.object(ag, "allows_near_market_crossing", return_value=True),
+    ):
+        ag._prepare_and_place_ag_order(
+            "binance", SimpleNamespace(), "TAOUSDC", "SELL", 155.2, 1.5,
+            wait_for_trend=False, bypass_guards={"G_QLIMIT1"},
+            client_order_id="AGS_test_5b2", motivation="assetguardian_growth_exit_tier_9", refuse_return=None,
+        )
+    ag_sell = ag_placed[-1]
     assert ag_sell["module"] == "assetguardian"
     assert ag_sell["caller_owns_retry"] is True
     assert ag_sell["smart"] is False
@@ -602,19 +563,16 @@ def test_step_5b2_assetguardian_and_monitortrades_emit_canonical_intent_kwargs()
     assert ag_sell["motivation"] == "assetguardian_growth_exit_tier_9"
     assert "intent_id" not in ag_sell
 
-    ag_buy_maker = ag._build_assetguardian_place_kwargs(
-        venue="kraken",
-        symbol="TAOUSD",
-        side="BUY",
-        qty=2.0,
-        submit_price=150.0,
-        reference_price=150.0,
-        crossing_allowed=False,
-        wait_for_trend=True,
-        bypass_guards={"G_QLIMIT1"},
-        client_order_id="AGB_test_5b2",
-        motivation="assetguardian_drawdown_buy",
-    )
+    with (
+        patch.object(ag.mkt, "place", side_effect=lambda *_a, **kw: ag_placed.append(dict(kw)) or {"orderId": "ag2"}),
+        patch.object(ag, "allows_near_market_crossing", return_value=False),
+    ):
+        ag._prepare_and_place_ag_order(
+            "kraken", SimpleNamespace(), "TAOUSD", "BUY", 150.0, 2.0,
+            wait_for_trend=True, bypass_guards={"G_QLIMIT1"},
+            client_order_id="AGB_test_5b2", motivation="assetguardian_drawdown_buy", refuse_return=False,
+        )
+    ag_buy_maker = ag_placed[-1]
     assert ag_buy_maker["post_only"] is True
     assert ag_buy_maker["wait_for_trend"] is True
 
@@ -761,21 +719,18 @@ def test_step_5b3_rtrade_and_trailing_stop_emit_canonical_intent_kwargs() -> Non
     assert rt_followup_market["allow_math_reference_sell"] is True
 
     # 2. Binance TrailingStop SELL (MARKET P0_PROTECTIVE) + REBUY (LIMIT FEE_AWARE, wait_for_trend=True)
-    ts_ctx: dict = {}
-    ts_sell_mkt = binance_ts._build_trailing_place_kwargs(
-        pair="TAOUSDC",
-        side="SELL",
-        qty=2.0,
-        submit_price=145.0,
-        reference_price=145.0,
-        kind="TRAIL_SELL",
-        is_market=True,
-        crossing_allowed=False,
-        bypass_guards={"all"},
-        intent_id="trail_sell_1",
-        client_order_id="TS_SELL_1",
-        outcome_context=ts_ctx,
-    )
+    ts_placed: list[dict] = []
+    ts_stub = object.__new__(binance_ts.TrailingStop)
+    ts_stub.po = SimpleNamespace(place=lambda *_a, **kw: ts_placed.append(dict(kw)) or {"orderId": "ts1"})
+    ts_stub._submit_and_clear_if_refused = lambda _intent, _persist, fn: fn()
+
+    with patch.object(binance_ts, "allows_near_market_crossing", return_value=False):
+        ts_stub._submit_lifecycle_order(
+            {"intent_id": "trail_sell_1", "client_order_id": "TS_SELL_1"},
+            lambda _p: None, "TAOUSDC", "SELL", 2.0, 145.0,
+            kind="TRAIL_SELL", bypass_guards={"all"}, market=True,
+        )
+    ts_sell_mkt = ts_placed[-1]
     assert ts_sell_mkt["module"] == "trailing_stop"
     assert ts_sell_mkt["force"] is True
     assert ts_sell_mkt["post_only"] is False
@@ -784,23 +739,16 @@ def test_step_5b3_rtrade_and_trailing_stop_emit_canonical_intent_kwargs() -> Non
     assert ts_sell_mkt["kind"] == "TRAIL_SELL"
     assert ts_sell_mkt["bypass_guards"] == {"all"}
     assert ts_sell_mkt["client_order_id"] == "TS_SELL_1"
-    assert ts_sell_mkt["_outcome_context"] is ts_ctx
+    assert isinstance(ts_sell_mkt["_outcome_context"], dict)
     assert "intent_id" not in ts_sell_mkt
 
-    ts_rebuy_cross = binance_ts._build_trailing_place_kwargs(
-        pair="TAOUSDC",
-        side="BUY",
-        qty=2.0,
-        submit_price=142.4,
-        reference_price=142.0,
-        kind="TRAIL_REBUY",
-        is_market=False,
-        crossing_allowed=True,
-        bypass_guards={"math_reference"},
-        intent_id="trail_rebuy_1",
-        client_order_id="TS_BUY_1",
-        outcome_context={},
-    )
+    with patch.object(binance_ts, "allows_near_market_crossing", return_value=True):
+        ts_stub._submit_lifecycle_order(
+            {"intent_id": "trail_rebuy_1", "client_order_id": "TS_BUY_1"},
+            lambda _p: None, "TAOUSDC", "BUY", 2.0, 142.0,
+            kind="TRAIL_REBUY", bypass_guards={"math_reference"}, market=False,
+        )
+    ts_rebuy_cross = ts_placed[-1]
     assert ts_rebuy_cross["module"] == "trailing_stop"
     assert ts_rebuy_cross["force"] is False
     assert ts_rebuy_cross["smart"] is False
@@ -810,20 +758,13 @@ def test_step_5b3_rtrade_and_trailing_stop_emit_canonical_intent_kwargs() -> Non
     assert ts_rebuy_cross["kind"] == "TRAIL_REBUY"
     assert ts_rebuy_cross["bypass_guards"] == {"math_reference"}
 
-    ts_rebuy_passive = binance_ts._build_trailing_place_kwargs(
-        pair="TAOUSDC",
-        side="BUY",
-        qty=2.0,
-        submit_price=142.0,
-        reference_price=142.0,
-        kind="TRAIL_REBUY",
-        is_market=False,
-        crossing_allowed=False,
-        bypass_guards={"math_reference"},
-        intent_id="trail_rebuy_2",
-        client_order_id="TS_BUY_2",
-        outcome_context={},
-    )
+    with patch.object(binance_ts, "allows_near_market_crossing", return_value=False):
+        ts_stub._submit_lifecycle_order(
+            {"intent_id": "trail_rebuy_2", "client_order_id": "TS_BUY_2"},
+            lambda _p: None, "TAOUSDC", "BUY", 2.0, 142.0,
+            kind="TRAIL_REBUY", bypass_guards={"math_reference"}, market=False,
+        )
+    ts_rebuy_passive = ts_placed[-1]
     assert ts_rebuy_passive["post_only"] is True
     assert ts_rebuy_passive["smart"] is False
     assert ts_rebuy_passive["wait_for_trend"] is True
@@ -837,13 +778,17 @@ def test_audit_wave_b_producer_safety_guards(monkeypatch) -> None:
     from providers.strategy_executor import SubmissionRefused
 
     # 1. String bypass_guards normalized cleanly (never split into single characters)
-    ag_kw = ag._build_assetguardian_place_kwargs(
-        venue="binance", symbol="TAOUSDC", side="SELL", qty=1.0,
-        submit_price=150.0, reference_price=150.0, crossing_allowed=True,
-        wait_for_trend=False, bypass_guards="G_QLIMIT1",
-        client_order_id="AGS_str_1", motivation="tier_9",
-    )
-    assert ag_kw["bypass_guards"] == {"G_QLIMIT1"}
+    ag_str_placed: list[dict] = []
+    with (
+        patch.object(ag.mkt, "place", side_effect=lambda *_a, **kw: ag_str_placed.append(dict(kw)) or {"orderId": "ag3"}),
+        patch.object(ag, "allows_near_market_crossing", return_value=True),
+    ):
+        ag._prepare_and_place_ag_order(
+            "binance", SimpleNamespace(), "TAOUSDC", "SELL", 150.0, 1.0,
+            wait_for_trend=False, bypass_guards="G_QLIMIT1",
+            client_order_id="AGS_str_1", motivation="tier_9", refuse_return=None,
+        )
+    assert ag_str_placed[-1]["bypass_guards"] == {"G_QLIMIT1"}
 
     rt_kw = rtrade._build_rtrade_place_kwargs(
         venue="binance", symbol="TAOUSDC", side="BUY", price=150.0, qty=1.0,
@@ -852,13 +797,18 @@ def test_audit_wave_b_producer_safety_guards(monkeypatch) -> None:
     assert rt_kw["bypass_guards"] == {"GLLM1"}
     assert rt_kw["post_only"] is True  # rtrade is PASSIVE_ONLY on LIMIT quotes
 
-    ts_kw = binance_ts._build_trailing_place_kwargs(
-        pair="TAOUSDC", side="SELL", qty=1.0, submit_price=150.0, reference_price=150.0,
-        kind="TRAIL_SELL", is_market=True, crossing_allowed=False,
-        bypass_guards="all", intent_id="ts_1", client_order_id="TS_1", outcome_context={},
-    )
-    assert ts_kw["bypass_guards"] == {"all"}
-    assert ts_kw["smart"] is False
+    ts_str_placed: list[dict] = []
+    ts_stub = object.__new__(binance_ts.TrailingStop)
+    ts_stub.po = SimpleNamespace(place=lambda *_a, **kw: ts_str_placed.append(dict(kw)) or {"orderId": "ts2"})
+    ts_stub._submit_and_clear_if_refused = lambda _intent, _persist, fn: fn()
+    with patch.object(binance_ts, "allows_near_market_crossing", return_value=False):
+        ts_stub._submit_lifecycle_order(
+            {"intent_id": "ts_1", "client_order_id": "TS_1"},
+            lambda _p: None, "TAOUSDC", "SELL", 1.0, 150.0,
+            kind="TRAIL_SELL", bypass_guards="all", market=True,
+        )
+    assert ts_str_placed[-1]["bypass_guards"] == {"all"}
+    assert ts_str_placed[-1]["smart"] is False
 
     # 2. Non-positive LIMIT prices fail cleanly without uncaught OrderIntent ValueError
     assert mt._execute_reentry_buy(

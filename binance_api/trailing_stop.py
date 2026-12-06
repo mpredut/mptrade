@@ -356,20 +356,17 @@ class TrailingStop(TrailingAdapterBase):
             if not is_market and safe_pos_float(submit_price, default=None) is None:
                 outcome_context.update(accepted=False, state="refused", reason="invalid_price")
                 raise SubmissionRefused("invalid_price")
-            place_kw = _build_trailing_place_kwargs(
-                pair=pair,
-                side=side_u,
-                qty=qty,
-                submit_price=submit_price,
-                reference_price=price_f,
-                kind=kind,
-                is_market=is_market,
-                crossing_allowed=use_crossing,
-                bypass_guards=bypass_guards,
+            coid = intent.get("client_order_id") if isinstance(intent, dict) else None
+            place_kw = build_producer_place_kwargs(
+                owner="trailing_stop", venue="binance", symbol=pair, side=side_u, qty=qty,
+                limit_price=submit_price, reference_price=price_f if price_f is not None else submit_price,
+                is_market=is_market, crossing_allowed=use_crossing, wait_for_trend=(side_u != "SELL"),
+                force=is_market, kind=kind,
                 intent_id=intent.get("intent_id") if isinstance(intent, dict) else None,
-                client_order_id=intent.get("client_order_id") if isinstance(intent, dict) else None,
-                outcome_context=outcome_context,
+                client_order_id=coid, bypass_guards=bypass_guards, outcome_context=outcome_context,
             )
+            if coid:
+                place_kw.setdefault("client_order_id", coid)
             response = self.po.place(pair, side_u, submit_price, qty, **place_kw)
             return propagate_submission_refusal(response, outcome_context)
 
@@ -385,47 +382,6 @@ class TrailingStop(TrailingAdapterBase):
                 + ", ".join(f"{symbol}={trail}%" for symbol, _asset, _pair, trail in self.assets()),
             ],
         )
-
-
-def _build_trailing_place_kwargs(
-    *,
-    pair: str,
-    side: str,
-    qty,
-    submit_price,
-    reference_price,
-    kind: str,
-    is_market: bool,
-    crossing_allowed: bool,
-    bypass_guards,
-    intent_id,
-    client_order_id,
-    outcome_context: dict,
-) -> dict:
-    """Build canonical Binance TrailingStop placement kwargs from OrderIntent + ExecutionPolicy."""
-    side_u = clean_upper_scalar(side) or "SELL"
-    market_flag = _parse_bool_flag(is_market, False)
-    place_kw = build_producer_place_kwargs(
-        owner="trailing_stop",
-        venue="binance",
-        symbol=pair,
-        side=side_u,
-        qty=qty,
-        limit_price=submit_price,
-        reference_price=reference_price if reference_price is not None else submit_price,
-        is_market=market_flag,
-        crossing_allowed=crossing_allowed,
-        wait_for_trend=(side_u != "SELL"),
-        force=market_flag,
-        kind=kind,
-        intent_id=intent_id,
-        client_order_id=client_order_id,
-        bypass_guards=bypass_guards,
-        outcome_context=outcome_context,
-    )
-    if client_order_id:
-        place_kw.setdefault("client_order_id", client_order_id)
-    return place_kw
 
 
 def main() -> int:

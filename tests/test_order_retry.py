@@ -734,17 +734,6 @@ class OrderRetryStoreTest(TempDirTestCase):
             self.assertEqual(rec["requested_price"], 90.0)
             self.assertNotIn("claim_token", rec)
 
-        with self.subTest(msg="resolve_removes_only_matching_symbol_and_side"):
-            self._reset_env()
-            oq.enqueue("BTCUSDC", "BUY", 1.0, {}, requested_price=1.0, now=1000.0)
-            oq.enqueue("BTCUSDC", "SELL", 1.0, {}, requested_price=2.0, now=1001.0)
-            oq.enqueue("TAOUSDC", "BUY", 1.0, {}, requested_price=3.0, now=1002.0)
-
-            self.assertEqual(oq.resolve("BTCUSDC", "buy"), 1)
-            self.assertEqual(oq.resolve("BTCUSDC", "BUY"), 0)
-            remaining = {(r["symbol"], r["side"]) for r in oq.load_all()}
-            self.assertEqual(remaining, {("BTCUSDC", "SELL"), ("TAOUSDC", "BUY")})
-
         with self.subTest(msg="reenqueue_preserves_created_ts"):
             self._reset_env()
             oq.enqueue("BTCUSDC", "BUY", 1.0, {}, requested_price=1.0,
@@ -1102,12 +1091,13 @@ class OrderRetryStoreTest(TempDirTestCase):
 
 def test_terminal_filter_refusal_classification_across_non_binance_providers_iter7_s1():
     """[ITER7 #1] Terminal filter refusal classification across non-Binance providers."""
+    from order_executor.policy import is_terminal_filter_refusal
     # 1. Terminal filter refusal classification across non-Binance providers
-    assert oq.is_terminal_filter_refusal("filter_lot_size_min:0.001<0.05") is True
-    assert oq.is_terminal_filter_refusal("qty_zero_or_negative") is True
-    assert oq.is_terminal_filter_refusal("binance_filter_refused:MIN_NOTIONAL") is True
-    assert oq.is_terminal_filter_refusal("below_min_notional") is True
-    assert oq.is_terminal_filter_refusal("trend_deferred") is False
+    assert is_terminal_filter_refusal("filter_lot_size_min:0.001<0.05") is True
+    assert is_terminal_filter_refusal("qty_zero_or_negative") is True
+    assert is_terminal_filter_refusal("binance_filter_refused:MIN_NOTIONAL") is True
+    assert is_terminal_filter_refusal("below_min_notional") is True
+    assert is_terminal_filter_refusal("trend_deferred") is False
 
 def test_order_retry_update_claimed_qty_persists_applied_scale_into_place_kwargs_on_disk_iter10_s2(tmp_path, monkeypatch):
     """[ITER10 #2] order_retry.update_claimed_qty persists applied_scale into place_kwargs on disk."""
@@ -1316,7 +1306,7 @@ def test_order_retry_enqueue_rejects_whitespace_only_boolean_symbols_and_iter88_
     assert loaded[0]["symbol"] == "btcusdc"
     assert loaded[0]["side"] == "BUY"
     assert oq.price_gate_ok({"side": "b", "requested_price": 65000.0}, 64000.0, tol=0.0) is True
-    assert oq.resolve(" btcusdc ", " b ") == 1
+    assert oq.discard_superseded_symbol_records(" btcusdc ", " b ", include_bot_orders=True) == [rec_id]
 
 def test_order_retry_valid_record__same_deferred_stream_claim_discard_and_trackedorderlifecycle_validation_iter97_s2():
     """[ITER97 #2] order_retry.valid_record, _same_deferred_stream, claim/discard, and TrackedOrderLifecycle validation."""
@@ -1339,8 +1329,6 @@ def test_order_retry_valid_record__same_deferred_stream_claim_discard_and_tracke
     ) is True
     assert oq.claim(None) == []
     assert oq.claim("rec1") == []
-    assert oq.discard(None) == []
-    assert oq.discard("rec1") == []
 
     with pytest.raises(ValueError, match="provider_name is required"):
         ol.TrackedOrderLifecycle(object(), provider_name=True)

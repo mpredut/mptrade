@@ -1477,8 +1477,13 @@ def test_incremental_jsonl_tailing_and_assetguardian_vectorized_extrema(tmp_path
     raw_rows.append(["bad", 100.0])
     raw_rows.append([int((base_ts + 20 * 60.0) * 1000), float("nan")])
 
-    legacy_clean, legacy_removed = ag._filter_isolated_price_outliers(dict_rows)
-    legacy_vol = ag._compute_symbol_volatility_multiplier(legacy_clean)
+    import numpy as np
+    ts_arr = np.array([r["timestamp"] for r in dict_rows], dtype=np.float64)
+    px_arr = np.array([r["price"] for r in dict_rows], dtype=np.float64)
+    clean_ts, clean_px, arr_removed = ag._filter_isolated_price_outliers_arrays(ts_arr, px_arr)
+    arr_vol = ag._compute_symbol_volatility_multiplier_arrays(clean_ts, clean_px)
+    assert arr_removed == 2
+    assert 250.0 not in clean_px and 450.0 not in clean_px
 
     monkeypatch.setattr(ag, "_read_symbol_price_rows", lambda _s: raw_rows)
     monkeypatch.setattr(ag.time, "time", lambda: base_ts + 180 * 60.0)
@@ -1486,14 +1491,14 @@ def test_incremental_jsonl_tailing_and_assetguardian_vectorized_extrema(tmp_path
     extrema = ag._get_symbol_window_extrema("BTCUSDC", 101.5, minutes_back=240.0)
     assert extrema is not None
     lo, hi = extrema
-    # Legacy clean + current_price at base_ts + 180*60 should match min/max & vol_mult closely
-    dict_plus = dict_rows + [{"timestamp": base_ts + 180 * 60.0, "price": 101.5}]
-    exp_clean, exp_removed = ag._filter_isolated_price_outliers(dict_plus)
-    assert exp_removed == 2 and legacy_removed == 2
-    assert lo == min(exp_clean, key=lambda r: r["price"])
-    assert hi == max(exp_clean, key=lambda r: r["price"])
-    assert ag._last_evaluation["BTCUSDC"]["volatility_mult"] == ag._compute_symbol_volatility_multiplier(exp_clean)
-    assert abs(ag._last_evaluation["BTCUSDC"]["volatility_mult"] - legacy_vol) <= 0.05
+    plus_ts = np.append(ts_arr, base_ts + 180 * 60.0)
+    plus_px = np.append(px_arr, 101.5)
+    exp_ts, exp_px, exp_removed = ag._filter_isolated_price_outliers_arrays(plus_ts, plus_px)
+    assert exp_removed == 2
+    assert lo["price"] == pytest.approx(float(exp_px.min()))
+    assert hi["price"] == pytest.approx(float(exp_px.max()))
+    assert ag._last_evaluation["BTCUSDC"]["volatility_mult"] == ag._compute_symbol_volatility_multiplier_arrays(exp_ts, exp_px)
+    assert abs(ag._last_evaluation["BTCUSDC"]["volatility_mult"] - arr_vol) <= 0.05
 
     # Outlier current_price is still rejected cleanly
     assert ag._get_symbol_window_extrema("BTCUSDC", 9999.0, minutes_back=240.0) is None

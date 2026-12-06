@@ -1342,13 +1342,12 @@ class AssetGuardianTest(unittest.TestCase):
                     ag._build_dynamic_buy_tiers(),
                     ((8.0, 0.20), (12.0, 0.30), (17.0, 0.50)),
                 )
+            import numpy as np
             min_mult, max_mult = ag._volatility_mult_bounds()
             # Low-volatility 24h series (like BTC ~0.12% per 15m bucket) scales mult down to min_mult
-            low_vol_rows = [
-                {"timestamp": 1_000_000.0 + i * 300.0, "price": 80_000.0 * (1.0 + (0.0006 if i % 6 < 3 else -0.0006))}
-                for i in range(80)
-            ]
-            low_mult = ag._compute_symbol_volatility_multiplier(low_vol_rows)
+            low_ts = np.array([1_000_000.0 + i * 300.0 for i in range(80)], dtype=np.float64)
+            low_px = np.array([80_000.0 * (1.0 + (0.0006 if i % 6 < 3 else -0.0006)) for i in range(80)], dtype=np.float64)
+            low_mult = ag._compute_symbol_volatility_multiplier_arrays(low_ts, low_px)
             self.assertEqual(low_mult, min_mult)
             # At min_mult (0.76x), canonical -7.0% BUY tier triggers at -5.32% (catching -6.2% BTC drop)
             self.assertAlmostEqual(
@@ -1356,11 +1355,8 @@ class AssetGuardianTest(unittest.TestCase):
                 round(7.0 * min_mult, 4),
             )
             # High-volatility 24h series scales mult up to max_mult
-            high_vol_rows = [
-                {"timestamp": 1_000_000.0 + i * 300.0, "price": 240.0 * (1.012 if (i // 3) % 2 == 0 else 1.0)}
-                for i in range(80)
-            ]
-            high_mult = ag._compute_symbol_volatility_multiplier(high_vol_rows)
+            high_px = np.array([240.0 * (1.012 if (i // 3) % 2 == 0 else 1.0) for i in range(80)], dtype=np.float64)
+            high_mult = ag._compute_symbol_volatility_multiplier_arrays(low_ts, high_px)
             self.assertEqual(high_mult, max_mult)
 
         with self.subTest(msg="test_combined_p3b_and_portfolio_growth_compress_all_sell_thresholds"):

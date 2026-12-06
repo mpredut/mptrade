@@ -47,7 +47,6 @@ from order_executor.policy import (
     MARKET_ESCALATION_RETRY_TTL_SEC,
     classify_refusal_disposition,
     is_defer_wait_reason,
-    is_terminal_filter_refusal as _policy_is_terminal_filter_refusal,
     resolve_execution_policy,
 )
 from providers import order_id_context as rc
@@ -93,11 +92,6 @@ _INVALID_RETRY_CONFIG = [
 ]
 if _INVALID_RETRY_CONFIG:
     raise ValueError("Invalid order-retry configuration: " + "; ".join(_INVALID_RETRY_CONFIG))
-
-def is_terminal_filter_refusal(reason) -> bool:
-    """Return whether unchanged order data can never pass its venue filters."""
-    return _policy_is_terminal_filter_refusal(reason)
-
 
 POSSIBLY_SUBMITTED_REASONS = frozenset({""}) | AMBIGUOUS_SUBMIT_REASONS
 
@@ -1564,13 +1558,6 @@ def discard_expired(snapshots, now=None):
     )
 
 
-def discard(ids):
-    """Atomically remove records by ID without submitting them (expiry/give-up)."""
-    if ids is None or isinstance(ids, (str, bytes, bool, dict)) or not (ids := _clean_id_set(ids)):
-        return []
-    return _remove_matching_locked(lambda rec: clean_order_id(rec.get("id")) in ids)
-
-
 _PROTECTED_SUBMISSION_STATES: frozenset[str] = frozenset({"producer_claimed", "unknown"})
 _PROTECTED_FAILURE_REASONS: frozenset[str] = frozenset({"submit_ambiguous", "response_without_order_id"})
 
@@ -1592,26 +1579,6 @@ def is_safe_to_supersede_record(rec: object) -> bool:
 def read_tail_queue_records(cachedb_dir: Optional[str], *, limit: int = 50) -> list[dict]:
     """Read-only SSOT owner accessor returning the tail of ``order_retry_queue.jsonl`` via 1:1 store."""
     return OrderRetryQueueStore.read_tail_records(cachedb_dir, limit=limit)
-
-
-def resolve(symbol, side):
-    """Legacy helper: remove only unaccepted pending records by symbol and side."""
-    if isinstance(symbol, bool) or isinstance(side, bool):
-        return 0
-    target_sym = _canonical_queue_symbol(symbol)
-    side_u = normalize_side(side)
-    if not target_sym or side_u not in {"BUY", "SELL"}:
-        return 0
-    return len(
-        _remove_matching_locked(
-            lambda rec: (
-                _canonical_queue_symbol(rec.get("symbol")) == target_sym
-                and normalize_side(rec.get("side")) == side_u
-                and record_lifecycle(rec) == "submit_pending"
-                and is_safe_to_supersede_record(rec)
-            )
-        )
-    )
 
 
 _OUTBOX_MUTATION_SEQ = 0

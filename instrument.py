@@ -71,6 +71,7 @@ from providers.strategy_executor import SubmissionRefused
 from order_executor.policy import (
     NON_RETRYABLE_PRE_SUBMIT_REASONS,
     is_retryable_post_only_venue_refusal,
+    is_terminal_filter_refusal,
     resolve_execution_policy,
     resolve_outbox_failure_action,
 )
@@ -635,7 +636,7 @@ class Instrument:
         terminal_filter_refusal = bool(
             ctx.reason
             and not ctx.submit_attempted
-            and order_retry.is_terminal_filter_refusal(ctx.reason)
+            and is_terminal_filter_refusal(ctx.reason)
         )
         order_lifecycle.log_order_outcome(
             self.symbol,

@@ -5,7 +5,6 @@ import os
 import hashlib
 import math
 import signal
-import statistics
 import threading
 import time
 
@@ -412,50 +411,6 @@ def _volatility_mult_bounds():
     return round(1.0 - max_swing, 4), round(1.0 + max_swing, 4)
 
 
-def _compute_symbol_volatility_multiplier(
-    normalized_rows, *, bucket_sec=None, ref_step_pct=None, min_mult=None, max_mult=None,
-):
-    """Compute a bounded per-symbol 24h volatility multiplier around 1.0."""
-    if bucket_sec is None:
-        bucket_sec = max(60.0, (safe_pos_float(ORDER_MAX_AGE_SECONDS, default=60.0) or 60.0))
-    if ref_step_pct is None:
-        ref_min_back = safe_pos_float(ASSET_REFERENCE_MINUTES_BACK_DEFAULT, default=1440.0) or 1440.0
-        buckets_per_window = max(1.0, (ref_min_back * 60.0) / bucket_sec)
-        ref_step_pct = (RECOVERY_RESET_PERCENT + 0.5 * NEAR_TRIGGER_DISTANCE_PCT) / math.sqrt(buckets_per_window)
-    default_min, default_max = _volatility_mult_bounds()
-    min_mult = default_min if min_mult is None else min_mult
-    max_mult = default_max if max_mult is None else max_mult
-    if not isinstance(normalized_rows, (list, tuple)) or len(normalized_rows) < 60:
-        return 1.0
-    ordered = sorted(
-        (
-            (ts_f, px_f)
-            for r in normalized_rows
-            if isinstance(r, dict)
-            and (ts_f := safe_pos_float(r.get("timestamp"), default=None)) is not None
-            and (px_f := safe_pos_float(r.get("price"), default=None)) is not None
-        ),
-        key=lambda item: item[0],
-    )
-    if len(ordered) < 60 or (ordered[-1][0] - ordered[0][0]) < 8.0 * bucket_sec:
-        return 1.0
-    buckets = {math.trunc(ts // bucket_sec): px for ts, px in ordered}
-    bucket_prices = [buckets[k] for k in sorted(buckets)]
-    if len(bucket_prices) < 8:
-        return 1.0
-    abs_returns = [
-        abs((curr - prev) / prev) * 100.0
-        for prev, curr in zip(bucket_prices, bucket_prices[1:])
-        if prev > 0
-    ]
-    if not abs_returns:
-        return 1.0
-    mean_abs_ret_pct = sum(abs_returns) / len(abs_returns)
-    if mean_abs_ret_pct <= 0 or ref_step_pct <= 0:
-        return 1.0
-    return round(clamp_float((mean_abs_ret_pct / ref_step_pct) ** 0.5, min_mult, max_mult, default=1.0), 4)
-
-
 def _clamp_volatility_mult(val) -> float:
     min_mult, max_mult = _volatility_mult_bounds()
     return clamp_float(safe_pos_float(val, default=1.0), min_mult, max_mult, default=1.0)
@@ -478,52 +433,6 @@ _WINDOW_OUTLIER_MEDIAN_RATIO = 2.5
 _WINDOW_OUTLIER_CORROBORATE_RATIO = 1.25
 _CORRUPT_PEAK_IN_WINDOW_RATIO = 1.5
 _CORRUPT_PEAK_EXTREME_RATIO = 10.0
-
-
-def _filter_isolated_price_outliers(rows: list[dict]) -> tuple[list[dict], int]:
-    """Remove isolated single-tick spikes and uncorroborated extreme outliers from rolling prices."""
-    if len(rows) < 3:
-        return list(rows), 0
-    ordered = sorted(rows, key=lambda row: row["timestamp"])
-    n = len(ordered)
-    drop_idx: set[int] = set()
-    for i in range(1, n - 1):
-        prev_px = ordered[i - 1]["price"]
-        cur_px = ordered[i]["price"]
-        next_px = ordered[i + 1]["price"]
-        lo_nb = min(prev_px, next_px)
-        hi_nb = max(prev_px, next_px)
-        if lo_nb > 0.0 and (hi_nb / lo_nb) <= _WINDOW_OUTLIER_NEIGHBOR_AGREE_RATIO:
-            if cur_px > hi_nb * _WINDOW_OUTLIER_SPIKE_RATIO or cur_px < lo_nb / _WINDOW_OUTLIER_SPIKE_RATIO:
-                drop_idx.add(i)
-    kept = [row for i, row in enumerate(ordered) if i not in drop_idx]
-    removed = len(drop_idx)
-    if len(kept) >= 5:
-        med_px = statistics.median(row["price"] for row in kept)
-        if med_px > 0.0:
-            extreme_indices = [
-                i for i, row in enumerate(kept)
-                if max(row["price"] / med_px, med_px / row["price"]) > _WINDOW_OUTLIER_MEDIAN_RATIO
-            ]
-            if extreme_indices:
-                final_drop: set[int] = set()
-                for idx in extreme_indices:
-                    px = kept[idx]["price"]
-                    corroborated = 0
-                    for j, other in enumerate(kept):
-                        if j == idx:
-                            continue
-                        o_px = other["price"]
-                        if max(o_px / px, px / o_px) <= _WINDOW_OUTLIER_CORROBORATE_RATIO:
-                            corroborated += 1
-                            if corroborated >= 2:
-                                break
-                    if corroborated < 2:
-                        final_drop.add(idx)
-                if final_drop:
-                    kept = [row for i, row in enumerate(kept) if i not in final_drop]
-                    removed += len(final_drop)
-    return kept, removed
 
 
 def _is_corrupted_buy_peak(
@@ -590,7 +499,7 @@ def _compute_symbol_volatility_multiplier_arrays(
     min_mult=None,
     max_mult=None,
 ) -> float:
-    """Vectorized equivalent of ``_compute_symbol_volatility_multiplier`` for sorted ``(ts_arr, px_arr)``."""
+    """Compute a bounded per-symbol 24h volatility multiplier around 1.0 on sorted ``(ts_arr, px_arr)``."""
     if bucket_sec is None:
         bucket_sec = max(60.0, (safe_pos_float(ORDER_MAX_AGE_SECONDS, default=60.0) or 60.0))
     if ref_step_pct is None:
@@ -697,7 +606,7 @@ def _sort_and_dedup_ts_px(ts_arr: np.ndarray, px_arr: np.ndarray) -> tuple[np.nd
 def _filter_isolated_price_outliers_arrays(
     ts_arr: np.ndarray, px_arr: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, int]:
-    """Vectorized equivalent of ``_filter_isolated_price_outliers`` on sorted ``(ts_arr, px_arr)``."""
+    """Remove isolated single-tick spikes and uncorroborated extreme outliers on sorted ``(ts_arr, px_arr)``."""
     n = ts_arr.size
     if n < 3:
         return ts_arr, px_arr, 0
@@ -1041,41 +950,6 @@ def _refuse_submit(reason: str, ret_val=None, message: str | None = None):
     return ret_val
 
 
-def _build_assetguardian_place_kwargs(
-    *,
-    venue: str,
-    symbol: str,
-    side: str,
-    qty: float,
-    submit_price: float,
-    reference_price: float,
-    crossing_allowed: bool,
-    wait_for_trend: bool,
-    bypass_guards: set[str],
-    client_order_id,
-    motivation: str,
-) -> dict:
-    """Build canonical AssetGuardian placement kwargs from OrderIntent + ExecutionPolicy."""
-    place_kw = build_producer_place_kwargs(
-        owner="assetguardian",
-        venue=venue,
-        symbol=symbol,
-        side=side,
-        qty=qty,
-        limit_price=submit_price,
-        reference_price=reference_price,
-        crossing_allowed=crossing_allowed,
-        wait_for_trend=wait_for_trend,
-        force=False,
-        client_order_id=client_order_id,
-        motivation=motivation,
-        bypass_guards=bypass_guards,
-        outcome_context=_LAST_SUBMIT_OUTCOME,
-    )
-    place_kw.setdefault("client_order_id", client_order_id)
-    return place_kw
-
-
 def _prepare_and_place_ag_order(
     venue: str, provider, symbol: str, side: str, ref_price: float, qty_or_fn, *,
     wait_for_trend: bool, bypass_guards: set[str], client_order_id, motivation: str,
@@ -1092,11 +966,13 @@ def _prepare_and_place_ag_order(
         qty = qty_or_fn(submit_price) if callable(qty_or_fn) else qty_or_fn
         if qty <= 0:
             return _refuse_submit("zero_qty", refuse_return, f"[{symbol}] Computed {side} qty <= 0; skip.")
-        place_kw = _build_assetguardian_place_kwargs(
-            venue=venue, symbol=symbol, side=side, qty=qty, submit_price=submit_price,
-            reference_price=ref_price, crossing_allowed=use_crossing, wait_for_trend=wait_for_trend,
-            bypass_guards=bypass_guards, client_order_id=client_order_id, motivation=motivation,
+        place_kw = build_producer_place_kwargs(
+            owner="assetguardian", venue=venue, symbol=symbol, side=side, qty=qty,
+            limit_price=submit_price, reference_price=ref_price, crossing_allowed=use_crossing,
+            wait_for_trend=wait_for_trend, force=False, client_order_id=client_order_id,
+            motivation=motivation, bypass_guards=bypass_guards, outcome_context=_LAST_SUBMIT_OUTCOME,
         )
+        place_kw.setdefault("client_order_id", client_order_id)
     except Exception as e:
         return _refuse_submit("prepare_error", refuse_return, f"ERROR building {side} intent for {symbol}: {e}")
     if callable(before_log):

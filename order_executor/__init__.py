@@ -43,7 +43,6 @@ from .submission import (
     build_producer_intent_and_kwargs,
     build_producer_place_kwargs,
     classify_submission_outcome,
-    submit_order_intent,
 )
 
 __all__ = [
@@ -82,5 +81,4 @@ __all__ = [
     "normalize_policy_owner",
     "resolve_execution_policy",
     "should_escalate_to_market",
-    "submit_order_intent",
 ]

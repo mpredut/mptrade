@@ -6,7 +6,7 @@ this module depends only on ``botcore`` and sibling ``order_executor`` domain mo
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any, Optional
 
 from botcore import (
@@ -156,40 +156,6 @@ def classify_submission_outcome(
     submit_attempted = not pre_submit_refused
     disposition = classify_refusal_disposition(reason_s, submit_attempted=submit_attempted)
     return _DISPOSITION_TO_EXECUTION_STATE[disposition], reason_s
-
-
-def submit_order_intent(
-    place_fn: Callable[..., Any],
-    intent: OrderIntent,
-    *,
-    crossing_allowed: bool,
-    wait_for_trend: Optional[bool] = None,
-    force: Optional[bool] = None,
-    include_intent_id: bool = False,
-    extra_kwargs: Optional[Mapping[str, Any]] = None,
-    outcome_context: Optional[dict[str, Any]] = None,
-) -> tuple[Any, ExecutionState, Optional[str]]:
-    """Invoke a placement callable with canonical intent kwargs and classify its outcome."""
-    if not callable(place_fn):
-        raise TypeError("place_fn must be callable")
-
-    ctx = outcome_context if isinstance(outcome_context, dict) else {}
-    ctx.clear()
-    place_kwargs = build_intent_place_kwargs(
-        intent,
-        crossing_allowed=crossing_allowed,
-        wait_for_trend=wait_for_trend,
-        force=force,
-        include_intent_id=include_intent_id,
-    )
-    if isinstance(extra_kwargs, Mapping):
-        place_kwargs.update(extra_kwargs)
-    place_kwargs["_outcome_context"] = ctx
-
-    price_arg = intent.limit_price if intent.limit_price is not None else intent.reference_price
-    order_res = place_fn(intent.symbol, intent.side, price_arg, intent.qty, **place_kwargs)
-    state, reason = classify_submission_outcome(order_res, ctx)
-    return order_res, state, reason
 
 
 def _normalize_bypass_guards(bypass_guards: Any) -> frozenset[str]:
@@ -378,5 +344,4 @@ __all__ = [
     "build_producer_intent_and_kwargs",
     "build_producer_place_kwargs",
     "classify_submission_outcome",
-    "submit_order_intent",
 ]

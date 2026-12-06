@@ -42,16 +42,13 @@ from cachepaths import cache_path, resolve_cachedb_filepath
 from instrument_registry import single_symbol_for
 from market_regime import MarketRegimeDecision
 from order_executor import build_producer_intent_and_kwargs, build_producer_place_kwargs
-from order_executor.policy import is_defer_wait_reason
+from order_executor.policy import is_defer_wait_reason, is_terminal_filter_refusal
 from order_lifecycle import (
     StrategyExecutorLifecycleApi,
     TrackedOrderLifecycle,
     propagate_submission_refusal,
 )
-from order_retry import (
-    is_terminal_filter_refusal,
-    resolve_accepted_order,
-)
+from order_retry import resolve_accepted_order
 from providers.order_id_context import extract_client_order_id
 from providers.execution_audit import AuditedStrategyExecutor
 from providers.market_api import api as mkt, resolve_symbol_provider_name
