@@ -31,6 +31,7 @@ from botcore import (
     http_post_json,
     http_request,
     is_shared_disk_cache_enabled,
+    load_layered_env_config,
     log,
     normalize_side,
     required_env,
@@ -91,7 +92,12 @@ class T212Client:
         self.api_secret = api_secret.strip() if isinstance(api_secret, str) and api_secret.strip() else None
         if isinstance(env, bool):
             raise ValueError(f"Invalid T212 environment: {env!r}; expected live or demo")
-        self.env = (str(env).strip() if env is not None else required_env("T212_ENV")).lower()
+        cfg_env = (
+            load_layered_env_config(os.path.join(_HERE, "t212.conf"), override_all_env=True)
+            if any(x is None for x in (env, min_gap_sec, order_min_gap_sec, portfolio_ttl_sec))
+            else None
+        )
+        self.env = (str(env).strip() if env is not None else required_env("T212_ENV", cfg_env)).lower()
         if self.env not in {"live", "demo"}:
             raise ValueError(f"Invalid T212 environment: {env!r}; expected live or demo")
         self.base = DEMO_BASE if self.env == "demo" else LIVE_BASE
@@ -106,10 +112,11 @@ class T212Client:
         self._fetch_fail: dict[str, float] = {}
         self._last_attr_fetch: dict[str, float] = {}
         self._min_gap = safe_nonneg_float(
-            required_float_env("T212_MIN_GAP_SEC") if min_gap_sec is None else min_gap_sec, default=0.0
+            required_float_env("T212_MIN_GAP_SEC", cfg_env) if min_gap_sec is None else min_gap_sec, default=0.0
         )
         self._order_min_gap = safe_nonneg_float(
-            required_float_env("T212_ORDER_MIN_GAP_SEC") if order_min_gap_sec is None else order_min_gap_sec, default=0.0
+            required_float_env("T212_ORDER_MIN_GAP_SEC", cfg_env) if order_min_gap_sec is None else order_min_gap_sec,
+            default=0.0,
         )
         # Brief shared account-level caches coalesce redundant per-asset thread
         # reads. A six-second TTL stays above the approximate five-second limits
@@ -122,7 +129,7 @@ class T212Client:
         self._hist_cache_trades_synced: bool = False
         self._instr_cache: tuple[float, list] | None = None
         self._pf_ttl = safe_nonneg_float(
-            required_float_env("T212_PORTFOLIO_TTL_SEC") if portfolio_ttl_sec is None else portfolio_ttl_sec,
+            required_float_env("T212_PORTFOLIO_TTL_SEC", cfg_env) if portfolio_ttl_sec is None else portfolio_ttl_sec,
             default=6.0,
         )
         # On TTL expiry, one thread fetches while others wait and reuse its result.

@@ -871,7 +871,7 @@ def test_replay_execution_metrics_and_config_ssot_identity(monkeypatch, tmp_path
     assert botcore.is_env_defined("K", env={"K": ""}) is True
     assert botcore.is_env_defined("K", env={}) is False
 
-    (tmp_path / "t212_bot.conf").write_text("[runtime]\nT212_ORDER_VALIDITY = DAY\n", encoding="utf-8")
+    (tmp_path / "t212.conf").write_text("T212_ORDER_VALIDITY=DAY\n", encoding="utf-8")
     assert botcore.folder_or_env_value(tmp_path, "T212_ORDER_VALIDITY", env={}) == "DAY"
     assert (
         botcore.folder_or_env_value(

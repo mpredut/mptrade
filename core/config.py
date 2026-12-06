@@ -11,8 +11,10 @@ import threading
 import time as _time
 
 from cachepaths import (
+    VENUE_CAPABILITIES,
     _parse_bool_flag,
     all_venue_bot_config_filenames,
+    all_venue_provider_config_filenames,
     clean_nonempty_str,
     exact_int,
     exact_nonneg_int,
@@ -21,6 +23,7 @@ from cachepaths import (
     safe_nonneg_float,
     safe_pos_float,
     venue_bot_config_filename,
+    venue_provider_config_filename,
 )
 from core.lock import log as _default_log
 from core.math_coercion import _UNSET, lru_dict_put
@@ -206,7 +209,7 @@ def load_env_stack(
     config_name: str | os.PathLike | None = None,
     override: bool = False,
 ) -> None:
-    """Load secrets/overrides and the adjacent versioned configuration."""
+    """Load secrets/overrides and the adjacent versioned provider + bot configuration."""
     root_cfg = _eff_root_config_path()
     override = _parse_bool_flag(override, False)
     eff_env = os.path.join(_REPO_ROOT, ".env") if env_file is None else os.fspath(env_file)
@@ -218,17 +221,37 @@ def load_env_stack(
         if (os.path.isabs(cfg_str) or os.path.dirname(cfg_str))
         else os.path.join(env_dir, cfg_str)
     )
+    prov_name = venue_provider_config_filename(env_dir)
+    prov_path = os.path.abspath(os.path.join(env_dir, prov_name)) if prov_name else ""
 
     unmodified_root_keys = {k for k in tuple(_ROOT_CONFIG_KEYS) if _is_unmodified_root_key(k)}
     protected = set() if override else (set(os.environ.keys()) - unmodified_root_keys)
 
-    for path, is_root_cfg in ((cfg_path, os.path.abspath(cfg_path) == os.path.abspath(root_cfg)), (env_path, False)):
+    layers: list[tuple[str, bool]] = []
+    if prov_path and prov_path != os.path.abspath(cfg_path):
+        layers.append((prov_path, False))
+    layers.append((cfg_path, os.path.abspath(cfg_path) == os.path.abspath(root_cfg)))
+    layers.append((env_path, False))
+
+    for path, is_root_cfg in layers:
         pairs, loaded = _runtime_pairs(path)
         if loaded:
             for key, value in pairs:
                 if key and key not in protected:
                     _set_dotenv_env_key(key, value, is_root=is_root_cfg)
             _log_dotenv_loaded_once(path, override=bool(override))
+
+
+def load_venue_provider_configs(
+    root_dir: str | os.PathLike = _REPO_ROOT,
+    *,
+    override: bool = False,
+) -> None:
+    """Load every venue's general ``<provider>.conf`` file without touching bot ``STRAT_*`` configs."""
+    base_root = os.fspath(root_dir) if root_dir else _REPO_ROOT
+    for caps in VENUE_CAPABILITIES.values():
+        if caps.code_dir and caps.provider_config_filename:
+            load_dotenv(os.path.join(base_root, caps.code_dir, caps.provider_config_filename), override=override)
 
 
 def load_root_config(*, include_secrets: bool = False, override: bool = False) -> None:
@@ -324,14 +347,19 @@ def load_key_value_conf(
     use_default = tuple(filenames) == _DEFAULT_KV_CONF_FILENAMES
     for base_dir in search_dirs:
         if use_default:
-            venue_conf = venue_bot_config_filename(base_dir)
+            prov_conf = venue_provider_config_filename(base_dir)
+            bot_conf = venue_bot_config_filename(base_dir)
             dir_list: list[str] = ["order_guard.conf"]
-            if venue_conf:
-                dir_list.append(venue_conf)
-            for other_vc in all_venue_bot_config_filenames():
-                if other_vc not in dir_list:
-                    dir_list.append(other_vc)
-            dir_list.extend(("config.env", ".env"))
+            for candidate in (
+                prov_conf,
+                *all_venue_provider_config_filenames(),
+                bot_conf,
+                *all_venue_bot_config_filenames(),
+                "config.env",
+                ".env",
+            ):
+                if candidate and candidate not in dir_list:
+                    dir_list.append(candidate)
             dir_files: tuple[str, ...] = tuple(dir_list)
         else:
             dir_files = filenames
@@ -378,10 +406,11 @@ def load_isolated_venue_cfg(
     config_path: str | os.PathLike[str] | None = None,
     env_path: str | os.PathLike[str] | None = None,
     config_name: str | None = None,
+    provider_config_name: str | None = None,
     override_prefixes: tuple[str, ...] | list[str] = (),
     fallback_prefixes: tuple[str, ...] | list[str] = (),
 ) -> dict[str, str]:
-    """Load a venue folder's canonical bot config + ``.env`` into an isolated dict without mutating ``os.environ``."""
+    """Load a venue folder's provider config + bot config + ``.env`` into an isolated dict without mutating ``os.environ``."""
     base_dir = os.fspath(venue_dir)
     resolved_env = os.fspath(env_path) if env_path is not None else os.path.join(base_dir, ".env")
     cfg_dir = os.path.dirname(resolved_env) or base_dir
@@ -390,9 +419,12 @@ def load_isolated_venue_cfg(
         if config_path is not None
         else os.path.join(cfg_dir, config_name or resolve_dir_config_name(cfg_dir))
     )
+    eff_prov_name = provider_config_name or venue_provider_config_filename(cfg_dir)
+    prov_path = os.path.join(cfg_dir, eff_prov_name) if eff_prov_name else None
+    if prov_path and os.path.abspath(prov_path) == os.path.abspath(resolved_cfg):
+        prov_path = None
     return load_layered_env_config(
-        resolved_cfg,
-        resolved_env,
+        *(p for p in (prov_path, resolved_cfg, resolved_env) if p is not None),
         override_prefixes=override_prefixes,
         fallback_prefixes=fallback_prefixes,
     )
@@ -408,6 +440,7 @@ def bind_isolated_venue_cfg_loader(
     *,
     dir_kwarg: str | None = None,
     config_name: str | None = None,
+    provider_config_name: str | None = None,
 ):
     """Return a venue-specific isolated config loader bound to ``default_dir`` and ``override_prefixes``."""
     ov_tuple, fb_tuple = tuple(override_prefixes), tuple(fallback_prefixes)
@@ -433,6 +466,7 @@ def bind_isolated_venue_cfg_loader(
             config_path=config_path,
             env_path=env_path,
             config_name=config_name,
+            provider_config_name=provider_config_name,
             override_prefixes=ov_tuple,
             fallback_prefixes=fb_tuple,
         )
@@ -713,19 +747,23 @@ def optional_env(key: str, default: str | dict | None = "", env: dict | None = N
 
 
 def env_value(folder: str | os.PathLike, key: str) -> str | None:
-    """Read one key from ``.env``, the folder's canonical bot ``.conf``, or ``config.env`` without mutating ``os.environ``."""
+    """Read one key from ``.env``, the folder's provider/bot ``.conf``, or ``config.env`` without mutating ``os.environ``."""
     if isinstance(folder, os.PathLike):
         folder = os.fspath(folder)
     if not isinstance(folder, str) or not folder.strip() or not isinstance(key, str) or not key.strip():
         return None
-    primary_conf = venue_bot_config_filename(folder)
+    primary_prov = venue_provider_config_filename(folder)
+    primary_bot = venue_bot_config_filename(folder)
     candidates: list[str] = [".env"]
-    if primary_conf:
-        candidates.append(primary_conf)
-    candidates.append("config.env")
-    for venue_conf in all_venue_bot_config_filenames():
-        if venue_conf not in candidates:
-            candidates.append(venue_conf)
+    for cand in (
+        primary_prov,
+        primary_bot,
+        "config.env",
+        *all_venue_provider_config_filenames(),
+        *all_venue_bot_config_filenames(),
+    ):
+        if cand and cand not in candidates:
+            candidates.append(cand)
     for fname in candidates:
         path = os.path.join(folder, fname)
         if not os.path.exists(path):
@@ -1197,6 +1235,7 @@ class Config:
 
     load_dotenv = staticmethod(load_dotenv)
     load_env_stack = staticmethod(load_env_stack)
+    load_venue_provider_configs = staticmethod(load_venue_provider_configs)
     load_root_config = staticmethod(load_root_config)
     load_shadow_environment = staticmethod(load_shadow_environment)
     parse_dotenv = staticmethod(parse_dotenv)

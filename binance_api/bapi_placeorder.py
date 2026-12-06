@@ -52,11 +52,9 @@ from providers.quantity import (
 from providers.strategy_executor import SubmissionRefused
 import account_cache_health
 
-# Load versioned, non-secret tuning parameters before reading the environment below.
-# ``botcore.load_dotenv`` never overwrites variables already set in the real environment;
-# it only fills missing values, matching tradeall_config.env and monitortrades_config.env.
-load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                         "bapi_placeorder_config.env"))
+# Load versioned, non-secret Binance provider parameters before reading the environment below.
+# ``botcore.load_dotenv`` never overwrites variables already set in the real environment.
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "binance.conf"))
 
 # Order policy is mandatory; missing configuration aborts startup.
 PLACE_ORDER_FEE_PCT = required_float_env("PLACE_ORDER_FEE_PCT")

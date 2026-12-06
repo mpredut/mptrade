@@ -125,6 +125,7 @@ class BinanceProvider(MarketDataProvider):
     """
 
     _USES_SSOT_MARKET_CACHE: bool = True
+    _RUNTIME_ENV_RELPATH = ("binance_api", "binance.conf")
     _PUBLIC_ORDERBOOK_HOST: str = "api.binance.com"
     _DEFAULT_FEE_SPEC = ("VIP0", 10.0, 10.0, 5.0)
     _USES_SHARED_REGISTRY_SYMBOLS = True

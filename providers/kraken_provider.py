@@ -173,6 +173,7 @@ def _normalize_kraken_fill(raw: dict) -> dict:
 
 class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
     _CLIENT_CLASS_NAME = "KrakenClient"
+    _RUNTIME_ENV_RELPATH = ("kraken", "kraken.conf")
     _PUBLIC_ORDERBOOK_HOST = "kraken.com"
     _DEFERS_PREFLIGHT_QUANTITY = True
     _ENFORCE_VENUE_ACCOUNT_CACHE_HEALTH = True
@@ -276,7 +277,7 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
 
     @classmethod
     def resolve_cache_daemon_config(cls) -> dict:
-        """Resolve validated Kraken trade-cache daemon configuration from instruments.conf and kraken/kraken_bot.conf."""
+        """Resolve validated Kraken trade-cache daemon configuration from instruments.conf and kraken/kraken.conf."""
         cfg, values, req_pos_float = cls._resolve_base_cache_daemon_config(
             _KRAKEN_DIR, venue_key="kraken", venue_label="Kraken", env_prefix="KRAKEN_CACHE",
             symbols_env_key="KRAKEN_CACHE_PAIRS", symbols_out_key="pairs", cache_filename=CACHE_KRAKEN_TRADE_FILENAME,

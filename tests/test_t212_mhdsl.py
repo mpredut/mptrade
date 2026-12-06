@@ -57,13 +57,16 @@ def test_t212_environment_uses_one_documented_layer_order(monkeypatch, tmp_path)
     )
     env_file = tmp_path / ".env"
     conf_file = tmp_path / "t212_bot.conf"
+    prov_file = tmp_path / "t212.conf"
 
-    ipo_common.load_t212_environment(str(env_file), profile="nvda", config_file=str(conf_file))
+    ipo_common.load_t212_environment(
+        str(env_file), profile="nvda", config_file=str(conf_file), provider_file=str(prov_file)
+    )
 
     assert calls == [
         os.path.abspath(env_file),
         str(ROOT / ".env"),
-        os.path.abspath(conf_file),
+        os.path.abspath(prov_file),
     ]
     assert sec_calls == [(os.path.abspath(conf_file), "nvda")]
 
@@ -81,11 +84,10 @@ def test_t212_environment_precedence_is_effective(monkeypatch, tmp_path):
     (root / ".env").write_text("LAYER=shared\nSHARED_ONLY=yes\n", encoding="utf-8")
     secrets = t212 / ".env"
     secrets.write_text("LAYER=t212\nT212_ONLY=yes\n", encoding="utf-8")
+    prov = t212 / "t212.conf"
+    prov.write_text("LAYER=runtime\nRUNTIME_ONLY=yes\n", encoding="utf-8")
     conf = t212 / "t212_bot.conf"
     conf.write_text(
-        "[runtime]\n"
-        "LAYER = runtime\n"
-        "RUNTIME_ONLY = yes\n\n"
         "[strategy_defaults]\n"
         "DEFAULT_ONLY = yes\n\n"
         "[asset]\n"
@@ -100,7 +102,7 @@ def test_t212_environment_precedence_is_effective(monkeypatch, tmp_path):
         context.setenv("LAYER", "process")
         for key in ("SHARED_ONLY", "T212_ONLY", "PROFILE_ONLY", "DEFAULT_ONLY", "RUNTIME_ONLY"):
             context.delenv(key, raising=False)
-        ipo_common.load_t212_environment(str(secrets), profile="asset", config_file=str(conf))
+        ipo_common.load_t212_environment(str(secrets), profile="asset", config_file=str(conf), provider_file=str(prov))
         assert os.environ["LAYER"] == "process"
         assert os.environ["T212_ONLY"] == "yes"
         assert os.environ["SHARED_ONLY"] == "yes"
@@ -772,7 +774,6 @@ class TestDiscover(TempDirTestCase):
     def test_it_finds_the_active_configs(self):
         with open(os.path.join(self.tmp, "t212_bot.conf"), "w", encoding="utf-8") as fh:
             fh.write(
-                "[runtime]\nT212_ENV = demo\n\n"
                 "[strategy_defaults]\nPOLL_SECONDS = 60\n\n"
                 "[nvda]\nenabled = yes\n\n"
                 "[spcx]\nenabled = yes\n\n"

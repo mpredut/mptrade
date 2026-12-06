@@ -19,6 +19,7 @@ from botcore import (
     _parse_bool_flag,
     is_us_rth_open,
     load_ini_config,
+    load_layered_env_config,
     lru_dict_put,
     normalize_side,
     parse_dotenv,
@@ -915,7 +916,11 @@ def binance_symbols(path=None):
 
 def discover_kraken_cache_pairs(workspace_dir: str) -> list[tuple[str, str, str]]:
     """Read KRAKEN_TRADABLE_PAIRS (or fallback KRAKEN_CACHE_PAIRS / instruments.conf), excluding read-only xStocks."""
-    kv = parse_dotenv(os.path.join(workspace_dir, "kraken", "kraken_bot.conf"), upper_keys=True)
+    raw_kv = load_layered_env_config(
+        os.path.join(workspace_dir, "kraken", "kraken.conf"),
+        os.path.join(workspace_dir, "kraken", "kraken_bot.conf"),
+    )
+    kv = {k.upper(): v for k, v in raw_kv.items()}
     raw_pairs = clean_scalar_str(kv.get("KRAKEN_TRADABLE_PAIRS")) or clean_scalar_str(kv.get("KRAKEN_CACHE_PAIRS")) or ""
     if not raw_pairs:
         ws_inst_conf = os.path.join(workspace_dir, "instruments.conf")
@@ -938,11 +943,13 @@ def discover_kraken_cache_pairs(workspace_dir: str) -> list[tuple[str, str, str]
 
 
 def discover_hyperliquid_spot(workspace_dir: str) -> list[tuple[str, str, str]]:
-    """Read hyperliquid/hl_bot.conf to include live Hyperliquid spot pairs (e.g. HYPEUSDC)."""
-    cfg_path = os.path.join(workspace_dir, "hyperliquid", "hl_bot.conf")
-    if not os.path.exists(cfg_path):
+    """Read hyperliquid/hyperliquid.conf (+ hl_bot.conf overrides) to include live Hyperliquid spot pairs."""
+    prov_path = os.path.join(workspace_dir, "hyperliquid", "hyperliquid.conf")
+    bot_path = os.path.join(workspace_dir, "hyperliquid", "hl_bot.conf")
+    if not (os.path.exists(prov_path) or os.path.exists(bot_path)):
         return []
-    kv = parse_dotenv(cfg_path, upper_keys=True)
+    raw_kv = load_layered_env_config(prov_path, bot_path)
+    kv = {k.upper(): v for k, v in raw_kv.items()}
     if not _parse_bool_flag(kv.get("HL_LIVE_ORDERS"), False):
         return []
     token = clean_upper_scalar(kv.get("HL_SPOT_TOKEN")) or "HYPE"
@@ -973,7 +980,9 @@ def has_workspace_instrument_sources(
     scope_norm = (clean_scalar_str(asset_scope) or "all").lower()
     return bool(
         os.path.exists(os.path.join(ws_dir, "instruments.conf"))
+        or os.path.exists(os.path.join(ws_dir, "kraken", "kraken.conf"))
         or os.path.exists(os.path.join(ws_dir, "kraken", "kraken_bot.conf"))
+        or os.path.exists(os.path.join(ws_dir, "hyperliquid", "hyperliquid.conf"))
         or os.path.exists(os.path.join(ws_dir, "hyperliquid", "hl_bot.conf"))
         or (scope_norm in ("all", "equities") and os.path.isdir(os.path.join(ws_dir, "212trading")))
     )

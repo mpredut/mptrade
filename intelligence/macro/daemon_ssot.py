@@ -193,7 +193,7 @@ def detect_active_binance_symbols(
             pass
     if include_kraken_cache:
         try:
-            krk_cfg = os.path.join(_ROOT_DIR, "kraken", "kraken_bot.conf")
+            krk_cfg = os.path.join(_ROOT_DIR, "kraken", "kraken.conf")
             if os.path.exists(krk_cfg):
                 env_map = parse_dotenv(krk_cfg)
                 for cfg_k in ("KRAKEN_TRADABLE_PAIRS", "KRAKEN_CACHE_PAIRS"):

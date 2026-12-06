@@ -17,6 +17,7 @@ from botcore import (
     is_cache_fresh,
     is_interval_due,
     load_env_stack,
+    load_layered_env_config,
     normalize_side,
     require_pos_float,
     required_bool_env,
@@ -27,6 +28,7 @@ from botcore import (
     safe_pos_float,
 )
 from cachepaths import (
+    VENUE_CAPABILITIES,
     clean_scalar_str,
     clean_upper_scalar,
     get_cachedb_dir,
@@ -65,8 +67,16 @@ def load_fee_maintenance_config(cfg_map: Optional[Dict[str, Any]] = None) -> Dic
     """Load and validate mandatory venue fee maintenance policy without static fallbacks."""
     if cfg_map is None:
         load_env_stack()
-        enabled = required_bool_env("FEE_MAINTENANCE_ENABLED")
+        root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        prov_paths = [
+            os.path.join(root_dir, caps.code_dir, caps.provider_config_filename)
+            for caps in VENUE_CAPABILITIES.values()
+            if caps.code_dir and caps.provider_config_filename
+        ]
+        eff_map: Optional[Dict[str, Any]] = load_layered_env_config(*prov_paths, override_all_env=True)
+        enabled = required_bool_env("FEE_MAINTENANCE_ENABLED", eff_map)
     else:
+        eff_map = cfg_map
         for key in _REQUIRED_CFG_KEYS:
             if key not in cfg_map:
                 raise KeyError(f"Missing mandatory fee maintenance setting: {key}")
@@ -78,13 +88,13 @@ def load_fee_maintenance_config(cfg_map: Optional[Dict[str, Any]] = None) -> Dic
             enabled = False
         else:
             raise ValueError(f"Invalid boolean for FEE_MAINTENANCE_ENABLED: {raw_enabled!r}")
-    interval_sec = require_pos_float(required_int_env("FEE_MAINTENANCE_INTERVAL_SEC", cfg_map), "FEE_MAINTENANCE_INTERVAL_SEC")
-    reserve_min = require_pos_float(required_float_env("BINANCE_BNB_RESERVE_MIN_USDC", cfg_map), "BINANCE_BNB_RESERVE_MIN_USDC")
-    reserve_target = require_pos_float(required_float_env("BINANCE_BNB_RESERVE_TARGET_USDC", cfg_map), "BINANCE_BNB_RESERVE_TARGET_USDC")
-    min_free_usdc = require_pos_float(required_float_env("BINANCE_BNB_MIN_FREE_USDC", cfg_map), "BINANCE_BNB_MIN_FREE_USDC")
-    stale_sec = require_pos_float(required_int_env("BINANCE_BNB_ORDER_STALE_SEC", cfg_map), "BINANCE_BNB_ORDER_STALE_SEC")
-    kr_idle_min = require_pos_float(required_float_env("KRAKEN_IDLE_USDC_ALERT_MIN", cfg_map), "KRAKEN_IDLE_USDC_ALERT_MIN")
-    kr_cooldown_sec = require_pos_float(required_int_env("KRAKEN_IDLE_USDC_ALERT_COOLDOWN_SEC", cfg_map), "KRAKEN_IDLE_USDC_ALERT_COOLDOWN_SEC")
+    interval_sec = require_pos_float(required_int_env("FEE_MAINTENANCE_INTERVAL_SEC", eff_map), "FEE_MAINTENANCE_INTERVAL_SEC")
+    reserve_min = require_pos_float(required_float_env("BINANCE_BNB_RESERVE_MIN_USDC", eff_map), "BINANCE_BNB_RESERVE_MIN_USDC")
+    reserve_target = require_pos_float(required_float_env("BINANCE_BNB_RESERVE_TARGET_USDC", eff_map), "BINANCE_BNB_RESERVE_TARGET_USDC")
+    min_free_usdc = require_pos_float(required_float_env("BINANCE_BNB_MIN_FREE_USDC", eff_map), "BINANCE_BNB_MIN_FREE_USDC")
+    stale_sec = require_pos_float(required_int_env("BINANCE_BNB_ORDER_STALE_SEC", eff_map), "BINANCE_BNB_ORDER_STALE_SEC")
+    kr_idle_min = require_pos_float(required_float_env("KRAKEN_IDLE_USDC_ALERT_MIN", eff_map), "KRAKEN_IDLE_USDC_ALERT_MIN")
+    kr_cooldown_sec = require_pos_float(required_int_env("KRAKEN_IDLE_USDC_ALERT_COOLDOWN_SEC", eff_map), "KRAKEN_IDLE_USDC_ALERT_COOLDOWN_SEC")
 
     if reserve_min >= reserve_target:
         raise ValueError(

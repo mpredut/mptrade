@@ -119,12 +119,12 @@ def load_rebalance_config(
     to_address_override: str | None = None,
     withdraw_key_override: str | None = None,
 ) -> RebalanceConfig:
-    """Load non-secret transfer policy from kraken/kraken_bot.conf and wallet address from hyperliquid/.env."""
-    kraken_cfg_path = os.path.join(root_dir, "kraken", "kraken_bot.conf")
+    """Load non-secret transfer policy from kraken/kraken.conf and wallet address from hyperliquid/.env."""
+    kraken_cfg_path = os.path.join(root_dir, "kraken", "kraken.conf")
     kraken_env_path = os.path.join(root_dir, "kraken", ".env")
     hl_env_path = os.path.join(root_dir, "hyperliquid", ".env")
 
-    load_env_stack(kraken_env_path, "kraken_bot.conf")
+    load_env_stack(kraken_env_path, "kraken.conf")
     cfg = parse_dotenv(kraken_cfg_path)
     hl_env = parse_dotenv(hl_env_path) if os.path.isfile(hl_env_path) else {}
 

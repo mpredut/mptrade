@@ -28,6 +28,7 @@ from botcore import (  # noqa: E402
 from notify_engine.ntfyapi import bind_notify  # noqa: E402
 
 notify = bind_notify(("SYMBOL_LABEL", "YAHOO_SYMBOL"), "STOCK")
+T212_PROVIDER_CONFIG_FILENAME = "t212.conf"
 T212_CONFIG_FILENAME = "t212_bot.conf"
 _PROFILE_EXCLUDE_KEYS = frozenset({"enabled"})
 
@@ -38,18 +39,24 @@ def load_t212_market_data():
     return load_local_module(here, "market_data", module_key="t212_market_data", register=False)
 
 
+def t212_provider_config_path(cfg_dir: str | None = None) -> str:
+    """Return the canonical path to the general Trading 212 provider config ``212trading/t212.conf``."""
+    base_dir = cfg_dir or os.path.dirname(os.path.abspath(__file__))
+    return os.path.abspath(os.path.join(base_dir, T212_PROVIDER_CONFIG_FILENAME))
+
+
 def t212_config_path(cfg_dir: str | None = None) -> str:
     """Return the canonical 1:1 path to ``212trading/t212_bot.conf``."""
     base_dir = cfg_dir or os.path.dirname(os.path.abspath(__file__))
     return os.path.abspath(os.path.join(base_dir, T212_CONFIG_FILENAME))
 
 
-def t212_env_layer_paths(env_file: str, *, config_file: str | None = None) -> list[str]:
+def t212_env_layer_paths(env_file: str, *, provider_file: str | None = None) -> list[str]:
     """Return canonical T212 environment layer paths in precedence order."""
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.dirname(here)
-    conf_path = os.path.abspath(config_file) if config_file else t212_config_path(here)
-    return [os.path.abspath(env_file), os.path.join(root, ".env"), conf_path]
+    prov_path = os.path.abspath(provider_file) if provider_file else t212_provider_config_path(here)
+    return [os.path.abspath(env_file), os.path.join(root, ".env"), prov_path]
 
 
 def load_t212_profile_cfg(
@@ -101,25 +108,29 @@ def load_t212_environment(
     *,
     profile: str | None = None,
     config_file: str | None = None,
+    provider_file: str | None = None,
 ) -> None:
     """Load T212 configuration using one explicit precedence policy.
 
     Existing process values win, followed by T212 secrets, shared repository
     secrets, an optional equity profile section from ``t212_bot.conf``, and
-    the ``[runtime]`` section of ``t212_bot.conf``. ``load_dotenv`` keeps the
-    first value, so later layers only fill gaps.
+    the general Trading 212 provider config ``t212.conf``. ``load_dotenv``
+    keeps the first value, so later layers only fill gaps.
     """
-    env_path, root_env_path, conf_path = t212_env_layer_paths(env_file, config_file=config_file)
+    cfg_dir = os.path.dirname(os.path.abspath(config_file)) if config_file else None
+    eff_prov = provider_file or (t212_provider_config_path(cfg_dir) if cfg_dir else None)
+    env_path, root_env_path, prov_path = t212_env_layer_paths(env_file, provider_file=eff_prov)
+    bot_conf_path = os.path.abspath(config_file) if config_file else t212_config_path()
     load_dotenv(env_path)
     load_dotenv(root_env_path)
     if profile:
         load_ini_section_env(
-            conf_path,
+            bot_conf_path,
             profile,
             defaults_section="strategy_defaults",
             exclude_keys=_PROFILE_EXCLUDE_KEYS,
         )
-    load_dotenv(conf_path)
+    load_dotenv(prov_path)
 
 
 def load_isolated_t212_cfg(
@@ -127,14 +138,18 @@ def load_isolated_t212_cfg(
     *,
     profile: str | None = None,
     config_file: str | None = None,
+    provider_file: str | None = None,
 ) -> dict[str, str]:
-    """Load T212 runtime, optional profile section, and secrets into an isolated dict without mutating ``os.environ``."""
-    env_path, root_env_path, conf_path = t212_env_layer_paths(env_file, config_file=config_file)
+    """Load T212 provider config, optional profile section, and secrets into an isolated dict without mutating ``os.environ``."""
+    cfg_dir = os.path.dirname(os.path.abspath(config_file)) if config_file else None
+    eff_prov = provider_file or (t212_provider_config_path(cfg_dir) if cfg_dir else None)
+    env_path, root_env_path, prov_path = t212_env_layer_paths(env_file, provider_file=eff_prov)
+    bot_conf_path = os.path.abspath(config_file) if config_file else t212_config_path()
     cfg: dict[str, str] = {}
-    if os.path.exists(conf_path):
-        cfg.update(load_layered_env_config(conf_path))
-        if profile:
-            cfg.update(load_t212_profile_cfg(profile, config_file=conf_path))
+    if os.path.exists(prov_path):
+        cfg.update(load_layered_env_config(prov_path))
+    if profile and os.path.exists(bot_conf_path):
+        cfg.update(load_t212_profile_cfg(profile, config_file=bot_conf_path))
     cfg.update(
         load_layered_env_config(
             root_env_path,

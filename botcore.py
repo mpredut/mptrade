@@ -203,6 +203,7 @@ from core.config import (  # noqa: E402
     load_layered_env_config,
     load_root_config,
     load_shadow_environment,
+    load_venue_provider_configs,
     optional_env,
     parse_cli_float,
     parse_cli_int,

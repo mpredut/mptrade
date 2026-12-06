@@ -311,9 +311,8 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
         try:
             cp = load_ini_config(t212_conf, must_exist=True, inline_comments=True, preserve_case=True)
             sec_cf = {s.casefold() for s in cp.sections()}
-            for req_sec in ("runtime", "strategy_defaults"):
-                if req_sec not in sec_cf:
-                    violations.append(f"212trading/t212_bot.conf: missing required [{req_sec}] section")
+            if "strategy_defaults" not in sec_cf:
+                violations.append("212trading/t212_bot.conf: missing required [strategy_defaults] section")
         except Exception as exc:
             violations.append(f"212trading/t212_bot.conf: invalid INI syntax ({exc})")
 

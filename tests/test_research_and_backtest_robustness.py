@@ -1475,14 +1475,14 @@ def test_provider_env_value_and_order_price_validation(tmp_path):
     except ProviderError:
         pass
 
-    # 4. T212Provider._signed_qty rejects non-positive quantities, and _client resolves t212_bot.conf [runtime] pacing
+    # 4. T212Provider._signed_qty rejects non-positive quantities, and _client resolves t212.conf pacing
     try:
         T212Provider._signed_qty("BUY", -1.0)
         raise AssertionError("Expected ProviderError for negative T212 quantity")
     except ProviderError:
         pass
-    (cfg_dir / "t212_bot.conf").write_text(
-        "[runtime]\nT212_ENV = demo\nT212_MIN_GAP_SEC = 0.3\nT212_PORTFOLIO_TTL_SEC = 6.0\nT212_ORDER_MIN_GAP_SEC = 2.1\n",
+    (cfg_dir / "t212.conf").write_text(
+        "T212_ENV=demo\nT212_MIN_GAP_SEC=0.3\nT212_PORTFOLIO_TTL_SEC=6.0\nT212_ORDER_MIN_GAP_SEC=2.1\n",
         encoding="utf-8",
     )
     (cfg_dir / ".env").write_text("T212_API_KEY=k1\nT212_API_SECRET=s1\n", encoding="utf-8")

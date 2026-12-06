@@ -23,14 +23,15 @@ from notify_engine.ntfyapi import bind_notify  # noqa: E402
 
 notify = bind_notify(("SYMBOL_LABEL", "HL_COIN"), "HL")
 load_isolated_hl_cfg = bind_isolated_venue_cfg_loader(
-    _HERE, ("HL_",), dir_kwarg="hl_dir", config_name="hl_bot.conf"
+    _HERE, ("HL_",), dir_kwarg="hl_dir", config_name="hl_bot.conf", provider_config_name="hyperliquid.conf"
 )
 
 
 def load_hl_default_env(hl_dir: str | os.PathLike[str] = _HERE) -> dict[str, str]:
-    """Load Hyperliquid hl_bot.conf + .env layered with current os.environ overrides."""
+    """Load Hyperliquid hyperliquid.conf + hl_bot.conf + .env layered with current os.environ overrides."""
     base_dir = os.fspath(hl_dir)
     return load_layered_env_config(
+        os.path.join(base_dir, "hyperliquid.conf"),
         os.path.join(base_dir, "hl_bot.conf"),
         os.path.join(base_dir, ".env"),
         override_all_env=True,

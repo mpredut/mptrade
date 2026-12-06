@@ -484,7 +484,8 @@ def test_hyperliquid_provider_loads_venue_env_isolated_without_mutating_os_envir
 
     hl_dir = tmp_path / "hyperliquid"
     hl_dir.mkdir()
-    (hl_dir / "hl_bot.conf").write_text("HL_MAINNET=true\nSTRAT_TEST_LEAK_KEY=should_not_leak\n", encoding="utf-8")
+    (hl_dir / "hyperliquid.conf").write_text("HL_MAINNET=true\n", encoding="utf-8")
+    (hl_dir / "hl_bot.conf").write_text("STRAT_TEST_LEAK_KEY=should_not_leak\n", encoding="utf-8")
     (hl_dir / ".env").write_text(
         "HL_ACCOUNT_ADDRESS=0xBf48fd0c624c1ab06FDc87F919C0A9108bD90233\n"
         "HL_LIVE_ORDERS=true\n"

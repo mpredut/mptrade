@@ -17,7 +17,7 @@ from notify_engine.ntfyapi import bind_notify  # noqa: E402
 
 notify = bind_notify(("SYMBOL_LABEL", "KRAKEN_PAIR"), "CRYPTO")
 load_isolated_kraken_cfg = bind_isolated_venue_cfg_loader(
-    _HERE, ("KRAKEN_",), dir_kwarg="kraken_dir", config_name="kraken_bot.conf"
+    _HERE, ("KRAKEN_",), dir_kwarg="kraken_dir", config_name="kraken_bot.conf", provider_config_name="kraken.conf"
 )
 
 

@@ -470,8 +470,8 @@ class T212ClientTransportTest(TempDirTestCase):
             self.assertEqual(client._ord_cache[1], cached_orders)
 
     def test_runtime_env_fallback_and_post_order_endpoint_pacing(self):
-        with open(os.path.join(self.tmp, "t212_bot.conf"), "w", encoding="utf-8") as fh:
-            fh.write("[runtime]\nT212_LIVE_ORDERS = true\nT212_ORDER_VALIDITY = DAY\n")
+        with open(os.path.join(self.tmp, "t212.conf"), "w", encoding="utf-8") as fh:
+            fh.write("T212_LIVE_ORDERS=true\nT212_ORDER_VALIDITY=DAY\n")
         fake = FakeT212Client()
         prov = T212Provider(client=fake)
         with patch.object(t212_prov_mod, "_T212_DIR", self.tmp), \

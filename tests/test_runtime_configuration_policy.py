@@ -1193,13 +1193,33 @@ def test_pre_commit_gate_runs_all_deterministic_checks_and_blocks_violations(tmp
 
 
 def test_venue_configs_follow_strict_1to1_module_naming_and_no_legacy_fragments():
-    """Every venue bot/trailing config must map 1:1 to `<module_stem>.conf` with zero stray legacy files."""
-    from botcore import env_value, parse_ini_profiles
+    """Every venue has a general `<provider>.conf`, strict 1:1 `<module>.conf` files, and zero venue keys in root `config.env`."""
+    from botcore import env_value, parse_dotenv, parse_ini_profiles
     from cachepaths import VENUE_CAPABILITIES
+
+    root_keys = set(parse_dotenv(ROOT / "config.env"))
+    forbidden_root_prefixes = (
+        "BINANCE_BNB_",
+        "CM_BINANCE_",
+        "PLACE_ORDER_",
+        "KRAKEN_",
+        "HL_",
+        "T212_",
+        "STRAT_",
+    )
+    leaked_root = sorted(k for k in root_keys if k.startswith(forbidden_root_prefixes))
+    assert leaked_root == [], f"Venue-specific keys must not live in root config.env: {leaked_root}"
 
     for venue, caps in VENUE_CAPABILITIES.items():
         vdir = ROOT / caps.code_dir
         assert vdir.is_dir(), f"Missing venue code dir for {venue}: {vdir}"
+        assert caps.provider_config_filename, f"Missing provider_config_filename for {venue}"
+        prov_path = vdir / caps.provider_config_filename
+        assert prov_path.is_file(), f"Missing general provider config for {venue}: {prov_path}"
+        prov_keys = set(parse_dotenv(prov_path))
+        assert prov_keys, f"General provider config is empty: {prov_path}"
+        strat_in_prov = sorted(k for k in prov_keys if k.startswith("STRAT_"))
+        assert strat_in_prov == [], f"Strategy keys belong in *_bot.conf, not {prov_path}: {strat_in_prov}"
         for cfg_name in (caps.bot_config_filename, caps.trailing_config_filename):
             if not cfg_name:
                 continue
@@ -1218,6 +1238,9 @@ def test_venue_configs_follow_strict_1to1_module_naming_and_no_legacy_fragments(
     assert "ant" in all_names and "ant" not in enabled_names
     assert env_value(ROOT / "212trading", "T212_ENV") == "live"
     assert env_value(ROOT / "212trading", "STRAT_TAKEPROFIT_PCT") is None
+    assert env_value(ROOT / "binance_api", "BINANCE_BNB_RESERVE_MIN_USDC") == "100.0"
+    assert env_value(ROOT / "kraken", "KRAKEN_IDLE_USDC_ALERT_MIN") == "25.0"
+    assert env_value(ROOT / "hyperliquid", "HL_MAINNET") == "true"
 
 
 

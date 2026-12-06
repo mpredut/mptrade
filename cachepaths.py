@@ -1390,6 +1390,7 @@ class VenueCapabilities:
     has_legacy_default_roles: bool = False
     runtime_state_dir: str = ""
     code_dir: str = ""
+    provider_config_filename: str = ""
     bot_config_filename: str = ""
     trailing_config_filename: str = ""
     order_coordination: str = "market-api"
@@ -1408,6 +1409,7 @@ VENUE_CAPABILITIES: dict[str, VenueCapabilities] = {
         has_legacy_default_roles=True,
         runtime_state_dir="cachedb",
         code_dir="binance_api",
+        provider_config_filename="binance.conf",
         trailing_config_filename="trailing_stop.conf",
         order_coordination="binance-order-pipeline",
         trailing_coordination="binance-order-pipeline",
@@ -1416,18 +1418,21 @@ VENUE_CAPABILITIES: dict[str, VenueCapabilities] = {
     "kraken": VenueCapabilities(
         runtime_state_dir="kraken",
         code_dir="kraken",
+        provider_config_filename="kraken.conf",
         bot_config_filename="kraken_bot.conf",
         trailing_config_filename="trailing_stop.conf",
     ),
     "hyperliquid": VenueCapabilities(
         runtime_state_dir="hyperliquid",
         code_dir="hyperliquid",
+        provider_config_filename="hyperliquid.conf",
         bot_config_filename="hl_bot.conf",
         trailing_config_filename="trailing_stop.conf",
     ),
     "t212": VenueCapabilities(
         runtime_state_dir="212trading",
         code_dir="212trading",
+        provider_config_filename="t212.conf",
         bot_config_filename="t212_bot.conf",
     ),
 }
@@ -1731,6 +1736,34 @@ def venue_trailing_config_filename(folder_or_venue: object) -> str:
     if base in _VENUE_CODE_DIR_INDEX:
         return _VENUE_CODE_DIR_INDEX[base].trailing_config_filename
     return venue_capabilities(clean).trailing_config_filename
+
+
+def venue_provider_config_filename(folder_or_venue: object) -> str:
+    """Return the canonical general provider config filename (e.g. ``binance.conf``) for a venue or folder, or ``''``."""
+    if isinstance(folder_or_venue, bool) or folder_or_venue is None:
+        return ""
+    if isinstance(folder_or_venue, os.PathLike):
+        raw = os.fspath(folder_or_venue)
+    elif isinstance(folder_or_venue, str):
+        raw = folder_or_venue
+    else:
+        return ""
+    clean = raw.strip()
+    if not clean:
+        return ""
+    base = os.path.basename(os.path.normpath(clean))
+    if base in _VENUE_CODE_DIR_INDEX:
+        return _VENUE_CODE_DIR_INDEX[base].provider_config_filename
+    return venue_capabilities(clean).provider_config_filename
+
+
+def all_venue_provider_config_filenames() -> tuple[str, ...]:
+    """Return all distinct canonical general provider config filenames."""
+    return tuple(dict.fromkeys(
+        caps.provider_config_filename
+        for caps in VENUE_CAPABILITIES.values()
+        if caps.provider_config_filename
+    ))
 
 
 def all_venue_bot_config_filenames() -> tuple[str, ...]:

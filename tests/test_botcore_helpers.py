@@ -623,11 +623,16 @@ def test_venue_env_stack_overrides_root_config_env(tmp_path, monkeypatch):
 
 
 def test_root_config_defines_no_venue_key():
+    from cachepaths import VENUE_CAPABILITIES
     root_dir = str(ROOT)
     root_keys = set(botcore.parse_dotenv(os.path.join(root_dir, "config.env")))
-    for venue, cfg_name in (("kraken", "kraken_bot.conf"), ("hyperliquid", "hl_bot.conf")):
-        venue_keys = set(botcore.parse_dotenv(os.path.join(root_dir, venue, cfg_name)))
-        assert sorted(root_keys & venue_keys) == [], f"Conflict for {venue}"
+    for venue, caps in VENUE_CAPABILITIES.items():
+        for fname in (caps.provider_config_filename, caps.bot_config_filename):
+            if not fname:
+                continue
+            fpath = os.path.join(root_dir, caps.code_dir, fname)
+            venue_keys = set(botcore.parse_dotenv(fpath))
+            assert sorted(root_keys & venue_keys) == [], f"Conflict for {venue}/{fname}"
 
 
 def test_venue_strategy_survives_root_config_loaded_first():

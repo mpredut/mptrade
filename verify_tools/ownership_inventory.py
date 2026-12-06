@@ -199,12 +199,12 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
     patterns = {p["pattern"] for p in parse_procs_manifest(str(root), roles=("bot", "fleet"))}
     owners: list[Owner] = []
 
-    root_env = _env(root / "config.env", root / ".env", root / "binance_api" / ".env")
+    root_env = _env(root / "config.env", root / "binance_api" / "binance.conf", root / ".env", root / "binance_api" / ".env")
     trade_settings = _env(root / "config.txt")
-    kraken_env = _env(root / "kraken" / "kraken_bot.conf", root / "kraken" / ".env")
-    hl_env = _env(root / "hyperliquid" / "hl_bot.conf", root / "hyperliquid" / ".env")
+    kraken_env = _env(root / "kraken" / "kraken.conf", root / "kraken" / "kraken_bot.conf", root / "kraken" / ".env")
+    hl_env = _env(root / "hyperliquid" / "hyperliquid.conf", root / "hyperliquid" / "hl_bot.conf", root / "hyperliquid" / ".env")
     t212_conf = root / "212trading" / "t212_bot.conf"
-    t212_env = _env(t212_conf, root / "212trading" / ".env")
+    t212_env = _env(root / "212trading" / "t212.conf", root / "212trading" / ".env")
 
     kraken_pair = kraken_env.get("KRAKEN_PAIR", "HYPEUSD").split("#", 1)[0].strip()
     kraken_ref = _account_ref(kraken_env, "kraken", "kraken-spot-dca")
@@ -382,6 +382,8 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
         t_conf_path = root / rel_dir / t_conf_name
         t_conf_raw = _env(t_conf_path)
         t_layers: list[Path] = []
+        if caps.provider_config_filename:
+            t_layers.append(root / rel_dir / caps.provider_config_filename)
         if caps.bot_config_filename:
             t_layers.append(root / rel_dir / caps.bot_config_filename)
         t_layers.extend((t_conf_path, root / rel_dir / ".env", root / ".env"))

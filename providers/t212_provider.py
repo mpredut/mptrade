@@ -105,7 +105,7 @@ class T212Provider(MarketDataProvider):
     _CLIENT_CLASS_NAME = "T212Client"
     _DEFAULT_INTENT_EXECUTOR_TAG = "[auto_sharetrade_executor]"
     _ASSET_SCOPE = "equities"
-    _RUNTIME_ENV_RELPATH = ("212trading", "t212_bot.conf")
+    _RUNTIME_ENV_RELPATH = ("212trading", "t212.conf")
     _LIVE_ORDERS_ENV = "T212_LIVE_ORDERS"
     _LIVE_ORDERS_DIR_ATTR = "_T212_DIR"
     _BUY_SLIPPAGE_FEE_BUFFER = 0.998
