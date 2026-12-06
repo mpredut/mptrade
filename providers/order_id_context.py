@@ -235,6 +235,39 @@ def resolve_order_owner(client_order_id: Optional[str]) -> str:
     return f"alt:{cid[:4]}" if len(cid) >= 4 else "unknown"
 
 
+GENERIC_WRAPPER_OWNERS: frozenset[str] = frozenset({
+    "unspecified",
+    "unknown",
+    "market_api",
+    "market_api_py",
+    "instrument",
+    "instrument_py",
+    "strategy_executor",
+    "strategy_executor_py",
+    "order_retry_worker",
+    "order_retry_worker_py",
+})
+_UNRESOLVED_OWNERS_BASE: frozenset[str] = frozenset({"", "unspecified", "unknown"})
+
+
+def is_unresolved_order_owner(
+    owner: object,
+    *,
+    include_order_retry: bool = False,
+    include_wrappers: bool = False,
+    include_external: bool = False,
+) -> bool:
+    """Return True when ``owner`` is empty, generic/wrapper, or an unresolved ``alt:*`` tag."""
+    low = (clean_scalar_str(owner) or "").lower()
+    if low in _UNRESOLVED_OWNERS_BASE or low.startswith(("alt:", "alt_")):
+        return True
+    if include_order_retry and low == "order_retry":
+        return True
+    if include_external and low == "external":
+        return True
+    return bool(include_wrappers and low in GENERIC_WRAPPER_OWNERS)
+
+
 def is_order_repriceable_by_monitororder(
     client_order_id: Optional[str], *, resolved_owner: Optional[str] = None
 ) -> bool:

@@ -877,7 +877,9 @@ def test_step_5b4_intent_execution_and_venue_fee_maintenance_canonical_intents(m
         outcome_ctx={},
         max_slippage_ratio=ie.AI_MARKET_MAX_SLIPPAGE_RATIO,
     )
-    ai_lim_fallback = ie._build_ai_enforce_place_kwargs(
+    from providers.intent_state import build_ai_enforce_place_kwargs_base
+
+    ai_lim_fallback = build_ai_enforce_place_kwargs_base(
         inst=hl_inst,
         intent={"order_ttl_sec": 7200.0},
         intent_id="intent_hl_5b4_1",
@@ -913,7 +915,7 @@ def test_step_5b4_intent_execution_and_venue_fee_maintenance_canonical_intents(m
         outcome_ctx={},
         max_slippage_ratio=ie.AI_MARKET_MAX_SLIPPAGE_RATIO,
     )
-    assert ai_cross == ie._build_ai_enforce_place_kwargs(
+    assert ai_cross == build_ai_enforce_place_kwargs_base(
         inst=hl_inst,
         intent={"post_only": False, "order_ttl_sec": 1800.0},
         intent_id="intent_hl_5b4_2",
@@ -941,7 +943,7 @@ def test_step_5b4_intent_execution_and_venue_fee_maintenance_canonical_intents(m
         outcome_ctx={},
         max_slippage_ratio=ie.AI_MARKET_MAX_SLIPPAGE_RATIO,
     )
-    assert ai_mkt == ie._build_ai_enforce_place_kwargs(
+    assert ai_mkt == build_ai_enforce_place_kwargs_base(
         inst=hl_inst,
         intent={},
         intent_id="intent_hl_5b4_3",

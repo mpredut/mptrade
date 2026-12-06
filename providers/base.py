@@ -16,7 +16,6 @@ from account_cache_health import (
 from botcore import (  # noqa: F401
     ClosedPriceSeries,
     _parse_bool_flag,
-    _ts_ms_to_s,
     bind_attr_call,
     bool_env,
     clean_order_id,
@@ -28,10 +27,8 @@ from botcore import (  # noqa: F401
     extract_timestamp_ms,
     extract_timestamp_s,
     is_shared_disk_cache_enabled,
-    load_env_file_defaults,
     load_local_module,
     normalize_side,
-    normalize_timestamp_ms,
     opposite_side,
     require_pos_float,
     resolve_patched_attr,
@@ -48,8 +45,7 @@ from cachepaths import (  # noqa: F401
 )
 import instrument_registry as _default_ir  # noqa: F401
 
-from .ohlc_utils import extract_yahoo_chart_result_and_quote, ProviderError
-from .order_id_context import VENUE_PROVIDER_SPECS  # noqa: F401
+from .ohlc_utils import ProviderError
 from .order_ohlc_utils import (  # noqa: F401
     DEFINITIVE_REFUSAL_TOKENS,
     INTERNAL_NON_REFUSAL_ERROR_TOKENS,
@@ -65,7 +61,6 @@ from .quantity import (  # noqa: F401
 )
 from .ssot_bridge import (  # noqa: F401
     ProviderSsotBridgeMixin,
-    is_in_live_price_fetch,
     live_price_fetch_context,
 )
 from .strategy_executor import (
@@ -78,14 +73,7 @@ from .venue_metadata import ProviderVenueMetadataMixin  # noqa: F401
 from .ws_stream import (  # noqa: F401
     AsyncReconnectStreamBase,
     PublicPriceStreamBase,
-    WS_CLOSE_TIMEOUT,
-    WS_PING_INTERVAL,
-    WS_PING_TIMEOUT,
     WS_RECV_TIMEOUT,
-    WS_RETRY_INITIAL,
-    WS_RETRY_MAX,
-    WS_STOP_TIMEOUT,
-    _ws_logger,
     mount_connect_retry,
 )
 
@@ -647,6 +635,37 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
             return "expiring_soon", "warning", True, rem_round, valid_until_s
         return "ok", "ok", False, rem_round, valid_until_s
 
+    _AUTH_HEALTH_DEFAULTS: dict[str, tuple[str, bool]] = {
+        "ok": ("ok", False),
+        "disabled": ("ok", False),
+        "check_error": ("ok", False),
+        "expiring_soon": ("warning", True),
+    }
+
+    def _auth_health_result(
+        self,
+        status: str,
+        *,
+        message: Optional[str] = None,
+        severity: Optional[str] = None,
+        alert: Optional[bool] = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """Build a canonical venue execution-auth health payload."""
+        def_sev, def_alert = self._AUTH_HEALTH_DEFAULTS.get(status, ("critical", True))
+        raw_name = getattr(self, "name", None)
+        venue_name = normalize_venue_name(raw_name) or str(raw_name or "").lower()
+        out: dict[str, Any] = {
+            "venue": venue_name,
+            **extra,
+            "status": status,
+            "severity": def_sev if severity is None else severity,
+            "alert": def_alert if alert is None else alert,
+        }
+        if message is not None:
+            out["message"] = message
+        return out
+
     def check_execution_auth_health(
         self,
         *,
@@ -834,20 +853,21 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         return any(token in text for token in cls._POST_ONLY_CROSS_TOKENS)
 
     @classmethod
-    def _is_definitive_refusal(cls, error: object) -> bool:
-        """Return True when a venue error message indicates a permanent order rejection."""
+    def _matches_refusal_tokens(cls, error: object, tokens: tuple[str, ...]) -> bool:
         text = str(error or "").lower()
         if any(token in text for token in cls._INTERNAL_NON_REFUSAL_ERROR_TOKENS):
             return False
-        return any(token in text for token in cls._DEFINITIVE_REFUSAL_TOKENS)
+        return any(token in text for token in tokens)
+
+    @classmethod
+    def _is_definitive_refusal(cls, error: object) -> bool:
+        """Return True when a venue error message indicates a permanent order rejection."""
+        return cls._matches_refusal_tokens(error, cls._DEFINITIVE_REFUSAL_TOKENS)
 
     @classmethod
     def _is_definitive_reconcile_refusal(cls, error: object) -> bool:
         """Strict venue-refusal check safe for skipping ``order_by_client_id`` during reconciliation."""
-        text = str(error or "").lower()
-        if any(token in text for token in cls._INTERNAL_NON_REFUSAL_ERROR_TOKENS):
-            return False
-        return any(token in text for token in cls._RECONCILE_DEFINITIVE_REFUSAL_TOKENS)
+        return cls._matches_refusal_tokens(error, cls._RECONCILE_DEFINITIVE_REFUSAL_TOKENS)
 
     def step_post_only_maker_price(
         self,

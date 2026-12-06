@@ -631,10 +631,8 @@ class ProviderSsotBridgeMixin:
             custom_dir=_clean_fs_path(getattr(self, "_ssot_24price_cache_dir", None)),
         )
 
-    def _fills_cache_file(self) -> Optional[str]:
-        custom = _clean_fs_path(getattr(self, "_ssot_fills_cache_path", None))
-        if custom:
-            return custom
+    def _resolve_module_fills_override(self) -> tuple[Optional[str], bool]:
+        """Return ``(module_override_path, is_custom_override)`` for venue fills cache paths."""
         mod_name = type(self).__module__
         mod_path = _clean_fs_path(
             resolve_patched_attr(self._FILLS_CACHE_PATH_MODULE_ATTR, None, modules=(mod_name,))
@@ -646,7 +644,14 @@ class ProviderSsotBridgeMixin:
             if self._FILLS_CACHE_DEFAULT_MODULE_ATTR
             else None
         )
-        if mod_path and def_path and mod_path != def_path:
+        return mod_path, bool(mod_path and def_path and mod_path != def_path)
+
+    def _fills_cache_file(self) -> Optional[str]:
+        custom = _clean_fs_path(getattr(self, "_ssot_fills_cache_path", None))
+        if custom:
+            return custom
+        mod_path, is_override = self._resolve_module_fills_override()
+        if is_override:
             return mod_path
         if self._allow_ssot_price_cache():
             if mod_path:
@@ -659,18 +664,8 @@ class ProviderSsotBridgeMixin:
         """Resolve the canonical ``cache_order_filled_<venue>.json`` path unless a module-level test override is active."""
         if not self._DEFAULT_FILLED_ORDERS_CACHE_FILENAME:
             return None
-        mod_name = type(self).__module__
-        mod_path = _clean_fs_path(
-            resolve_patched_attr(self._FILLS_CACHE_PATH_MODULE_ATTR, None, modules=(mod_name,))
-            if self._FILLS_CACHE_PATH_MODULE_ATTR
-            else None
-        )
-        def_path = _clean_fs_path(
-            resolve_patched_attr(self._FILLS_CACHE_DEFAULT_MODULE_ATTR, None, modules=(mod_name,))
-            if self._FILLS_CACHE_DEFAULT_MODULE_ATTR
-            else None
-        )
-        if mod_path and def_path and mod_path != def_path:
+        _, is_override = self._resolve_module_fills_override()
+        if is_override:
             return None
         if self._allow_ssot_price_cache():
             return self._resolve_cache_path(self._DEFAULT_FILLED_ORDERS_CACHE_FILENAME)

@@ -15,7 +15,6 @@ from botcore import (
     _parse_bool_flag,
     _parse_epoch_or_iso_s,
     _ts_ms_to_s,
-    clean_json_value,
     clean_order_id,
     clean_scalar_str,
     clean_scale,

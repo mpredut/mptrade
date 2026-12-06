@@ -173,6 +173,7 @@ from providers.intent_telemetry import (
 from providers.order_id_context import (
     ScopedOrderIdSet,
     extract_client_order_id,
+    is_unresolved_order_owner,
     resolve_order_actor,
     resolve_order_owner,
 )
@@ -677,7 +678,7 @@ class AutonomousIntentGateway:
             if owners is not None:
                 raw_cid = extract_client_order_id(ord_item, default="") or ""
                 owner = resolve_order_owner(raw_cid)
-                if owner not in owners and (owner in ("unspecified", "unknown") or owner.startswith("alt:")):
+                if owner not in owners and is_unresolved_order_owner(owner):
                     # Venues that hash client_order_id (Hyperliquid 128-bit cloid, Kraken userref) resolve owner via OrderLedger.
                     rec = find_order_audit_record(
                         order_id=extract_order_id(ord_item, default=""),

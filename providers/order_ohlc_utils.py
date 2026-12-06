@@ -28,7 +28,7 @@ from botcore import (
     safe_nonneg_ts,
     safe_pos_float,
 )
-from cachepaths import canonical_base_asset, normalize_venue_name, same_canonical_base_asset  # noqa: F401
+from cachepaths import same_canonical_base_asset  # noqa: F401
 from instrument_registry import canonical_balance_asset_key, canonical_display_symbol
 from .broker_history import (  # noqa: F401
     aggregate_broker_history_fills,
@@ -38,39 +38,23 @@ from .broker_history import (  # noqa: F401
     normalize_broker_history_items,
 )
 from .ohlc_utils import (  # noqa: F401
-    OHLC_CASE_INSENSITIVE_INTERVAL_ALIASES,
-    OHLC_INTERVALS_MIN_TO_STR,
-    OHLC_INTERVALS_STR_TO_MIN,
     ProviderError,
-    REQUIRED_FIELDS,
-    _CANDLE_INTERVALS,
     align_previous_values,
     build_price_history_points,
-    candle_interval,
-    candles_to_historical_points,
     drop_incomplete_last_bar,
-    extract_trading_quote_pairs,
-    extract_yahoo_chart_latest_price,
-    extract_yahoo_chart_result_and_quote,
-    normalize_record,
-    normalize_yahoo_5d_chart_bars,
     parse_ohlc_interval,
     parse_ohlc_interval_minutes,
-    require_pos_ohlc_interval,
     resolve_ohlc_time_window_ms,
-    series_to_historical_points,
-    validate_dataset,
     validate_ohlc_bars,
     validate_ohlc_candle_bar,
 )
 from .order_id_context import (  # noqa: F401
-    MANUAL_CID_PREFIXES,
-    VENUE_PROVIDER_SPECS,
     all_venue_native_client_order_ids,
     derive_venue_128bit_client_order_id,
     extract_client_order_id,
     format_actor_tag,
     format_venue_intent_client_order_id,
+    is_unresolved_order_owner,
     resolve_order_actor,
     resolve_order_origin,
     resolve_venue_provider_class,
@@ -736,8 +720,7 @@ def filter_and_normalize_open_orders(
             can_infer_from_map = (
                 not cid
                 or cid.startswith("OR_")
-                or resolved_owner in {"", "unspecified", "unknown", "order_retry"}
-                or resolved_owner.startswith("alt:")
+                or is_unresolved_order_owner(resolved_owner, include_order_retry=True)
             )
             if not can_infer_from_map:
                 continue

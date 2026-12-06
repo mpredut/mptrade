@@ -14,7 +14,6 @@ from botcore import (
     extract_order_price,
     extract_order_side,
     first_pos_float,
-    normalize_timestamp_ms,
     resolve_now_ts,
     safe_float,
     safe_pos_float,

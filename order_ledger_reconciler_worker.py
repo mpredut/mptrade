@@ -30,7 +30,6 @@ from botcore import (
     required_float_env,
     resolve_now_ts,
     safe_nonneg_float,
-    safe_nonneg_int,
     safe_pos_float,
     single_instance,
     touch_module_heartbeat,
@@ -56,6 +55,7 @@ from providers.intent_state_store import (
 from providers.order_id_context import (
     all_correlatable_client_order_ids,
     extract_client_order_id,
+    is_unresolved_order_owner,
     resolve_order_owner,
 )
 from providers.order_ledger import (
@@ -131,24 +131,6 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
             safe_pos_float(deferred_intent_stale_sec, default=None) or DEFAULT_DEFERRED_INTENT_STALE_SEC,
         )
         self._file_sigs: dict[str, tuple[int, int, int]] = {}
-
-    @staticmethod
-    def _update_recently_closed(
-        recently_closed: dict[str, float],
-        summaries: list[dict[str, Any]],
-        eff_now: float,
-        *,
-        ttl_sec: float = 21600.0,
-        max_entries: int = 512,
-    ) -> dict[str, float]:
-        return update_recently_closed(
-            recently_closed,
-            summaries,
-            eff_now,
-            ttl_sec=ttl_sec,
-            max_entries=max_entries,
-            prune=True,
-        )
 
     def _reload_singleton_if_changed(self, mgr: Any) -> bool:
         fname = getattr(mgr, "filename", None)
@@ -282,44 +264,6 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                         continue
                     return row
         return None
-
-    @staticmethod
-    def _classify_fill_outcome(
-        fill_row: dict[str, Any],
-        *,
-        req_qty: Optional[float],
-        resting_now: bool,
-        order_created_ts: float = 0.0,
-        snapshot_verified_ts: float = 0.0,
-    ) -> str:
-        """Delegate fill-cache classification to the centralized ``providers.order_ledger`` SSoT rule."""
-        return classify_fill_evidence_state(
-            fill_row,
-            req_qty=req_qty,
-            resting_now=resting_now,
-            order_created_ts=order_created_ts,
-            snapshot_verified_ts=snapshot_verified_ts,
-        )
-
-    def _is_fill_complete(
-        self,
-        fill_row: dict[str, Any],
-        *,
-        req_qty: Optional[float],
-        resting_now: bool,
-        order_created_ts: float = 0.0,
-        snapshot_verified_ts: float = 0.0,
-    ) -> bool:
-        return (
-            self._classify_fill_outcome(
-                fill_row,
-                req_qty=req_qty,
-                resting_now=resting_now,
-                order_created_ts=order_created_ts,
-                snapshot_verified_ts=snapshot_verified_ts,
-            )
-            == OrderLedgerState.FILLED.value
-        )
 
     _TERMINAL_OUTBOX_LIFECYCLES = frozenset({
         "succeeded",
@@ -496,12 +440,12 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                                 filled_by_cid,
                             )
                             if prior_fill is not None and (
-                                self._classify_fill_outcome(prior_fill, req_qty=orig_q, resting_now=True)
+                                classify_fill_evidence_state(prior_fill, req_qty=orig_q, resting_now=True)
                                 in TERMINAL_LEDGER_STATES
                             ):
                                 continue
                             raw_owner = resolve_order_owner(cid) if cid else None
-                            inferred_owner = raw_owner if (raw_owner and raw_owner not in ("unspecified", "unknown") and not raw_owner.startswith("alt:")) else "external"
+                            inferred_owner = raw_owner if not is_unresolved_order_owner(raw_owner) else "external"
                             if inferred_owner == "external":
                                 if known_ai_ids_lc is None:
                                     known_ai_ids_lc = self._load_known_ai_order_ids_lc()
@@ -572,7 +516,7 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                 _, sym_lc = _norm_sym_lc(rec.get("sym") or fill_row.get("symbol"), venue_key)
                 snap_ver_ts = current_sym_ver.get((venue_key, sym_lc), 0.0)
                 order_cr_ts = safe_pos_float(rec.get("created_ts"), default=0.0) or 0.0
-                outcome = self._classify_fill_outcome(
+                outcome = classify_fill_evidence_state(
                     fill_row,
                     req_qty=req_qty,
                     resting_now=(key in seen_open_keys),
@@ -715,7 +659,7 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                 rem = orders.pop(k_rem)
                 if rem.get("submitted") or rem.get("vid"):
                     newly_closed.append(make_closed_summary(k_rem, rem, closed_ts=eff_now))
-            recently_closed = self._update_recently_closed(recently_closed, newly_closed, eff_now)
+            recently_closed = update_recently_closed(recently_closed, newly_closed, eff_now, prune=True)
             for summary in newly_closed:
                 self.append_closed_record(summary)
                 stats["reconciled_closed"] += 1

@@ -608,6 +608,17 @@ def find_order_audit_record(
     target_sym = canonical_symbol_key(symbol) if symbol and not isinstance(symbol, bool) else ""
     ref_ts = safe_pos_float(event_ts_s, default=None)
 
+    def _matches_rec(rec: dict[str, Any]) -> bool:
+        if target_sym:
+            rec_sym = canonical_symbol_key(rec.get("symbol"))
+            if rec_sym and rec_sym != target_sym:
+                return False
+        if ref_ts is not None and ref_ts > 0.0:
+            rec_ts = safe_pos_float(rec.get("ts"), default=None)
+            if rec_ts is not None and abs(rec_ts - ref_ts) > 6 * 86400.0:
+                return False
+        return bool(rec.get("client_order_id") or rec.get("kind") or rec.get("intent_id"))
+
     # 1. Primary SSoT: query OrderLedgerReader when cachedb_dir is explicit or default audit_dir is used.
     raw_cdb = clean_scalar_str(os.fspath(cachedb_dir)) if isinstance(cachedb_dir, (str, os.PathLike)) else None
     if raw_cdb is not None or audit_dir is None:
@@ -631,17 +642,7 @@ def find_order_audit_record(
                     # Active snapshot rows carry state rather than ev; synthesize an order_status record.
                     st_u = clean_upper_scalar(row.get("state")) or "OPEN"
                     adapted = ledger_row_to_audit_record({**row, "ev": "STATUS", "vst": row.get("vst") or st_u}, is_closed=False)
-                if not isinstance(adapted, dict):
-                    continue
-                if target_sym:
-                    rec_sym = canonical_symbol_key(adapted.get("symbol"))
-                    if rec_sym and rec_sym != target_sym:
-                        continue
-                if ref_ts is not None and ref_ts > 0.0:
-                    rec_ts = safe_pos_float(adapted.get("ts"), default=None)
-                    if rec_ts is not None and abs(rec_ts - ref_ts) > 6 * 86400.0:
-                        continue
-                if adapted.get("client_order_id") or adapted.get("kind") or adapted.get("intent_id"):
+                if isinstance(adapted, dict) and _matches_rec(adapted):
                     return adapted
         if audit_dir is None and (reader.list_event_files() or reader.list_closed_files()):
             # Production OrderLedger SSoT is populated (including backfilled history); skip legacy audit scan.
@@ -670,29 +671,17 @@ def find_order_audit_record(
             rec_cid = clean_order_id(rec.get("client_order_id"))
             if not ((target_oid and rec_oid == target_oid) or (target_cid and rec_cid == target_cid)):
                 continue
-            if target_sym:
-                rec_sym = canonical_symbol_key(rec.get("symbol"))
-                if rec_sym and rec_sym != target_sym:
-                    continue
-            if ref_ts is not None and ref_ts > 0.0:
-                rec_ts = safe_pos_float(rec.get("ts"), default=None)
-                if rec_ts is not None and abs(rec_ts - ref_ts) > 6 * 86400.0:
-                    continue
-            if rec.get("client_order_id") or rec.get("kind") or rec.get("intent_id"):
+            if _matches_rec(rec):
                 return rec
     return None
 
 
 _LAZY_COMPAT_EXPORTS: dict[str, str] = {
     "_intent_order_ids": "providers.intent_state",
-    "_intent_venue_symbol_side_key": "providers.intent_state",
-    "_record_intent_state": "providers.intent_state",
     "collect_known_ai_order_ids": "providers.intent_state",
     "durable_intents_lock": "providers.intent_state_store",
-    "extract_intent_cancel_order_ids": "providers.intent_state",
     "extract_intent_limit_price": "providers.intent_state",
     "extract_intent_notional": "providers.intent_state",
-    "extract_intent_order_type": "providers.intent_state",
     "extract_intent_side": "providers.intent_state",
     "intent_venue_client_order_ids": "providers.intent_state",
     "load_durable_intents_state": "providers.intent_state_store",
@@ -704,15 +693,10 @@ _LAZY_COMPAT_EXPORTS: dict[str, str] = {
     "execute_enforce_intent_order": "providers.intent_execution",
     "find_duplicate_ai_open_limit_order": "providers.intent_execution",
     "preflight_intent_and_resolve_price": "providers.intent_execution",
-    "reconcile_open_intent_by_client_id": "providers.intent_execution",
-    "record_shadow_intent_observation": "providers.intent_execution",
-    "resolve_intent_execution_price": "providers.intent_execution",
-    "resolve_intent_topic_tag": "providers.intent_execution",
     "reconcile_intents_from_execution_audit": "providers.intent_reconciliation",
     "_attach_intent_age_fields": "providers.intent_telemetry",
     "_filter_intents_by_scope": "providers.intent_telemetry",
     "_is_open_resting_detail": "providers.intent_telemetry",
-    "_resolve_executed_open_resting_detail": "providers.intent_telemetry",
     "_resolve_intent_execution_details": "providers.intent_telemetry",
     "build_last_cycle_execution_status": "providers.intent_telemetry",
     "summarize_recent_ai_intents": "providers.intent_telemetry",

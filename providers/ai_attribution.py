@@ -5,7 +5,7 @@ Workspace loading lives in ``providers/ai_attribution_store.py``.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 import re
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -65,7 +65,12 @@ from .nav_drawdown import (
     evaluate_nav_drawdown_metrics,
     format_nav_drawdown_summary_line,
 )
-from .order_id_context import ScopedOrderIdSet, resolve_order_actor, resolve_order_owner
+from .order_id_context import (
+    ScopedOrderIdSet,
+    is_unresolved_order_owner,
+    resolve_order_actor,
+    resolve_order_owner,
+)
 
 _GUARD_CODE_RE = re.compile(r"^([A-Za-z0-9_]+)")
 _CB_TAG_RE = re.compile(r"^([a-z0-9_]+)")
@@ -380,13 +385,8 @@ def _evaluate_execution_audit_actors(
         if cid := clean_order_id(rec.get("client_order_id")):
             entry["client_order_id"] = cid
         if raw_rec_owner := (clean_scalar_str(rec.get("owner")) or "").lower():
-            if (
-                raw_rec_owner
-                not in {
-                    "unspecified", "unknown", "order_retry", "external",
-                    "market_api", "instrument", "strategy_executor", "order_retry_worker",
-                }
-                and not raw_rec_owner.startswith("alt:")
+            if not is_unresolved_order_owner(
+                raw_rec_owner, include_order_retry=True, include_wrappers=True, include_external=True
             ):
                 entry["owner"] = raw_rec_owner
         if sd := normalize_side(rec.get("side")):
@@ -429,13 +429,8 @@ def _evaluate_execution_audit_actors(
         oid = entry["order_id"]
         cid = entry["client_order_id"]
         cid_owner = resolve_order_owner(cid) if cid else ""
-        cid_owner_lc = cid_owner.lower()
         rec_owner = entry.get("owner") or ""
-        if (
-            cid_owner
-            and cid_owner_lc not in {"unspecified", "unknown", "order_retry"}
-            and not cid_owner_lc.startswith("alt:")
-        ):
+        if not is_unresolved_order_owner(cid_owner, include_order_retry=True):
             owner = cid_owner
         elif rec_owner:
             owner = rec_owner

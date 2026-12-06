@@ -272,36 +272,6 @@ def ensure_submit_account_cache_ready(
     return False, "account_cache_not_fresh"
 
 
-def _build_ai_enforce_place_kwargs(
-    *,
-    inst: Any,
-    intent: Mapping[str, Any],
-    intent_id: str,
-    client_order_id: str,
-    decision: str,
-    target_qty: float,
-    price: float,
-    is_limit: bool,
-    bypass_guards: Any,
-    outcome_ctx: dict[str, Any],
-    max_slippage_ratio: float = AI_MARKET_MAX_SLIPPAGE_RATIO,
-) -> dict[str, Any]:
-    """Delegate Layer-3 AI enforce kwargs assembly to canonical ``build_ai_enforce_place_kwargs_base``."""
-    return build_ai_enforce_place_kwargs_base(
-        inst=inst,
-        intent=intent,
-        intent_id=intent_id,
-        client_order_id=client_order_id,
-        decision=decision,
-        target_qty=target_qty,
-        price=price,
-        is_limit=is_limit,
-        bypass_guards=bypass_guards,
-        outcome_ctx=outcome_ctx,
-        max_slippage_ratio=max_slippage_ratio,
-    )
-
-
 def execute_enforce_intent_order(
     inst: Any,
     intent: dict[str, Any],
@@ -371,7 +341,7 @@ def execute_enforce_intent_order(
             except Exception:
                 pass
 
-        kwargs_builder = place_kwargs_builder if callable(place_kwargs_builder) else _build_ai_enforce_place_kwargs
+        kwargs_builder = place_kwargs_builder if callable(place_kwargs_builder) else build_ai_enforce_place_kwargs_base
         stale_cache_retries = 0
         retried_insufficient_free = False
         for _attempt in range(5):
@@ -1224,6 +1194,14 @@ def reconcile_open_intent_by_client_id(
             getattr(getattr(inst, "_provider", None), "order_by_client_id", None),
         )
     )
+    def _defer_lookup(reason: str) -> bool:
+        append_intent_history(intent, {
+            "ts": now_ts,
+            "action": "RECONCILE_DEFERRED_LOOKUP_ERROR",
+            "reason": reason,
+        })
+        return True
+
     try:
         found = _call_inst_or_provider_order_lookup(
             inst, "order_by_client_id", base_cid, raise_on_error=True
@@ -1234,20 +1212,10 @@ def reconcile_open_intent_by_client_id(
                 "[INTENT GATEWAY] Deferring resumed intent on %s; order_by_client_id(%s) failed: %s",
                 getattr(inst, "symbol", ""), base_cid, exc,
             )
-        append_intent_history(intent, {
-            "ts": now_ts,
-            "action": "RECONCILE_DEFERRED_LOOKUP_ERROR",
-            "reason": f"order_by_client_id_failed:{exc}",
-        })
-        return True
+        return _defer_lookup(f"order_by_client_id_failed:{exc}")
     if not isinstance(found, dict):
         if open_lookup_failed and not has_cid_lookup:
-            append_intent_history(intent, {
-                "ts": now_ts,
-                "action": "RECONCILE_DEFERRED_LOOKUP_ERROR",
-                "reason": "open_orders_lookup_failed",
-            })
-            return True
+            return _defer_lookup("open_orders_lookup_failed")
         return False
     oid_str = extract_order_id(found, default="")
     if not oid_str:
@@ -1270,50 +1238,39 @@ def reconcile_open_intent_by_client_id(
                     "[INTENT GATEWAY] Deferring resumed intent on %s; order_status(%s) failed for canceled order: %s",
                     getattr(inst, "symbol", ""), oid_str, exc,
                 )
-            append_intent_history(intent, {
-                "ts": now_ts,
-                "action": "RECONCILE_DEFERRED_LOOKUP_ERROR",
-                "reason": f"order_status_failed:{exc}",
-            })
-            return True
+            return _defer_lookup(f"order_status_failed:{exc}")
         if st_check is not None:
             chk_st, chk_fq = _extract_order_status_and_filled_qty(st_check)
             if not chk_st:
-                append_intent_history(intent, {
-                    "ts": now_ts,
-                    "action": "RECONCILE_DEFERRED_LOOKUP_ERROR",
-                    "reason": "order_status_empty",
-                })
-                return True
+                return _defer_lookup("order_status_empty")
             if is_active_or_filled_status(chk_st, chk_fq):
                 matched_cid = (clean_scalar_str(extract_client_order_id(found, default="")) or base_cid).lower()
                 adopted = dict(found)
-                if isinstance(st_check, dict):
-                    chk_vst = clean_upper_scalar(st_check.get("venue_status") or st_check.get("status"))
-                    if chk_vst:
-                        adopted["status"] = chk_vst
-                    if chk_fq > 0.0:
-                        adopted["executedQty"] = chk_fq
-                        adopted["filled_qty"] = chk_fq
-                    for extra_k in ("cost", "fee", "avgPrice", "avg_fill_price", "origQty"):
-                        if st_check.get(extra_k) is not None:
-                            adopted[extra_k] = st_check[extra_k]
-                else:
-                    chk_vst = clean_upper_scalar(getattr(st_check, "venue_status", None))
-                    chk_norm_st = (
-                        "FILLED"
-                        if chk_st == "closed"
-                        else (chk_vst or chk_st.upper())
-                    )
-                    if chk_norm_st:
-                        adopted["status"] = chk_norm_st
-                    if chk_fq > 0.0:
-                        adopted["executedQty"] = chk_fq
-                        adopted["filled_qty"] = chk_fq
-                    for dst_k, attr_k in (("cost", "cost"), ("fee", "fee"), ("origQty", "orig_qty")):
-                        val = getattr(st_check, attr_k, None)
-                        if val is not None and not isinstance(val, bool):
-                            adopted[dst_k] = val
+                is_st_dict = isinstance(st_check, dict)
+                chk_vst = clean_upper_scalar(
+                    (st_check.get("venue_status") or st_check.get("status"))
+                    if is_st_dict
+                    else getattr(st_check, "venue_status", None)
+                )
+                chk_norm_st = (
+                    chk_vst
+                    if is_st_dict
+                    else ("FILLED" if chk_st == "closed" else (chk_vst or chk_st.upper()))
+                )
+                if chk_norm_st:
+                    adopted["status"] = chk_norm_st
+                if chk_fq > 0.0:
+                    adopted["executedQty"] = chk_fq
+                    adopted["filled_qty"] = chk_fq
+                field_pairs = (
+                    (("cost", "cost"), ("fee", "fee"), ("avgPrice", "avgPrice"), ("avg_fill_price", "avg_fill_price"), ("origQty", "origQty"))
+                    if is_st_dict
+                    else (("cost", "cost"), ("fee", "fee"), ("origQty", "orig_qty"))
+                )
+                for dst_k, src_k in field_pairs:
+                    val = st_check.get(src_k) if is_st_dict else getattr(st_check, src_k, None)
+                    if val is not None and (is_st_dict or not isinstance(val, bool)):
+                        adopted[dst_k] = val
                 return _adopt(adopted, matched_cid)
     return False
 

@@ -436,57 +436,34 @@ _CORRUPT_PEAK_IN_WINDOW_RATIO = 1.5
 _CORRUPT_PEAK_EXTREME_RATIO = 10.0
 
 
-def _is_corrupted_buy_peak(
-    stored_peak,
-    stored_peak_ts,
-    window_max_price,
+def _is_corrupted_campaign_anchor(
+    stored_val,
+    stored_ts,
+    window_val,
     current_price=None,
     *,
+    is_peak: bool,
     window_start_ts=None,
     now_ts=None,
 ) -> bool:
-    """Return True when a persisted BUY campaign peak_price is clearly contaminated."""
-    sp = _finite_float(stored_peak, positive=True)
-    wm = _finite_float(window_max_price, positive=True)
-    if sp is None or wm is None:
+    """Return True when a persisted BUY peak or SELL trough anchor is clearly contaminated."""
+    sv = _finite_float(stored_val, positive=True)
+    wv = _finite_float(window_val, positive=True)
+    if sv is None or wv is None:
         return False
     cp = _finite_float(current_price, positive=True)
-    anchor = max(wm, cp) if cp is not None else wm
-    if sp > anchor * _CORRUPT_PEAK_EXTREME_RATIO:
+    hi_anchor = max(wv, cp) if cp is not None else wv
+    if sv > hi_anchor * _CORRUPT_PEAK_EXTREME_RATIO:
         return True
-    pts = _finite_float(stored_peak_ts, positive=True)
-    w_start = _finite_float(window_start_ts, positive=True)
-    eff_now = _finite_float(now_ts, positive=True) or (time.time() * 1.0)
-    if pts is not None and w_start is not None and w_start <= pts <= eff_now + 60.0:
-        if sp > wm * _CORRUPT_PEAK_IN_WINDOW_RATIO:
+    if not is_peak:
+        lo_anchor = min(wv, cp) if cp is not None else wv
+        if sv < lo_anchor / _CORRUPT_PEAK_EXTREME_RATIO:
             return True
-    return False
-
-
-def _is_corrupted_sell_trough(
-    stored_trough,
-    stored_trough_ts,
-    window_min_price,
-    current_price=None,
-    *,
-    window_start_ts=None,
-    now_ts=None,
-) -> bool:
-    """Return True when a persisted SELL campaign trough_price is clearly contaminated."""
-    st = _finite_float(stored_trough, positive=True)
-    wmin = _finite_float(window_min_price, positive=True)
-    if st is None or wmin is None:
-        return False
-    cp = _finite_float(current_price, positive=True)
-    lo_anchor = min(wmin, cp) if cp is not None else wmin
-    hi_anchor = max(wmin, cp) if cp is not None else wmin
-    if st < lo_anchor / _CORRUPT_PEAK_EXTREME_RATIO or st > hi_anchor * _CORRUPT_PEAK_EXTREME_RATIO:
-        return True
-    tts = _finite_float(stored_trough_ts, positive=True)
+    ts_f = _finite_float(stored_ts, positive=True)
     w_start = _finite_float(window_start_ts, positive=True)
     eff_now = _finite_float(now_ts, positive=True) or (time.time() * 1.0)
-    if tts is not None and w_start is not None and w_start <= tts <= eff_now + 60.0:
-        if st < wmin / _CORRUPT_PEAK_IN_WINDOW_RATIO:
+    if ts_f is not None and w_start is not None and w_start <= ts_f <= eff_now + 60.0:
+        if (sv > wv * _CORRUPT_PEAK_IN_WINDOW_RATIO) if is_peak else (sv < wv / _CORRUPT_PEAK_IN_WINDOW_RATIO):
             return True
     return False
 
@@ -1344,7 +1321,7 @@ def _campaign_tier(symbol, drawdown_abs, maximum_row, free_cash,
         state
         and stored_peak is not None
         and not _has_pending_campaign(state)
-        and _is_corrupted_buy_peak(stored_peak, state.get("peak_ts"), peak_price)
+        and _is_corrupted_campaign_anchor(stored_peak, state.get("peak_ts"), peak_price, is_peak=True)
     ):
         print(
             f"[WARNING] [{symbol}] Resetting corrupted BUY campaign peak_price={stored_peak:.8f} "
@@ -1537,58 +1514,23 @@ def _extract_and_accumulate_terminal_tier(
     return out, pending, threshold, tier_accum, filled_qty, cost_val, fee_val
 
 
-def _record_terminal_buy(symbol, state, status):
-    """Atomically apply one terminal BUY result and acknowledge generic pending."""
+def _record_terminal_campaign(symbol, kind: str, state, status):
+    """Apply one terminal BUY or SELL venue status and update campaign tier totals."""
+    is_buy = kind == "buy"
     accum = _extract_and_accumulate_terminal_tier(
         symbol,
         state,
         status,
-        "BUY terminal pending",
-        "spent_quote_by_tier",
-        "total_spent_quote",
-        include_cost_and_fee=True,
+        "BUY terminal pending" if is_buy else "SELL pending tier",
+        "spent_quote_by_tier" if is_buy else "filled_qty_by_tier",
+        "total_spent_quote" if is_buy else "total_filled_qty",
+        include_cost_and_fee=is_buy,
     )
     if accum is None:
         return state
-    state, pending, threshold, tier_spent, filled_qty, cost_val, fee_val = accum
+    state, pending, threshold, tier_accum, filled_qty, cost_val, fee_val = accum
     allocation = _finite_float(pending.get("allocation"), positive=True)
-    initial_cash = _finite_float(state.get("initial_cash"), positive=True)
-    target_cash = (
-        initial_cash * BUY_USE_CASH_RATIO * allocation
-        if initial_cash is not None and allocation is not None
-        else None
-    )
-    return _finalize_terminal_campaign_state(
-        symbol,
-        "buy",
-        state,
-        pending,
-        threshold,
-        status,
-        filled_qty,
-        cost_val,
-        fee_val,
-        target_amount=target_cash,
-        tier_accum=tier_spent,
-        min_tol=1e-9,
-    )
-
-
-def _record_terminal_sell(symbol, state, status):
-    """Apply one terminal venue status without inferring acceptance as a fill."""
-    accum = _extract_and_accumulate_terminal_tier(
-        symbol,
-        state,
-        status,
-        "SELL pending tier",
-        "filled_qty_by_tier",
-        "total_filled_qty",
-    )
-    if accum is None:
-        return state
-    state, pending, threshold, tier_filled, filled_qty, cost_val, fee_val = accum
-    allocation = _finite_float(pending.get("allocation"), positive=True)
-    if allocation is None:
+    if not is_buy and allocation is None:
         thr_f = safe_pos_float(threshold, default=0.0) or 0.0
         allocation = next(
             (
@@ -1600,11 +1542,12 @@ def _record_terminal_sell(symbol, state, status):
             ),
             None,
         )
-    initial_qty = _finite_float(state.get("initial_qty"), positive=True)
-    target_qty = initial_qty * allocation if initial_qty is not None and allocation is not None else None
+    initial_val = _finite_float(state.get("initial_cash" if is_buy else "initial_qty"), positive=True)
+    scale = BUY_USE_CASH_RATIO if is_buy else 1.0
+    target_amount = initial_val * scale * allocation if initial_val is not None and allocation is not None else None
     return _finalize_terminal_campaign_state(
         symbol,
-        "sell",
+        kind,
         state,
         pending,
         threshold,
@@ -1612,10 +1555,20 @@ def _record_terminal_sell(symbol, state, status):
         filled_qty,
         cost_val,
         fee_val,
-        target_amount=target_qty,
-        tier_accum=tier_filled,
-        min_tol=1e-12,
+        target_amount=target_amount,
+        tier_accum=tier_accum,
+        min_tol=1e-9 if is_buy else 1e-12,
     )
+
+
+def _record_terminal_buy(symbol, state, status):
+    """Atomically apply one terminal BUY result and acknowledge generic pending."""
+    return _record_terminal_campaign(symbol, "buy", state, status)
+
+
+def _record_terminal_sell(symbol, state, status):
+    """Apply one terminal venue status without inferring acceptance as a fill."""
+    return _record_terminal_campaign(symbol, "sell", state, status)
 
 
 def _campaign_pending_persistor(symbol, kind, state):
@@ -1930,7 +1883,7 @@ def _sell_campaign_tier(symbol, current_price, minimum_row, free_qty, provider,
         if (
             min_row_px is not None
             and not _has_pending_campaign(state)
-            and _is_corrupted_sell_trough(trough_price, trough_ts, min_row_px, current_price)
+            and _is_corrupted_campaign_anchor(trough_price, trough_ts, min_row_px, current_price, is_peak=False)
         ):
             print(
                 f"[WARNING] [{symbol}] Resetting corrupted SELL campaign trough_price={trough_price:.8f} "
@@ -2190,11 +2143,12 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
     )
     window_start_ts = eval_now_ts - eff_min_back * 60.0
     if existing_buy_campaign and not _has_pending_campaign(existing_buy_campaign):
-        if _is_corrupted_buy_peak(
+        if _is_corrupted_campaign_anchor(
             existing_buy_campaign.get("peak_price"),
             existing_buy_campaign.get("peak_ts"),
             maximum_price,
             current_price,
+            is_peak=True,
             window_start_ts=window_start_ts,
             now_ts=eval_now_ts,
         ):
@@ -2206,11 +2160,12 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
             _save_symbol_campaign(symbol, "buy", {})
             existing_buy_campaign = {}
     if existing_sell_campaign and not _has_pending_campaign(existing_sell_campaign):
-        if _is_corrupted_sell_trough(
+        if _is_corrupted_campaign_anchor(
             existing_sell_campaign.get("trough_price"),
             existing_sell_campaign.get("trough_ts"),
             minimum_price,
             current_price,
+            is_peak=False,
             window_start_ts=window_start_ts,
             now_ts=eval_now_ts,
         ):
@@ -2308,13 +2263,7 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
                 sell_tx.commit()
                 evaluation["pending_tier"] = _has_pending_campaign(_symbol_campaign(symbol, "sell"))
                 return True
-            if (
-                _LAST_SUBMIT_OUTCOME.get("state") == "refused"
-                and not _has_pending_campaign(_symbol_campaign(symbol, "sell"))
-            ):
-                sell_tx.set_reason("assetguardian_sell_refused")
-            else:
-                sell_tx.mark_ambiguous()
+            _finalize_preempt_submit_failure(sell_tx, symbol, "sell")
             return False
 
     first_buy_trigger = _trigger_threshold_for_buy_tier(BUY_TIERS[0][0], buy_mult, volatility_mult=vol_mult)
@@ -2417,14 +2366,16 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
             buy_tx.commit()
             evaluation["pending_tier"] = True
             return True
-        if (
-            _LAST_SUBMIT_OUTCOME.get("state") == "refused"
-            and not _has_pending_campaign(_symbol_campaign(symbol, "buy"))
-        ):
-            buy_tx.set_reason("assetguardian_buy_refused")
-        else:
-            buy_tx.mark_ambiguous()
+        _finalize_preempt_submit_failure(buy_tx, symbol, "buy")
         return False
+
+
+def _finalize_preempt_submit_failure(tx: OrderPreemptionTransaction, symbol: str, kind: str) -> None:
+    """Allow preemption rollback only on confirmed refusal with no persisted pending campaign."""
+    if _LAST_SUBMIT_OUTCOME.get("state") == "refused" and not _has_pending_campaign(_symbol_campaign(symbol, kind)):
+        tx.set_reason(f"assetguardian_{kind}_refused")
+    else:
+        tx.mark_ambiguous()
 
 
 _STOP_EVENT = threading.Event()

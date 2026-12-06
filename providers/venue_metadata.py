@@ -628,7 +628,9 @@ class ProviderVenueMetadataMixin:
         cls, raw_data: Any, *, since_ts: float = 0.0
     ) -> Optional[float]:
         """Extract real 15m spot taker net CVD in USD from ``raw_data``."""
-        _ = (raw_data, since_ts)
+        if cls.extract_spot_flow_15m_usd.__func__ is not ProviderVenueMetadataMixin.extract_spot_flow_15m_usd.__func__:
+            flow = cls.extract_spot_flow_15m_usd(raw_data, since_ts=since_ts)
+            return flow[0] if flow is not None else None
         return None
 
     @classmethod

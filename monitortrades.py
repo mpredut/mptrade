@@ -920,6 +920,12 @@ def _execute_take_profit(
     if not _state_matches_buy_price(prev_tp_state, snapshot.avg_buy_price):
         prev_tp_state = {}
 
+    def _restore_tp_state() -> bool:
+        if prev_tp_state:
+            _TP_RIDE_STATE[symbol] = prev_tp_state
+            _save_mt_state()
+        return False
+
     gt_s_active = (not bool(tp_decision.forced)) and order_guard.gt_s_enforce_sell_enabled()
     print(f"Price increased with {snapshot.gain_pct:.2f}% by more than {gain_threshold * 100:.2f}% versus buy price! (decision={tp_decision.reason})")
     if sellable_qty <= 0 or (gt_s_active and _is_trend_gate_deferred(symbol, inst)):
@@ -927,19 +933,13 @@ def _execute_take_profit(
             print(f"No can sell (sellable_qty={sellable_qty})")
         else:
             print(f"[{symbol}] Take-Profit placement would be deferred by trend gate (trend up) \u2014 keeping ride state intact!")
-        if prev_tp_state:
-            _TP_RIDE_STATE[symbol] = prev_tp_state
-            _save_mt_state()
-        return False
+        return _restore_tp_state()
 
     sell_frac = safe_pos_float(getattr(tp_decision, "sell_fraction", 1.0), 1.0)
     sell_qty = round(sellable_qty * sell_frac, 8) if 0.0 < sell_frac < 1.0 else sellable_qty
     if safe_pos_float(sell_qty, default=None) is None:
         print(f"No can sell (sell_qty={sell_qty})")
-        if prev_tp_state:
-            _TP_RIDE_STATE[symbol] = prev_tp_state
-            _save_mt_state()
-        return False
+        return _restore_tp_state()
     bypass_pg = current_price < snapshot.avg_buy_price or bool(tp_decision.forced)
     tp_intent_id = (pending_tp or {}).get("intent_id") or f"mt_tp_{symbol}_{math.trunc(current_time_s)}"
     tp_cid = (pending_tp or {}).get("client_order_id")
@@ -947,10 +947,7 @@ def _execute_take_profit(
     is_forced_tp = bool(tp_decision.forced)
     cur_px_f = safe_pos_float(current_price, default=None)
     if not is_forced_tp and cur_px_f is None:
-        if prev_tp_state:
-            _TP_RIDE_STATE[symbol] = prev_tp_state
-            _save_mt_state()
-        return False
+        return _restore_tp_state()
     prov_name = resolve_symbol_provider_name(
         symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
     ) or ""
@@ -969,10 +966,7 @@ def _execute_take_profit(
     ):
         tp_price = cur_px_f
     if not is_forced_tp and safe_pos_float(tp_price, default=None) is None:
-        if prev_tp_state:
-            _TP_RIDE_STATE[symbol] = prev_tp_state
-            _save_mt_state()
-        return False
+        return _restore_tp_state()
     place_kw = _build_mt_place_kwargs(
         inst=inst,
         symbol=symbol,

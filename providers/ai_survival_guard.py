@@ -1127,21 +1127,11 @@ def evaluate_ai_tokenized_equity_sell_guard(
 
     if req_cd_h > 0.0:
         cur_iid = _extract_intent_id(intent)
-        items = existing_intents if isinstance(existing_intents, list) else []
-        canceled_oids = _collect_canceled_order_ids(items, exclude_iid=cur_iid)
         cd_sec = req_cd_h * 3600.0
         latest_sell_ts = 0.0
-        for it in items:
-            if not isinstance(it, dict) or (cur_iid and _extract_intent_id(it) == cur_iid):
-                continue
-            if not _is_filled_ai_intent(it, canceled_oids):
-                continue
-            if extract_intent_side(it) != "SELL":
-                continue
-            if not symbols_match_intent_scope_and_quote(
-                it.get("symbol"), sym, venue_a=it.get("venue"), venue_b=ven
-            ):
-                continue
+        for it in _iter_symbol_filled_ai_intents(
+            existing_intents, sym, ven, exclude_iid=cur_iid, side="SELL"
+        ):
             ts_s = _extract_intent_exec_ts(it, max_ts=eff_now + 60.0)
             if 0.0 < ts_s <= eff_now + 60.0 and ts_s > latest_sell_ts:
                 latest_sell_ts = ts_s
@@ -1155,6 +1145,31 @@ def evaluate_ai_tokenized_equity_sell_guard(
             )
 
     return True, "", metrics
+
+
+def _iter_symbol_filled_ai_intents(
+    existing_intents: Any,
+    symbol: str,
+    venue: Optional[str],
+    *,
+    exclude_iid: str = "",
+    side: Optional[str] = None,
+):
+    """Yield filled AI intents matching ``(symbol, venue)`` (optionally filtered by ``side``)."""
+    items = existing_intents if isinstance(existing_intents, list) else []
+    canceled_oids = _collect_canceled_order_ids(items, exclude_iid=exclude_iid)
+    for it in items:
+        if not isinstance(it, dict) or (exclude_iid and _extract_intent_id(it) == exclude_iid):
+            continue
+        if not _is_filled_ai_intent(it, canceled_oids):
+            continue
+        if side is not None and extract_intent_side(it) != side:
+            continue
+        if not symbols_match_intent_scope_and_quote(
+            it.get("symbol"), symbol, venue_a=it.get("venue"), venue_b=venue
+        ):
+            continue
+        yield it
 
 
 def _signed_flip_edge_pct(side: str, ref_opp_px: float, cur_px: float) -> Optional[float]:
@@ -1217,20 +1232,10 @@ def evaluate_ai_annual_low_sell_guard(
     ref_cost = safe_pos_float(cost_basis_px, default=None)
     if ref_cost is None:
         cur_iid = _extract_intent_id(intent)
-        items = existing_intents if isinstance(existing_intents, list) else []
-        canceled_oids = _collect_canceled_order_ids(items, exclude_iid=cur_iid)
         latest_buy_ts = 0.0
-        for it in items:
-            if not isinstance(it, dict) or (cur_iid and _extract_intent_id(it) == cur_iid):
-                continue
-            if not _is_filled_ai_intent(it, canceled_oids):
-                continue
-            if extract_intent_side(it) != "BUY":
-                continue
-            if not symbols_match_intent_scope_and_quote(
-                it.get("symbol"), symbol, venue_a=it.get("venue"), venue_b=venue
-            ):
-                continue
+        for it in _iter_symbol_filled_ai_intents(
+            existing_intents, symbol, venue, exclude_iid=cur_iid, side="BUY"
+        ):
             it_ts = _extract_intent_exec_ts(it)
             it_px = safe_pos_float(_extract_intent_exec_price(it), default=None)
             if it_px is not None and it_ts >= latest_buy_ts:
@@ -1333,22 +1338,12 @@ def evaluate_ai_ping_pong_guard(
     if cd_min <= 0.0 and cap_flips <= 0:
         return True, "", {}
 
-    items = existing_intents if isinstance(existing_intents, list) else []
-    canceled_oids = _collect_canceled_order_ids(items, exclude_iid=cur_iid)
     whipsaw_cutoff = eff_now - _WHIPSAW_WINDOW_SEC
 
     sym_fills: list[tuple[float, str, float, dict[str, Any]]] = []
     latest_opp_ai: Optional[tuple[float, float, dict[str, Any]]] = None
     latest_same_ai_ts = 0.0
-    for it in items:
-        if not isinstance(it, dict) or (cur_iid and _extract_intent_id(it) == cur_iid):
-            continue
-        if not _is_filled_ai_intent(it, canceled_oids):
-            continue
-        if not symbols_match_intent_scope_and_quote(
-            it.get("symbol"), symbol, venue_a=it.get("venue"), venue_b=venue
-        ):
-            continue
+    for it in _iter_symbol_filled_ai_intents(existing_intents, symbol, venue, exclude_iid=cur_iid):
         it_side = extract_intent_side(it)
         if it_side not in ("BUY", "SELL"):
             continue

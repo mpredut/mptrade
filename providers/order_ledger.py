@@ -41,13 +41,14 @@ from cachepaths import (
     order_ledger_active_path,
     order_ledger_closed_path,
     order_ledger_events_path,
-    resolve_cachedb_filepath,
 )
 from instrument_registry import canonical_balance_asset_key, canonical_display_symbol
 from providers.order_id_context import (
+    GENERIC_WRAPPER_OWNERS,
     all_correlatable_client_order_ids,
     derive_venue_128bit_client_order_id,
     extract_client_order_id,
+    is_unresolved_order_owner,
     resolve_order_origin,
     resolve_order_owner,
 )
@@ -56,7 +57,6 @@ from providers.order_status_ssot import (
     TERMINAL_AUDIT_VENUE_STATUSES,
     classify_order_evidence_state,
     classify_terminal_non_fill_bucket,
-    is_open_working_status,
     is_terminal_non_fill_venue_status,
 )
 from state_io import (
@@ -68,18 +68,6 @@ from state_stores.orders_active import OrdersActiveStore
 
 ORDER_LEDGER_SCHEMA_VERSION = 1
 _EVENT_WRITE_LOCK = threading.Lock()
-_GENERIC_WRAPPER_OWNERS = frozenset({
-    "unspecified",
-    "unknown",
-    "market_api",
-    "market_api_py",
-    "instrument",
-    "instrument_py",
-    "strategy_executor",
-    "strategy_executor_py",
-    "order_retry_worker",
-    "order_retry_worker_py",
-})
 
 
 class OrderLedgerState(StringEnum):
@@ -99,14 +87,6 @@ class OrderLedgerState(StringEnum):
     FAILED = "FAILED"
 
 
-ACTIVE_LEDGER_STATES: frozenset[str] = frozenset({
-    OrderLedgerState.INTENT.value,
-    OrderLedgerState.SUBMITTED.value,
-    OrderLedgerState.SUBMIT_UNKNOWN.value,
-    OrderLedgerState.OPEN.value,
-    OrderLedgerState.PARTIAL.value,
-    OrderLedgerState.CANCELING.value,
-})
 TERMINAL_LEDGER_STATES: frozenset[str] = frozenset({
     OrderLedgerState.FILLED.value,
     OrderLedgerState.CANCELED.value,
@@ -312,13 +292,13 @@ def _norm_owner(owner: object = None, *, cid: Optional[str] = None) -> Optional[
     cid_owner: Optional[str] = None
     if cid:
         inferred = resolve_order_owner(cid)
-        if inferred and inferred not in ("unspecified", "unknown") and not inferred.startswith("alt:"):
+        if not is_unresolved_order_owner(inferred):
             cid_owner = inferred
     clean = clean_scalar_str(owner)
     if clean:
         norm = sanitize_identifier(clean, default="", sep="_", allow_dots_hyphens=False, strip_chars="_").lower()
         if norm and not norm.startswith("alt_"):
-            if norm not in _GENERIC_WRAPPER_OWNERS:
+            if norm not in GENERIC_WRAPPER_OWNERS:
                 return norm
             if cid_owner:
                 return cid_owner
@@ -689,7 +669,7 @@ def apply_order_event(
     if vid:
         rec["vid"] = vid
     if (owner := _norm_owner(event.get("owner"), cid=cid or clean_order_id(rec.get("cid")))) and (
-        not rec.get("owner") or rec.get("owner") in _GENERIC_WRAPPER_OWNERS or rec.get("owner") == "external"
+        is_unresolved_order_owner(rec.get("owner"), include_wrappers=True, include_external=True)
     ):
         rec["owner"] = owner
     cur_state = str(rec.get("state") or OrderLedgerState.INTENT.value)
@@ -1378,21 +1358,6 @@ class OrderLedgerReader(FileOrderLedgerBase):
         if fname.startswith(ORDER_LEDGER_EVENTS_PREFIX) and fname.endswith(".jsonl"):
             return fname[len(ORDER_LEDGER_EVENTS_PREFIX) : -len(".jsonl")]
         return ""
-
-    def earliest_event_day(self) -> str:
-        """Return earliest UTC day ``YYYY-MM-DD`` present in ``order_events_*.jsonl``, or ``''``."""
-        for fpath in self.list_event_files():
-            if day := self._event_file_day(fpath):
-                return day
-        return ""
-
-    def earliest_event_ts(self) -> float:
-        """Return earliest positive epoch timestamp present in the first ``order_events_*.jsonl`` file, or ``0.0``."""
-        for fpath in self.list_event_files():
-            for row in read_jsonl_dicts(fpath):
-                if (ts_v := safe_pos_float(row.get("ts"), default=None)) is not None:
-                    return ts_v
-        return 0.0
 
     def iter_audit_compat_records(
         self,

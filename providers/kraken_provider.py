@@ -471,10 +471,6 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
         return safe_nonneg_float(raw_val, default=None), None
 
     @staticmethod
-    def _parse_balance_value(raw_val: object) -> Optional[float]:
-        return KrakenProvider._parse_balance_free_and_hold(raw_val)[0]
-
-    @staticmethod
     def _lookup_balance_candidates_with_hold(
         bal: dict, candidates: tuple[str, ...] | List[str]
     ) -> tuple[bool, Optional[float], Optional[float]]:
@@ -1184,32 +1180,19 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
         if self._cli is not None:
             try:
                 self._cli.balance()
-                return {
-                    "venue": "kraken",
-                    "status": "ok",
-                    "severity": "ok",
-                    "alert": False,
-                    "checked_profiles": ["injected"],
-                }
+                return self._auth_health_result("ok", checked_profiles=["injected"])
             except Exception as exc:  # noqa: BLE001
                 if self._is_kraken_auth_error(exc):
-                    return {
-                        "venue": "kraken",
-                        "status": "auth_failed",
-                        "severity": "critical",
-                        "alert": True,
-                        "message": (
+                    return self._auth_health_result(
+                        "auth_failed",
+                        message=(
                             f"Kraken API authentication failed ({exc}). "
                             "Verify API key/secret validity, expiry, and permissions in Kraken Settings -> API and kraken/.env."
                         ),
-                    }
-                return {
-                    "venue": "kraken",
-                    "status": "check_error",
-                    "severity": "ok",
-                    "alert": False,
-                    "message": f"Kraken Balance auth probe failed transiently: {exc}",
-                }
+                    )
+                return self._auth_health_result(
+                    "check_error", message=f"Kraken Balance auth probe failed transiently: {exc}"
+                )
 
         values = env_values_map(
             _KRAKEN_DIR,
@@ -1231,54 +1214,39 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
             try:
                 creds = kraken_credentials(role, values=values)
             except (CredentialConfigurationError, CredentialProfileMissingError) as exc:
-                return {
-                    "venue": "kraken",
-                    "profile": role,
-                    "status": "invalid_key",
-                    "severity": "critical",
-                    "alert": True,
-                    "message": (
+                return self._auth_health_result(
+                    "invalid_key",
+                    profile=role,
+                    message=(
                         f"Kraken '{role}' credentials are missing or incomplete ({exc}). "
                         "Verify Kraken API key/secret entries in kraken/.env."
                     ),
-                }
+                )
             try:
                 cli = self.build_client(creds.key, creds.secret)
                 cli.balance()
                 checked_profiles.append(creds.profile)
             except Exception as exc:  # noqa: BLE001
                 if self._is_kraken_auth_error(exc):
-                    return {
-                        "venue": "kraken",
-                        "profile": creds.profile,
-                        "status": "auth_failed",
-                        "severity": "critical",
-                        "alert": True,
-                        "message": (
+                    return self._auth_health_result(
+                        "auth_failed",
+                        profile=creds.profile,
+                        message=(
                             f"Kraken '{creds.profile}' API key rejected ({exc}). "
                             "Verify key expiry, permissions, and secrets in Kraken Settings -> API and kraken/.env."
                         ),
-                    }
+                    )
                 transient_errors.append(f"{creds.profile}: {exc}")
 
         if transient_errors and not checked_profiles:
-            return {
-                "venue": "kraken",
-                "status": "check_error",
-                "severity": "ok",
-                "alert": False,
-                "message": f"Kraken auth probe transient error: {'; '.join(transient_errors)}",
-            }
-        out: dict[str, Any] = {
-            "venue": "kraken",
-            "status": "ok",
-            "severity": "ok",
-            "alert": False,
-            "checked_profiles": checked_profiles,
-        }
+            return self._auth_health_result(
+                "check_error",
+                message=f"Kraken auth probe transient error: {'; '.join(transient_errors)}",
+            )
+        extra: dict[str, Any] = {"checked_profiles": checked_profiles}
         if transient_errors:
-            out["partial_check_errors"] = transient_errors
-        return out
+            extra["partial_check_errors"] = transient_errors
+        return self._auth_health_result("ok", **extra)
 
     def pair_precision(self, symbol: str) -> Optional[PairPrecision]:
         try:
@@ -1450,13 +1418,6 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
             elif side == "s":
                 sell_usd += px * qty
         return round(buy_usd - sell_usd, 0), round(buy_usd + sell_usd, 0)
-
-    @classmethod
-    def extract_spot_cvd_15m_usd(
-        cls, raw_data: Any, *, since_ts: float = 0.0
-    ) -> Optional[float]:
-        flow = cls.extract_spot_flow_15m_usd(raw_data, since_ts=since_ts)
-        return flow[0] if flow is not None else None
 
     def fetch_historical_ohlc_points(
         self,

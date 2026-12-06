@@ -386,21 +386,25 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             )
 
     # -- Read-only spot account access. ----------------------------------------
+    def _fetch_spot_balances_raw(self) -> Optional[list]:
+        if (c := self._hl()) is None:
+            return None
+        addr = self._env_account_address(c, env=self._hl_env_map())
+        if not addr:
+            return None
+        user_state = _call_hl_info_read(c.info.spot_user_state, addr)
+        if not isinstance(user_state, dict):
+            return None
+        balances = user_state.get("balances")
+        return balances if isinstance(balances, list) else None
+
     def free_and_locked_balance(self, asset: str) -> Optional[tuple[float, Optional[float]]]:
         """Return atomic ``(free, hold)`` spot balance from a single ``spot_user_state`` query."""
         if (asset_u := clean_upper_scalar(asset)) is None:
             return None
-        if (c := self._hl()) is None:
-            return None
         try:
-            addr = self._env_account_address(c, env=self._hl_env_map())
-            if not addr:
-                return None
-            user_state = _call_hl_info_read(c.info.spot_user_state, addr)
-            if not isinstance(user_state, dict):
-                return None
-            balances = user_state.get("balances")
-            if not isinstance(balances, list):
+            balances = self._fetch_spot_balances_raw()
+            if balances is None:
                 return None
             target_coins = [asset_u]
             if asset_u not in {"USDC", "USDT", "USD"}:
@@ -432,17 +436,9 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         self, assets: Optional[Sequence[str]] = None
     ) -> Optional[dict[str, tuple[float, Optional[float]]]]:
         """Fetch all Hyperliquid spot ``(free, hold)`` balances in one ``spot_user_state`` call."""
-        if (c := self._hl()) is None:
-            return None
         try:
-            addr = self._env_account_address(c, env=self._hl_env_map())
-            if not addr:
-                return None
-            user_state = _call_hl_info_read(c.info.spot_user_state, addr)
-            if not isinstance(user_state, dict):
-                return None
-            balances = user_state.get("balances")
-            if not isinstance(balances, list):
+            balances = self._fetch_spot_balances_raw()
+            if balances is None:
                 return None
             out: dict[str, tuple[float, Optional[float]]] = {}
             for b in balances:
@@ -853,6 +849,13 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                 return "keep_resting"
             return None
 
+        def _raise_if_classified(val, cause: Optional[BaseException] = None) -> None:
+            kind = _classify_replace_rejection(val)
+            if kind == "fallback":
+                raise SubmissionRefused("replace_not_attempted") from cause
+            if kind == "keep_resting":
+                raise SubmissionRefused(f"hyperliquid_replace_rejected:{val}") from cause
+
         try:
             ok, new_oid, msg = signer.modify_spot_order(
                 oid_i,
@@ -868,19 +871,11 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             raise
         except Exception as exc:  # noqa: BLE001
             print(f"[HL] replace_order({symbol},{oid_i}) failed: {exc}")
-            kind = _classify_replace_rejection(exc)
-            if kind == "fallback":
-                raise SubmissionRefused("replace_not_attempted") from exc
-            if kind == "keep_resting":
-                raise SubmissionRefused(f"hyperliquid_replace_rejected:{exc}") from exc
+            _raise_if_classified(exc, exc)
             return None
         if not ok:
             print(f"[HL] replace_order({symbol},{oid_i}) rejected: {msg}")
-            kind = _classify_replace_rejection(msg)
-            if kind == "fallback":
-                raise SubmissionRefused("replace_not_attempted")
-            if kind == "keep_resting":
-                raise SubmissionRefused(f"hyperliquid_replace_rejected:{msg}")
+            _raise_if_classified(msg)
             return None
         clean_oid = extract_order_id(new_oid, default=None)
         if not clean_oid and client_order_id is not None:
@@ -975,7 +970,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         if not self._client_tried and not self._env_loaded:
             self._load_env()
         if not self.execution_enabled():
-            return {"venue": "hyperliquid", "status": "disabled", "severity": "ok", "alert": False}
+            return self._auth_health_result("disabled")
         eff_now = safe_pos_float(now_ts, default=None) or time.time()
         try:
             signer = self._signer()
@@ -984,32 +979,22 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             is_key_err = isinstance(exc, ValueError) or any(
                 tok in exc_low
                 for tok in (
-                    "hl_secret_key missing",
-                    "non-hexadecimal",
-                    "odd-length",
-                    "private key",
-                    "invalid key",
-                    "hex",
+                    "hl_secret_key missing", "non-hexadecimal", "odd-length",
+                    "private key", "invalid key", "hex",
                 )
             )
             if not is_key_err:
-                return {
-                    "venue": "hyperliquid",
-                    "status": "check_error",
-                    "severity": "ok",
-                    "alert": False,
-                    "message": f"Hyperliquid signer initialization failed transiently ({type(exc).__name__}: {exc}).",
-                }
-            return {
-                "venue": "hyperliquid",
-                "status": "invalid_key",
-                "severity": "critical",
-                "alert": True,
-                "message": (
+                return self._auth_health_result(
+                    "check_error",
+                    message=f"Hyperliquid signer initialization failed transiently ({type(exc).__name__}: {exc}).",
+                )
+            return self._auth_health_result(
+                "invalid_key",
+                message=(
                     f"Hyperliquid HL_SECRET_KEY is invalid or missing ({type(exc).__name__}: {exc}). "
                     "Verify the 0x-prefixed 64-hex private key in hyperliquid/.env."
                 ),
-            }
+            )
         exch = getattr(signer, "exchange", None)
         wallet = getattr(exch, "wallet", None)
         signer_addr = clean_scalar_str(getattr(wallet, "address", None)) or ""
@@ -1020,70 +1005,41 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         elif env_acct:
             acct_addr = env_acct
         else:
-            return {
-                "venue": "hyperliquid",
-                "status": "check_error",
-                "severity": "ok",
-                "alert": False,
-                "message": "Hyperliquid HL_ACCOUNT_ADDRESS is not explicitly configured; cannot verify API agent expiry.",
-            }
+            return self._auth_health_result(
+                "check_error",
+                message="Hyperliquid HL_ACCOUNT_ADDRESS is not explicitly configured; cannot verify API agent expiry.",
+            )
         if not signer_addr or not acct_addr:
-            return {
-                "venue": "hyperliquid",
-                "status": "check_error",
-                "severity": "ok",
-                "alert": False,
-                "message": "Hyperliquid signer or account address unavailable.",
-            }
+            return self._auth_health_result(
+                "check_error", message="Hyperliquid signer or account address unavailable."
+            )
         if not (acct_addr.lower().startswith("0x") and len(acct_addr) == 42):
-            return {
-                "venue": "hyperliquid",
-                "status": "invalid_key",
-                "severity": "critical",
-                "alert": True,
-                "message": (
+            return self._auth_health_result(
+                "invalid_key",
+                message=(
                     f"Hyperliquid HL_ACCOUNT_ADDRESS has invalid length ({len(acct_addr)} chars; expected 42-char 0x address). "
                     "Verify HL_ACCOUNT_ADDRESS in hyperliquid/.env."
                 ),
-            }
+            )
         # Main account private key (non-agent) does not expire via extra_agents.
         if signer_addr.lower() == acct_addr.lower():
-            return {
-                "venue": "hyperliquid",
-                "status": "ok",
-                "severity": "ok",
-                "alert": False,
-                "signer_address": signer_addr,
-                "account_address": acct_addr,
-            }
+            return self._auth_health_result("ok", signer_address=signer_addr, account_address=acct_addr)
         info = getattr(signer, "info", None)
         extra_agents_fn = getattr(info, "extra_agents", None)
         if not callable(extra_agents_fn):
-            return {
-                "venue": "hyperliquid",
-                "status": "check_error",
-                "severity": "ok",
-                "alert": False,
-                "message": "Hyperliquid SDK extra_agents endpoint unavailable.",
-            }
+            return self._auth_health_result(
+                "check_error", message="Hyperliquid SDK extra_agents endpoint unavailable."
+            )
         try:
             agents = _call_hl_info_read(extra_agents_fn, acct_addr)
         except Exception as exc:  # noqa: BLE001
-            return {
-                "venue": "hyperliquid",
-                "status": "check_error",
-                "severity": "ok",
-                "alert": False,
-                "message": f"Hyperliquid extra_agents query failed: {exc}",
-            }
+            return self._auth_health_result(
+                "check_error", message=f"Hyperliquid extra_agents query failed: {exc}"
+            )
         if not isinstance(agents, list):
-            return {
-                "venue": "hyperliquid",
-                "status": "check_error",
-                "severity": "ok",
-                "alert": False,
-                "message": "Hyperliquid extra_agents returned non-list payload.",
-            }
+            return self._auth_health_result(
+                "check_error", message="Hyperliquid extra_agents returned non-list payload."
+            )
         matched = next(
             (
                 item for item in agents
@@ -1093,19 +1049,16 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             None,
         )
         if matched is None:
-            return {
-                "venue": "hyperliquid",
-                "status": "missing_agent",
-                "severity": "critical",
-                "alert": True,
-                "signer_address": signer_addr,
-                "account_address": acct_addr,
-                "message": (
+            return self._auth_health_result(
+                "missing_agent",
+                signer_address=signer_addr,
+                account_address=acct_addr,
+                message=(
                     f"Hyperliquid API agent wallet {signer_addr} is NOT authorized on account {acct_addr} "
                     "(expired or revoked). Re-authorize a new 180-day API wallet at app.hyperliquid.xyz/API "
                     "and update HL_SECRET_KEY in hyperliquid/.env."
                 ),
-            }
+            )
         expiry = self.classify_credential_expiry(
             matched.get("validUntil"),
             now_ts=eff_now,
@@ -1113,60 +1066,45 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             critical_days=critical_days,
         )
         if expiry is None:
-            return {
-                "venue": "hyperliquid",
-                "status": "ok",
-                "severity": "ok",
-                "alert": False,
-                "signer_address": signer_addr,
-                "account_address": acct_addr,
-                "agent_name": clean_scalar_str(matched.get("name")) or "",
-            }
+            return self._auth_health_result(
+                "ok",
+                signer_address=signer_addr,
+                account_address=acct_addr,
+                agent_name=clean_scalar_str(matched.get("name")) or "",
+            )
         exp_status, exp_severity, exp_alert, remaining_days, valid_until_s = expiry
         agent_name = clean_scalar_str(matched.get("name")) or "unnamed"
-        base_info: dict[str, Any] = {
-            "venue": "hyperliquid",
+        base_extra: dict[str, Any] = {
             "signer_address": signer_addr,
             "account_address": acct_addr,
             "agent_name": agent_name,
             "valid_until_ts": valid_until_s,
             "remaining_days": remaining_days,
         }
-        if exp_status == "expired":
-            return {
-                **base_info,
-                "status": exp_status,
-                "severity": exp_severity,
-                "alert": exp_alert,
-                "message": (
-                    f"Hyperliquid API agent '{agent_name}' ({signer_addr}) has EXPIRED. "
-                    "Re-authorize a new 180-day API wallet at app.hyperliquid.xyz/API "
-                    "and update HL_SECRET_KEY in hyperliquid/.env."
-                ),
-            }
-        if exp_status == "critical":
-            return {
-                **base_info,
-                "status": exp_status,
-                "severity": exp_severity,
-                "alert": exp_alert,
-                "message": (
-                    f"Hyperliquid API agent '{agent_name}' ({signer_addr}) expires in {remaining_days:.1f} day(s). "
-                    "Renew at app.hyperliquid.xyz/API and update HL_SECRET_KEY in hyperliquid/.env before trading halts."
-                ),
-            }
-        if exp_status == "expiring_soon":
-            return {
-                **base_info,
-                "status": exp_status,
-                "severity": exp_severity,
-                "alert": exp_alert,
-                "message": (
-                    f"Hyperliquid API agent '{agent_name}' ({signer_addr}) expires in {remaining_days:.1f} day(s). "
-                    "Plan renewal at app.hyperliquid.xyz/API and update HL_SECRET_KEY in hyperliquid/.env."
-                ),
-            }
-        return {**base_info, "status": "ok", "severity": "ok", "alert": False}
+        exp_messages = {
+            "expired": (
+                f"Hyperliquid API agent '{agent_name}' ({signer_addr}) has EXPIRED. "
+                "Re-authorize a new 180-day API wallet at app.hyperliquid.xyz/API "
+                "and update HL_SECRET_KEY in hyperliquid/.env."
+            ),
+            "critical": (
+                f"Hyperliquid API agent '{agent_name}' ({signer_addr}) expires in {remaining_days:.1f} day(s). "
+                "Renew at app.hyperliquid.xyz/API and update HL_SECRET_KEY in hyperliquid/.env before trading halts."
+            ),
+            "expiring_soon": (
+                f"Hyperliquid API agent '{agent_name}' ({signer_addr}) expires in {remaining_days:.1f} day(s). "
+                "Plan renewal at app.hyperliquid.xyz/API and update HL_SECRET_KEY in hyperliquid/.env."
+            ),
+        }
+        if exp_status in exp_messages:
+            return self._auth_health_result(
+                exp_status,
+                severity=exp_severity,
+                alert=exp_alert,
+                message=exp_messages[exp_status],
+                **base_extra,
+            )
+        return self._auth_health_result("ok", **base_extra)
 
     def pair_precision(self, symbol: str):
         self.validate_symbol(symbol)
@@ -1302,13 +1240,6 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         if parsed_any:
             return (round(buy_usd - sell_usd, 0), round(buy_usd + sell_usd, 0))
         return (0.0, 0.0) if skipped_old else None
-
-    @classmethod
-    def extract_spot_cvd_15m_usd(
-        cls, raw_data: Any, *, since_ts: float = 0.0
-    ) -> Optional[float]:
-        flow = cls.extract_spot_flow_15m_usd(raw_data, since_ts=since_ts)
-        return flow[0] if flow is not None else None
 
     def ohlc_series(self, symbol: str, interval_min: int, *, min_bars: Optional[int] = None) -> ClosedPriceSeries:
         self.validate_symbol(symbol)
