@@ -117,12 +117,7 @@ from instrument_registry import (
 )
 import order_retry as _oq
 from providers.ai_circuit_breaker import (
-    DEFAULT_XSTOCK_SELL_COOLDOWN_HOURS,
-    DEFAULT_XSTOCK_SELL_CRASH_MIN_CONFIDENCE,
-    DEFAULT_XSTOCK_SELL_CRASH_MIN_TARGET_DROP_PCT,
-    DEFAULT_XSTOCK_SELL_MIN_CONFIDENCE,
-    DEFAULT_XSTOCK_SELL_MIN_PROFIT_PCT,
-    DEFAULT_XSTOCK_SELL_MIN_TARGET_DROP_PCT,
+    is_xstock_sell_guard_active,
     parse_intent_circuit_breaker_config,
 )
 from providers.base import MarketDataProvider
@@ -1672,30 +1667,12 @@ class KrakenXstocksCollector(PortfolioCacheCollectorBase):
             else {}
         )
         xs_cb = parse_intent_circuit_breaker_config(guard_conf)
-        xs_min_profit_pct = safe_nonneg_float(
-            xs_cb.get("xstock_sell_min_profit_pct"),
-            default=DEFAULT_XSTOCK_SELL_MIN_PROFIT_PCT,
-        )
-        xs_min_drop_pct = safe_nonneg_float(
-            xs_cb.get("xstock_sell_min_target_drop_pct"),
-            default=DEFAULT_XSTOCK_SELL_MIN_TARGET_DROP_PCT,
-        )
-        xs_min_conf = safe_nonneg_float(
-            xs_cb.get("xstock_sell_min_confidence"),
-            default=DEFAULT_XSTOCK_SELL_MIN_CONFIDENCE,
-        )
-        xs_cooldown_h = safe_nonneg_float(
-            xs_cb.get("xstock_sell_cooldown_hours"),
-            default=DEFAULT_XSTOCK_SELL_COOLDOWN_HOURS,
-        )
-        xs_crash_drop_pct = safe_nonneg_float(
-            xs_cb.get("xstock_sell_crash_min_target_drop_pct"),
-            default=DEFAULT_XSTOCK_SELL_CRASH_MIN_TARGET_DROP_PCT,
-        )
-        xs_crash_conf = safe_nonneg_float(
-            xs_cb.get("xstock_sell_crash_min_confidence"),
-            default=DEFAULT_XSTOCK_SELL_CRASH_MIN_CONFIDENCE,
-        )
+        xs_min_profit_pct = xs_cb["xstock_sell_min_profit_pct"]
+        xs_min_drop_pct = xs_cb["xstock_sell_min_target_drop_pct"]
+        xs_min_conf = xs_cb["xstock_sell_min_confidence"]
+        xs_cooldown_h = xs_cb["xstock_sell_cooldown_hours"]
+        xs_crash_drop_pct = xs_cb["xstock_sell_crash_min_target_drop_pct"]
+        xs_crash_conf = xs_cb["xstock_sell_crash_min_confidence"]
         hold_meta_parts = [p for p in (f"{primary_hold_qty:g} {primary_hold_tok}" if primary_hold_qty > 0 else "", f"cost ${alloc_px:g}" if alloc_px else "", "0bps maker/taker fee") if p]
         bot_rule_parts = [p for p in (f"TP +{bot_tp:g}%" if bot_tp else "", f"Trail {bot_trail:g}%" if bot_trail else "", f"DCA -{bot_dca:g}%" if bot_dca else "") if p]
         bot_rule_sfx = f" ({' / '.join(bot_rule_parts)})" if bot_rule_parts else ""
@@ -1704,9 +1681,7 @@ class KrakenXstocksCollector(PortfolioCacheCollectorBase):
             if bot_observe_only
             else f"kraken_bot.py (by=BOT{bot_rule_sfx})"
         )
-        xs_sell_guard_active = any(
-            v > 0.0 for v in (xs_min_profit_pct, xs_min_drop_pct, xs_min_conf, xs_cooldown_h)
-        )
+        xs_sell_guard_active = is_xstock_sell_guard_active(xs_cb)
         conf_clause = f", confidence >= {xs_min_conf:g}" if xs_min_conf > 0.0 else ""
         cd_clause = f"; {xs_cooldown_h:g}h sell cooldown" if xs_cooldown_h > 0.0 else ""
         crash_clause = (

@@ -7,7 +7,7 @@ executed independently from the gateway, backtests, audits, or CLI tools.
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from botcore import (
     _parse_bool_flag,
@@ -200,6 +200,21 @@ def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
     }
 
 
+def is_xstock_sell_guard_active(cb_cfg: Optional[Mapping[str, Any]]) -> bool:
+    """Return True when any primary tokenized-equity (xStock) SELL guard threshold is enabled (>0)."""
+    if not isinstance(cb_cfg, Mapping):
+        return False
+    return any(
+        (safe_nonneg_float(cb_cfg.get(k), default=0.0) or 0.0) > 0.0
+        for k in (
+            "xstock_sell_min_profit_pct",
+            "xstock_sell_min_target_drop_pct",
+            "xstock_sell_min_confidence",
+            "xstock_sell_cooldown_hours",
+        )
+    )
+
+
 def evaluate_ai_intent_circuit_breaker(
     intent: dict[str, Any],
     existing_intents: list[dict[str, Any]],
@@ -381,6 +396,7 @@ __all__ = [
     "DEFAULT_XSTOCK_SELL_MIN_PROFIT_PCT",
     "DEFAULT_XSTOCK_SELL_MIN_TARGET_DROP_PCT",
     "evaluate_ai_intent_circuit_breaker",
+    "is_xstock_sell_guard_active",
     "normalize_advisory_mode",
     "parse_intent_circuit_breaker_config",
 ]

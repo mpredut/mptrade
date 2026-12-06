@@ -591,6 +591,25 @@ def _find_near_12m_swing_low(
     return best_px, best_abs_dist
 
 
+def _extract_pt_live_extremes(pt_entry: Any) -> Tuple[Optional[float], Optional[float]]:
+    """Extract intraday/7d live low and high bounds from a ``prices_and_trends`` entry."""
+    if not isinstance(pt_entry, Mapping):
+        return None, None
+    lo_cands = [v for k in ("low_15m", "low_24h", "low_7d") if (v := safe_pos_float(pt_entry.get(k), default=None)) is not None]
+    hi_cands = [v for k in ("high_15m", "high_24h", "high_7d") if (v := safe_pos_float(pt_entry.get(k), default=None)) is not None]
+    return (min(lo_cands) if lo_cands else None), (max(hi_cands) if hi_cands else None)
+
+
+def _symbol_matches_scope(raw_sym: str, scope_s: str) -> bool:
+    """Return True when ``raw_sym`` belongs to ``asset_scope`` ('crypto' | 'equities' | 'all')."""
+    is_eq = is_equity_symbol(raw_sym)
+    if scope_s in ("equities", "equity"):
+        return is_eq
+    if scope_s == "crypto":
+        return not is_eq
+    return True
+
+
 def _resolve_scope_deployable_cash_usd(
     portfolio_summary: Mapping[str, Any],
     scope_s: str,
@@ -642,12 +661,7 @@ def _resolve_scope_deployable_cash_usd(
             if not isinstance(pos, Mapping):
                 continue
             raw_sym = str(pos.get("disp_symbol") or pos.get("symbol") or "").strip()
-            if not raw_sym:
-                continue
-            is_eq = is_equity_symbol(raw_sym)
-            if is_eq_scope and not is_eq:
-                continue
-            if scope_s == "crypto" and is_eq:
+            if not raw_sym or not _symbol_matches_scope(raw_sym, scope_s):
                 continue
             if (mb := safe_nonneg_float(pos.get("effective_max_buy_usd"), default=None)) is not None:
                 best_buy = max(best_buy, mb)
@@ -694,22 +708,9 @@ def format_long_horizon_section_lines(
                 continue
             if pt_map and not (sym_s in pt_map or canonical_base_asset(sym_s) == "BTC" or is_tok):
                 continue
-        live_px = None
-        live_lo = None
-        live_hi = None
         pt_entry = pt_map.get(sym_s)
-        if isinstance(pt_entry, Mapping):
-            live_px = safe_pos_float(pt_entry.get("price"), default=None)
-            lo_cands = [
-                v for k in ("low_15m", "low_24h", "low_7d")
-                if (v := safe_pos_float(pt_entry.get(k), default=None)) is not None
-            ]
-            hi_cands = [
-                v for k in ("high_15m", "high_24h", "high_7d")
-                if (v := safe_pos_float(pt_entry.get(k), default=None)) is not None
-            ]
-            live_lo = min(lo_cands) if lo_cands else None
-            live_hi = max(hi_cands) if hi_cands else None
+        live_px = safe_pos_float(pt_entry.get("price"), default=None) if isinstance(pt_entry, Mapping) else None
+        live_lo, live_hi = _extract_pt_live_extremes(pt_entry)
         if live_px is None and ex_map:
             live_px = safe_pos_float(ex_map.get(sym_s), default=None) or safe_pos_float(
                 ex_map.get(sym_s.upper()), default=None
@@ -1207,7 +1208,6 @@ def _collect_conditional_12m_chart_candidates(
     tradable: Sequence[Any] = raw_tradable if isinstance(raw_tradable, (list, tuple)) else ()
 
     scope_s = str(asset_scope or "all").strip().lower()
-    is_eq_scope = scope_s in ("equities", "equity")
     pt_map = prices_and_trends if isinstance(prices_and_trends, Mapping) else {}
     ex_map = extra_live_prices if isinstance(extra_live_prices, Mapping) else {}
     deployable_cash_usd = _resolve_scope_deployable_cash_usd(portfolio_summary, scope_s)
@@ -1275,13 +1275,6 @@ def _collect_conditional_12m_chart_candidates(
             or (isinstance(lh_item.get("recent_daily_bars"), list) and lh_item.get("recent_daily_bars"))
         )
 
-    def _live_extremes(pt_entry: Any) -> Tuple[Optional[float], Optional[float]]:
-        if not isinstance(pt_entry, Mapping):
-            return None, None
-        lo_cands = [v for k in ("low_15m", "low_24h", "low_7d") if (v := safe_pos_float(pt_entry.get(k), default=None)) is not None]
-        hi_cands = [v for k in ("high_15m", "high_24h", "high_7d") if (v := safe_pos_float(pt_entry.get(k), default=None)) is not None]
-        return (min(lo_cands) if lo_cands else None), (max(hi_cands) if hi_cands else None)
-
     candidates: List[Dict[str, Any]] = []
     seen_syms: set[str] = set()
     held_syms: set[str] = set()
@@ -1292,15 +1285,10 @@ def _collect_conditional_12m_chart_candidates(
         if not isinstance(pos, Mapping):
             continue
         raw_sym = str(pos.get("disp_symbol") or pos.get("symbol") or "").strip()
-        if not raw_sym:
+        if not raw_sym or not _symbol_matches_scope(raw_sym, scope_s):
             continue
         sym_u = raw_sym.upper()
         sym_ck = clean_symbol_key(raw_sym) or sym_u
-        is_eq = is_equity_symbol(raw_sym)
-        if is_eq_scope and not is_eq:
-            continue
-        if scope_s == "crypto" and is_eq:
-            continue
 
         pos_max_buy = safe_nonneg_float(pos.get("effective_max_buy_usd"), default=None)
         if pos_max_buy is not None:
@@ -1337,7 +1325,7 @@ def _collect_conditional_12m_chart_candidates(
         if sym_u in seen_syms or lh_sym.upper() in seen_syms:
             continue
 
-        live_lo, live_hi = _live_extremes(pt_entry)
+        live_lo, live_hi = _extract_pt_live_extremes(pt_entry)
         rec = recalculate_long_horizon_with_live_price(lh_item, live_px, live_low=live_lo, live_high=live_hi)
         pos52_v = safe_float(rec.get("pos_52w_pct"), default=None)
 
@@ -1413,12 +1401,7 @@ def _collect_conditional_12m_chart_candidates(
                 or sym_u in _NON_TRADABLE_MACRO_BENCHMARKS
             ):
                 continue
-            if is_kraken_tokenized_asset(raw_sym):
-                continue
-            is_eq = is_equity_symbol(raw_sym)
-            if is_eq_scope and not is_eq:
-                continue
-            if scope_s == "crypto" and is_eq:
+            if is_kraken_tokenized_asset(raw_sym) or not _symbol_matches_scope(raw_sym, scope_s):
                 continue
             sym_mb = explicit_max_buy_by_sym.get(sym_u)
             if sym_mb is None:
@@ -1444,7 +1427,7 @@ def _collect_conditional_12m_chart_candidates(
             if live_px is None:
                 continue
 
-            live_lo, live_hi = _live_extremes(pt_entry)
+            live_lo, live_hi = _extract_pt_live_extremes(pt_entry)
             rec = recalculate_long_horizon_with_live_price(lh_item, live_px, live_low=live_lo, live_high=live_hi)
             pos52_v = safe_float(rec.get("pos_52w_pct"), default=None)
             near_sw_px, near_sw_dist = _find_near_12m_swing_low(
