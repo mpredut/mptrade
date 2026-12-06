@@ -16,9 +16,8 @@
 # Macro risk-off; keep extra cash buffer into FOMC.
 # [EQUITIES]
 # SPCX_US_EQ: High-conviction swing; prefer trimming only on multi-day extension.
-
 TTL: 5d
 [CRYPTO]
-Operator preferences (temporary context, no fixed price targets):
-Horizon: multi-day swing; comfortable actively deploying idle cash into constructive dips and setups rather than staying parked in cash.
-HYPEUSDC (Hyperliquid): prefer holding multi-day through underwater drawdowns rather than cutting at a loss; only exit HYPE at a loss on a severe, confirmed breakdown.
+Horizon: multi-day swing; actively deploy idle cash into constructive dips/setups.
+HYPEUSDC: hold multi-day through mild underwater pullbacks; exit at a loss only on a confirmed 4h/1d breakdown.
+
