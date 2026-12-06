@@ -207,3 +207,19 @@ Fill of the limit: now = it reaches the current price, later = the price comes b
 -- last sample 60s old: 2 entries; fill of the limit at offsets (0.05, 0.1, 0.2)%
    23 Nov 14:17 UTC  entered   0s after the first trigger  sample 67.996  current 68.1755  gap +0.264%  later / later / later
    04 Dec 23:49 UTC  entered   0s after the first trigger  sample 61.724  current 61.5775  gap -0.237%  now / now / now
+
+===== The short-trend gate (GT_S) at the rise triggers (gts_replay.py) =====
+Source: the PROD dense archive. GT_S defers a BUY near the market while the price falls over the fast
+window (222 s) beyond its noise floor; the rise entry is retried every 30 s for 5 minutes, then dropped.
+
+===== ARBUSDC: GT_S verdict for a BUY at the rise triggers (fast window 222s) =====
+  04 Nov 15:04 UTC  at trigger: pass (slope +2.394e-05, floor 3.730e-06)  next 5 min every 30s: PPPPPP..PPP  first entry possible: +0s
+  23 Nov 14:14 UTC  at trigger: pass (slope +1.332e-05, floor 2.109e-06)  next 5 min every 30s: PP.PPPPPPDD  first entry possible: +0s
+  03 Dec 14:26 UTC  at trigger: pass (slope +7.897e-06, floor 1.642e-06)  next 5 min every 30s: PPPPPPPPPPP  first entry possible: +0s
+  05 Dec 14:15 UTC  at trigger: pass (slope +3.738e-06, floor 2.125e-06)  next 5 min every 30s: P.PPPPPPPPP  first entry possible: +0s
+===== HYPEUSDC: GT_S verdict for a BUY at the rise triggers (fast window 222s) =====
+  15 Nov 03:01 UTC  at trigger: pass (slope +5.395e-03, floor 1.273e-03)  next 5 min every 30s: PPP........  first entry possible: +0s
+  23 Nov 14:16 UTC  at trigger: pass (slope +1.071e-02, floor 1.944e-03)  next 5 min every 30s: PPPPPPPPPDD  first entry possible: +0s
+  03 Dec 13:56 UTC  at trigger: pass (slope +6.495e-03, floor 1.378e-03)  next 5 min every 30s: P..........  first entry possible: +0s
+  04 Dec 23:49 UTC  at trigger: DEFERRED (slope -2.528e-03, floor 8.648e-04)  next 5 min every 30s: D..........  first entry possible: never in 5 min
+legend: P = rise still triggers and GT_S passes, D = triggers but GT_S defers, . = rise no longer triggers

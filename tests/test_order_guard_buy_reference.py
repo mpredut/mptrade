@@ -241,7 +241,7 @@ class BuyReferenceSwitchTest(unittest.TestCase):
                 self.assertTrue(order_guard.profit_guard(
                     provider, "TAOUSDC", "BUY", 298.0, 1.15, window_ref=216.28))
 
-    def _ai_window_case(self, mode, verdict, side="BUY"):
+    def _ai_window_case(self, mode, verdict, side="BUY", price_trend="flat"):
         """Run one dynamic-mode check under an advisor verdict; return (allowed, window hours asked of the venue)."""
         provider = _OrdersProvider(last_fill=216.28)
         asked = []
@@ -250,7 +250,7 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         refs = dict(binance_buy_reference="dynamic", binance_sell_reference="dynamic", dynamic_window_ai_bias_mode=mode)
         order_guard._AI_BIAS_MEMO.clear()
         with patch.object(order_guard, "_MARGINS", _margins(**refs)), \
-                patch.object(order_guard, "_symbol_trend", return_value="flat"), \
+                patch.object(order_guard, "_symbol_trend", return_value=price_trend), \
                 patch.object(order_guard, "load_cached_sentiment_advisor_eval", return_value=verdict):
             allowed = order_guard.profit_guard(provider, "TAOUSDC", side, 293.0, 1.15, window_ref=None)
             # The window the venue reference is built with (Instrument.place) is the same one.
@@ -269,9 +269,15 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         self.assertEqual(self._ai_window_case("shadow", bullish)[1], [24.0, 24.0])
         self.assertEqual(self._ai_window_case("enforce", bullish)[1], [8.0, 8.0])
         self.assertEqual(self._ai_window_case("enforce", defensive)[1], [72.0, 72.0])
-        # A cautious, stale or missing verdict never moves the window; a SELL never reads the advisor.
+        # A cautious, stale or missing verdict never moves the window, whatever the price trend reads;
+        # a SELL never reads the advisor.
         for verdict in (cautious, stale, None):
             self.assertEqual(self._ai_window_case("enforce", verdict)[1], [24.0, 24.0])
+            self.assertEqual(self._ai_window_case("enforce", verdict, price_trend="bear")[1], [72.0, 72.0])
+            self.assertEqual(self._ai_window_case("enforce", verdict, price_trend="bull")[1], [8.0, 8.0])
+        # A directional verdict replaces the price trend in both directions.
+        self.assertEqual(self._ai_window_case("enforce", bullish, price_trend="bear")[1], [8.0, 8.0])
+        self.assertEqual(self._ai_window_case("enforce", defensive, price_trend="bull")[1], [72.0, 72.0])
         self.assertEqual(self._ai_window_case("enforce", defensive, side="SELL")[1], [24.0, 24.0])
         self.assertEqual(order_guard.ai_bias_buy_trend(margins=_margins(dynamic_window_ai_bias_mode="off")), (None, "off"))
 

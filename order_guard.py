@@ -426,8 +426,9 @@ _AI_BIAS_MEMO: dict = {}
 def ai_bias_buy_trend(now: Optional[float] = None, *, margins=None) -> Tuple[Optional[str], str]:
     """Return ``(trend, mode)`` for the BUY profit window.
 
-    ``trend`` is how the SentimentAdvisor reads the market (``bull`` | ``flat`` | ``bear``), or None when
-    ``dynamic_window_ai_bias_mode`` is off or its verdict is missing or stale; ``mode`` is that setting.
+    ``trend`` is the SentimentAdvisor's directional read of the market (``bull`` | ``bear``), or None when
+    ``dynamic_window_ai_bias_mode`` is off, its verdict is missing or stale, or it reads neither: the price
+    trend then stands. ``mode`` is that setting.
     """
     m = _load_margins() if margins is None else margins
     mode = validate_guard_mode_cfg(m["dynamic_window_ai_bias_mode"], "dynamic_window_ai_bias_mode")
@@ -444,7 +445,8 @@ def ai_bias_buy_trend(now: Optional[float] = None, *, margins=None) -> Tuple[Opt
     verdict = _AI_BIAS_MEMO["verdict"]
     if not isinstance(verdict, dict) or not is_cache_fresh(verdict.get("ts"), now_ts, _AI_BIAS_MAX_AGE_SEC):
         return None, mode
-    return sentiment_buy_regime(verdict), mode
+    regime = sentiment_buy_regime(verdict)
+    return (None if regime == "flat" else regime), mode
 
 
 def get_window_cfg(

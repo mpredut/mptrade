@@ -1453,6 +1453,45 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             with patch.object(inst, "price", return_value=None):
                 self.assertEqual(_reason("BUY", deep), "trend_deferred")
 
+    def test_vexecutor_orders_pass_place_with_their_own_gates(self):
+        """The VExecutor orders through the real place(). The rise entry is near the market, so the short-trend
+        gate applies and nothing is queued when it defers (the caller owns the retry), while its profit gate is
+        off by config. The deep bid keeps the venue profit gate and, resting under the price, is exempt from
+        that trend gate."""
+        import vexecutor as vx
+        from order_executor import build_producer_place_kwargs
+
+        self._clear_state()
+        p = _FakeProvider(price=100.0)
+        p.seed_trade("SELL", age_sec=400.0, price=99.5)  # A fleet sale just under the price.
+        inst = self._inst(p)
+        stm = MagicMock()
+
+        def _refusal(owner, price, crossing):
+            out = {}
+            cid = ("VR_" if owner == vx.RISE_OWNER else "VX_") + "0" * 28
+            inst.place("BUY", price, 1.0, _outcome_context=out, **build_producer_place_kwargs(
+                owner=owner, venue=p.name, symbol=SYMBOL, side="BUY", qty=1.0, limit_price=price,
+                reference_price=price, crossing_allowed=crossing, wait_for_trend=True, force=False,
+                kind="VEXECUTOR_TEST", motivation="vexecutor_test", intent_id=cid, client_order_id=cid,
+                ttl_sec=vx.RISE_VALIDITY_SECONDS, created_ts=time.time(), bypass_guards=vx.BYPASS_GUARDS,
+            ))
+            return out.get("reason")
+
+        with patch("cacheManager.get_short_trend_manager", return_value=stm), \
+             patch("order_guard.daily_limit_guard", return_value=(True, None)):
+            stm.should_wait.return_value = True  # The short trend falls.
+            self.assertEqual(_refusal(vx.RISE_OWNER, 100.1, True), "trend_deferred")
+            self.assertEqual((p.placed, oq.load_all()), ([], []))
+            self.assertIsNone(_refusal(vx.MODULE, 97.0, False))
+            stm.should_wait.return_value = False
+            self.assertIsNone(_refusal(vx.RISE_OWNER, 100.1, True))
+            self.assertEqual(_refusal(vx.MODULE, 100.1, False), "profit_guard")
+        self.assertEqual(
+            [(o[2], o[4]["post_only"], o[4]["client_order_id"][:3]) for o in p.placed],
+            [(97.0, True, "VX_"), (100.1, False, "VR_")],
+        )
+
     def test_gt_s_respects_bypass_guards_and_sell_enforcement_policy(self):
         """GT_S honors bypass_guards ('GT_S' or 'all') and GT_S_ENFORCE_SELL policy in Instrument.place."""
         self._clear_state()
