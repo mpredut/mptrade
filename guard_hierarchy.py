@@ -592,6 +592,7 @@ _MODULE_REFERENCE_KEYS = frozenset({
     "tradeall_buy_reference", "tradeall_sell_reference",
     "rtrade_buy_reference", "rtrade_sell_reference",
     "vexecutor_buy_reference", "vexecutor_sell_reference",
+    "vexecutor_rise_buy_reference", "vexecutor_rise_sell_reference",
 })
 
 _REQUIRED_ORDER_GUARD_KEYS = frozenset(

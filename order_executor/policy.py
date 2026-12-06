@@ -293,6 +293,14 @@ POLICY_PROFILES: dict[str, ExecutionPolicy] = {
         retry_mode=RetryMode.CALLER_OWNED,
         allow_terminal_resubmit=False,
     ),
+    # The rise entry of VExecutor: near the market, may cross, cancelled by its owner after minutes. It is
+    # never repriced or escalated; the deep bid above stays passive-only.
+    "vexecutor_rise": _make_profile(
+        "vexecutor_rise",
+        guard_profile="rise_entry",
+        retry_mode=RetryMode.CALLER_OWNED,
+        allow_terminal_resubmit=False,
+    ),
     "venue_fee_maintenance": _make_profile(
         "venue_fee_maintenance",
         priority_lane=PriorityLane.P2_PASSIVE,

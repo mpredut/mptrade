@@ -68,6 +68,14 @@ triggers and the later, deeper ones dominate.
    episodes) and ETH. Buying a sharp rise at market gives nothing on BTC (3% per hour: -0.20% after 24 h, 202
    episodes) and little on ETH and SOL, but paid on ARB from 6% per hour (+2.4% after 24 h, t 2.6, 68 episodes,
    positive in each of four years) and weakly on TAO from 8% (+4.0%, t 1.8, 26 episodes).
+8. **The rise entry under the exits the fleet has, and on the owner's own data** (`rise_exits.py`,
+   `prod_archive_study.py`, `results/rise_entry_checks.txt`). ARB at 6% with a take-profit inside 72 h, else
+   sold at 72 h: +1.2% (take-profit 1.5%, hit 98%), +1.4% (3%), +2.5% (5%), against +4.8% held 72 h; the worst
+   entry lost 19%. On the PROD archive of the traded pairs: ARBUSDC, 51 days, 5 episodes at 6%, +2.1% mean
+   after 24 h with two at -7%; HYPEUSDC, 33 days, 3 episodes at 6% (-1.0%) and 8 at 4.5% (-1.4%). HYPE has no
+   long history: 73 days of Binance 1-minute data give about zero at 4.5-6% and a loss at 3.5%, 190 days of
+   Hyperliquid hourly candles +1.3% to +2.2% on 3 to 15 episodes. Its rise entry is armed without evidence
+   of an edge.
 
 Agrees with `offline/research/v_reversal/`: no timing edge at seconds to minutes; the size of the fall and the depth of
 the bid are the lever.

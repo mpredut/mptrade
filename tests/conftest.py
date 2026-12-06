@@ -459,6 +459,7 @@ def make_test_margins(*, disable_external_pillars: bool = False, strip_venue_ref
             "tradeall_buy_reference", "tradeall_sell_reference",
             "rtrade_buy_reference", "rtrade_sell_reference",
             "vexecutor_buy_reference", "vexecutor_sell_reference",
+            "vexecutor_rise_buy_reference", "vexecutor_rise_sell_reference",
             "kraken_window_h", "hyperliquid_window_h",
         ):
             base.pop(k, None)

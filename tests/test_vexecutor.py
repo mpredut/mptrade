@@ -1,4 +1,4 @@
-"""VExecutor: the bid plan of a fall leg, episode gating, the tracked bid lifecycle and observe-only patterns."""
+"""VExecutor: the deep bid of a fall leg, the near-market entry of a rise leg, episode gating and observe-only patterns."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -87,6 +87,7 @@ class _Venue:
         self.cancelled = []
         self.status = OrderStatus("open", 0.0, 0.0, 0.0)
         self.falling = True
+        self.armed = {vsignal.FALL: (500.0, ANCHOR_PCT)}
 
     def place(self, symbol, side, price, qty, **kwargs):
         self.places.append({"symbol": symbol, "side": side, "price": price, "qty": qty, **kwargs})
@@ -117,7 +118,7 @@ class _Venue:
 
     def step(self, root, seconds=60.0):
         self.now += seconds
-        vx.evaluate_symbol("BTCUSDC", 500.0, ANCHOR_PCT, ["BTCUSDC"], root, STATE, self.now)
+        vx.evaluate_symbol("BTCUSDC", self.armed, ["BTCUSDC"], root, STATE, self.now)
 
 
 @pytest.fixture
@@ -166,7 +167,7 @@ def test_one_bid_per_episode_capped_by_budget_and_free_cash(venue):
 
 def test_the_budget_caps_the_bid_when_free_cash_is_plentiful(venue):
     venue.now += 60.0
-    vx.evaluate_symbol("BTCUSDC", 40.0, ANCHOR_PCT, ["BTCUSDC"], {}, STATE, venue.now)
+    vx.evaluate_symbol("BTCUSDC", {vsignal.FALL: (40.0, ANCHOR_PCT)}, ["BTCUSDC"], {}, STATE, venue.now)
     (order,) = venue.places
     assert order["qty"] * order["price"] == pytest.approx(40.0)
 
@@ -241,6 +242,97 @@ def test_a_rise_and_a_v_are_logged_once_and_place_no_order(venue, monkeypatch, c
     assert venue.places == [] and root == {}
 
 
+def _rising(monkeypatch, minutes=(61, 0), prices=(100.0, 105.0)):
+    monkeypatch.setattr(
+        vx, "_read_series",
+        lambda symbol, symbols, now_ts: (np.array([now_ts - m * 60.0 for m in minutes]), np.array(prices)),
+    )
+
+
+def test_an_armed_rise_places_one_crossing_entry_near_the_market_under_its_own_owner(venue, monkeypatch):
+    monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: True)
+    monkeypatch.setattr(vx, "resolve_dynamic_reprice_bounds", lambda symbol, price, **kw: (0.1, 1.0, 2.0, 3.0))
+    _rising(monkeypatch)
+    venue.armed = {vsignal.RISE: (150.0, ANCHOR_PCT)}
+    root = {}
+    venue.step(root)
+    (order,) = venue.places
+    cid = order["client_order_id"]
+    assert order["side"] == "BUY" and order["module"] == vx.RISE_OWNER == "vexecutor_rise"
+    assert order["kind"] == "VEXECUTOR_RISE_ENTRY" and order["bypass_guards"] == vx.BYPASS_GUARDS
+    # A limit one near-market step through the trigger price that may cross; the short-trend gate still applies.
+    assert order["price"] == pytest.approx(105.0 * 1.001) and order["post_only"] is False
+    assert order["wait_for_trend"] is True and order["caller_owns_retry"] is True
+    # Free cash is 200: its reserve share (130) is under the 150 budget.
+    assert order["qty"] * order["price"] == pytest.approx(200.0 * vx.MAX_FREE_CASH_RATIO)
+    assert order["ttl_sec"] == pytest.approx(vx.RISE_VALIDITY_SECONDS)
+    assert cid.startswith("VR_") and order_id_context.resolve_order_owner(cid) == "vexecutor_rise"
+    assert not order_id_context.is_order_repriceable_by_monitororder(cid)
+    # The rise episode has its own state key; the deep-bid key of the symbol stays untouched.
+    assert set(root) == {"BTCUSDC:RISE"} and root["BTCUSDC:RISE"]["pending"]["order_id"] == "777"
+
+    # One entry per episode: nothing new while it rests, and it is cancelled once its short validity is over.
+    venue.step(root)
+    assert len(venue.places) == 1 and not venue.cancelled
+    venue.step(root, vx.RISE_VALIDITY_SECONDS)
+    assert venue.cancelled == ["777"] and "pending" not in root["BTCUSDC:RISE"]
+    venue.step(root)
+    assert len(venue.places) == 1
+
+
+def test_a_rise_entry_rests_at_the_trigger_price_where_crossing_is_not_fee_eligible(venue, monkeypatch):
+    monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: False)
+    _rising(monkeypatch)
+    venue.armed = {vsignal.RISE: (40.0, ANCHOR_PCT)}
+    venue.step({})
+    (order,) = venue.places
+    assert order["price"] == pytest.approx(105.0) and order["post_only"] is True
+    assert order["qty"] * order["price"] == pytest.approx(40.0)
+
+
+def test_fall_and_rise_episodes_of_one_instrument_are_independent(venue, monkeypatch):
+    monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: False)
+    venue.armed = {vsignal.FALL: (500.0, ANCHOR_PCT), vsignal.RISE: (40.0, ANCHOR_PCT)}
+    root = {}
+    venue.step(root)  # The default series falls 5% in an hour: only the deep bid is owed.
+    assert [p["kind"] for p in venue.places] == ["VEXECUTOR_DEEP_BID"] and set(root) == {"BTCUSDC"}
+    venue.status = OrderStatus("closed", venue.places[0]["qty"], 200.0, 0.2)
+    venue.step(root)
+    _rising(monkeypatch)
+    venue.status = OrderStatus("open", 0.0, 0.0, 0.0)
+    venue.step(root)
+    assert [p["kind"] for p in venue.places] == ["VEXECUTOR_DEEP_BID", "VEXECUTOR_RISE_ENTRY"]
+    assert root["BTCUSDC"]["bid_episode_ts"] == root["BTCUSDC"]["episode_ts"]
+    assert root["BTCUSDC:RISE"]["bid_episode_ts"] == root["BTCUSDC:RISE"]["episode_ts"] != root["BTCUSDC"]["episode_ts"]
+
+
+def test_an_instrument_armed_for_the_rise_only_still_reports_the_unarmed_fall(venue, monkeypatch, capsys):
+    monkeypatch.setattr(vx, "_OBSERVED_AT", {})
+    venue.armed = {vsignal.RISE: (40.0, ANCHOR_PCT)}
+    root = {}
+    venue.step(root)
+    assert venue.places == [] and root == {}
+    assert capsys.readouterr().out.count("VSIGNAL FALL 5.00% in 60m at 95: observed, no order") == 1
+
+
+def test_the_rise_entry_has_an_active_policy_no_profit_gate_and_a_short_ttl():
+    import monitororder
+    from order_executor import resolve_execution_policy
+    from order_executor.models import CrossingMode, PriorityLane, RepriceMode, RetryMode
+
+    rise = resolve_execution_policy(vx.RISE_OWNER, ttl_sec=vx.RISE_VALIDITY_SECONDS)
+    assert rise.crossing_mode == CrossingMode.FEE_AWARE and rise.priority_lane == PriorityLane.P1_ACTIVE
+    assert rise.retry_mode == RetryMode.CALLER_OWNED and rise.reprice_mode == RepriceMode.NONE
+    assert rise.market_escalation_enabled is False and rise.quantity_policy_exempt_buy is True
+    # The deep bid keeps its passive-only policy.
+    deep = resolve_execution_policy(vx.MODULE)
+    assert deep.crossing_mode == CrossingMode.PASSIVE_ONLY and deep.priority_lane == PriorityLane.P2_PASSIVE
+    # A sharp rise is above the recent sells by construction: the gate is off for this owner only, by config.
+    assert order_guard.get_profit_guard_mode_cfg("binance", "BUY", module=vx.RISE_OWNER) == "off"
+    assert order_guard.get_profit_guard_mode_cfg("hyperliquid", "BUY", module=vx.RISE_OWNER) == "off"
+    assert monitororder.resolve_effective_order_ttl("5", "VR_deadbeef", owner=vx.RISE_OWNER) == vx.RISE_VALIDITY_SECONDS
+
+
 def test_the_resting_bid_rule_is_the_one_the_instrument_probe_uses():
     margin_pct = order_guard.get_margin_cfg("binance")
     deep, shallow = 100.0 * (1 - (margin_pct + 0.5) / 100.0), 100.0 * (1 - (margin_pct - 0.5) / 100.0)
@@ -252,7 +344,11 @@ def test_the_resting_bid_rule_is_the_one_the_instrument_probe_uses():
 
 
 def test_only_opted_in_instruments_are_traded():
-    assert vx._instruments() == {"BTCUSDC": (5000.0, 3.0), "HYPEUSDC": (2500.0, 4.5)}
+    assert vx._instruments() == {
+        "BTCUSDC": {"FALL": (5000.0, 3.0)},
+        "HYPEUSDC": {"FALL": (2500.0, 4.5), "RISE": (500.0, 6.0)},
+        "ARBUSDC": {"RISE": (500.0, 6.0)},
+    }
 
 
 def test_registry_validates_vexecutor_paired_keys_and_bounds(tmp_path):
@@ -280,10 +376,14 @@ def test_registry_validates_vexecutor_paired_keys_and_bounds(tmp_path):
     )
     for idx, extra in enumerate(
         (
-            "vexecutor.budget_usd = 4000\n",
+            "vexecutor.fall_usd = 4000\n",
             "vexecutor.fall_pct = 3.0\n",
-            "vexecutor.budget_usd = 0\nvexecutor.fall_pct = 3.0\n",
-            "vexecutor.budget_usd = 4000\nvexecutor.fall_pct = 100.0\n",
+            "vexecutor.fall_usd = 0\nvexecutor.fall_pct = 3.0\n",
+            "vexecutor.fall_usd = 4000\nvexecutor.fall_pct = 100.0\n",
+            "vexecutor.rise_usd = 500\n",
+            "vexecutor.rise_pct = 6.0\n",
+            "vexecutor.rise_usd = -1\nvexecutor.rise_pct = 6.0\n",
+            "vexecutor.rise_usd = 500\nvexecutor.rise_pct = 0\n",
         )
     ):
         cfg = tmp_path / f"bad_{idx}.conf"
@@ -291,7 +391,11 @@ def test_registry_validates_vexecutor_paired_keys_and_bounds(tmp_path):
         with pytest.raises(ValueError, match="vexecutor"):
             ir.load_registry(cfg)
     ok_cfg = tmp_path / "ok.conf"
-    ok_cfg.write_text(base + "vexecutor.budget_usd = 4000\nvexecutor.fall_pct = 3.0\n", encoding="utf-8")
+    ok_cfg.write_text(
+        base + "vexecutor.fall_usd = 4000\nvexecutor.fall_pct = 3.0\n"
+        "vexecutor.rise_usd = 500\nvexecutor.rise_pct = 6.0\n",
+        encoding="utf-8",
+    )
     specs = ir.load_registry(ok_cfg)
     assert specs["btcusdc"].number(vx.BUDGET_KEY) == 4000.0
     assert specs["btcusdc"].number(vx.FALL_PCT_KEY) == 3.0
@@ -315,6 +419,6 @@ def test_quantity_budget_bypass_on_buy_is_limited_to_self_capped_bots():
         assert err is None
         return ctx.bypass_quantity_policy
 
-    assert order_id_context.QUANTITY_POLICY_EXEMPT_BUY_BOTS == {"assetguardian", "vexecutor"}
-    assert gate("vexecutor") is True and gate("assetguardian") is True
+    assert order_id_context.QUANTITY_POLICY_EXEMPT_BUY_BOTS == {"assetguardian", "vexecutor", "vexecutor_rise"}
+    assert gate("vexecutor") is True and gate("vexecutor_rise") is True and gate("assetguardian") is True
     assert gate("tradeall") is False and gate("rtrade") is False and gate(None) is False

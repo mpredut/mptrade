@@ -95,6 +95,7 @@ MODULE_ORDER_TTLS = {
     "manual": required_float_env("MANUAL_DEFAULT_ORDER_TTL_SEC"),         # 24 hours
     "ai_executor": required_float_env("AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC"),  # 4 minutes default (per-order custom_ttl_map overrides for deep passive limits)
     "monitororder": required_float_env("TRADEALL_DEFAULT_ORDER_TTL_SEC"),   # 2 hours
+    "vexecutor_rise": required_float_env("VX_RISE_VALIDITY_MIN") * 60.0,     # Minutes: the entry fills near the market or is dropped
     "vexecutor": VEXECUTOR_DEFAULT_ORDER_TTL_SEC,                           # Derived from VX_WINDOWS_MIN x VX_BID_VALIDITY_WINDOWS (16h)
 }
 

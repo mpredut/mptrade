@@ -1,13 +1,20 @@
-"""VExecutor: executes the patterns ``vsignal.py`` identifies; today one deep resting BUY after a sharp fall.
+"""VExecutor: executes the patterns ``vsignal.py`` identifies; it only buys and never sells.
 
-Evidence (offline/research/v_patterns, five years of 1-minute data): after a sharp fall, a
-resting bid placed under the trigger price and held one day paid on BTC, and the deeper the bid
-the better the outcome. The other patterns (a sharp rise, a V, an inverted V) are identified and
-logged but carry no order: on the same data buying a confirmed V and selling a spike did not pay,
-and buying a sharp rise paid only on small caps. It never sells; existing bots exit the position
-in profit. Every order passes the guards
-of ``Instrument.place()`` except those in ``BYPASS_GUARDS``: they refuse or shrink a BUY exactly
-in the heavy-selling context this bid is built for, and the module carries its own hard cap.
+Two orders, each armed per instrument in instruments.conf and limited to one per episode:
+- FALL (``vexecutor.fall_*``): one deep resting BUY under the price of a sharp fall, held up to a
+  few windows. Evidence (offline/research/v_patterns, five years of 1-minute data): it paid on BTC,
+  and the deeper the bid the better the outcome.
+- RISE (``vexecutor.rise_*``): one BUY near the market after a sharp rise, cancelled within minutes
+  when it does not fill. It paid on ARB from 6% per hour; a resting bid on the pullback caught only
+  half of those episodes and missed the best ones.
+A V and an inverted V, and a leg that is not armed for the instrument, are logged and carry no
+order: buying a confirmed V and selling a spike did not pay on the same data.
+
+Existing bots exit the position in profit. Every order passes the guards of ``Instrument.place()``
+except those in ``BYPASS_GUARDS``: they refuse or shrink a BUY exactly in the context these orders
+are built for, and the module carries its own hard cap. The rise entry runs under its own owner
+(``vexecutor_rise``) so that its profit-gate mode, validity and execution policy are set apart
+from the passive deep bid in order_guard.conf, config.env and ``order_executor.policy``.
 """
 from __future__ import annotations
 
@@ -44,28 +51,36 @@ from order_executor import (
     build_intent_place_kwargs,
     resolve_execution_policy,
 )
-from order_lifecycle import propagate_submission_refusal
+from order_lifecycle import propagate_submission_refusal, resolve_dynamic_reprice_bounds
 from providers.execution_audit import ExecutionAudit
 from providers.market_api import api as mkt   # Single guarded proxy (Instrument.place).
 from providers.quantity import resolve_assets
+from providers.venue_fee_maintenance import allows_near_market_crossing, compute_near_market_limit_price
 from state_stores.vexecutor_state import VexecutorStateStore
 
 load_root_config()
 
 MODULE = "vexecutor"
+RISE_OWNER = "vexecutor_rise"
 # G_QLIMIT1: the trend-weighted 24h budget sits at its floor during a fall. GI_WHALE and GLLM1 scale down
 # or veto a BUY under net taker selling, yet on five years of data the heavier the selling before the
 # trigger, the better the bid paid (BTC: 80-88% positive under a 0.85 buy/sell ratio, 68% above it).
 # GI_OBOOK reads the book within 1.5% of the price; the bid rests under that band and fills only after
 # a further drop, when the book is a different one (owner decision, no order-book history to test it).
 # The short-trend gate (GT_S) is not bypassed here: Instrument.place() exempts every resting bid from it.
+# The rise entry skips the same four: its backtest took every sharp rise, with no flow or book filter,
+# and an ask wall stands in front of almost every upward break. Its profit gate is off in order_guard.conf
+# (``vexecutor_rise_buy_reference``): a sharp rise is above the recent sells by construction.
 BYPASS_GUARDS = frozenset({"G_QLIMIT1", "GI_WHALE", "GLLM1", "GI_OBOOK"})
-BUDGET_KEY = "vexecutor.budget_usd"
+BUDGET_KEY = "vexecutor.fall_usd"
 FALL_PCT_KEY = "vexecutor.fall_pct"
+RISE_BUDGET_KEY = "vexecutor.rise_usd"
+RISE_PCT_KEY = "vexecutor.rise_pct"
+ARMING_KEYS = {vsignal.FALL: (BUDGET_KEY, FALL_PCT_KEY), vsignal.RISE: (RISE_BUDGET_KEY, RISE_PCT_KEY)}
 REQUIRED_CONFIG_KEYS = (
     "VX_CHECK_INTERVAL_SEC", "VX_ANCHOR_WINDOW_MIN", "VX_WINDOWS_MIN",
     "VX_BID_DEPTH_RATIO", "VX_BID_VALIDITY_WINDOWS", "VX_EPISODE_COOLDOWN_MIN", "VX_ORDER_MISSING_CONFIRMATIONS",
-    "VX_MAX_FREE_CASH_RATIO", "VX_REVERSAL_SHARE",
+    "VX_MAX_FREE_CASH_RATIO", "VX_REVERSAL_SHARE", "VX_RISE_VALIDITY_MIN",
 )
 validate_required_env_keys(REQUIRED_CONFIG_KEYS, label="VExecutor")
 CHECK_INTERVAL_SECONDS = required_float_env("VX_CHECK_INTERVAL_SEC")
@@ -79,13 +94,14 @@ EPISODE_COOLDOWN_SECONDS = required_float_env("VX_EPISODE_COOLDOWN_MIN") * 60.0
 ORDER_MISSING_CONFIRMATIONS = required_int_env("VX_ORDER_MISSING_CONFIRMATIONS")
 MAX_FREE_CASH_RATIO = required_float_env("VX_MAX_FREE_CASH_RATIO")
 REVERSAL_SHARE = required_float_env("VX_REVERSAL_SHARE")
+RISE_VALIDITY_SECONDS = required_float_env("VX_RISE_VALIDITY_MIN") * 60.0
 if (
     not WINDOWS_MIN or not 0.0 < BID_DEPTH_RATIO < 1.0 or not 0.0 < MAX_FREE_CASH_RATIO <= 1.0
-    or REVERSAL_SHARE <= 0.0
+    or REVERSAL_SHARE <= 0.0 or RISE_VALIDITY_SECONDS <= 0.0
 ):
     raise ValueError(
-        "VExecutor: VX_WINDOWS_MIN must be set, VX_BID_DEPTH_RATIO in (0, 1), VX_MAX_FREE_CASH_RATIO in (0, 1] "
-        "and VX_REVERSAL_SHARE > 0"
+        "VExecutor: VX_WINDOWS_MIN must be set, VX_BID_DEPTH_RATIO in (0, 1), VX_MAX_FREE_CASH_RATIO in (0, 1], "
+        "VX_REVERSAL_SHARE > 0 and VX_RISE_VALIDITY_MIN > 0"
     )
 SIGNAL_CONFIG = vsignal.VSignalConfig(
     anchor_window_min=ANCHOR_WINDOW_MIN,
@@ -113,6 +129,19 @@ def evaluate_fall(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
     }
 
 
+def evaluate_rise(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
+    """Pure: the entry plan of a RISE leg as ``{window_min, rise_pct, price, validity_sec}``."""
+    leg = vsignal.detect_leg(ts_sec, px, now_ts, anchor_pct, SIGNAL_CONFIG, vsignal.RISE)
+    if leg is None:
+        return None
+    return {
+        "window_min": leg["window_min"],
+        "rise_pct": leg["move_pct"],
+        "price": leg["price"],
+        "validity_sec": RISE_VALIDITY_SECONDS,
+    }
+
+
 def _log_observed(symbol: str, observed: dict | None, now_ts: float) -> None:
     """Log a pattern that carries no order, at most once per anchor window."""
     if observed is None or now_ts - _OBSERVED_AT.get((symbol, observed["kind"]), 0.0) < ANCHOR_WINDOW_MIN * 60.0:
@@ -127,13 +156,17 @@ def _log_observed(symbol: str, observed: dict | None, now_ts: float) -> None:
     )
 
 
-def _instruments() -> dict[str, tuple[float, float]]:
-    """Opted-in instruments: symbol -> (cash cap of one bid, anchor fall percent)."""
-    return {
-        spec.symbol: (spec.number(BUDGET_KEY), spec.number(FALL_PCT_KEY))
+def _instruments() -> dict[str, dict[str, tuple[float, float]]]:
+    """Opted-in instruments: symbol -> {leg kind: (cash cap of one order, anchor percent of that leg)}."""
+    armed = {
+        spec.symbol: {
+            kind: (spec.number(budget_key), spec.number(pct_key))
+            for kind, (budget_key, pct_key) in ARMING_KEYS.items()
+            if budget_key in spec.params
+        }
         for spec in select_instruments().values()
-        if BUDGET_KEY in spec.params
     }
+    return {symbol: kinds for symbol, kinds in armed.items() if kinds}
 
 
 def _lifecycle(symbol: str, validity_sec: float):
@@ -154,75 +187,129 @@ def _read_series(symbol: str, symbols: list[str], now_ts: float):
     return ts_ms.astype(np.float64) * 1e-3, px
 
 
-def _persistor(root: dict, path: str, symbol: str):
+def _state_key(symbol: str, kind: str) -> str:
+    """The deep bid keeps the symbol as its state key; every other order adds its leg kind."""
+    return symbol if kind == vsignal.FALL else f"{symbol}:{kind}"
+
+
+def _persistor(root: dict, path: str, key: str):
     def persist(pending):
-        entry = dict(root.get(symbol) or {})
+        entry = dict(root.get(key) or {})
         entry.pop("pending", None) if pending is None else entry.update(pending=dict(pending))
-        root[symbol] = entry
+        root[key] = entry
         VexecutorStateStore.save_state(root, path)
     return persist
 
 
-def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, root: dict, path: str) -> bool:
-    """Submit the bid of one episode; return True once the venue may hold it (accepted or ambiguous)."""
+def _free_cash(symbol: str) -> tuple[str, float | None]:
     _, quote_asset = resolve_assets(symbol)
     pname = mkt.provider_name_for(symbol)
-    free_cash = safe_pos_float(mkt.provider_by_name(pname).free_balance(quote_asset), default=None)
-    if free_cash is None:
-        print(f"[{symbol}] fall {fall['fall_pct']:.2f}% in {fall['window_min']:g}m but no free {quote_asset}; skip.")
-        return False
-    bid_price = fall["bid_price"]
-    qty = min(budget_usd, free_cash * MAX_FREE_CASH_RATIO) / bid_price
+    return quote_asset, safe_pos_float(mkt.provider_by_name(pname).free_balance(quote_asset), default=None)
+
+
+def _submit_order(
+    symbol: str, kind: str, plan: dict, episode_ts: float, root: dict, path: str, *,
+    owner: str, cid_prefix: str, order_kind: str, price: float, qty: float, crossing: bool, reference_price=None,
+):
+    """Track and place one BUY of an episode through the owner's execution policy; return the lifecycle result."""
     # One client order ID per episode: a refused attempt is retried under the same ID.
-    cid = "VX_" + hashlib.sha256(f"{MODULE}:{symbol}:{math.trunc(episode_ts)}".encode("utf-8")).hexdigest()[:28]
-    lifecycle = _lifecycle(symbol, fall["validity_sec"])
+    cid = cid_prefix + hashlib.sha256(f"{owner}:{symbol}:{math.trunc(episode_ts)}".encode("utf-8")).hexdigest()[:28]
+    pname = mkt.provider_name_for(symbol)
+    lifecycle = _lifecycle(symbol, plan["validity_sec"])
     intent = lifecycle.new_intent(
         intent_id=cid, client_order_id=cid, symbol=symbol, side="BUY", requested_qty=qty,
-        requested_price=bid_price, kind="VEXECUTOR_DEEP_BID", metadata={"fall": fall},
+        requested_price=price, kind=order_kind, metadata={kind.lower(): plan},
     )
     _LAST_SUBMIT_OUTCOME.clear()
-    policy = resolve_execution_policy(MODULE, ttl_sec=fall["validity_sec"])
+    policy = resolve_execution_policy(owner, ttl_sec=plan["validity_sec"])
     exec_intent = OrderIntent(
         intent_id=cid,
-        owner=MODULE,
+        owner=owner,
         venue=pname or "default",
         symbol=symbol,
         side="BUY",
         order_type="LIMIT",
         policy=policy,
         qty=qty,
-        limit_price=bid_price,
+        limit_price=price,
+        reference_price=reference_price,
         client_order_id=cid,
-        kind="VEXECUTOR_DEEP_BID",
-        motivation="vexecutor_deep_bid",
-        ttl_sec=fall["validity_sec"],
+        kind=order_kind,
+        motivation=order_kind.lower(),
+        ttl_sec=plan["validity_sec"],
         created_ts=episode_ts,
         bypass_guards=frozenset(BYPASS_GUARDS),
     )
     place_kwargs = build_intent_place_kwargs(
         exec_intent,
-        crossing_allowed=False,
+        crossing_allowed=crossing,
         wait_for_trend=True,
         force=False,
     )
 
     def _submit():
         resp = mkt.place(
-            symbol, "BUY", bid_price, qty,
+            symbol, "BUY", price, qty,
             _outcome_context=_LAST_SUBMIT_OUTCOME,
             **place_kwargs,
         )
         return propagate_submission_refusal(resp, _LAST_SUBMIT_OUTCOME)
 
-    persist = _persistor(root, path, symbol)
+    persist = _persistor(root, path, _state_key(symbol, kind))
     result = lifecycle.submit(intent, persist=persist, submit=_submit)
     if result.outcome == "refused":
         persist(None)
+    return result
+
+
+def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, root: dict, path: str) -> bool:
+    """Submit the deep bid of one fall episode; return True once the venue may hold it (accepted or ambiguous)."""
+    quote_asset, free_cash = _free_cash(symbol)
+    if free_cash is None:
+        print(f"[{symbol}] fall {fall['fall_pct']:.2f}% in {fall['window_min']:g}m but no free {quote_asset}; skip.")
+        return False
+    bid_price = fall["bid_price"]
+    qty = min(budget_usd, free_cash * MAX_FREE_CASH_RATIO) / bid_price
+    result = _submit_order(
+        symbol, vsignal.FALL, fall, episode_ts, root, path,
+        owner=MODULE, cid_prefix="VX_", order_kind="VEXECUTOR_DEEP_BID", price=bid_price, qty=qty, crossing=False,
+    )
     print(
         f"[{symbol}] fall {fall['fall_pct']:.2f}% in {fall['window_min']:g}m -> BUY {qty:.8f} @ {bid_price:.8g} "
         f"valid {fall['validity_sec'] / 3600.0:g}h: {result.outcome} {result.intent.get('refusal_reason') or ''}"
     )
     return result.outcome != "refused"
+
+
+def _submit_rise(symbol: str, budget_usd: float, rise: dict, episode_ts: float, root: dict, path: str) -> bool:
+    """Submit the near-market entry of one rise episode; return True once the venue may hold it."""
+    quote_asset, free_cash = _free_cash(symbol)
+    if free_cash is None:
+        print(f"[{symbol}] rise {rise['rise_pct']:.2f}% in {rise['window_min']:g}m but no free {quote_asset}; skip.")
+        return False
+    pname = mkt.provider_name_for(symbol)
+    crossing = allows_near_market_crossing(pname, symbol)
+    price = rise["price"]
+    if crossing:  # The same bounded step through the spot that every near-market order of the fleet uses.
+        offset_pct = resolve_dynamic_reprice_bounds(
+            symbol, price, market_api=mkt,
+            skip_live_tick_lookup=not callable(getattr(mkt.provider_by_name(pname), "price_tick_size", None)),
+        )[0]
+        price = compute_near_market_limit_price("BUY", price, offset_pct / 100.0, crossing=True)
+    qty = min(budget_usd, free_cash * MAX_FREE_CASH_RATIO) / price
+    result = _submit_order(
+        symbol, vsignal.RISE, rise, episode_ts, root, path,
+        owner=RISE_OWNER, cid_prefix="VR_", order_kind="VEXECUTOR_RISE_ENTRY", price=price, qty=qty,
+        crossing=crossing, reference_price=rise["price"],
+    )
+    print(
+        f"[{symbol}] rise {rise['rise_pct']:.2f}% in {rise['window_min']:g}m -> BUY {qty:.8f} @ {price:.8g} "
+        f"valid {rise['validity_sec'] / 60.0:g}m: {result.outcome} {result.intent.get('refusal_reason') or ''}"
+    )
+    return result.outcome != "refused"
+
+
+_SUBMITTERS = {vsignal.FALL: _submit_bid, vsignal.RISE: _submit_rise}
 
 
 def _mark_trigger(entry: dict, now_ts: float) -> dict:
@@ -231,38 +318,51 @@ def _mark_trigger(entry: dict, now_ts: float) -> dict:
     return {**entry, "last_trigger_ts": now_ts, "episode_ts": (entry.get("episode_ts") if in_episode else None) or now_ts}
 
 
-def evaluate_symbol(
-    symbol: str, budget_usd: float, anchor_pct: float, symbols: list[str], root: dict, path: str, now_ts: float,
+def _evaluate_order(
+    symbol: str, kind: str, budget_usd: float, plan: dict | None, root: dict, path: str, now_ts: float,
 ) -> None:
-    ts_sec, px = _read_series(symbol, symbols, now_ts)
-    fall = evaluate_fall(ts_sec, px, now_ts, anchor_pct)
-    for observed in (
-        vsignal.detect_leg(ts_sec, px, now_ts, anchor_pct, SIGNAL_CONFIG, vsignal.RISE),
-        vsignal.detect_reversal(ts_sec, px, now_ts, anchor_pct, SIGNAL_CONFIG, vsignal.FALL),
-        vsignal.detect_reversal(ts_sec, px, now_ts, anchor_pct, SIGNAL_CONFIG, vsignal.RISE),
-    ):
-        _log_observed(symbol, observed, now_ts)
-    if fall is not None:
-        root[symbol] = _mark_trigger(root.get(symbol) or {}, now_ts)
+    """Run the episode of one armed leg: track its trigger, reconcile its resting order, submit once."""
+    key = _state_key(symbol, kind)
+    if plan is not None:
+        root[key] = _mark_trigger(root.get(key) or {}, now_ts)
         VexecutorStateStore.save_state(root, path)
-    entry = root.get(symbol) or {}
+    entry = root.get(key) or {}
     pending = entry.get("pending")
     if isinstance(pending, dict) and pending:
-        persist = _persistor(root, path, symbol)
-        result = _lifecycle(symbol, pending["fall"]["validity_sec"]).reconcile(pending, persist=persist)
+        persist = _persistor(root, path, key)
+        result = _lifecycle(symbol, pending[kind.lower()]["validity_sec"]).reconcile(pending, persist=persist)
         if result.outcome != "active":
             persist(None)
-            if result.outcome != "terminal":  # The venue never held it: the episode still has no bid.
-                root[symbol].pop("bid_episode_ts", None)
+            if result.outcome != "terminal":  # The venue never held it: the episode still has no order.
+                root[key].pop("bid_episode_ts", None)
                 VexecutorStateStore.save_state(root, path)
-            print(f"[{symbol}] bid {pending.get('client_order_id')} closed: {result.outcome}")
+            print(f"[{symbol}] {kind} order {pending.get('client_order_id')} closed: {result.outcome}")
         return
-    # One bid per episode; a refused attempt leaves the episode open and is retried while the fall persists.
-    if fall is None or entry.get("bid_episode_ts") == entry["episode_ts"]:
+    # One order per episode; a refused attempt leaves the episode open and is retried while the leg persists.
+    if plan is None or entry.get("bid_episode_ts") == entry["episode_ts"]:
         return
-    if _submit_bid(symbol, budget_usd, fall, entry["episode_ts"], root, path):
-        root[symbol] = {**root[symbol], "bid_episode_ts": entry["episode_ts"]}
+    if _SUBMITTERS[kind](symbol, budget_usd, plan, entry["episode_ts"], root, path):
+        root[key] = {**root[key], "bid_episode_ts": entry["episode_ts"]}
         VexecutorStateStore.save_state(root, path)
+
+
+def evaluate_symbol(
+    symbol: str, armed: dict[str, tuple[float, float]], symbols: list[str], root: dict, path: str, now_ts: float,
+) -> None:
+    """Evaluate one instrument: execute its armed legs, log the patterns that carry no order."""
+    ts_sec, px = _read_series(symbol, symbols, now_ts)
+    # A leg that is not armed is still watched, at the anchor of the armed one.
+    anchors = {kind: armed.get(kind, next(iter(armed.values())))[1] for kind in ARMING_KEYS}
+    if vsignal.FALL in armed:
+        plan = evaluate_fall(ts_sec, px, now_ts, anchors[vsignal.FALL])
+        _evaluate_order(symbol, vsignal.FALL, armed[vsignal.FALL][0], plan, root, path, now_ts)
+    if vsignal.RISE in armed:
+        plan = evaluate_rise(ts_sec, px, now_ts, anchors[vsignal.RISE])
+        _evaluate_order(symbol, vsignal.RISE, armed[vsignal.RISE][0], plan, root, path, now_ts)
+    for kind in ARMING_KEYS:
+        if kind not in armed:
+            _log_observed(symbol, vsignal.detect_leg(ts_sec, px, now_ts, anchors[kind], SIGNAL_CONFIG, kind), now_ts)
+        _log_observed(symbol, vsignal.detect_reversal(ts_sec, px, now_ts, anchors[kind], SIGNAL_CONFIG, kind), now_ts)
 
 
 def run_cycle() -> dict:
@@ -271,9 +371,9 @@ def run_cycle() -> dict:
     path = VexecutorStateStore.default_path()
     root = VexecutorStateStore.load_state(path)
     errors = []
-    for symbol, (budget_usd, anchor_pct) in instruments.items():
+    for symbol, armed in instruments.items():
         try:
-            evaluate_symbol(symbol, budget_usd, anchor_pct, list(instruments), root, path, time.time())
+            evaluate_symbol(symbol, armed, list(instruments), root, path, time.time())
         except Exception as exc:  # noqa: BLE001 -- one symbol must not stop the others.
             errors.append(f"{symbol}: {exc}"[:200])
             print(f"[{symbol}] Runtime ERROR: {exc}")
@@ -284,8 +384,9 @@ def run_forever():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda _signum, _frame: _STOP_EVENT.set())
     print(
-        f" Started. symbols(budget, fall_pct)={_instruments()}, windows={WINDOWS_MIN}, "
-        f"depth_ratio={BID_DEPTH_RATIO}, validity_windows={BID_VALIDITY_WINDOWS}, cooldown={EPISODE_COOLDOWN_SECONDS}s"
+        f" Started. armed(budget, pct)={_instruments()}, windows={WINDOWS_MIN}, "
+        f"depth_ratio={BID_DEPTH_RATIO}, validity_windows={BID_VALIDITY_WINDOWS}, "
+        f"rise_validity={RISE_VALIDITY_SECONDS}s, cooldown={EPISODE_COOLDOWN_SECONDS}s"
     )
     touch_module_heartbeat(MODULE, force=True, status={"status": "ok"}, symbols=list(_instruments()),
                            intervals={"check_interval": CHECK_INTERVAL_SECONDS})

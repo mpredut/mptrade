@@ -89,8 +89,10 @@ CANONICAL_KEY_ORDER: tuple[str, ...] = (
     "mt.price_reference",
     "mt.buy_budget",
     "mt.max_budget",
-    "vexecutor.budget_usd",
+    "vexecutor.fall_usd",
     "vexecutor.fall_pct",
+    "vexecutor.rise_usd",
+    "vexecutor.rise_pct",
 )
 CANONICAL_KEY_WIDTH: int = max(len(k) for k in CANONICAL_KEY_ORDER)
 REQUIRED_BASE_KEYS: frozenset[str] = frozenset(
@@ -125,8 +127,10 @@ _NUMERIC_STRICT_KEYS: frozenset[str] = frozenset(
         "mt.max_budget",
         "mt.buy_qty",
         "mt.buy_price_offset",
-        "vexecutor.budget_usd",
+        "vexecutor.fall_usd",
         "vexecutor.fall_pct",
+        "vexecutor.rise_usd",
+        "vexecutor.rise_pct",
     }
 )
 _DEFAULT_USD_QUOTES = DEFAULT_USD_QUOTES
@@ -351,17 +355,15 @@ def _load_registry_cached(path=None) -> tuple[tuple[str, int, int], dict]:
             if not 0 < spec.number("trailing.pct") < 100:
                 raise ValueError(f"instruments.conf [{name}]: trailing.pct must be in (0, 100)")
             spec.rebuy_mode()
-        has_vx_budget = "vexecutor.budget_usd" in params
-        has_vx_pct = "vexecutor.fall_pct" in params
-        if has_vx_budget != has_vx_pct:
-            raise ValueError(
-                f"instruments.conf [{name}]: vexecutor.budget_usd and vexecutor.fall_pct must be set together"
-            )
-        if has_vx_budget:
-            if spec.number("vexecutor.budget_usd") <= 0:
-                raise ValueError(f"instruments.conf [{name}]: vexecutor.budget_usd must be > 0")
-            if not 0 < spec.number("vexecutor.fall_pct") < 100:
-                raise ValueError(f"instruments.conf [{name}]: vexecutor.fall_pct must be in (0, 100)")
+        for vx_leg in ("fall", "rise"):
+            vx_usd, vx_pct = f"vexecutor.{vx_leg}_usd", f"vexecutor.{vx_leg}_pct"
+            if (vx_usd in params) != (vx_pct in params):
+                raise ValueError(f"instruments.conf [{name}]: {vx_usd} and {vx_pct} must be set together")
+            if vx_usd in params:
+                if spec.number(vx_usd) <= 0:
+                    raise ValueError(f"instruments.conf [{name}]: {vx_usd} must be > 0")
+                if not 0 < spec.number(vx_pct) < 100:
+                    raise ValueError(f"instruments.conf [{name}]: {vx_pct} must be in (0, 100)")
         result[name] = spec
     lru_dict_put(_REGISTRY_CACHE, cache_key, result, 16)
     return cache_key, result

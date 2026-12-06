@@ -44,6 +44,7 @@ _PROCESS_NAME_OVERRIDES = {
     "trailing_stop": "SD",
     "assetguardian": "AG",
     "vexecutor": "VX",
+    "vexecutor_rise": "VR",
 }
 
 MANUAL_CID_PREFIXES: tuple[str, ...] = ("and_", "ios_", "web_", "x-", "electron_")
@@ -71,6 +72,7 @@ BOT_CID_SPEC_TABLE: tuple[tuple[str, Optional[str], Optional[str], str], ...] = 
     ("MN_OR", "manual", "manual", "token"),
     ("AI_OR", "ai_executor", None, "token"),
     ("VX_OR", "vexecutor", "vexecutor", "token"),
+    ("VR_OR", "vexecutor_rise", "vexecutor", "token"),
     ("AGS", "assetguardian", "assetguardian", "stem"),
     ("AGB", "assetguardian", "assetguardian", "stem"),
     ("TRL", None, "trailing", "token"),
@@ -81,6 +83,7 @@ BOT_CID_SPEC_TABLE: tuple[tuple[str, Optional[str], Optional[str], str], ...] = 
     ("AG", "assetguardian", "assetguardian", "token"),
     ("RT", "rtrade", "rtrade", "token"),
     ("VX", "vexecutor", "vexecutor", "token"),
+    ("VR", "vexecutor_rise", "vexecutor", "token"),
     ("MO", "monitororder", "monitororder", "token"),
     ("TS", None, "trailing", "token"),
     ("SD", "spot_dca", "trailing", "token"),
@@ -123,7 +126,7 @@ REPRICEABLE_BOTS = frozenset({"tradeall", "monitororder", "manual"})
 
 # Bots whose BUYs carry their own hard cash cap (tier allocation, per-episode budget) and may
 # therefore skip the trend-weighted 24h quantity budget (G_QLIMIT1). Every other caller keeps it.
-QUANTITY_POLICY_EXEMPT_BUY_BOTS = frozenset({"assetguardian", "vexecutor"})
+QUANTITY_POLICY_EXEMPT_BUY_BOTS = frozenset({"assetguardian", "vexecutor", "vexecutor_rise"})
 
 BOT_PRIORITY_RANKS: dict[str, int] = {
     "rtrade": 10,
