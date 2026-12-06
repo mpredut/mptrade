@@ -163,3 +163,47 @@ HYPEUSDT 1m: 73 days, gaps 0
    72h | hold: +3.20 worst  -46.4 | tp1.5: +0.29 hit  92% worst  -46.4 | tp3: +0.64 hit  82% worst  -46.4 | tp5: +1.03 hit  68% worst  -46.4 | tp10: +1.41 hit  41% worst  -46.4
     7d | hold: +5.31 worst  -59.6 | tp1.5: +0.47 hit  94% worst  -58.2 | tp3: +0.82 hit  88% worst  -58.2 | tp5: +0.96 hit  79% worst  -59.6 | tp10: +1.98 hit  58% worst  -59.6
    30d | hold: +22.60 worst  -63.3 | tp1.5: +0.44 hit  97% worst  -58.0 | tp3: +1.18 hit  95% worst  -58.0 | tp5: +0.73 hit  86% worst  -63.3 | tp10: +1.84 hit  73% worst  -63.3
+
+===== What a series that trails the feed costs the rise entry (stale_series_study.py) =====
+Source: the PROD dense archive (cachedb/prices/cache_365_price_<SYMBOL>.jsonl, about 1-second ticks).
+Fill of the limit: now = it reaches the current price, later = the price comes back within 5 minutes.
+
+===== ARBUSDC (PROD archive): rise >= 6%/60m, 51 days, 3013966 ticks =====
+-- current price (lag 0): 4 entries; fill of the limit at offsets (0.05, 0.1, 0.2)%
+   04 Nov 15:04 UTC  entered   0s after the first trigger  sample 0.17  current 0.17  gap +0.000%  now / now / now
+   23 Nov 14:14 UTC  entered   0s after the first trigger  sample 0.1202  current 0.1202  gap +0.000%  now / now / now
+   03 Dec 14:26 UTC  entered   0s after the first trigger  sample 0.1183  current 0.1183  gap +0.000%  now / now / now
+   05 Dec 14:15 UTC  entered   0s after the first trigger  sample 0.0964  current 0.0964  gap +0.000%  now / now / now
+-- last sample 15s old: 4 entries; fill of the limit at offsets (0.05, 0.1, 0.2)%
+   04 Nov 15:05 UTC  entered   0s after the first trigger  sample 0.1706  current 0.1702  gap -0.234%  now / now / now
+   23 Nov 14:15 UTC  entered   0s after the first trigger  sample 0.1201  current 0.1198  gap -0.250%  now / now / now
+   03 Dec 14:21 UTC  entered 300s after the first trigger  sample 0.1179  current 0.1183  gap +0.339%  MISS / MISS / later
+   05 Dec 14:13 UTC  entered 120s after the first trigger  sample 0.0964  current 0.0964  gap +0.000%  now / now / now
+-- last sample 30s old: 4 entries; fill of the limit at offsets (0.05, 0.1, 0.2)%
+   04 Nov 15:05 UTC  entered   0s after the first trigger  sample 0.1702  current 0.1702  gap +0.000%  now / now / now
+   23 Nov 14:15 UTC  entered   0s after the first trigger  sample 0.1202  current 0.1198  gap -0.333%  now / now / now
+   03 Dec 14:21 UTC  entered 300s after the first trigger  sample 0.1179  current 0.1183  gap +0.339%  MISS / MISS / later
+   05 Dec 14:17 UTC  entered   0s after the first trigger  sample 0.0972  current 0.0972  gap +0.000%  now / now / now
+-- last sample 60s old: 4 entries; fill of the limit at offsets (0.05, 0.1, 0.2)%
+   04 Nov 15:07 UTC  entered   0s after the first trigger  sample 0.1709  current 0.1706  gap -0.176%  now / now / now
+   23 Nov 14:15 UTC  entered  60s after the first trigger  sample 0.11975  current 0.1217  gap +1.628%  MISS / MISS / MISS
+   03 Dec 14:21 UTC  entered 300s after the first trigger  sample 0.1179  current 0.1182  gap +0.254%  MISS / MISS / MISS
+   05 Dec 14:17 UTC  entered   0s after the first trigger  sample 0.0972  current 0.0972  gap +0.000%  now / now / now
+===== HYPEUSDC (PROD archive): rise >= 6%/60m, 33 days, 1672406 ticks =====
+-- current price (lag 0): 4 entries; fill of the limit at offsets (0.05, 0.1, 0.2)%
+   15 Nov 03:01 UTC  entered   0s after the first trigger  sample 66.488  current 66.488  gap +0.000%  now / now / now
+   23 Nov 14:16 UTC  entered   0s after the first trigger  sample 67.996  current 67.996  gap +0.000%  now / now / now
+   03 Dec 13:56 UTC  entered   0s after the first trigger  sample 60.717  current 60.717  gap +0.000%  now / now / now
+   04 Dec 23:49 UTC  entered   0s after the first trigger  sample 61.5775  current 61.5775  gap +0.000%  now / now / now
+-- last sample 15s old: 4 entries; fill of the limit at offsets (0.05, 0.1, 0.2)%
+   15 Nov 03:02 UTC  entered   0s after the first trigger  sample 66.525  current 66.5795  gap +0.082%  later / now / now
+   23 Nov 14:17 UTC  entered   0s after the first trigger  sample 68.1785  current 68.1755  gap -0.004%  now / now / now
+   03 Dec 13:56 UTC  entered   0s after the first trigger  sample 60.5495  current 60.717  gap +0.277%  later / later / later
+   04 Dec 23:49 UTC  entered   0s after the first trigger  sample 61.561  current 61.5775  gap +0.027%  now / now / now
+-- last sample 30s old: 3 entries; fill of the limit at offsets (0.05, 0.1, 0.2)%
+   15 Nov 03:02 UTC  entered   0s after the first trigger  sample 66.488  current 66.5795  gap +0.138%  later / later / now
+   23 Nov 14:17 UTC  entered   0s after the first trigger  sample 67.996  current 68.0105  gap +0.021%  now / now / now
+   04 Dec 23:49 UTC  entered   0s after the first trigger  sample 61.6405  current 61.5775  gap -0.102%  now / now / now
+-- last sample 60s old: 2 entries; fill of the limit at offsets (0.05, 0.1, 0.2)%
+   23 Nov 14:17 UTC  entered   0s after the first trigger  sample 67.996  current 68.1755  gap +0.264%  later / later / later
+   04 Dec 23:49 UTC  entered   0s after the first trigger  sample 61.724  current 61.5775  gap -0.237%  now / now / now

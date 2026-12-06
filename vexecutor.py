@@ -126,19 +126,14 @@ def evaluate_fall(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
 
 
 def evaluate_rise(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
-    """Pure: the entry plan of a RISE leg as ``{window_min, rise_pct, price, trigger_price, validity_sec}``.
-
-    ``trigger_price`` is the lowest price at which the leg still triggers.
-    """
+    """Pure: the entry plan of a RISE leg as ``{window_min, rise_pct, price, validity_sec}``."""
     leg = vsignal.detect_leg(ts_sec, px, now_ts, anchor_pct, SIGNAL_CONFIG, vsignal.RISE)
     if leg is None:
         return None
-    trigger_pct = vsignal.window_trigger_pct(anchor_pct, leg["window_min"], ANCHOR_WINDOW_MIN)
     return {
         "window_min": leg["window_min"],
         "rise_pct": leg["move_pct"],
         "price": leg["price"],
-        "trigger_price": leg["price"] / (1.0 + leg["move_pct"] / 100.0) * (1.0 + trigger_pct / 100.0),
         "validity_sec": RISE_VALIDITY_SECONDS,
     }
 
@@ -159,6 +154,16 @@ def _log_observed(symbol: str, observed: dict | None, now_ts: float) -> None:
         f"[{symbol}] VSIGNAL {observed['kind']} {observed['move_pct']:.2f}% in {observed['window_min']:g}m "
         f"at {observed['price']:.8g}{retraced}: observed, no order"
     )
+
+
+def _log_no_order(symbol: str, kind: str, episode_ts: float, why: str, now_ts: float) -> None:
+    """Log, at most once per anchor window, a trigger of an armed leg that is owed no order."""
+    key = (symbol, kind, "no_order")
+    if now_ts - _OBSERVED_AT.get(key, 0.0) < ANCHOR_WINDOW_MIN * 60.0:
+        return
+    _OBSERVED_AT[key] = now_ts
+    opened = time.strftime("%d %b %H:%M", time.localtime(episode_ts))
+    print(f"[{symbol}] {kind} trigger in the episode opened {opened}: no order, {why}")
 
 
 def _instruments() -> dict[str, dict[str, tuple[float, float]]]:
@@ -190,6 +195,21 @@ def _read_series(symbol: str, symbols: list[str], now_ts: float):
     since_ms = math.trunc((now_ts - max(WINDOWS_MIN) * 120.0) * 1000.0)
     ts_ms, px = manager.get_series_arrays(symbol, since_ms=since_ms, resync=True)
     return ts_ms.astype(np.float64) * 1e-3, px
+
+
+def _series_at_current_price(symbol: str, symbols: list[str], now_ts: float):
+    """The cached series ended on the current price; empty without one (nothing to decide on).
+
+    The series file trails the feed by up to its sync interval, and in a sharp move that is far enough for a
+    leg to be missed, or its near-market order to rest under the market: every pattern is measured, and
+    every order priced, at the price of this moment.
+    """
+    ts_sec, px = _read_series(symbol, symbols, now_ts)
+    spot = safe_pos_float(mkt.get_current_price(symbol), default=None)
+    if spot is None:
+        return ts_sec[:0], px[:0]
+    older = ts_sec < now_ts
+    return np.append(ts_sec[older], now_ts), np.append(px[older], spot)
 
 
 def _state_key(symbol: str, kind: str) -> str:
@@ -286,14 +306,6 @@ def _submit_rise(symbol: str, budget_usd: float, rise: dict, episode_ts: float, 
     if free_cash is None:
         print(f"[{symbol}] rise {rise['rise_pct']:.2f}% in {rise['window_min']:g}m but no free {quote_asset}; skip.")
         return False
-    # The trigger comes from the cached series: one bad or stale sample must not buy a rise the market does not show.
-    spot = safe_pos_float(mkt.get_current_price(symbol), default=None)
-    if spot is None or spot < rise["trigger_price"]:
-        print(
-            f"[{symbol}] rise {rise['rise_pct']:.2f}% in {rise['window_min']:g}m not confirmed by the live price "
-            f"({spot} under {rise['trigger_price']:.8g}); skip."
-        )
-        return False
     pname = mkt.provider_name_for(symbol)
     crossing = allows_near_market_crossing(pname, symbol)
     price = rise["price"]
@@ -350,10 +362,13 @@ def _evaluate_order(
             print(f"[{symbol}] {kind} order {pending.get('client_order_id')} closed: {result.outcome}")
         return
     # One order per episode; a refused attempt leaves the episode open and is retried while the leg persists.
-    if plan is None or entry.get("bid_episode_ts") == entry["episode_ts"]:
+    if plan is None:
         return
+    if entry.get("bid_episode_ts") == entry["episode_ts"]:
+        return _log_no_order(symbol, kind, entry["episode_ts"], "its order was already placed", now_ts)
     if entry_window_sec is not None and now_ts - entry["episode_ts"] > entry_window_sec:
-        return
+        why = f"it is owed only within {entry_window_sec / 60.0:g}m of the first trigger"
+        return _log_no_order(symbol, kind, entry["episode_ts"], why, now_ts)
     if _SUBMITTERS[kind](symbol, budget_usd, plan, entry["episode_ts"], root, path):
         root[key] = {**root[key], "bid_episode_ts": entry["episode_ts"]}
         VexecutorStateStore.save_state(root, path)
@@ -363,7 +378,7 @@ def evaluate_symbol(
     symbol: str, armed: dict[str, tuple[float, float]], symbols: list[str], root: dict, path: str, now_ts: float,
 ) -> None:
     """Evaluate one instrument: execute its armed legs, log the patterns that carry no order."""
-    ts_sec, px = _read_series(symbol, symbols, now_ts)
+    ts_sec, px = _series_at_current_price(symbol, symbols, now_ts)
     # A leg that is not armed is still watched, at the anchor of the armed one.
     anchors = {kind: armed.get(kind, next(iter(armed.values())))[1] for kind in ARMING_KEYS}
     if vsignal.FALL in armed:

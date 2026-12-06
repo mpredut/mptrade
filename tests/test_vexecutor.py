@@ -75,6 +75,9 @@ def test_episode_clock_restarts_only_after_a_full_cooldown_without_triggers():
     assert vx._mark_trigger({"last_trigger_ts": NOW - 60.0}, NOW)["episode_ts"] == NOW
 
 
+_AT_LAST_SAMPLE = object()  # The current price equals the last cached sample: the series file is up to date.
+
+
 class _Venue:
     """Fake market API behind the real ``TrackedOrderLifecycle`` and ``mkt.place``."""
 
@@ -87,7 +90,7 @@ class _Venue:
         self.cancelled = []
         self.status = OrderStatus("open", 0.0, 0.0, 0.0)
         self.falling = True
-        self.spot = 105.0
+        self.spot = _AT_LAST_SAMPLE
         self.armed = {vsignal.FALL: (500.0, ANCHOR_PCT)}
 
     def place(self, symbol, side, price, qty, **kwargs):
@@ -135,7 +138,10 @@ def venue(monkeypatch):
     monkeypatch.setattr(vx.VexecutorStateStore, "save_state", lambda root, path: None)
     monkeypatch.setattr(vx, "_read_series", lambda symbol, symbols, now_ts: v.series())
     monkeypatch.setattr(vx.mkt, "place", v.place)
-    monkeypatch.setattr(vx.mkt, "get_current_price", lambda symbol: v.spot)
+    monkeypatch.setattr(
+        vx.mkt, "get_current_price",
+        lambda symbol: float(vx._read_series(symbol, [], v.now)[1][-1]) if v.spot is _AT_LAST_SAMPLE else v.spot,
+    )
     monkeypatch.setattr(vx.mkt, "provider_name_for", lambda symbol: "binance")
     monkeypatch.setattr(vx.mkt, "provider_by_name", lambda name: SimpleNamespace(free_balance=lambda asset: 200.0))
     return v
@@ -254,7 +260,8 @@ def _rising(monkeypatch, minutes=(61, 0), prices=(100.0, 105.0)):
     )
 
 
-def test_an_armed_rise_places_one_crossing_entry_near_the_market_under_its_own_owner(venue, monkeypatch):
+def test_an_armed_rise_places_one_crossing_entry_near_the_market_under_its_own_owner(venue, monkeypatch, capsys):
+    monkeypatch.setattr(vx, "_OBSERVED_AT", {})
     monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: True)
     monkeypatch.setattr(vx, "resolve_dynamic_reprice_bounds", lambda symbol, price, **kw: (0.1, 1.0, 2.0, 3.0))
     _rising(monkeypatch)
@@ -276,13 +283,20 @@ def test_an_armed_rise_places_one_crossing_entry_near_the_market_under_its_own_o
     # The rise episode has its own state key; the deep-bid key of the symbol stays untouched.
     assert set(root) == {"BTCUSDC:RISE"} and root["BTCUSDC:RISE"]["pending"]["order_id"] == "777"
 
-    # One entry per episode: nothing new while it rests, and it is cancelled once its short validity is over.
+    # One entry per episode: nothing new while it rests, and it is cancelled once its short validity is over,
+    # with or without a current price.
     venue.step(root)
     assert len(venue.places) == 1 and not venue.cancelled
+    venue.spot = None
     venue.step(root, vx.RISE_VALIDITY_SECONDS)
     assert venue.cancelled == ["777"] and "pending" not in root["BTCUSDC:RISE"]
+    # The rise goes on, the episode has had its order: the log says so, once per anchor window.
+    venue.spot = _AT_LAST_SAMPLE
+    capsys.readouterr()
+    venue.step(root)
     venue.step(root)
     assert len(venue.places) == 1
+    assert capsys.readouterr().out.count("RISE trigger in the episode opened") == 1
 
 
 def test_a_rise_entry_rests_at_the_trigger_price_where_crossing_is_not_fee_eligible(venue, monkeypatch):
@@ -295,24 +309,39 @@ def test_a_rise_entry_rests_at_the_trigger_price_where_crossing_is_not_fee_eligi
     assert order["qty"] * order["price"] == pytest.approx(40.0)
 
 
-def test_a_rise_the_live_price_does_not_show_buys_nothing_until_it_does(venue, monkeypatch):
+def test_a_rise_is_measured_and_its_entry_priced_at_the_current_price(venue, monkeypatch):
     monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: False)
     _rising(monkeypatch)
     venue.armed = {vsignal.RISE: (40.0, ANCHOR_PCT)}
     root = {}
-    # The cached series ends on a print the market does not confirm (the 4% trigger sits at 104).
+    # The series file ends on 105, a 5% rise, but it trails the feed: the market is back at 100, then has no price.
     venue.spot = 100.0
     venue.step(root)
-    assert venue.places == [] and "bid_episode_ts" not in root["BTCUSDC:RISE"]
     venue.spot = None
     venue.step(root)
-    assert venue.places == []
+    assert venue.places == [] and root == {}
+    # At 104.5 the rise stands (the 4% trigger sits at 104); the entry is priced there, not at the cached 105.
     venue.spot = 104.5
     venue.step(root)
-    assert len(venue.places) == 1
+    (order,) = venue.places
+    assert order["price"] == pytest.approx(104.5) and order["qty"] * order["price"] == pytest.approx(40.0)
 
 
-def test_a_rise_entry_is_owed_only_at_the_first_trigger_of_its_episode(venue, monkeypatch):
+def test_a_fall_is_measured_and_its_bid_priced_at_the_current_price(venue):
+    root = {}
+    # The series file ends on 95, a 5% fall the market has already undone: no episode, no bid.
+    venue.spot = 99.5
+    venue.step(root)
+    assert venue.places == [] and root == {}
+    # At 94 the fall is 6%, and the depth of the bid follows it.
+    venue.spot = 94.0
+    venue.step(root)
+    (bid,) = venue.places
+    assert bid["price"] == pytest.approx(94.0 * (1.0 - vx.BID_DEPTH_RATIO * 6.0 / 100.0))
+
+
+def test_a_rise_entry_is_owed_only_at_the_first_trigger_of_its_episode(venue, monkeypatch, capsys):
+    monkeypatch.setattr(vx, "_OBSERVED_AT", {})
     monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: False)
     _rising(monkeypatch)
     venue.armed = {vsignal.RISE: (40.0, ANCHOR_PCT)}
@@ -327,6 +356,7 @@ def test_a_rise_entry_is_owed_only_at_the_first_trigger_of_its_episode(venue, mo
     venue.step(root)
     venue.step(root, 3 * 3600.0)
     assert len(venue.places) == attempts and "pending" not in root["BTCUSDC:RISE"]
+    assert "no order, it is owed only within 5m of the first trigger" in capsys.readouterr().out
 
 
 def test_fall_and_rise_episodes_of_one_instrument_are_independent(venue, monkeypatch):
