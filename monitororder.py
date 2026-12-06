@@ -1049,7 +1049,15 @@ def monitor_open_orders_by_type(
             custom_ttl_map, accepted_owner_map
         )
 
-    replace_bypass_guards = ["G_PROF", "GT_S", "GLLM1", "G_QLIMIT1"]
+    replace_bypass_guards = [
+        "G_PROF",
+        "GT_S",
+        "G_QLIMIT1",
+        "G_QLIMIT2",
+        "intelligence",
+        "llm",
+        "daily_limit",
+    ]
     replace_wait_for_trend = False
 
     for order_id in list(orders.keys()):

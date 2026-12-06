@@ -1130,6 +1130,7 @@ def test_configurable_market_escalation_after_timeout_and_guardrails(monkeypatch
     assert kw["market"] is True
     assert kw["post_only"] is False
     assert kw["kind"] == "monitor_order_replace_market"
+    assert {"G_PROF", "GT_S", "G_QLIMIT1", "G_QLIMIT2", "intelligence", "llm", "daily_limit"} <= set(kw["bypass_guards"])
 
     # 2. If resting order completely filled right before cancel -> ZERO MARKET order submitted (zero double-fill)
     monitororder.reset_monitororder_state_for_test()

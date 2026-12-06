@@ -258,10 +258,16 @@ def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: f
             retry_stage = "salvage" if age_progress >= 0.75 else "breakeven"
             if cur_pm_f is None or cur_pm_f > 0.15:
                 kwargs["profit_margin"] = 0.15
-    if is_replace or (retry_stage == "salvage" and side_u == "SELL" and policy.allow_salvage_loss_bypass):
-        kwargs["bypass_guards"] = sorted(_normalize_bypass_set(kwargs.get("bypass_guards")) | {"G_PROF", "math_reference"})
+    if is_replace:
+        kwargs["bypass_guards"] = sorted(
+            _normalize_bypass_set(kwargs.get("bypass_guards"))
+            | {"G_PROF", "math_reference", "G_QLIMIT1", "G_QLIMIT2", "intelligence", "llm", "daily_limit"}
+        )
         if side_u == "SELL":
             kwargs["allow_math_reference_sell"] = True
+    elif retry_stage == "salvage" and side_u == "SELL" and policy.allow_salvage_loss_bypass:
+        kwargs["bypass_guards"] = sorted(_normalize_bypass_set(kwargs.get("bypass_guards")) | {"G_PROF", "math_reference"})
+        kwargs["allow_math_reference_sell"] = True
     return side_u, age_sec, age_progress, retry_stage
 
 

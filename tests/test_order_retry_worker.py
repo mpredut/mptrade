@@ -1273,6 +1273,9 @@ class ProcessOnceTest(TempDirTestCase):
             kw3b = mkt3b.calls[0]["kw"]
             self.assertIn("G_PROF", kw3b.get("bypass_guards", []))
             self.assertIn("math_reference", kw3b.get("bypass_guards", []))
+            self.assertIn("intelligence", kw3b.get("bypass_guards", []))
+            self.assertIn("llm", kw3b.get("bypass_guards", []))
+            self.assertIn("daily_limit", kw3b.get("bypass_guards", []))
             self.assertTrue(kw3b.get("allow_math_reference_sell"))
 
             # 4. Non-failure deferral (e.g. trend_deferred / GT_S) must NOT consume age_progress
