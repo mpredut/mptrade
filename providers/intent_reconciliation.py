@@ -29,6 +29,7 @@ from .intent_state import (
     intent_venue_client_order_ids,
 )
 from .intent_telemetry import (  # noqa: F401
+    _attach_intent_age_fields,
     _resolve_intent_execution_details,
     build_last_cycle_execution_status,
     summarize_recent_ai_intents,
@@ -630,6 +631,7 @@ def reconcile_intents_from_execution_audit(
 
 
 __all__ = [
+    "_attach_intent_age_fields",
     "_classify_audit_fill_state",
     "_resolve_intent_execution_details",
     "build_last_cycle_execution_status",
