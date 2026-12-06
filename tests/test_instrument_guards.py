@@ -227,6 +227,8 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         # The re-placement queue: isolated -- Instrument.place() enqueues on failure, and
         # these tests trigger many expected failures (cooldown/daily-limit) -> they must NOT
         # pollute the real cachedb/order_retry_queue.jsonl.
+        for _attr in ("QUEUE_FILE", "LOCK_FILE", "RETRY_ENABLED", "RETRY_DEDUP"):
+            self.addCleanup(setattr, oq, _attr, getattr(oq, _attr))
         oq.QUEUE_FILE = os.path.join(self.tmp, "order_retry_queue.jsonl")
         oq.LOCK_FILE = os.path.join(self.tmp, "order_retry_queue.lock")
         # Explicit pin -- the tests must not depend on the kill switch in the live config

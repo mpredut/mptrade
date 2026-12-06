@@ -99,6 +99,12 @@ class FakeMkt:
 class ProcessOnceTest(TempDirTestCase):
     def setUp(self):
         super().setUp()
+        for _attr in (
+            "QUEUE_FILE", "LOCK_FILE", "RETRY_ENABLED", "RETRY_INTERVAL_SEC",
+            "RETRY_TTL_SEC", "RETRY_MAX_ATTEMPTS", "RETRY_PRICE_TOL", "RETRY_DEDUP",
+            "RETRY_MAX_QUEUE", "RETRY_CLAIM_LEASE_SEC", "RETRY_NOT_FOUND_MAX_AGE_SEC",
+        ):
+            self.addCleanup(setattr, oq, _attr, getattr(oq, _attr))
         oq.QUEUE_FILE = os.path.join(self.tmp, "q.jsonl")
         oq.LOCK_FILE = os.path.join(self.tmp, "q.lock")
         oq.RETRY_ENABLED = True

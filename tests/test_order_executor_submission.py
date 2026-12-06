@@ -29,6 +29,7 @@ def _isolated_queue(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(oq, "QUEUE_FILE", str(tmp_path / "order_retry_queue.jsonl"))
     monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "order_retry_queue.lock"))
     monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+    monkeypatch.setattr(oq, "RETRY_DEDUP", False)
     oq.rewrite([])
 
 

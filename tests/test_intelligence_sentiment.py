@@ -13831,7 +13831,7 @@ def test_openai_compat_rest_adapter_resilience_and_direct_ab_routing(monkeypatch
 
     # 4. Resilience fallback when agy CLI fails: tries bad-non-json (skipped on require_json), succeeds on qwen3-max
     posted_calls.clear()
-    monkeypatch.setattr(client, "get_model_candidates", lambda m: [m])
+    monkeypatch.setattr(client, "get_model_candidates", lambda m, **_kw: [m])
     monkeypatch.setattr(client, "_is_quota_or_credit_error", lambda _p: False)
     fb_res = client.query_json("Analyze ETH", timeout_sec=25.0)
     assert fb_res == {"decision": "HOLD", "via": "qwen3-max"}

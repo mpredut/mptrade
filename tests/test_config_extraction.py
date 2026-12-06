@@ -65,7 +65,7 @@ DEFAULTS = [
     (mt, "MT_NOTIFY_ONLY", True),
     (mt, "TP_REFERENCE", "last"),
     (rt, "WAIT_FOR_ORDER", 32),
-    (rt, "MIN_adjustment_percent", 0.01),
+    (rt, "MIN_adjustment_percent", 0.002),
     (rt, "RTRADE_NOTIONAL_USDC", 500),
     (rt, "DEFAULT_ADJUSTMENT_PERCENT", _RT_ADJ),
     (rt, "RTRADE_INITIAL_SPREAD_PCT", 0.1),
