@@ -58,6 +58,7 @@ from providers.ohlc_utils import ProviderError
 from providers.order_status_ssot import STALE_ACCOUNT_CACHE_REASONS
 from providers.strategy_executor import SubmissionRefused
 from rtrade_pair_store import RTradePairStore, rtrade_client_order_id
+from state_stores.rtrade_pairs_state import RtradePairsStateStore
 from strategies.rtrade_pair import (
     OrderSnapshot as PairOrderSnapshot,
     OrderTicket as PairOrderTicket,
@@ -1505,7 +1506,9 @@ class TradingBot:
         )
 
     def _run_coordinator_forever(self):
-        pair_store = getattr(self, "pair_store", None) or RTradePairStore()
+        pair_store = getattr(self, "pair_store", None) or RTradePairStore(
+            path=RtradePairsStateStore.resolve_path()
+        )
         venue = _LivePairVenue(self.symbol, pair_store=pair_store)
         policy = self._build_pair_policy(self.DEFAULT_ADJUSTMENT_PERCENT)
         if RTRADE_PAIR_MAX_ACTIVE_ROUNDS < 1:

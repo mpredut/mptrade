@@ -1361,7 +1361,7 @@ class MonitorTradesFinancialCharacterization(TempDirTestCase):
                 # Run 2: SYM2 succeeds warmup without sending historical fill notification
                 mt.check_and_notify_executed_trades(symbols_list=["SYM1", "SYM2"])
                 self.assertNotIn("SYM2", mt._trades_monitor_warmup_failed_symbols)
-                self.assertIn("SYM2_hist_1", mt._notified_trade_ids)
+                self.assertIn("SYM2:SYM2_hist_1", mt._notified_trade_ids)
                 mock_notify.assert_not_called()
 
         with self.subTest(msg="post_stop_ai_guard_scales_policy_capped_qty_and_defers_below_min_notional"):
@@ -2397,6 +2397,85 @@ def test_audit_zero_qty_reentry_and_partial_tp_restore_state_without_value_error
     ) is False
     assert mt._TP_RIDE_STATE[sym] == prev_tp
     assert inst.placed == []
+    mt.reset_trades_monitor_state_for_test()
+
+
+def test_wave_d_monitortrades_tp_hold_no_reentry_average_ref_pending_kind_and_scoped_trade_ids(monkeypatch):
+    """Wave D: TP HOLD never falls through to re-entry BUY, tp_ref=average preserves last_cycle_buy_price & sell_price, pending kind mismatches reset, and _notified_trade_ids are symbol-scoped."""
+    from strategies.position_exit_manager import ExitAction, ExitDecision
+
+    # 1. Identical numeric trade IDs on two symbols are both notified (symbol-scoped dedup)
+    mt.reset_trades_monitor_state_for_test()
+    notified: list[str] = []
+    monkeypatch.setattr(mt.apitrades, "get_trade_orders", lambda _s, sym, _m: [])
+    mt.check_and_notify_executed_trades(symbols_list=["BTCUSDC", "ETHUSDC"])
+    monkeypatch.setattr(
+        mt.apitrades,
+        "get_trade_orders",
+        lambda _s, sym, _m: [{"id": "42", "orderId": f"ord_{sym}", "side": "BUY", "price": "100", "qty": "1", "time": 1000}],
+    )
+    monkeypatch.setattr(mt.alert, "notify", lambda **kw: notified.append(kw.get("title", "")))
+    mt.check_and_notify_executed_trades(symbols_list=["BTCUSDC", "ETHUSDC"])
+    assert len(notified) == 2
+    assert any("BTC" in t for t in notified) and any("ETH" in t for t in notified)
+    assert "BTCUSDC:42" in mt._notified_trade_ids and "ETHUSDC:42" in mt._notified_trade_ids
+
+    # 2. TP ExitAction.HOLD must return without falling through to Step 4 re-entry BUY (and passes now=current_time_s to is_trend_up)
+    mt.reset_trades_monitor_state_for_test()
+    monkeypatch.setattr(mt, "_save_mt_state", lambda: None)
+    monkeypatch.setattr(mt, "get_symbol_volatility_1h", lambda _s: 0.01)
+    seen_trend_now: list[object] = []
+    monkeypatch.setattr(mt, "is_trend_up", lambda _s, now=None: (seen_trend_now.append(now) or True))
+    reentry_calls: list[str] = []
+    monkeypatch.setattr(mt, "_execute_reentry_buy", lambda *a, **kw: (reentry_calls.append("buy") or True))
+    # Pre-seed a timed-out STOP pending entry to also verify TP clears mismatched pending kind
+    mt._PENDING_STOP_EXIT["ETHUSDC"] = {"kind": "STOP", "intent_id": "stale_stop_1", "ts": 100.0}
+    monkeypatch.setattr(mt, "_is_pending_exit_active", lambda *_a, **_kw: False)
+    fake_exit_mgr = SimpleNamespace(
+        evaluate_take_profit=lambda snap, custom_threshold=None: ExitDecision(
+            action=ExitAction.HOLD, should_exit=False, reason="tp_trend_ride", forced=False
+        ),
+        reset_sl_episode=lambda _s: None,
+    )
+    monkeypatch.setattr(mt, "get_exit_manager", lambda: fake_exit_mgr)
+    inst = FakeInstrument(
+        price=2200.0,
+        free=1.5,
+        fills=[
+            {"side": "BUY", "price": "2000.0", "qty": "2.0", "time": 1_000_000},
+            {"side": "SELL", "price": "2400.0", "qty": "0.5", "time": 2_000_000},
+        ],
+    )
+    inst.symbol = "ETHUSDC"
+    mt.monitor_price_and_trade(inst, sbs=10, now_fn=lambda: 3000.0)
+    assert reentry_calls == []
+    assert seen_trend_now == [3000]
+    assert "ETHUSDC" not in mt._PENDING_STOP_EXIT
+
+    # 3. tp_ref='average' uses last_cycle_buy_price when closed and does NOT overwrite latest sell_price with gross multi-cycle average
+    mt.reset_trades_monitor_state_for_test()
+    seen_sell_prices: list[float] = []
+    monkeypatch.setattr(mt, "TP_REFERENCE", "average")
+    monkeypatch.setattr(mt, "is_trend_up", lambda _s, now=None: False)
+    monkeypatch.setattr(
+        mt,
+        "_update_mt_reentry_state",
+        lambda sym, sell_px, *_a, **_kw: (seen_sell_prices.append(sell_px) or {"peak": sell_px, "trough": sell_px}),
+    )
+    inst_closed = FakeInstrument(
+        price=96.0,
+        free=0.0,
+        fills=[
+            {"side": "BUY", "price": "120.0", "qty": "10.0", "time": 1_000_000},
+            {"side": "SELL", "price": "130.0", "qty": "10.0", "time": 2_000_000},
+            {"side": "BUY", "price": "100.0", "qty": "10.0", "time": 3_000_000},
+            {"side": "SELL", "price": "94.0", "qty": "10.0", "time": 4_000_000},
+        ],
+    )
+    inst_closed.symbol = "TAOUSDC"
+    mt.monitor_price_and_trade(inst_closed, sbs=10, now_fn=lambda: 5000.0)
+    assert seen_sell_prices == [pytest.approx(94.0)]
+    assert mt._LAST_EXIT_KIND.get("TAOUSDC") == "STOP"
     mt.reset_trades_monitor_state_for_test()
 
 

@@ -2262,7 +2262,7 @@ def test_monitortrades_agy_paths_and_external_collectors_robustness(tmp_path, mo
         lambda side, sym, maxage: ["not_a_dict", {"tradeId": "t100", "orderId": "o1", "price": "50000", "qty": "0.01", "side": "BUY"}],
     )
     mt.check_and_notify_executed_trades(symbols_list=["BTCUSDC"])
-    assert "t100" in mt._notified_trade_ids
+    assert "BTCUSDC:t100" in mt._notified_trade_ids
 
     # 5. monitortrades._place_guarded and _log_tp_hold_state / _log_sl_hold_state tolerate malformed numeric strings
     placed_calls = []

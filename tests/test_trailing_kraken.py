@@ -1994,4 +1994,49 @@ def test_kraken_trailing_begin_tick_refreshes_balance_ex_across_ticks(tmp_path):
         assert tr.total_qty("HYPE") == 0.0
 
 
+def test_wave_d_trailing_unlock_qty_preserves_balances_and_never_marks_flat_on_refresh_error(tmp_path, monkeypatch):
+    """Wave D: transient balance refresh failure during unlock_qty preserves _tick_balances and never sets is_flat=True."""
+    from trailing_core import TrailingCore
+
+    k = FakeK(price=20.0, total=10.0, held=10.0)
+    cancelled: list[str] = []
+    with patch.dict(ts_mod.PAIR_FOR, {"HYPE": "HYPEUSD"}), \
+            patch.dict(ts_mod.TRAIL_PCT, {"HYPE": 10.0}), \
+            patch.dict(ts_mod.REBUY_MODE_BY_ASSET, {"HYPE": "off"}):
+        tr = KrakenTrailing(
+            k,
+            log=lambda _msg: None,
+            enabled=True,
+            state_file=str(tmp_path / "trailing_state_unlock.json"),
+        )
+        assert tr.begin_tick() is True
+        assert tr.total_qty("HYPE") == pytest.approx(10.0)
+
+        # Transient refresh error during unlock_qty MUST preserve _tick_balances and return False
+        monkeypatch.setattr(tr, "_open_sell_orders_for_unlock", lambda _p: ["ord-locked-1"])
+        monkeypatch.setattr(tr, "_cancel_open_order_for_unlock", lambda _p, oid: (cancelled.append(oid) or True))
+        monkeypatch.setattr(tr, "_fetch_balances_snapshot", lambda: (_ for _ in ()).throw(RuntimeError("transient 503")))
+        assert tr.unlock_qty("HYPEUSD") is False
+        assert cancelled == ["ord-locked-1"]
+        assert tr._tick_balances is not None
+        assert tr.total_qty("HYPE") == pytest.approx(10.0)
+
+        # Even if _tick_balances were missing, TrailingCore._process must NOT mark is_flat=True
+        tr._tick_balances = None
+        core = TrailingCore(
+            tr,
+            log=lambda _msg: None,
+            enabled=True,
+            min_notional=10.0,
+            state_file=str(tmp_path / "trailing_state_unlock.json"),
+            rebuy_enabled=False,
+            rebuy_bounce_pct=5.0,
+            rebuy_skip_if_trend_down=True,
+        )
+        state = {"HYPE": {"peak": 30.0, "is_flat": False, "last_price": 25.0}}
+        core._process("HYPE", "HYPE", "HYPEUSD", 10.0, state)
+        assert state["HYPE"]["is_flat"] is False
+        assert state["HYPE"]["peak"] == pytest.approx(30.0)
+
+
 

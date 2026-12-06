@@ -2118,3 +2118,76 @@ def test_rtrade_recover_intent_heals_clock_rollback_and_coordinator_heartbeat_ho
     assert hb_touches == [105.0]
 
 
+def test_wave_d_rtrade_pair_store_persists_to_statedb_and_hard_stop_refusal_does_not_wedge(monkeypatch, tmp_path):
+    """Wave D: production _run_coordinator_forever uses durable RtradePairsStateStore path, and hard_stop pre-submit refusal / missing stop ticket recovers back to exposed."""
+    from providers.strategy_executor import SubmissionRefused
+    from state_stores.rtrade_pairs_state import RtradePairsStateStore
+
+    # 1. Production default pair_store in _run_coordinator_forever is backed by disk path (not in-memory None)
+    captured_stores: list[object] = []
+    bot = rtrade.TradingBot.__new__(rtrade.TradingBot)
+    bot.symbol = "TAOUSDC"
+    bot.DEFAULT_ADJUSTMENT_PERCENT = 0.002
+    bot.pair_store = None
+
+    class _CaptureVenue:
+        def __init__(self, symbol, pair_store=None):
+            captured_stores.append(pair_store)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(rtrade, "_LivePairVenue", _CaptureVenue)
+    with pytest.raises(KeyboardInterrupt):
+        bot._run_coordinator_forever()
+    assert len(captured_stores) == 1
+    assert getattr(captured_stores[0], "path", None) == RtradePairsStateStore.resolve_path()
+
+    # 2. SubmissionRefused on hard-stop submit stays exposed (reason='hard_stop_place_failed'), not wedged in hard_stop_recovery
+    class _RefuseHardStopVenue:
+        def __init__(self):
+            self.market_calls = 0
+
+        def current_price(self):
+            return 85.0
+
+        def order_status(self, ticket):
+            return OrderSnapshot(status="closed", filled_qty=1.0, cost=100.0, fee=0.0)
+
+        def cancel(self, ticket):
+            return True
+
+        def preflight_order(self, *a, **kw):
+            return None
+
+        def place_market_exit(self, side, qty, **kw):
+            self.market_calls += 1
+            raise SubmissionRefused("account_cache_not_fresh")
+
+        def recover_pair_intents(self, pair_id):
+            return []
+
+    venue = _RefuseHardStopVenue()
+    coord = PairCoordinator(
+        venue,
+        1.0,
+        PairPolicy(adjustment_fraction=0.002, quote_ttl_sec=60.0, poll_sec=1.0, hard_stop_fraction=0.05),
+        start_side="BUY",
+        pair_id_factory=lambda: "pair_hs_refuse_1",
+    )
+    t_buy = OrderTicket("b1", "BUY", 100.0, 1.0, active=False)
+    coord.tickets = [t_buy]
+    coord.snapshots["b1"] = OrderSnapshot(status="closed", filled_qty=1.0, cost=100.0, fee=0.0)
+    coord.phase = "exposed"
+    out1 = coord.step(now=10.0)
+    assert out1.phase == "exposed"
+    assert out1.reason == "hard_stop_place_failed"
+    assert venue.market_calls == 1
+
+    # 3. Even if already in hard_stop_recovery_pending with no live stop ticket after venue recovery clears, un-wedges back to exposed
+    coord.phase = "hard_stop_recovery"
+    coord.reason = "hard_stop_recovery_pending"
+    coord.stop_ticket = None
+    out2 = coord.step(now=15.0)
+    assert out2.phase == "exposed"
+    assert venue.market_calls == 2
+
+

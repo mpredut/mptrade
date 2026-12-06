@@ -394,6 +394,26 @@ class TrailingCore:
             return 0.0
         return safe_float(raw_trend, default=0.0)
 
+    def _has_authoritative_balance(self, asset: str) -> bool:
+        """Return True iff the adapter holds a valid, non-None balance snapshot for ``asset``."""
+        if not asset:
+            return False
+        valid_fn = getattr(self.a, "has_valid_balance", None)
+        if callable(valid_fn):
+            try:
+                if not valid_fn(asset):
+                    return False
+            except Exception:
+                return False
+        total_getter = getattr(self.a, "total_qty", None)
+        if callable(total_getter):
+            try:
+                if safe_nonneg_float(total_getter(asset), default=None) is None:
+                    return False
+            except Exception:
+                return False
+        return True
+
     def _remaining_qty(self, asset: str) -> float:
         if not asset:
             return 0.0
@@ -725,20 +745,22 @@ class TrailingCore:
                         if getattr(res, "outcome", None) == "refused" and safe_nonneg_float(st.get("exit_sold_qty")) <= 0:
                             st.pop("target_exit_qty", None)
                     return
-                if unlock_failed or (self._remaining_qty(asset) or free) * price >= self.min_notional:
+                if unlock_failed or not self._has_authoritative_balance(asset) or (self._remaining_qty(asset) or free) * price >= self.min_notional:
                     return                                        # nothing free to sell after unlock attempt
             else:
                 if free * price >= self.min_notional:
                     sell_qty = round(free * self.sell_fraction, 8)
                     self.a.log_dry_sell(key, asset, pair, sell_qty, price, st["peak"], trail)
                     return
-                if (self._remaining_qty(asset) or free) * price >= self.min_notional:
+                if not self._has_authoritative_balance(asset) or (self._remaining_qty(asset) or free) * price >= self.min_notional:
                     return
 
         st.pop("sell_defer_started_at", None)
         if safe_nonneg_float(st.get("exit_sold_qty")) <= 0:
             st.pop("target_exit_qty", None)
 
+        if not self._has_authoritative_balance(asset):
+            return                                            # never mark flat on an unavailable balance snapshot
         total_pos = self._remaining_qty(asset) or free
         if total_pos * price < self.min_notional:
             self._flush_exit_progress(st, pair, price, reset_peak_to_vwap=True)
@@ -1547,13 +1569,16 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
                 except Exception as cancel_err:  # noqa: BLE001
                     self.log(f"  ! {self._LOG_TAG} failed to cancel open order {oid} for {pair}: {cancel_err}")
             if cancelled_any:
+                prev_balances = self._tick_balances
                 self._tick_balances = None
                 try:
                     refreshed = self._fetch_balances_snapshot()
                 except Exception:  # noqa: BLE001
                     refreshed = None
-                if refreshed is not None:
-                    self._tick_balances = refreshed
+                if refreshed is None:
+                    self._tick_balances = prev_balances
+                    return False
+                self._tick_balances = refreshed
             return cancelled_any
         except Exception as e:  # noqa: BLE001
             self.log(f"  ! {self._LOG_TAG} failed to cancel open orders for {pair}: {e}")

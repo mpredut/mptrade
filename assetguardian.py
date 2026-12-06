@@ -616,25 +616,14 @@ def _filter_isolated_price_outliers_arrays(
         ts_arr = ts_arr[order]
         px_arr = px_arr[order]
 
-    prev_px = px_arr[:-2]
-    cur_px = px_arr[1:-1]
-    next_px = px_arr[2:]
-    lo_nb = np.minimum(prev_px, next_px)
-    hi_nb = np.maximum(prev_px, next_px)
-    agree = (lo_nb > 0.0) & ((hi_nb / lo_nb) <= _WINDOW_OUTLIER_NEIGHBOR_AGREE_RATIO)
-    spike = agree & (
-        (cur_px > hi_nb * _WINDOW_OUTLIER_SPIKE_RATIO)
-        | (cur_px < lo_nb / _WINDOW_OUTLIER_SPIKE_RATIO)
+    kept_ts, kept_px = pw.filter_isolated_price_arrays(
+        ts_arr,
+        px_arr,
+        neighbor_agree_ratio=_WINDOW_OUTLIER_NEIGHBOR_AGREE_RATIO,
+        spike_ratio=_WINDOW_OUTLIER_SPIKE_RATIO,
+        edge_ratio=_WINDOW_OUTLIER_MEDIAN_RATIO,
     )
-    removed = np.count_nonzero(spike)
-    if removed > 0:
-        keep_mask = np.ones(n, dtype=bool)
-        keep_mask[1:-1] = ~spike
-        kept_ts = ts_arr[keep_mask]
-        kept_px = px_arr[keep_mask]
-    else:
-        kept_ts = ts_arr
-        kept_px = px_arr
+    removed = n - kept_px.size
 
     if kept_px.size >= 5:
         med_px = np.median(kept_px).item()

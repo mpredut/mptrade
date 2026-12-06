@@ -28,6 +28,7 @@ from botcore import (
 
 
 from providers.order_status_ssot import TERMINAL_SNAPSHOT_ORDER_STATUSES as _TERMINAL_ORDER_STATUSES
+from providers.strategy_executor import SubmissionRefused
 
 
 _MAX_LIMIT_REVISION = 1_000_000
@@ -703,8 +704,12 @@ class PairCoordinator:
                 self.reason = self.hard_stop_reason or "inventory_hard_stop"
                 return self.outcome()
             if self.stop_ticket is None:
-                return self.outcome(reason="hard_stop_recovery_missing_order")
-            self.phase = "stopping"
+                # Venue recovery succeeded and proved no live/ambiguous stop order exists;
+                # return to exposed so hard-stop / exit management immediately re-arms instead of wedging.
+                self.phase = "exposed"
+                self.reason = None
+            else:
+                self.phase = "stopping"
 
         if self.phase == "stopping":
             if abs(net) <= 1e-8:
@@ -791,6 +796,9 @@ class PairCoordinator:
                             exit_side, exit_qty, reason=hs_reason, pair_id=self.pair_id,
                             cache_permit=cache_permit, revision=self.hard_stop_revision)
                         stop_exception = False
+                    except SubmissionRefused as exc:
+                        print(f"[rtrade_pair] hard-stop submit refused pre-wire for {self.pair_id}: {exc}")
+                        market, stop_exception = None, False
                     except Exception as exc:  # noqa: BLE001 - Keep residual exposure recoverable.
                         print(f"[rtrade_pair] hard-stop submit failed for {self.pair_id}: {exc}")
                         market, stop_exception = None, True

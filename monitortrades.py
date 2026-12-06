@@ -11,6 +11,7 @@ from botcore import (
     clean_order_id,
     clean_scalar_str,
     clean_scale,
+    clean_upper_scalar,
     extract_order_id,
     extract_order_price,
     extract_order_qty,
@@ -120,6 +121,12 @@ def reset_trades_monitor_state_for_test():
     _trades_monitor_warmup_failed_symbols.clear()
 
 
+def _notified_trade_key(symbol: str, tid: str) -> str:
+    """Scope per-symbol exchange trade IDs so identical numeric IDs on different pairs never collide."""
+    sym_u = (clean_scalar_str(symbol) or "").upper()
+    return f"{sym_u}:{tid}" if sym_u else tid
+
+
 def check_and_notify_executed_trades(maxage_trade_s=4 * 24 * 3600, symbols_list=None, *, failed_symbols_out=None):
     """Detect and notify newly executed trades on Binance centrally."""
     global _trades_monitor_initialized
@@ -130,7 +137,7 @@ def check_and_notify_executed_trades(maxage_trade_s=4 * 24 * 3600, symbols_list=
             try:
                 for t in (apitrades.get_trade_orders(None, symbol, maxage_trade_s) or ()):
                     if tid := _extract_trade_uid(t):
-                        _notified_trade_ids.add(tid)
+                        _notified_trade_ids.add(_notified_trade_key(symbol, tid))
                 _trades_monitor_warmup_failed_symbols.discard(symbol)
             except Exception as _e:
                 _trades_monitor_warmup_failed_symbols.add(symbol)
@@ -149,7 +156,7 @@ def check_and_notify_executed_trades(maxage_trade_s=4 * 24 * 3600, symbols_list=
             if symbol in _trades_monitor_warmup_failed_symbols:
                 for t in orders:
                     if tid := _extract_trade_uid(t):
-                        _notified_trade_ids.add(tid)
+                        _notified_trade_ids.add(_notified_trade_key(symbol, tid))
                 _trades_monitor_warmup_failed_symbols.discard(symbol)
                 continue
             orders = sorted((t for t in orders if isinstance(t, dict)), key=lambda t: extract_timestamp_ms(t, default=0) or 0)
@@ -157,8 +164,9 @@ def check_and_notify_executed_trades(maxage_trade_s=4 * 24 * 3600, symbols_list=
             new_trades = []
             for trade in orders:
                 tid = _extract_trade_uid(trade)
-                if tid and tid not in _notified_trade_ids:
-                    _notified_trade_ids.add(tid)
+                tkey = _notified_trade_key(symbol, tid) if tid else ""
+                if tkey and tkey not in _notified_trade_ids:
+                    _notified_trade_ids.add(tkey)
                     new_trades.append(trade)
             if not new_trades:
                 continue
@@ -1443,6 +1451,7 @@ def monitor_price_and_trade(inst, sbs, maxage_trade_s=None, gain_threshold=None,
     )
     active_avg_buy = (
         safe_pos_float(position.get("active_average_buy_price"), default=None)
+        or safe_pos_float(position.get("last_cycle_buy_price"), default=None)
         or safe_pos_float(position.get("average_buy_price"), default=0.0)
         or 0.0
     )
@@ -1452,10 +1461,6 @@ def monitor_price_and_trade(inst, sbs, maxage_trade_s=None, gain_threshold=None,
             print(f"POSITION (reference=AVG {maxage_trade_s/86400:.0f}d) for {symbol} : {position}")
     elif _verbose:
         print(f"POSITION (reference=the last buy {buy_price}) for {symbol} : {position}")
-    if tp_ref == "average" and position["average_sell_price"] > 0:
-        sell_price = position["average_sell_price"]
-        if _verbose:
-            print(f"POSITION (reference SELL=AVG) for {symbol} : {position}")
 
     current_price = safe_pos_float(inst.price(), default=None)
     avail_qty = None if current_price is None else safe_nonneg_float(inst.free(), default=None)
@@ -1545,13 +1550,19 @@ def monitor_price_and_trade(inst, sbs, maxage_trade_s=None, gain_threshold=None,
             if exit_mgr is None:
                 exit_mgr = get_exit_manager()
             vol_1h = get_symbol_volatility_1h(symbol) or 0.0
-            current_trend_up = bool(is_trend_up(symbol))
+            current_trend_up = bool(is_trend_up(symbol, now=current_time_s))
             snapshot.trend_up = current_trend_up
             snapshot.vol_1h = vol_1h
             snapshot.vol_source = "1h_cache" if vol_1h > 0 else "default"
 
         if in_tp_territory:
-            pending_tp = _PENDING_STOP_EXIT.get(symbol)
+            raw_pending_tp = _PENDING_STOP_EXIT.get(symbol)
+            if isinstance(raw_pending_tp, dict) and clean_upper_scalar(raw_pending_tp.get("kind")) not in (None, "TP"):
+                _PENDING_STOP_EXIT.pop(symbol, None)
+                _save_mt_state()
+                pending_tp = None
+            else:
+                pending_tp = raw_pending_tp
             prev_tp_state = dict(_TP_RIDE_STATE.get(symbol, {}))
             tp_decision = exit_mgr.evaluate_take_profit(snapshot, custom_threshold=gain_threshold)
             if tp_decision.reason != "not_in_tp_territory":
@@ -1559,12 +1570,18 @@ def monitor_price_and_trade(inst, sbs, maxage_trade_s=None, gain_threshold=None,
                     _PENDING_STOP_EXIT.pop(symbol, None)
                     _log_tp_hold_state(symbol, snapshot, tp_decision, gain_threshold)
                     _save_mt_state()
-                elif _execute_take_profit(inst, snapshot, tp_decision, sbs, min_qty, prev_tp_state, gain_threshold, pending_tp):
                     return
-            else:
-                _handle_position_recovery(inst, snapshot, lost_threshold)
+                _execute_take_profit(inst, snapshot, tp_decision, sbs, min_qty, prev_tp_state, gain_threshold, pending_tp)
+                return
+            _handle_position_recovery(inst, snapshot, lost_threshold)
         elif in_sl_territory:
-            pending_stop = _PENDING_STOP_EXIT.get(symbol)
+            raw_pending_stop = _PENDING_STOP_EXIT.get(symbol)
+            if isinstance(raw_pending_stop, dict) and clean_upper_scalar(raw_pending_stop.get("kind")) not in (None, "STOP"):
+                _PENDING_STOP_EXIT.pop(symbol, None)
+                _save_mt_state()
+                pending_stop = None
+            else:
+                pending_stop = raw_pending_stop
             _TP_RIDE_STATE.pop(symbol, None)
             prev_sl_state = dict(_SL_BOUNCE_STATE.get(symbol, {}))
             sl_decision = exit_mgr.evaluate_stop_loss(snapshot, custom_threshold=lost_threshold)
@@ -1573,8 +1590,8 @@ def monitor_price_and_trade(inst, sbs, maxage_trade_s=None, gain_threshold=None,
                 _log_sl_hold_state(symbol, snapshot, sl_decision, lost_threshold)
                 _save_mt_state()
                 return
-            if _execute_stop_loss(inst, snapshot, sl_decision, sbs, min_qty, lost_threshold, prev_sl_state, pending_stop):
-                return
+            _execute_stop_loss(inst, snapshot, sl_decision, sbs, min_qty, lost_threshold, prev_sl_state, pending_stop)
+            return
         else:
             _handle_position_recovery(inst, snapshot, lost_threshold)
 
@@ -1601,7 +1618,7 @@ def monitor_price_and_trade(inst, sbs, maxage_trade_s=None, gain_threshold=None,
         if vol_1h is None:
             vol_1h = get_symbol_volatility_1h(symbol) or 0.0
         if current_trend_up is None:
-            current_trend_up = bool(is_trend_up(symbol))
+            current_trend_up = bool(is_trend_up(symbol, now=current_time_s))
 
         prev_reentry_state = _update_mt_reentry_state(
             symbol, sell_price, current_price, current_time_s, sell_time, _REENTRY_STATE, _LAST_EXIT_KIND
