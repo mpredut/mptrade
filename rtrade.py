@@ -16,7 +16,6 @@ from botcore import (
     _parse_bool_flag,
     are_close,
     bind_attr_call,
-    clean_order_id,
     exact_int,
     exact_nonneg_int,
     extract_order_id,
@@ -42,11 +41,7 @@ from botcore import (
 from cachepaths import cache_path, resolve_cachedb_filepath
 from instrument_registry import single_symbol_for
 from market_regime import MarketRegimeDecision
-from order_executor import (
-    OrderIntent,
-    build_intent_place_kwargs,
-    resolve_execution_policy,
-)
+from order_executor import build_producer_intent_and_kwargs, build_producer_place_kwargs
 from order_lifecycle import (
     StrategyExecutorLifecycleApi,
     TrackedOrderLifecycle,
@@ -184,56 +179,38 @@ def _build_rtrade_place_kwargs(
     extra=None,
 ) -> dict:
     """Build canonical rtrade placement kwargs from OrderIntent + ExecutionPolicy."""
-    side_u = normalize_side(side) or "BUY"
     forced_flag = _parse_bool_flag(is_forced, False)
-    policy = resolve_execution_policy("rtrade", kind=kind or motivation, is_forced=forced_flag)
-    price_f = safe_pos_float(price, default=None)
-    qty_f = safe_pos_float(qty, default=None)
-    clean_iid = (
-        clean_order_id(intent_id)
-        or clean_order_id(client_order_id)
-        or f"rtrade:{kind or motivation or 'quote'}:{side_u}:{symbol}"
-    )
-    intent = OrderIntent(
-        intent_id=clean_iid,
+    extras: dict = {"cancelorders": _parse_bool_flag(cancelorders, False)}
+    if hours is not None:
+        extras["hours"] = hours
+    if safeback_seconds is not None:
+        extras["safeback_seconds"] = safeback_seconds
+    if allow_math_reference_sell is not None:
+        extras["allow_math_reference_sell"] = _parse_bool_flag(allow_math_reference_sell, False)
+    if include_cache_permit or cache_permit is not None:
+        extras["cache_permit"] = cache_permit
+    if extra:
+        extras.update(extra)
+    return build_producer_place_kwargs(
         owner="rtrade",
-        venue=venue or "default",
+        venue=venue,
         symbol=symbol,
-        side=side_u,
-        order_type="MARKET" if forced_flag else "LIMIT",
-        policy=policy,
-        qty=qty_f,
-        limit_price=None if forced_flag else price_f,
-        reference_price=price_f,
-        client_order_id=client_order_id,
-        kind=kind,
-        motivation=motivation,
-        bypass_guards=(
-            frozenset({bypass_guards})
-            if isinstance(bypass_guards, str)
-            else (frozenset(bypass_guards) if bypass_guards else frozenset())
-        ),
-    )
-    place_kw = build_intent_place_kwargs(
-        intent,
+        side=side,
+        qty=qty,
+        limit_price=price,
+        reference_price=price,
+        is_market=forced_flag,
         crossing_allowed=crossing_allowed,
         wait_for_trend=False,
         force=forced_flag,
+        kind=kind,
+        motivation=motivation,
+        intent_id=intent_id,
+        client_order_id=client_order_id,
+        bypass_guards=bypass_guards,
+        outcome_context=outcome_context,
+        extra_kwargs=extras,
     )
-    place_kw["cancelorders"] = _parse_bool_flag(cancelorders, False)
-    if hours is not None:
-        place_kw["hours"] = hours
-    if safeback_seconds is not None:
-        place_kw["safeback_seconds"] = safeback_seconds
-    if allow_math_reference_sell is not None:
-        place_kw["allow_math_reference_sell"] = _parse_bool_flag(allow_math_reference_sell, False)
-    if include_cache_permit or cache_permit is not None:
-        place_kw["cache_permit"] = cache_permit
-    if outcome_context is not None:
-        place_kw["_outcome_context"] = outcome_context
-    if extra:
-        place_kw.update(extra)
-    return place_kw
 
 
 class _IntentRecoveryPending(RuntimeError):
@@ -796,21 +773,20 @@ class _LivePairVenue:
             fallback="default",
             lowercase=True,
         ) or "default"
-        exit_policy = resolve_execution_policy("rtrade", kind=kind, is_forced=True)
-        exit_intent = OrderIntent(
-            intent_id=intent_id,
+        exit_intent, exit_kw = build_producer_intent_and_kwargs(
             owner="rtrade",
             venue=venue_name,
             symbol=self.symbol,
             side=side,
-            order_type="MARKET",
-            policy=exit_policy,
             qty=final_qty,
             reference_price=price,
+            is_market=True,
+            crossing_allowed=True,
+            force=True,
+            intent_id=intent_id,
             client_order_id=client_id,
             kind=kind,
         )
-        exit_kw = build_intent_place_kwargs(exit_intent, crossing_allowed=True, force=True)
         replacement_after_cancel = cache_permit is not None
         if cache_permit is None:
             cache_permit = self.preflight_order(side, final_qty, price=None, market=True, kind=kind)

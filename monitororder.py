@@ -614,6 +614,17 @@ def _expire_open_order_if_ttl_exceeded(
     return False, age_sec, effective_ttl
 
 
+def _cid_lookup_keys(cid: str) -> tuple[str, ...]:
+    """Return canonical client-order-ID lookup keys (exact CID plus revision-stripped base CID)."""
+    if not cid:
+        return ()
+    if "_" in cid:
+        cid_base = cid.rsplit("_", 1)[0]
+        if cid_base and cid_base != cid:
+            return (cid, cid_base)
+    return (cid,)
+
+
 def _seed_initial_order_price(
     order_id,
     oid_str: str,
@@ -624,8 +635,7 @@ def _seed_initial_order_price(
     """Resolve and cache the original emission price for ``order_id`` across derived replacements."""
     init_px_f = safe_pos_float(initial_prices.get(order_id), default=None)
     if init_px_f is None:
-        cid_base = cid.rsplit("_", 1)[0] if cid and "_" in cid else None
-        for alt_k in (oid_str, exact_nonneg_int(oid_str, default=None), cid or None, cid_base):
+        for alt_k in (oid_str, exact_nonneg_int(oid_str, default=None), *_cid_lookup_keys(cid)):
             if alt_k is not None and alt_k in initial_prices:
                 init_px_f = safe_pos_float(initial_prices.pop(alt_k, None), default=None)
                 if init_px_f is not None:
@@ -677,14 +687,12 @@ def _evaluate_near_market_state(
 
     if oid_str not in _near_market_since:
         carried_ts = None
-        if cid:
-            cid_base = cid.rsplit("_", 1)[0] if "_" in cid else None
-            for alt_k in (cid, cid_base):
-                if alt_k and alt_k in _near_market_since:
-                    carried_ts = safe_pos_float(_near_market_since.pop(alt_k, None), default=None)
-                    if carried_ts is not None:
-                        _derived_replacement_order_ids.add(oid_str)
-                        break
+        for alt_k in _cid_lookup_keys(cid):
+            if alt_k in _near_market_since:
+                carried_ts = safe_pos_float(_near_market_since.pop(alt_k, None), default=None)
+                if carried_ts is not None:
+                    _derived_replacement_order_ids.add(oid_str)
+                    break
         if carried_ts is not None:
             start_ts = carried_ts
         else:
@@ -1311,11 +1319,7 @@ def _carry_over_replacement_tracking(
     if orig_init_px is None:
         orig_init_px = safe_pos_float(initial_prices.get(oid_str), default=None) or price_f
     prev_near_ts = safe_pos_float(_near_market_since.get(oid_str), default=None)
-    child_cids = [client_order_id]
-    if "_" in client_order_id:
-        cid_base = client_order_id.rsplit("_", 1)[0]
-        if cid_base and cid_base not in child_cids:
-            child_cids.append(cid_base)
+    child_cids = list(_cid_lookup_keys(client_order_id))
     prov_obj = _resolve_provider(symbol, provider_name)
     derive_fn = getattr(prov_obj, "derive_client_order_id", None) if prov_obj is not None else None
     if callable(derive_fn):
@@ -1435,11 +1439,8 @@ def monitor_open_orders_by_type(
         is_manual_owner = _is_manual_order(owner, cid)
         effective_owner = "manual" if is_manual_owner else owner
 
-        cid_base = cid.rsplit("_", 1)[0] if cid and "_" in cid else ""
-        if rc.order_matches_owner(cid, "monitororder") or (
-            cid and (cid in _near_market_since or cid in initial_prices)
-        ) or (
-            cid_base and (cid_base in _near_market_since or cid_base in initial_prices)
+        if rc.order_matches_owner(cid, "monitororder") or any(
+            k in _near_market_since or k in initial_prices for k in _cid_lookup_keys(cid)
         ):
             _derived_replacement_order_ids.add(oid_str)
         already_notified = oid_str in _notified_placed_order_ids
@@ -1654,20 +1655,17 @@ def monitor_open_orders_by_type(
 
 
 def _clear_initial_order_price(initial_prices: dict, order_id: object, oid_str: str) -> None:
-    removed = False
-    for key in (order_id, oid_str, exact_nonneg_int(oid_str, default=None)):
-        if key is not None and initial_prices.pop(key, None) is not None:
+    removed = any(
+        key is not None and initial_prices.pop(key, None) is not None
+        for key in (order_id, oid_str, exact_nonneg_int(oid_str, default=None))
+    )
+    for tracking_map in (_near_market_since, _reprice_refusal_cooldowns):
+        if tracking_map.pop(oid_str, None) is not None:
             removed = True
-    if _near_market_since.pop(oid_str, None) is not None:
-        removed = True
-    if _reprice_refusal_cooldowns.pop(oid_str, None) is not None:
-        removed = True
-    if oid_str in _seen_outside_band_order_ids:
-        _seen_outside_band_order_ids.discard(oid_str)
-        removed = True
-    if oid_str in _derived_replacement_order_ids:
-        _derived_replacement_order_ids.discard(oid_str)
-        removed = True
+    for tracking_set in (_seen_outside_band_order_ids, _derived_replacement_order_ids):
+        if oid_str in tracking_set:
+            tracking_set.discard(oid_str)
+            removed = True
     if removed:
         _mark_state_dirty()
 

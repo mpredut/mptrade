@@ -20,11 +20,7 @@ from providers.market_api import api as mkt   # Single guarded proxy (Instrument
 api = mkt
 from providers.execution_audit import ExecutionAudit
 from providers.order_ohlc_utils import extract_remaining_qty
-from order_executor import (
-    OrderIntent,
-    build_intent_place_kwargs,
-    resolve_execution_policy,
-)
+from order_executor import build_producer_place_kwargs
 from order_lifecycle import (
     OrderPreemptionTransaction,
     has_preemptible_open_orders,
@@ -61,7 +57,6 @@ from botcore import (
     FileLock,
     _parse_bool_flag,
     clamp_float,
-    clean_order_id,
     coerce_finite_float,
     exact_nonneg_int,
     extract_order_id,
@@ -1064,34 +1059,23 @@ def _build_assetguardian_place_kwargs(
     motivation: str,
 ) -> dict:
     """Build canonical AssetGuardian placement kwargs from OrderIntent + ExecutionPolicy."""
-    policy = resolve_execution_policy("assetguardian", kind=motivation)
-    intent = OrderIntent(
-        intent_id=clean_order_id(client_order_id) or f"assetguardian:{side}:{symbol}",
+    place_kw = build_producer_place_kwargs(
         owner="assetguardian",
-        venue=venue or "default",
+        venue=venue,
         symbol=symbol,
         side=side,
-        order_type="LIMIT",
-        policy=policy,
         qty=qty,
         limit_price=submit_price,
         reference_price=reference_price,
-        client_order_id=client_order_id,
-        motivation=motivation,
-        bypass_guards=(
-            frozenset({bypass_guards})
-            if isinstance(bypass_guards, str)
-            else (frozenset(bypass_guards) if bypass_guards else frozenset())
-        ),
-    )
-    place_kw = build_intent_place_kwargs(
-        intent,
         crossing_allowed=crossing_allowed,
         wait_for_trend=wait_for_trend,
         force=False,
+        client_order_id=client_order_id,
+        motivation=motivation,
+        bypass_guards=bypass_guards,
+        outcome_context=_LAST_SUBMIT_OUTCOME,
     )
     place_kw.setdefault("client_order_id", client_order_id)
-    place_kw["_outcome_context"] = _LAST_SUBMIT_OUTCOME
     return place_kw
 
 
@@ -1360,19 +1344,10 @@ def _clear_campaign_trend_defer(symbol, kind, state):
     return cleaned
 
 
-def _is_trend_defer_expired(symbol, side, threshold, state, *, now_ts: float | None = None) -> bool:
-    """Return True when GT_S defer timer (on campaign state or brand-new preempt tracker) reached max defer."""
-    side_u = str(side).upper()
-    if side_u == "SELL" and not _og.gt_s_enforce_sell_enabled():
-        return True
-    max_defer_s = safe_pos_float(TREND_DEFER_MAX_SECONDS, default=0.0) or 0.0
-    if max_defer_s <= 0.0:
-        return False
-    thr_f = safe_pos_float(threshold, default=None)
-    if thr_f is None:
-        return False
-    now = (time.time() * 1.0) if now_ts is None else now_ts
-    started_at = None
+def _resolve_trend_defer_started_at(
+    symbol: str, side_u: str, thr_f: float, state: Any, *, include_preempt: bool = True
+) -> float | None:
+    """Read active GT_S defer start timestamp from campaign state (or brand-new preempt tracker)."""
     defer = state.get("trend_defer") if isinstance(state, dict) else None
     if (
         isinstance(defer, dict)
@@ -1380,8 +1355,24 @@ def _is_trend_defer_expired(symbol, side, threshold, state, *, now_ts: float | N
         and _finite_float(defer.get("threshold"), positive=True) == thr_f
     ):
         started_at = _finite_float(defer.get("started_at"), positive=True)
-    if started_at is None:
-        started_at = _finite_float(_PREEMPT_TREND_DEFER_SINCE.get((symbol, side_u, thr_f)), positive=True)
+        if started_at is not None:
+            return started_at
+    if include_preempt:
+        return _finite_float(_PREEMPT_TREND_DEFER_SINCE.get((symbol, side_u, thr_f)), positive=True)
+    return None
+
+
+def _is_trend_defer_expired(symbol, side, threshold, state, *, now_ts: float | None = None) -> bool:
+    """Return True when GT_S defer timer (on campaign state or brand-new preempt tracker) reached max defer."""
+    side_u = str(side).upper()
+    if side_u == "SELL" and not _og.gt_s_enforce_sell_enabled():
+        return True
+    max_defer_s = safe_pos_float(TREND_DEFER_MAX_SECONDS, default=0.0) or 0.0
+    thr_f = safe_pos_float(threshold, default=None)
+    if max_defer_s <= 0.0 or thr_f is None:
+        return False
+    now = (time.time() * 1.0) if now_ts is None else now_ts
+    started_at = _resolve_trend_defer_started_at(symbol, side_u, thr_f, state)
     return started_at is not None and started_at <= now and (now - started_at) >= max_defer_s
 
 
@@ -1393,13 +1384,7 @@ def _record_preempt_trend_defer(symbol, kind, side, threshold, state):
         return state
     now = time.time() * 1.0
     if isinstance(state, dict) and state:
-        defer = state.get("trend_defer")
-        same_intent = (
-            isinstance(defer, dict)
-            and str(defer.get("side") or "").upper() == side_u
-            and _finite_float(defer.get("threshold"), positive=True) == thr_f
-        )
-        started_at = _finite_float(defer.get("started_at"), positive=True) if same_intent else None
+        started_at = _resolve_trend_defer_started_at(symbol, side_u, thr_f, state, include_preempt=False)
         if started_at is None or started_at > now:
             updated = dict(state)
             updated["trend_defer"] = {"side": side_u, "threshold": thr_f, "started_at": now}
@@ -1421,17 +1406,7 @@ def _trend_defer_ready(symbol, kind, side, threshold, state):
         return True, _clear_campaign_trend_defer(symbol, kind, state)
     now = time.time() * 1.0
     thr_f = require_pos_float(threshold, "threshold")
-    defer = state.get("trend_defer")
-    if not isinstance(defer, dict):
-        defer = {}
-    same_intent = (
-        str(defer.get("side") or "").upper() == side_u
-        and _finite_float(defer.get("threshold"), positive=True) == thr_f
-    )
-    started_at = (_finite_float(defer.get("started_at"), positive=True)
-                  if same_intent else None)
-    if started_at is None:
-        started_at = _finite_float(_PREEMPT_TREND_DEFER_SINCE.get((symbol, side_u, thr_f)), positive=True)
+    started_at = _resolve_trend_defer_started_at(symbol, side_u, thr_f, state)
     try:
         short_tm = cm.get_short_trend_manager()
         should_wait = pw.should_wait_short_trend(

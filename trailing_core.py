@@ -77,7 +77,7 @@ from instrument_registry import (
     venue_default_quote,
 )
 from notify_engine.ntfyapi import emit_trade_notification
-from order_executor import OrderIntent, build_intent_place_kwargs, resolve_execution_policy
+from order_executor import build_producer_place_kwargs
 import order_guard
 from order_lifecycle import (
     StrategyExecutorLifecycleApi,
@@ -1688,26 +1688,21 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
             intent["refusal_reason"] = "invalid_price"
             persist(None)
             return TrackedOrderResult(outcome="refused", intent=intent, status=None)
-        policy = resolve_execution_policy("trailing_stop", kind=kind, is_forced=market_flag)
-        order_intent = OrderIntent(
-            intent_id=clean_scalar_str(intent.get("intent_id")) or f"trailing_stop:{kind or 'TRAIL'}:{side_u}:{pair}",
+        place_kw = build_producer_place_kwargs(
             owner="trailing_stop",
             venue=venue_slug,
             symbol=pair,
             side=side_u,
-            order_type="MARKET" if market_flag else "LIMIT",
-            policy=policy,
-            qty=safe_pos_float(qty, default=None),
-            limit_price=None if market_flag else price_f,
+            qty=qty,
+            limit_price=price_f,
             reference_price=price_f,
-            client_order_id=clean_scalar_str(intent.get("client_order_id")),
-            kind=kind,
-            bypass_guards=frozenset(normalized_bypass),
-        )
-        place_kw = build_intent_place_kwargs(
-            order_intent,
+            is_market=market_flag,
             crossing_allowed=use_crossing,
             force=market_flag,
+            kind=kind,
+            intent_id=intent.get("intent_id"),
+            client_order_id=intent.get("client_order_id"),
+            bypass_guards=normalized_bypass,
         )
 
         return self._submit_and_clear_if_refused(

@@ -46,11 +46,7 @@ from cacheprice import (
     stop_price_ws_streams,
 )
 from instrument_registry import casefold_get, select_instruments
-from order_executor import (
-    OrderIntent,
-    build_intent_place_kwargs,
-    resolve_execution_policy,
-)
+from order_executor import build_producer_place_kwargs
 from order_lifecycle import propagate_submission_refusal, resolve_dynamic_reprice_bounds
 from providers.execution_audit import ExecutionAudit
 from providers.market_api import api as mkt   # Single guarded proxy (Instrument.place).
@@ -230,30 +226,24 @@ def _submit_order(
         requested_price=price, kind=order_kind, metadata={kind.lower(): plan},
     )
     _LAST_SUBMIT_OUTCOME.clear()
-    policy = resolve_execution_policy(owner, ttl_sec=plan["validity_sec"])
-    exec_intent = OrderIntent(
-        intent_id=cid,
+    place_kwargs = build_producer_place_kwargs(
         owner=owner,
-        venue=pname or "default",
+        venue=pname,
         symbol=symbol,
         side="BUY",
-        order_type="LIMIT",
-        policy=policy,
         qty=qty,
         limit_price=price,
         reference_price=reference_price,
-        client_order_id=cid,
-        kind=order_kind,
-        motivation=order_kind.lower(),
-        ttl_sec=plan["validity_sec"],
-        created_ts=episode_ts,
-        bypass_guards=frozenset(BYPASS_GUARDS),
-    )
-    place_kwargs = build_intent_place_kwargs(
-        exec_intent,
         crossing_allowed=crossing,
         wait_for_trend=True,
         force=False,
+        kind=order_kind,
+        motivation=order_kind.lower(),
+        intent_id=cid,
+        client_order_id=cid,
+        ttl_sec=plan["validity_sec"],
+        created_ts=episode_ts,
+        bypass_guards=BYPASS_GUARDS,
     )
 
     def _submit():

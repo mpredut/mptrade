@@ -45,11 +45,7 @@ if _ROOT not in sys.path:
 
 import instrument_registry as sym
 from instrument_registry import select_instruments
-from order_executor import (
-    OrderIntent,
-    build_intent_place_kwargs,
-    resolve_execution_policy,
-)
+from order_executor import build_producer_place_kwargs
 from order_lifecycle import (
     MONITOR_MIN_PROC,
     TrackedOrderLifecycle,
@@ -68,7 +64,7 @@ from trailing_core import (  # noqa: E402
     load_trailing_common_env,
     parse_trailing_cli_args,
 )
-from botcore import (_parse_bool_flag, clean_order_id, clean_upper_scalar, load_dotenv, log, required_bool_env,
+from botcore import (_parse_bool_flag, clean_upper_scalar, load_dotenv, log, required_bool_env,
                      required_float_env, required_int_env, safe_float, safe_nonneg_float, safe_pos_float)  # noqa: E402
 from cachepaths import resolve_venue_trailing_state_path  # noqa: E402
 
@@ -409,43 +405,26 @@ def _build_trailing_place_kwargs(
     """Build canonical Binance TrailingStop placement kwargs from OrderIntent + ExecutionPolicy."""
     side_u = clean_upper_scalar(side) or "SELL"
     market_flag = _parse_bool_flag(is_market, False)
-    policy = resolve_execution_policy("trailing_stop", kind=kind, is_forced=market_flag)
-    sub_px = safe_pos_float(submit_price, default=None)
-    ref_px = safe_pos_float(reference_price, default=None)
-    qty_f = safe_pos_float(qty, default=None)
-    clean_iid = (
-        clean_order_id(intent_id)
-        or clean_order_id(client_order_id)
-        or f"trailing_stop:{kind or 'TRAIL'}:{side_u}:{pair}"
-    )
-    intent = OrderIntent(
-        intent_id=clean_iid,
+    place_kw = build_producer_place_kwargs(
         owner="trailing_stop",
         venue="binance",
         symbol=pair,
         side=side_u,
-        order_type="MARKET" if market_flag else "LIMIT",
-        policy=policy,
-        qty=qty_f,
-        limit_price=None if market_flag else sub_px,
-        reference_price=ref_px if ref_px is not None else sub_px,
-        client_order_id=client_order_id,
-        kind=kind,
-        bypass_guards=(
-            frozenset({bypass_guards})
-            if isinstance(bypass_guards, str)
-            else (frozenset(bypass_guards) if bypass_guards else frozenset())
-        ),
-    )
-    place_kw = build_intent_place_kwargs(
-        intent,
+        qty=qty,
+        limit_price=submit_price,
+        reference_price=reference_price if reference_price is not None else submit_price,
+        is_market=market_flag,
         crossing_allowed=crossing_allowed,
         wait_for_trend=(side_u != "SELL"),
         force=market_flag,
+        kind=kind,
+        intent_id=intent_id,
+        client_order_id=client_order_id,
+        bypass_guards=bypass_guards,
+        outcome_context=outcome_context,
     )
     if client_order_id:
         place_kw.setdefault("client_order_id", client_order_id)
-    place_kw["_outcome_context"] = outcome_context
     return place_kw
 
 

@@ -56,7 +56,7 @@ from .order_ohlc_utils import (
     extract_executed_qty,
     extract_orig_qty,
 )
-from .order_status_ssot import is_active_or_filled_status, is_terminal_non_fill_venue_status
+from .order_status_ssot import is_active_or_filled_status, zero_fill_terminal_non_fill_status
 from .quantity import _floor_qty_decimals, round_provider_qty
 from .strategy_executor import OrderNotFound
 from .venue_fee_maintenance import allows_near_market_crossing
@@ -263,20 +263,6 @@ def ensure_submit_account_cache_ready(
     return False, "account_cache_not_fresh"
 
 
-def _is_zero_fill_terminal_non_fill_payload(order_res: Any) -> tuple[bool, str]:
-    """Return ``(True, venue_status)`` when a raw placement payload is terminally rejected/canceled/expired with 0 fill."""
-    if not isinstance(order_res, Mapping):
-        return False, ""
-    st_u = clean_upper_scalar(order_res.get("status")) or ""
-    if not st_u:
-        return False, ""
-    if is_terminal_non_fill_venue_status(st_u) or st_u in {"FAILED", "ERROR", "REFUSED"}:
-        filled_q = safe_nonneg_float(extract_executed_qty(order_res), default=0.0) or 0.0
-        if filled_q <= 0.0:
-            return True, st_u
-    return False, ""
-
-
 def _build_ai_enforce_place_kwargs(
     *,
     inst: Any,
@@ -459,7 +445,10 @@ def execute_enforce_intent_order(
                     _cleanup_refused_retry_records()
                     continue
             break
-        is_term_non_fill, term_venue_st = _is_zero_fill_terminal_non_fill_payload(order_res)
+        term_venue_st = zero_fill_terminal_non_fill_status(
+            order_res, executed_qty=extract_executed_qty(order_res) if isinstance(order_res, Mapping) else None
+        )
+        is_term_non_fill = bool(term_venue_st)
         if order_res and not is_term_non_fill:
             _cleanup_refused_retry_records()
             if log:

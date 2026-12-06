@@ -40,6 +40,8 @@ from .submission import (
     build_ai_enforce_place_kwargs,
     build_fee_reserve_order_intent_and_kwargs,
     build_intent_place_kwargs,
+    build_producer_intent_and_kwargs,
+    build_producer_place_kwargs,
     classify_submission_outcome,
     submit_order_intent,
 )
@@ -68,6 +70,8 @@ __all__ = [
     "build_ai_enforce_place_kwargs",
     "build_fee_reserve_order_intent_and_kwargs",
     "build_intent_place_kwargs",
+    "build_producer_intent_and_kwargs",
+    "build_producer_place_kwargs",
     "classify_refusal_disposition",
     "classify_submission_outcome",
     "execution_state_to_ledger_state",

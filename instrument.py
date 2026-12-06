@@ -55,7 +55,7 @@ from botcore import (
 from providers.market_api import api as _default_api
 from providers.execution_audit import ExecutionAudit
 from providers.order_ledger import OrderEventType, get_default_ledger_writer
-from providers.order_status_ssot import is_terminal_non_fill_venue_status
+from providers.order_status_ssot import zero_fill_terminal_non_fill_status
 from providers.quantity import (
     check_order_filter_refusal,
     extract_regime_buy_scale,
@@ -76,14 +76,7 @@ def _zero_fill_terminal_non_fill_status(payload) -> str:
     """Return uppercase terminal non-fill venue status when payload proves 0-fill rejection/cancel/expiry."""
     if not isinstance(payload, dict):
         return ""
-    st_u = clean_upper_scalar(payload.get("status")) or ""
-    if not st_u:
-        return ""
-    if is_terminal_non_fill_venue_status(st_u) or st_u in {"FAILED", "ERROR", "REFUSED"}:
-        filled_q = safe_nonneg_float(extract_executed_qty(payload), default=0.0) or 0.0
-        if filled_q <= 0.0:
-            return st_u
-    return ""
+    return zero_fill_terminal_non_fill_status(payload, executed_qty=extract_executed_qty(payload))
 
 
 def _accepted_order_payload(payload):

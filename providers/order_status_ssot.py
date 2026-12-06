@@ -351,6 +351,27 @@ def is_terminal_non_fill_venue_status(status: object) -> bool:
     return v_u.endswith(("CANCELED", "CANCELLED", "CANCEL", "EXPIRED", "REJECTED"))
 
 
+def zero_fill_terminal_non_fill_status(payload: object, *, executed_qty: object = None) -> str:
+    """Return uppercase terminal non-fill venue status when ``payload`` proves 0-fill reject/cancel/expire."""
+    if not isinstance(payload, Mapping):
+        return ""
+    st_u = _norm_upper_status(payload.get("status"))
+    if not st_u:
+        return ""
+    if is_terminal_non_fill_venue_status(st_u) or st_u in {"FAILED", "ERROR", "REFUSED"}:
+        if executed_qty is not None:
+            filled_q = safe_nonneg_float(executed_qty, default=0.0) or 0.0
+        else:
+            filled_q = 0.0
+            for key in ("executedQty", "vol_exec", "filled_qty", "filledQty"):
+                if (q_val := safe_nonneg_float(payload.get(key), default=None)) is not None:
+                    filled_q = q_val
+                    break
+        if filled_q <= 0.0:
+            return st_u
+    return ""
+
+
 def is_working_or_pending_venue_status(status: object) -> bool:
     """Return True when a venue status indicates an active, partially filled, or pending order."""
     v_u = _norm_upper_status(status)

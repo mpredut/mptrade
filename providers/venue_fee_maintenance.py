@@ -44,7 +44,7 @@ from .execution_audit import ExecutionAudit, new_intent_id
 from .hyperliquid_provider import HyperliquidProvider, _call_hl_info_read
 from .kraken_provider import KrakenProvider
 from .order_ohlc_utils import extract_remaining_qty
-from .order_status_ssot import is_terminal_non_fill_venue_status
+from .order_status_ssot import zero_fill_terminal_non_fill_status
 from .quantity import BinanceOrderRules
 from .strategy_executor import SubmissionRefused
 
@@ -626,13 +626,9 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                         retry_soon = True
                         order = None
 
-                    ord_st = clean_upper_scalar(order.get("status")) or "" if isinstance(order, dict) else ""
-                    ord_rejected_terminal = bool(
-                        ord_st and (is_terminal_non_fill_venue_status(ord_st) or ord_st in {"FAILED", "ERROR", "REFUSED"})
-                    )
                     if (
                         isinstance(order, dict)
-                        and not ord_rejected_terminal
+                        and not zero_fill_terminal_non_fill_status(order)
                         and (oid := extract_order_id(order, default=None))
                     ):
                         placed_order_id = str(oid)

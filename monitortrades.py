@@ -47,11 +47,7 @@ from intelligence.internal.state.volatility import resolve_cached_volatility_1h 
 import intelligence.sentiment.guards.high_stake_guard as _high_stake_guard
 import intelligence.sentiment.guards.post_stop_reentry_guard as _post_stop_guard
 import order_guard
-from order_executor import (
-    OrderIntent,
-    build_intent_place_kwargs,
-    resolve_execution_policy,
-)
+from order_executor import build_producer_place_kwargs
 from order_lifecycle import MONITOR_MIN_PROC
 import order_retry
 import pricewindow as pw
@@ -751,47 +747,33 @@ def _build_mt_place_kwargs(
     prov_name = resolve_symbol_provider_name(
         symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
     ) or "default"
-    policy = resolve_execution_policy("monitortrades", kind=kind, is_forced=is_forced)
-    if isinstance(bypass_guards, str):
-        bypass_set = frozenset({bypass_guards})
-    elif bypass_guards:
-        bypass_set = frozenset(bypass_guards)
-    else:
-        bypass_set = frozenset()
-    clean_iid = clean_order_id(intent_id)
-    intent = OrderIntent(
-        intent_id=clean_iid or f"monitortrades:{kind}:{symbol}:{side}",
+    extras: dict[str, Any] = dict(extra) if isinstance(extra, dict) else {}
+    if safeback_seconds is not None:
+        extras.setdefault("safeback_seconds", safeback_seconds)
+    if hours is not None:
+        extras.setdefault("hours", hours)
+    if cancelorders:
+        extras.setdefault("cancelorders", True)
+    return build_producer_place_kwargs(
         owner="monitortrades",
         venue=prov_name,
         symbol=symbol,
         side=side,
-        order_type="MARKET" if is_forced else "LIMIT",
-        policy=policy,
-        qty=safe_pos_float(qty, default=None),
-        limit_price=None if is_forced else safe_pos_float(price, default=None),
-        reference_price=safe_pos_float(price, default=None),
-        client_order_id=client_order_id,
-        kind=kind,
-        bypass_guards=bypass_set,
-    )
-    place_kw = build_intent_place_kwargs(
-        intent,
+        qty=qty,
+        limit_price=price,
+        reference_price=price,
+        is_market=is_forced,
         crossing_allowed=crossing_allowed,
         wait_for_trend=wait_for_trend,
         force=True if is_forced else (False if kind == "TP" else None),
-        include_intent_id=bool(clean_iid),
+        kind=kind,
+        intent_id=intent_id,
+        client_order_id=client_order_id,
+        bypass_guards=bypass_guards,
+        include_intent_id=bool(clean_order_id(intent_id)),
+        outcome_context=outcome_context,
+        extra_kwargs=extras,
     )
-    if safeback_seconds is not None:
-        place_kw["safeback_seconds"] = safeback_seconds
-    if hours is not None:
-        place_kw["hours"] = hours
-    if cancelorders:
-        place_kw["cancelorders"] = True
-    if outcome_context is not None:
-        place_kw["_outcome_context"] = outcome_context
-    if extra:
-        place_kw.update(extra)
-    return place_kw
 
 
 def _place_guarded(inst, side, price, qty, min_qty, **kwargs):
