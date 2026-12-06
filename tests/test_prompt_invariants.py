@@ -4085,11 +4085,14 @@ def test_dynamic_swing_runner_playbook_and_tightened_xstock_thresholds() -> None
                 assert "SELL-only" in prompt_txt and "emailed" in prompt_txt and "manual" in prompt_txt
                 assert "sell rarely" not in prompt_txt and "long-term `HOLD`" not in prompt_txt
             elif compact:
-                assert _EQUITY_SWING_RUNNER_COMPACT_CLAUSE in prompt_txt
+                assert _EQUITY_SWING_RUNNER_COMPACT_CLAUSE not in prompt_txt
+                assert "runner while 4h holds" in prompt_txt
                 assert "alt RISE" not in prompt_txt
             else:
-                assert _EQUITY_SWING_RUNNER_EXIT_CLAUSE in prompt_txt
-                assert "avoid +2-3% micro-scalps in intact trends" in prompt_txt
+                assert _EQUITY_SWING_RUNNER_EXIT_CLAUSE not in prompt_txt
+                assert "keep a runner only while 4h structure holds" in prompt_txt
+                assert "avoid +2-3% micro-scalps" in prompt_txt
+                assert "[MARKET/" not in prompt_txt
 
     note = load_active_operator_regime_note(root_dir)
     if note is not None:

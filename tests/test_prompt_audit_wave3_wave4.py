@@ -69,7 +69,7 @@ def test_wave3_p2_1_prompt_reframing_tca_rubric_and_size_bounds():
     for txt in (cr_cold, eq_cold):
         assert "Trigger-only inspection (NOT a trade mandate)" in txt
         assert "default is HOLD unless 15m/1h flow + structure confirm" in txt
-    assert "`conf` rubric: `0.85-0.87`=valid, `0.88-0.91`=multi-TF+flow, `>=0.92`=extreme" in eq_cold
+    assert "`conf` rubric: `0.85-0.87`=valid, `0.88-0.91`=regime+structure+flow, `>=0.92`=very sure [Pos52w<=20% loss SELL]" in eq_cold
     assert "`conf` rubric: `0.85-0.87`=valid, `0.88-0.91`=regime+structure+flow, `>=0.92`=very sure" in cr_cold
 
     # Actionable TCA rules per scope

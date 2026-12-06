@@ -54,10 +54,14 @@ def test_equities_cold_header_day_validity_and_real_kinematics_fields():
     eq = _render("equities", compact=False)
     assert "T212 limits are DAY-validity" in eq
     assert "expire at the RTH close" in eq
-    assert "kinematics(vel_90s/5m, acc_90s/5m, kalman_z)" in eq
-    assert "vel_15m" in eq and "acc_15m" in eq
-    assert "kalman_vel" in eq
+    assert "REGIME FIRST: Classify each ticker" in eq
+    assert "PRIORITIES (earlier wins):" in eq
+    assert "Do not enter on 90s/5m kinematics (`vel_90s/5m`, `acc_90s/5m`, `kalman_z`" in eq
+    assert "`t212_bot` is observe-only" in eq
+    assert "ob_proxy[yahoo_5m_vol_profile]" in eq
+    assert "CONTRARIAN DIP ACCUMULATION" not in eq
     assert "spot_cvd_15m" not in eq
+    assert "[MARKET/" not in eq and "only for `MARKET`" not in eq
     crypto = _render("crypto", compact=False)
     assert "DAY-validity" not in crypto
     # Two-lane crypto policy: short-horizon kinematics are named only as something not to enter on
@@ -68,13 +72,16 @@ def test_equities_playbook_parity_and_no_crypto_terminology():
     eq_cold = _render("equities", compact=False)
     assert "Pos52w<=25%" in eq_cold
     assert "atr(4h)" in eq_cold
-    assert "no chasing 15m/1h impulse highs" in eq_cold
-    assert "when cash ample" in eq_cold
+    assert "chasing 15m/1h impulse highs" in eq_cold
+    assert "when cash ample" not in eq_cold
+    assert "SPCXxUSD" in eq_cold and "ExtVsRTH" in eq_cold
     eq_warm = _render("equities", compact=True)
-    assert "alt RISE" not in eq_warm
-    assert "15m/1h fade" in eq_warm
+    assert "alt RISE" not in eq_warm and "when cash ample" not in eq_warm
+    assert "Regime first: DOWN on 4h/1d" in eq_warm
+    assert "15m-1h fade" in eq_warm
     assert "Pos52w" in eq_warm
     assert "DAY-validity" in eq_warm
+    assert "t212_bot observe-only" in eq_warm
     crypto_warm = _render("crypto", compact=True)
     # Two-lane crypto policy: the warm playbook is regime-first, without the dip-size or alt-RISE trim rules
     assert "alt RISE" not in crypto_warm and "when cash ample" not in crypto_warm

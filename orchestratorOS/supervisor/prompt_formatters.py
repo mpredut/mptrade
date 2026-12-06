@@ -244,6 +244,56 @@ def _format_crypto_entry_playbook_clauses(
     )
 
 
+def _format_equity_supervisor_rules(
+    *,
+    annual_low_pos52w_pct: float,
+    annual_low_min_conf: float,
+    compact: bool,
+) -> str:
+    """Render the equities supervisor judgment rules modeled on the crypto regime-first template while preserving
+    T212 US equities specifics (observe-only t212_bot, RTH/DAY-validity LIMIT execution, synthetic 5m ob_proxy,
+    overnight/earnings gap risk, Pos52w annual-low breaker, and Kraken 24/7 SPCXxUSD sibling context)."""
+    if compact:
+        return (
+            "- Playbook: (1) Regime first: DOWN on 4h/1d (or weak `SPY`/`QQQ` + negative `ExtVsRTH` gap) = no BUY without a completed 1h/4h base + constructive RTH flow (`rvol_1h`/`cvd_15m`/`session_vwap`); "
+            f"(2) Exits: stop out on a close beyond `invalidation_px`, never widen it or average down; check `Pos52w`/12m chart (`Pos52w<={annual_low_pos52w_pct:g}%` loss SELL needs `conf>={annual_low_min_conf:g}`+HIGH); TP into resistance/15m-1h fade, runner while 4h holds; "
+            "(3) Orders: `t212_bot` is observe-only (AI owns entries/exits); manage `by=AI` `DAY` limits, avoid cancelling `by=MANUAL`; "
+            "(4) Entries: resting `LIMIT` at support (`VAL`/`session_vwap`/swing low; `ob_proxy` is 5m proxy, not L2), size to `t212` cash, adds only at a lower level, no 90s/5m triggers, no passive entries near RTH close; "
+            f"(5) Stops: {_EQUITY_STRUCTURAL_INVALIDATION_CLAUSE}; "
+            "(6) Confidence = P(right at `horizon_h`) vs Scorecard/Calibration.\n"
+        )
+    return (
+        "   - ROLE: You are the primary portfolio manager for `t212` US equities (`t212_bot` is observe-only and reconciles fills/positions; no competing bot profit/trend gates). "
+        "You own entries, take-profits, and stop-losses. Maximize risk-adjusted net NAV after FX and spread.\n"
+        "   - PRIORITIES (earlier wins): 1) preserve capital: exit positions whose structure has broken; "
+        "2) add no risk in a falling market or deteriorating macro/earnings tape; 3) let profit-taking work; "
+        "4) enter only when regime, structure and RTH flow/volume agree.\n"
+        "   - REGIME FIRST: Classify each ticker from `long_trend`, 4h/1d structure, `7d`, US macro (`SPY`/`QQQ`/`VIX`/`Futures_Lead`) and `ExtVsRTH` gap first. "
+        "DOWN (lower highs and lows on 4h/1d): no BUY by default; a dip, a bounce, a low `Pos52w` or an exhausted-trend label is no reason to buy; "
+        "a BUY needs a completed base (a held 1h/4h higher low with constructive RTH volume/flow: `rvol_1h`, `cvd_15m`/`taker_ratio`, `session_vwap` hold). "
+        "RANGE: buy support (`VAL`, `session_vwap`, prior swing low), sell resistance. UP: buy pullbacks, never chase. "
+        "Weigh overnight gap/earnings risk and 24/7 Kraken `SPCXxUSD` sibling context for `SPCX_US_EQ`.\n"
+        f"   - EXITS: Stop-loss: every position carries {_EQUITY_STRUCTURAL_INVALIDATION_CLAUSE}; "
+        "when price closes beyond it on volume, SELL with `urgency:\"HIGH\"`; never widen the stop or average down instead; "
+        "being below cost is no reason to hold (cost basis `avg_cost`/`lifo_avg`/`open_lifo_lots` is informational, never a hold constraint). "
+        "Before any loss SELL near annual lows, inspect `Pos52w`/12m chart: when `Pos52w<=25%`, do NOT panic-sell normal support retests, exit only on confirmed HTF breakdown + unabsorbed selling; "
+        f"hard code breaker: loss SELL at `Pos52w<={annual_low_pos52w_pct:g}%` (`spot>=low_52w`) requires `conf>={annual_low_min_conf:g}` & `urgency:\"HIGH\"`. "
+        "Take-profit: trim 30-50% into resistance, 15m/1h fade or extension, keep a runner only while 4h structure holds, "
+        "scale `target_px`/`horizon_h` to `atr`/`swing_wave` (avoid +2-3% micro-scalps).\n"
+        "   - ORDERS (`by=AI` vs `by=MANUAL`): Manage your own resting `DAY` orders via `replace_open_orders: true` or `\"decision\":\"CANCEL\"`+`cancel_order_ids:[...]`. "
+        "Do not cancel `by=MANUAL` operator orders unless an urgent risk-reducing exit requires freeing locked inventory (`cancel_bot_open_orders:true` or `cancel_order_ids:[...]`).\n"
+        "   - ENTRIES: Prefer resting `LIMIT` bids at support (`VAL`, `session_vwap`, prior swing low) over chasing 15m/1h impulse highs; "
+        "`ob_proxy[yahoo_5m_vol_profile]` (`est_bid_zone`/`est_ask_zone`) are synthetic 5m OHLCV proxies, NOT real L2 walls. "
+        "Size tranches proportionally to available `t212` free cash and equity NAV (keep a first tranche conservative, never add at the same level twice and never while a prior add is beyond its `invalidation_px`). "
+        "Avoid new passive entries near the RTH close (`DAY` limits expire unfilled at 16:00 ET). "
+        "Do not enter on 90s/5m kinematics (`vel_90s/5m`, `acc_90s/5m`, `kalman_z` -- noisy/stale by execution); "
+        "use 15m/1h/4h structure, `session_vwap`, `spot_vol_1h`, `rvol_1h`, `bottom_6h` (when present) and RTH CLV flow (`cvd_15m`, `taker_ratio`).\n"
+        "   - CONFIDENCE: your estimate that the trade is right at `horizon_h`; check it against `AI Decision Scorecard` (48h advisory BUY cooldown on loss streaks) and `Plan Calibration` "
+        "and size down after a loss streak. "
+        "Code breakers (no need to reason about them): flip cooldown (reclaim/edge bypass), whipsaw, replace-churn, daily BUY budget, EV/RR floors.\n"
+    )
+
+
 def _format_crypto_supervisor_rules(
     *,
     override_conf: float,
@@ -1042,33 +1092,56 @@ def build_supervisor_prompt(
             + dip_flow_rule
         )
         xs_rubric_sfx = "/xStock" if xs_sell_guard_active else ""
-        conf_rubric = (
-            f"`0.85-0.87`=valid, `0.88-0.91`=regime+structure+flow, `>={override_conf:g}`=very sure "
-            f"[BUY profit-gate override/freeing bot inventory{xs_rubric_sfx}]"
-            if crypto_lanes
-            else f"`0.85-0.87`=valid, `0.88-0.91`=multi-TF+flow, `>=0.92`=extreme [MARKET{xs_rubric_sfx}/Pos52w<=20% loss SELL]"
-        )
+        if is_equities:
+            conf_rubric = (
+                f"`0.85-0.87`=valid, `0.88-0.91`=regime+structure+flow, `>={ann_min_conf:g}`=very sure "
+                f"[Pos52w<={ann_pos52w:g}% loss SELL]"
+            )
+            judgment_block = _format_equity_supervisor_rules(
+                annual_low_pos52w_pct=ann_pos52w,
+                annual_low_min_conf=ann_min_conf,
+                compact=False,
+            )
+            limit_px_hint = (
+                "Set numeric `limit_price` for `LIMIT` (`null` only for `urgency:\"HIGH\"` defensive exits), "
+                "plus numeric `invalidation_px`, `target_px`, optional `horizon_h` on BUY/SELL."
+            )
+        elif crypto_lanes:
+            conf_rubric = (
+                f"`0.85-0.87`=valid, `0.88-0.91`=regime+structure+flow, `>={override_conf:g}`=very sure "
+                f"[BUY profit-gate override/freeing bot inventory{xs_rubric_sfx}]"
+            )
+            judgment_block = _format_crypto_supervisor_rules(
+                override_conf=override_conf,
+                budget_nav_pct=budget_nav_pct,
+                sl_grace_min=sl_grace_min,
+                annual_low_pos52w_pct=ann_pos52w,
+                xs_exception_sfx=xs_exception_sfx,
+                compact=False,
+            )
+            limit_px_hint = (
+                "Set numeric `limit_price` for `LIMIT` (`null` only for `MARKET`), "
+                "plus numeric `invalidation_px`, `target_px`, optional `horizon_h` on BUY/SELL."
+            )
+        else:
+            conf_rubric = (
+                f"`0.85-0.87`=valid, `0.88-0.91`=multi-TF+flow, `>=0.92`=extreme [MARKET{xs_rubric_sfx}/Pos52w<=20% loss SELL]"
+            )
+            judgment_block = legacy_judgment_rules
+            limit_px_hint = (
+                "Set numeric `limit_price` for `LIMIT` (`null` only for `MARKET`), "
+                "plus numeric `invalidation_px`, `target_px`, optional `horizon_h` on BUY/SELL."
+            )
         tasks.append(
             f"{len(tasks) + 1}. Formulate symmetric autonomous trading decisions across {target_desc}:\n"
             + read_access_clause
-            + (
-                _format_crypto_supervisor_rules(
-                    override_conf=override_conf,
-                    budget_nav_pct=budget_nav_pct,
-                    sl_grace_min=sl_grace_min,
-                    annual_low_pos52w_pct=ann_pos52w,
-                    xs_exception_sfx=xs_exception_sfx,
-                    compact=False,
-                )
-                if crypto_lanes
-                else legacy_judgment_rules
-            )
+            + judgment_block
             + limit_exec_rule
             + structure_macro_rule
             + stale_data_rule
             + f"   - Emit one entry per actionable instrument in `market_trading_decisions` (`confidence >= {min_conf:g}`, `suggested_notional_usd` between {min_usd:g} and {max_usd:g} USD; "
             f"gateway clamps to free balance; `conf` rubric: {conf_rubric}), or a single `'HOLD'` entry. "
-            "Set numeric `limit_price` for `LIMIT` (`null` only for `MARKET` or equities `urgency:\"HIGH\"` exits), plus numeric `invalidation_px`, `target_px`, optional `horizon_h` on BUY/SELL."
+            + limit_px_hint
         )
         order_type_schema = '"LIMIT"' if is_equities else ('"LIMIT" | "MARKET"' if mkt_min_conf > 0.0 else '"LIMIT"')
         ttl_schema_field = "" if is_equities else '"ttl_min": null, '
@@ -1116,7 +1189,11 @@ def build_supervisor_prompt(
         compact_full_usd = round(max_usd)
         compact_lanes = bool(not is_equities and override_conf > 0.0)
         compact_entry_bullet = (
-            _format_equity_entry_playbook_clauses(compact_half_usd, compact_full_usd, compact=True)
+            _format_equity_supervisor_rules(
+                annual_low_pos52w_pct=ann_pos52w,
+                annual_low_min_conf=ann_min_conf,
+                compact=True,
+            )
             if is_equities
             else (
                 _format_crypto_supervisor_rules(
@@ -1132,9 +1209,13 @@ def build_supervisor_prompt(
             )
         )
         compact_gate_policy = (
-            f"bots' profit+trend gates apply to your orders, `conf>={override_conf:g}` lifts only the profit gate; AI survival breakers active"
-            if compact_lanes
-            else "no order_guard gates; AI survival breakers active"
+            "t212_bot observe-only (no bot profit/trend gates); AI survival breakers active"
+            if is_equities
+            else (
+                f"bots' profit+trend gates apply to your orders, `conf>={override_conf:g}` lifts only the profit gate; AI survival breakers active"
+                if compact_lanes
+                else "no order_guard gates; AI survival breakers active"
+            )
         )
         compact_read_access_sfx = (
             ""
