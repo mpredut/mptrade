@@ -42,6 +42,33 @@ def test_market_alerts_and_hyperliquid_provider_use_shared_env_stack():
     assert 'load_dotenv(os.path.join(_HL_DIR' not in provider
 
 
+def test_venue_env_examples_do_not_duplicate_root_shared_secrets():
+    shared_root_keys = {
+        "SMTP_USERNAME",
+        "SMTP_PASSWORD",
+        "ALERT_TO_EMAIL",
+        "PHONE_ALERT_URL",
+        "NTFY_TOPIC",
+        "CMC_API_KEY",
+        "PIA_USER",
+        "PIA_PASS",
+    }
+    for rel in (
+        "binance_api/.env.example",
+        "kraken/.env.example",
+        "hyperliquid/.env.example",
+        "212trading/.env.example",
+    ):
+        lines = (ROOT / rel).read_text(encoding="utf-8").splitlines()
+        defined = {
+            line.split("=", 1)[0].strip()
+            for line in lines
+            if "=" in line and not line.lstrip().startswith("#")
+        }
+        overlap = sorted(defined & shared_root_keys)
+        assert not overlap, f"{rel} duplicates root shared secrets: {overlap}"
+
+
 def test_operational_thresholds_have_one_versioned_source():
     assert REQUIRED_OPERATIONAL_CONFIG_KEYS
     rel_targets = ["config.env", *sorted(OPERATIONAL_THRESHOLD_RUNTIME_FILES)]

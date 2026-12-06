@@ -54,6 +54,8 @@ def main() -> int:
     # Load configuration before CLI defaults and PAPER/REAL calculation. `.env` wins
     # because load_dotenv does not override already defined variables.
     env_file = load_cli_env_stack(__file__, load_fn=load_env_stack)
+    # Fill shared notification/SMTP/global gaps from repository root without overwriting venue keys.
+    load_env_stack()
 
     ap = create_env_cli_parser("base v2 (spot_dca) on Hyperliquid HYPE.", env_file)
     ap.add_argument("--token", default=None, help="Token to trade (defaults to HL_SPOT_TOKEN)")

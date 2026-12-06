@@ -62,6 +62,7 @@ CACHE_TREND = cache_path(CACHE_SHORT_TREND_FILENAME)
 # then dedicated trailing policy layer.
 load_env_stack(os.path.join(_HERE, ".env"))
 load_dotenv(os.path.join(_HERE, "trailing.conf"))
+load_env_stack()
 
 DEFAULT_TRAIL_PCT = required_float_env("KRAKEN_TRAILING_DEFAULT_PCT")
 MIN_NOTIONAL_USD = required_float_env("KRAKEN_TRAILING_MIN_NOTIONAL_USD")
