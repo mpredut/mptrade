@@ -13,7 +13,10 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 import botcore
-from botcore import add_store_true_cli_args, now_str, split_csv
+from botcore import add_store_true_cli_args, disable_auto_start_websockets_default, now_str, split_csv
+
+disable_auto_start_websockets_default()
+
 from notify_engine import ntfyapi
 from providers.venue_fee_maintenance import run_venue_fee_maintenance
 from state_io import encode_json_payload
@@ -76,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         event_handler=None if args.dry_run else _dispatch_maintenance_event,
     )
     if args.json:
-        print(encode_json_payload(result, indent=2, sort_keys=True))
+        sys.stdout.write(encode_json_payload(result, indent=2, sort_keys=True) + "\n")
     else:
         status = result.get("status")
         if status != "not_due" or args.force:

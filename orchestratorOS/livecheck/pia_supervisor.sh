@@ -31,7 +31,7 @@ REG_DED_BE=""
 REG_DYN_DE="de-frankfurt"
 
 send_ntfy() { send_os_ntfy "$1" "$2" "${3:-default}" "${4:-$(ntfy_server_topic)}" & }
-isp_healthy() { curl -4 -s -m 5 -o /dev/null https://api.binance.com/api/v3/time 2>/dev/null; }
+isp_healthy() { curl --fail -4 -s -m 5 -o /dev/null https://api.binance.com/api/v3/time 2>/dev/null; }
 
 prewarm_dns() {
     local now; now=$(date +%s)

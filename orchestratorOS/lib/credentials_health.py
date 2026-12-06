@@ -37,7 +37,7 @@ from botcore import (
     secret_env,
 )
 from cachepaths import clean_scalar_str
-from core.http import http_request
+from core.http import http_request, is_waf_block_403
 from core.time_market import normalize_epoch_sec
 from providers.base import MarketDataProvider
 from state_io import parse_json_payload
@@ -286,13 +286,6 @@ class PiaVpnAccountProbe(InfraAccountProbeBase):
         except ValueError:
             return None
 
-    @staticmethod
-    def _is_waf_block_403(status_code: int, body: bytes) -> bool:
-        if status_code != 403 or not body:
-            return False
-        low = body.decode("utf-8", errors="ignore").lower()
-        return any(tok in low for tok in ("error code:", "cloudflare", "<html", "access denied by"))
-
     def _probe_account(
         self,
         *,
@@ -308,7 +301,7 @@ class PiaVpnAccountProbe(InfraAccountProbeBase):
             headers=auth_headers,
             timeout=_HTTP_TIMEOUT_SEC,
         )
-        if status_code == 401 or (status_code == 403 and not self._is_waf_block_403(status_code, body)):
+        if status_code == 401 or (status_code == 403 and not is_waf_block_403(status_code, body)):
             return _normalize_probe_report(
                 {
                     "target": "pia_account",
@@ -443,7 +436,7 @@ class PiaVpnAccountProbe(InfraAccountProbeBase):
             payload={"tokens": [tok for _, _, _, tok in dip_specs]},
             timeout=_HTTP_TIMEOUT_SEC,
         )
-        if status_code == 401 or (status_code == 403 and not self._is_waf_block_403(status_code, body)):
+        if status_code == 401 or (status_code == 403 and not is_waf_block_403(status_code, body)):
             return [
                 _normalize_probe_report(
                     {
@@ -650,7 +643,7 @@ class PiaVpnAccountProbe(InfraAccountProbeBase):
             form={"username": user, "password": password},
             timeout=_HTTP_TIMEOUT_SEC,
         )
-        if tok_status == 401 or (tok_status == 403 and not self._is_waf_block_403(tok_status, tok_body)):
+        if tok_status == 401 or (tok_status == 403 and not is_waf_block_403(tok_status, tok_body)):
             return [_normalize_probe_report(
                 {
                     "target": "pia_account",

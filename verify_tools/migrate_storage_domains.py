@@ -70,7 +70,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "by_domain": {k: sorted(v) for k, v in moved.items() if v},
     }
     if args.json:
-        print(encode_json_payload(summary, indent=2, sort_keys=True))
+        sys.stdout.write(encode_json_payload(summary, indent=2, sort_keys=True) + "\n")
     else:
         header = "DRY-RUN PREVIEW (pass --apply to execute)" if dry_run else "APPLIED VARIANT A STORAGE CUTOVER"
         print(f"=== {header} ===")

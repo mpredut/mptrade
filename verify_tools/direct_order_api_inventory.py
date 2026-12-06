@@ -182,7 +182,7 @@ def main() -> int:
     parser = create_root_cli_parser(__doc__, ROOT)
     args = parser.parse_args()
     report = inventory(args.root.resolve())
-    print(encode_json_payload(report, indent=2, sort_keys=True))
+    sys.stdout.write(encode_json_payload(report, indent=2, sort_keys=True) + "\n")
     return 1 if report["unapproved"] or report["stale_allowlist"] else 0
 
 

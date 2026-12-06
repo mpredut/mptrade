@@ -21,6 +21,32 @@ import state_io as _state_io
 
 HTTP_TIMEOUT = 25
 ACCOUNT_REST_HARD_TIMEOUT_SEC: float = round(HTTP_TIMEOUT * 2.0, 3)
+DEFAULT_HTTP_USER_AGENT: str = "mptrade/1.0"
+
+_WAF_BLOCK_403_TOKENS: tuple[str, ...] = (
+    "error code:",
+    "cloudflare",
+    "<html",
+    "access denied by",
+)
+
+
+def _ensure_default_user_agent(
+    headers: dict[str, Any], *, default: str = DEFAULT_HTTP_USER_AGENT
+) -> dict[str, Any]:
+    """Attach a default User-Agent when none is provided so Cloudflare does not reject Python-urllib (error 1010)."""
+    if not any(isinstance(k, str) and k.lower() == "user-agent" for k in headers):
+        headers["User-Agent"] = default
+    return headers
+
+
+def is_waf_block_403(status_code: int, body: bytes | str) -> bool:
+    """Return True when an HTTP 403 response body matches a CDN/WAF block (e.g. Cloudflare 1010) rather than API auth failure."""
+    if status_code != 403 or not body:
+        return False
+    text = body.decode("utf-8", errors="ignore") if isinstance(body, (bytes, bytearray)) else str(body)
+    low = text.lower()
+    return any(tok in low for tok in _WAF_BLOCK_403_TOKENS)
 
 _RATE_LIMIT_ERROR_TOKENS: tuple[str, ...] = (
     "429",
@@ -318,7 +344,7 @@ def http_request(
         raise ValueError("payload, form, and body are mutually exclusive")
     timeout_f = HTTP_TIMEOUT if timeout is None else require_pos_float(timeout, name="timeout")
 
-    request_headers = dict(headers) if isinstance(headers, dict) else {}
+    request_headers = _ensure_default_user_agent(dict(headers) if isinstance(headers, dict) else {})
     data = None
     if payload is not None:
         data = _state_io.encode_json_payload(payload, ensure_ascii=False).encode("utf-8")
@@ -419,7 +445,9 @@ def fetch_json_post(
 ) -> object:
     """Send an HTTP POST request with a JSON body and decode the JSON response."""
     clean_url = _validate_http_url(url)
-    req_headers = {"Content-Type": "application/json", **(headers if isinstance(headers, dict) else {})}
+    req_headers = _ensure_default_user_agent(
+        {"Content-Type": "application/json", **(headers if isinstance(headers, dict) else {})}
+    )
     if payload is None:
         data = b"{}"
     elif isinstance(payload, (bytes, bytearray)):
@@ -444,7 +472,7 @@ def http_post_status(
     """Send an HTTP POST request and return its integer status code (raising on transport error)."""
     clean_url, timeout_f = _validate_url_and_timeout(url, timeout)
     data = body.encode("utf-8") if isinstance(body, str) else bytes(body)
-    req_headers = dict(headers) if isinstance(headers, dict) else {}
+    req_headers = _ensure_default_user_agent(dict(headers) if isinstance(headers, dict) else {})
     req = urllib.request.Request(clean_url, data=data, headers=req_headers, method="POST")
     opener = urlopen_fn if callable(urlopen_fn) else urllib.request.urlopen
     with opener(req, timeout=timeout_f) as resp:

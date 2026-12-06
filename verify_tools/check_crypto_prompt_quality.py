@@ -146,7 +146,7 @@ def inspect_crypto_prompt(workspace_dir: str = ".") -> Dict[str, Any]:
 if __name__ == "__main__":
     res = inspect_crypto_prompt(sys.argv[1] if len(sys.argv) > 1 else ".")
     full_prompt = res.pop("full_prompt")
-    print(encode_json_payload(res, indent=2))
+    sys.stdout.write(encode_json_payload(res, indent=2) + "\n")
     if "--print-prompt" in sys.argv:
         print("\n" + "=" * 80)
         print("FULL PROMPT:")

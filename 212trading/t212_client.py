@@ -45,6 +45,7 @@ from cachepaths import (
     cache_path,
     same_canonical_base_asset,
 )
+from core.http import is_waf_block_403
 from providers.broker_history import (
     aggregate_broker_history_fills,
     extract_broker_history_matches,
@@ -883,6 +884,8 @@ class T212Client:
     def check_auth_status(self) -> tuple[int, dict | None]:
         """Run one lightweight authenticated read (GET /equity/account/info) returning ``(http_status, data)``."""
         status, body = http_get(f"{self.base}/equity/account/info", headers=self._headers("_auth_info"))
+        if is_waf_block_403(status, body):
+            return status, {"waf_blocked": True}
         if status != 200 or not body:
             return status, None
         try:

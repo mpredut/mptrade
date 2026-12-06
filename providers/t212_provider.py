@@ -1024,6 +1024,15 @@ class T212Provider(MarketDataProvider):
                 "alert": False,
                 "message": f"Trading 212 auth probe error: {exc}",
             }
+        if status_code == 403 and isinstance(info, dict) and _parse_bool_flag(info.get("waf_blocked"), False):
+            return {
+                "venue": "t212",
+                "status": "check_error",
+                "severity": "ok",
+                "alert": False,
+                "http_status": status_code,
+                "message": "Trading 212 auth probe hit transient Cloudflare/WAF HTTP 403.",
+            }
         if status_code in (401, 403):
             return {
                 "venue": "t212",

@@ -285,7 +285,7 @@ def main() -> None:
     monitor = FleetHealthMonitor()
     if args.once:
         rep = monitor.run_cycle(persist=True)
-        print(encode_json_payload(asdict(rep), indent=2))
+        sys.stdout.write(encode_json_payload(asdict(rep), indent=2) + "\n")
     else:
         monitor.loop(interval_seconds=args.interval)
 

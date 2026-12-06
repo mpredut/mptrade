@@ -210,6 +210,61 @@ def test_t212_provider_check_execution_auth_health() -> None:
     assert rep_429["status"] == "check_error"
     assert rep_429["alert"] is False
 
+    prov_waf = T212Provider(client=SimpleNamespace(env="live", check_auth_status=lambda: (403, {"waf_blocked": True})))
+    rep_waf = prov_waf.check_execution_auth_health()
+    assert rep_waf["status"] == "check_error"
+    assert rep_waf["alert"] is False
+
+
+def test_core_http_default_user_agent_and_waf_403_classifier(monkeypatch) -> None:
+    """core.http injects a non-urllib default User-Agent across http_request/fetch_json_post/http_post_status."""
+    import io
+    import urllib.request
+    import core.http as ch
+
+    seen_headers: list[dict[str, str]] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"ok": true}'
+
+    def _fake_urlopen(req, timeout=None):
+        del timeout
+        seen_headers.append({k.lower(): v for k, v in req.header_items()})
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    st, _ = ch.http_request("GET", "https://example.test/api")
+    assert st == 200
+    assert seen_headers[-1].get("user-agent") == ch.DEFAULT_HTTP_USER_AGENT
+
+    # Caller-provided User-Agent (any casing) must be preserved
+    st2, _ = ch.http_request("GET", "https://example.test/api", headers={"user-agent": "custom-agent/2.0"})
+    assert st2 == 200
+    assert seen_headers[-1].get("user-agent") == "custom-agent/2.0"
+
+    res = ch.fetch_json_post("https://example.test/info", {"type": "ping"})
+    assert res == {"ok": True}
+    assert seen_headers[-1].get("user-agent") == ch.DEFAULT_HTTP_USER_AGENT
+
+    code = ch.http_post_status("https://example.test/ntfy", b"hi", urlopen_fn=_fake_urlopen)
+    assert code == 200
+    assert seen_headers[-1].get("user-agent") == ch.DEFAULT_HTTP_USER_AGENT
+
+    assert ch.is_waf_block_403(403, b"error code: 1010\n") is True
+    assert ch.is_waf_block_403(403, b"<html>Attention Required! | Cloudflare</html>") is True
+    assert ch.is_waf_block_403(403, b'{"error": "invalid_api_key"}') is False
+    assert ch.is_waf_block_403(401, b"error code: 1010") is False
+
 
 def test_pia_vpn_account_and_dedicated_ip_expiry_probe() -> None:
     now_s = 1_796_570_000.0
