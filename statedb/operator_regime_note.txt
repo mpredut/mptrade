@@ -17,10 +17,10 @@
 # [EQUITIES]
 # SPCX_US_EQ: High-conviction swing; prefer trimming only on multi-day extension.
 
-TTL: 4d
+TTL: 5d
 [CRYPTO]
 Operator strategic context (factual anchors, not trade directives):
-BTC: high-conviction structural support ~$48,000 (annual/52w low zone).
-HYPE: major support $48-$56; operator horizon = multi-day swing (10-20%+ legs).
+BTC: post-flush demand zone ~$40,000-$42,000; former $48,000 support is now overhead resistance.
+HYPE: major support $48-$56 (held ~$54.6 on Dec 5 flush); operator horizon = multi-day swing (10-20%+ legs).
 SPCXxUSD: Kraken SELL-only tokenized xStock; heavy manual rebuy fee; long-term hold.
-Operator risk appetite: normal drawdown tolerable; macro support break on volume = regime change.
+Operator risk appetite: normal drawdown tolerable; scale into verified demand zones after flush stabilization rather than chasing bounces.
