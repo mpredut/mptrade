@@ -115,6 +115,7 @@ PRIMARY_EXTERNAL_FALLBACK_ORDER: dict[str, tuple[str, ...]] = {
     "openai_compat": ("qwen_cli", "claude_code"),
 }
 RESILIENCE_FALLBACK_ORDER: tuple[str, ...] = ("openai_compat", "qwen_cli", "claude_code")
+SELF_HEAL_RESILIENCE_FALLBACK_ORDER: tuple[str, ...] = ("claude_code", "qwen_cli", "openai_compat")
 
 
 @dataclass(frozen=True)
@@ -1141,20 +1142,33 @@ class LlmQuotaRouterMixin:
         claude_models = tuple(m.strip().lower() for m in configured if is_claude_model(m))
         return paid_gemini, flash_gemini, claude_models
 
-    def get_model_candidates(self, primary_model: Optional[str] = None) -> list[str]:
+    def get_model_candidates(
+        self,
+        primary_model: Optional[str] = None,
+        *,
+        topic_key: Optional[str] = None,
+    ) -> list[str]:
         """Return an ordered, deduplicated sequence of models to attempt (primary -> fallbacks)."""
         selected = (primary_model.strip() if isinstance(primary_model, str) and primary_model.strip() else None) or self.model
         candidates = [selected]
         custom_fb = _parse_bool_flag(getattr(self, "_custom_fallbacks", False), False)
+        effective_fallbacks: tuple[str, ...] = tuple(self.fallback_models)
+        if topic_key and not custom_fb:
+            try:
+                topic_fb = topic_spec(topic_key).preferred_fallback_models
+            except Exception:
+                topic_fb = ()
+            if topic_fb:
+                effective_fallbacks = topic_fb
         if selected.endswith("-low") and not custom_fb:
-            for fb in self.fallback_models:
+            for fb in effective_fallbacks:
                 if fb and fb not in candidates and fb.endswith("-low"):
                     candidates.append(fb)
         if selected.endswith("-xhigh") and not custom_fb:
             high_step = f"{selected[:-6]}-high"
             if high_step not in candidates:
                 candidates.append(high_step)
-        for fb in self.fallback_models:
+        for fb in effective_fallbacks:
             if not fb or fb in candidates:
                 continue
             if (

@@ -420,3 +420,134 @@ def test_agy_topic_override_not_hijacked_when_qwen_primary_all_is_exhausted(dual
     assert calls["agy"] == ["gemini-4-neon-xhigh"]
     assert calls["claude"] == []
     assert calls["qwen"] == []
+
+
+def test_auto_technical_repair_opus_fallback_and_claude_readonly_tools(dual_transport_env, tmp_path, monkeypatch):
+    """auto_technical_repair uses Opus-tier AGY fallbacks, then Claude Code Opus-first with read-only tools, then Qwen4-Max read-only; trading topics stay Sonnet headless."""
+    from intelligence.sentiment.claude_code_runner import (
+        CLAUDE_CODE_READONLY_EXCLUDED_TOOLS,
+        CLAUDE_CODE_READONLY_MAX_TURNS,
+        CLAUDE_CODE_READONLY_SRE_SYSTEM_PROMPT,
+        CLAUDE_CODE_READONLY_TOOLS,
+    )
+    from orchestratorOS.lib.technical_repair_ssot import compute_recommended_llm_config_updates
+
+    # 1. Command builder: headless default vs read-only SRE mode
+    cfg = ClaudeCodeConfig(bin_path=str(dual_transport_env.claude_bin), models=("sonnet", "opus"))
+    ro_cmd = build_claude_code_command(cfg, "opus", allow_readonly_tools=True)
+    assert ro_cmd[ro_cmd.index("--model") + 1] == "opus"
+    assert ro_cmd[ro_cmd.index("--effort") + 1] == "high"
+    assert ro_cmd[ro_cmd.index("--permission-mode") + 1] == "plan"
+    assert "--no-session-persistence" in ro_cmd
+    assert ro_cmd[ro_cmd.index("--max-turns") + 1] == str(CLAUDE_CODE_READONLY_MAX_TURNS)
+    assert ro_cmd[ro_cmd.index("--tools") + 1] == ",".join(CLAUDE_CODE_READONLY_TOOLS)
+    assert "--allowedTools" in ro_cmd and "Read" in ro_cmd and "Glob" in ro_cmd and "Grep" in ro_cmd
+    dis_idx = ro_cmd.index("--disallowedTools")
+    sys_idx = ro_cmd.index("--append-system-prompt")
+    dis_tools = ro_cmd[dis_idx + 1 : sys_idx]
+    assert set(dis_tools) == set(CLAUDE_CODE_READONLY_EXCLUDED_TOOLS)
+    assert "Bash" in dis_tools and "Edit" in dis_tools and "Write" in dis_tools
+    assert not (set(CLAUDE_CODE_READONLY_TOOLS) & set(dis_tools))
+    assert ro_cmd[sys_idx + 1] == CLAUDE_CODE_READONLY_SRE_SYSTEM_PROMPT
+
+    # 2. AGY candidate chain: auto_technical_repair gets Opus/Sonnet-high fallbacks; trading topic keeps medium fallbacks
+    monkeypatch.setenv("LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR", "gemini-4-neon-xhigh")
+    monkeypatch.setenv("LLM_TOPIC_FALLBACK_MODELS_AUTO_TECHNICAL_REPAIR", "claude-opus-5-5-high,claude-sonnet-5-5-high")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "auto_cryptotrade_executor")
+    prod_client = LlmClient(cli_path="/bin/sh")
+    assert prod_client.get_model_candidates("gemini-4-neon-xhigh", topic_key="auto_technical_repair") == [
+        "gemini-4-neon-xhigh",
+        "gemini-4-neon-high",
+        "claude-opus-5-5-high",
+        "claude-sonnet-5-5-high",
+    ]
+    assert prod_client.get_model_candidates("gemini-4-neon-medium", topic_key="auto_cryptotrade_executor") == [
+        "gemini-4-neon-medium",
+        "claude-sonnet-5-5-medium",
+    ]
+
+    # 3. End-to-end AGY outage on auto_technical_repair -> AGY tries xhigh->high->opus-high->sonnet-high,
+    #    then external fallback hits claude_code FIRST with opus prioritized & read-only tools in repo root (before qwen_cli).
+    seen_agy: list[str] = []
+    seen_ext: list[tuple[str, list[str], str | None]] = []
+    ext_behavior = {"claude": "ok", "qwen": "ok"}
+
+    def _fake_exec(resume, text, call_timeout, cli_model, *a, **kw):
+        seen_agy.append(str(cli_model))
+        return SimpleNamespace(returncode=1, stdout="", stderr="agy down")
+
+    def _fake_sub(argv, **kwargs):
+        prog = os.path.basename(str(argv[0]))
+        seen_ext.append((prog, list(argv), kwargs.get("cwd")))
+        if prog == "claude":
+            if ext_behavior["claude"] != "ok":
+                return subprocess.CompletedProcess(
+                    argv, 0, json.dumps({"type": "result", "is_error": True, "error": {"message": "usage limit reached"}}), ""
+                )
+            return subprocess.CompletedProcess(
+                argv, 0, json.dumps({"type": "result", "is_error": False, "result": '{"summary":"claude opus ro"}'}), ""
+            )
+        return subprocess.CompletedProcess(
+            argv, 0, json.dumps([{"type": "result", "is_error": False, "result": '{"summary":"qwen ro"}'}]), ""
+        )
+
+    monkeypatch.setattr(prod_client, "_execute_cli", _fake_exec)
+    monkeypatch.setattr(gc_mod.subprocess, "run", _fake_sub)
+
+    out_cc = prod_client.query_text("nightly SRE audit", topic_key="auto_technical_repair")
+    assert out_cc == '{"summary":"claude opus ro"}'
+    assert prod_client.last_model_used == "claude_code:opus"
+    assert seen_agy == [
+        "gemini-4-neon-xhigh",
+        "gemini-4-neon-high",
+        "claude-opus-5-5-high",
+        "claude-sonnet-5-5-high",
+    ]
+    assert len(seen_ext) == 1
+    prog0, argv0, cwd0 = seen_ext[0]
+    assert prog0 == "claude"
+    assert argv0[argv0.index("--model") + 1] == "opus"
+    assert argv0[argv0.index("--permission-mode") + 1] == "plan"
+    assert argv0[argv0.index("--tools") + 1] == "Read,Glob,Grep"
+    assert cwd0 is not None and os.path.abspath(cwd0) == os.path.abspath(gc_mod._ROOT_DIR)
+
+    # 4. If Claude Code fails too, auto_technical_repair cascades to qwen_cli:qwen4-max with read-only tools.
+    seen_agy.clear()
+    seen_ext.clear()
+    ext_behavior["claude"] = "fail"
+    out_qw = prod_client.query_text("nightly SRE audit #2", topic_key="auto_technical_repair")
+    assert out_qw == '{"summary":"qwen ro"}'
+    assert prod_client.last_model_used == "qwen_cli:qwen4-max"
+    # First tried claude opus -> claude sonnet, then qwen qwen4-max with read-only plan mode
+    claude_models_tried = [a[a.index("--model") + 1] for p, a, _ in seen_ext if p == "claude"]
+    assert claude_models_tried == ["opus", "sonnet"]
+    qwen_calls = [(a, c) for p, a, c in seen_ext if p == "qwen"]
+    assert len(qwen_calls) == 1
+    assert qwen_calls[0][0][qwen_calls[0][0].index("--approval-mode") + 1] == "plan"
+    assert qwen_calls[0][1] is not None and os.path.abspath(qwen_calls[0][1]) == os.path.abspath(gc_mod._ROOT_DIR)
+
+    # 5. Catalog auto-heal remaps retired claude-opus-* and LLM_TOPIC_FALLBACK_MODELS_AUTO_TECHNICAL_REPAIR cleanly
+    updates = compute_recommended_llm_config_updates(
+        [
+            "gemini-4-neon-low",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "claude-opus-6-medium",
+            "claude-opus-6-high",
+            "claude-sonnet-6-low",
+            "claude-sonnet-6-medium",
+            "claude-sonnet-6-high",
+        ],
+        {
+            "LLM_DEFAULT_MODEL": "gemini-4-neon-medium",
+            "LLM_HIGH_STAKE_MODEL": "gemini-4-neon-high",
+            "LLM_LOW_STAKE_MODEL": "gemini-4-neon-low",
+            "LLM_COMPACT_MODEL": "gemini-4-neon-low",
+            "LLM_FALLBACK_MODELS": "gemini-4-neon-medium,claude-sonnet-5-5-medium",
+            "LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR": "gemini-4-neon-xhigh",
+            "LLM_TOPIC_FALLBACK_MODELS_AUTO_TECHNICAL_REPAIR": "claude-opus-5-5-high,claude-sonnet-5-5-high",
+        },
+    )
+    assert updates["LLM_FALLBACK_MODELS"] == "gemini-4-neon-medium,claude-sonnet-6-medium"
+    assert updates["LLM_TOPIC_FALLBACK_MODELS_AUTO_TECHNICAL_REPAIR"] == "claude-opus-6-high,claude-sonnet-6-high"

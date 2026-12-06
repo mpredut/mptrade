@@ -42,6 +42,7 @@ from intelligence.sentiment.llm_quota_router import (
     LOAD_ASSIST_API_URL,  # noqa: F401
     QUOTA_API_URL,  # noqa: F401
     RESILIENCE_FALLBACK_ORDER,
+    SELF_HEAL_RESILIENCE_FALLBACK_ORDER,
     LlmQuotaRouterMixin,
     _is_model_runtime_exhausted,
     canonical_rest_model,
@@ -881,7 +882,7 @@ class LlmClient(LlmQuotaRouterMixin):
             )
             run_env = clone_process_env({"AGY_BOT_HOME": os.path.dirname(os.path.dirname(bot_cli_base))})
 
-            raw_candidates = self.get_model_candidates(selected_model)
+            raw_candidates = self.get_model_candidates(selected_model, topic_key=topic_key)
             pre_quota_fn = getattr(self.probe_live_model_quota, "__func__", self.probe_live_model_quota)
             pre_quota_mocked = (
                 hasattr(self.probe_live_model_quota, "_mock_name")
@@ -1698,6 +1699,7 @@ class LlmClient(LlmQuotaRouterMixin):
                     require_json=require_json,
                     topic_key=topic_key,
                     allow_unmocked=allow_unmocked,
+                    allow_readonly_tools=include_repo_rules,
                 ):
                     return _finalize(sec_out)
             fallback_cli_model = self._resolve_agy_cli_fallback_model(
@@ -1797,8 +1799,9 @@ class LlmClient(LlmQuotaRouterMixin):
             if handled:
                 return _finalize(cli_out)
 
-        # 3a. Unified external resilience fallbacks (declarative order from llm_quota_router)
-        for fb_transport in RESILIENCE_FALLBACK_ORDER:
+        # 3a. Unified external resilience fallbacks (self-heal prioritizes Claude Code Opus read-only -> Qwen4-Max read-only)
+        resilience_order = SELF_HEAL_RESILIENCE_FALLBACK_ORDER if include_repo_rules else RESILIENCE_FALLBACK_ORDER
+        for fb_transport in resilience_order:
             if fb_transport in tried_external or not can_run_external.get(fb_transport, False):
                 continue
             fallback_state["used"] = True

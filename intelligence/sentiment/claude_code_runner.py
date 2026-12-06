@@ -52,6 +52,29 @@ CLAUDE_CODE_EXCLUDED_TOOLS: tuple[str, ...] = (
     "Task",
     "NotebookEdit",
 )
+CLAUDE_CODE_READONLY_TOOLS: tuple[str, ...] = ("Read", "Glob", "Grep")
+CLAUDE_CODE_READONLY_EXCLUDED_TOOLS: tuple[str, ...] = tuple(
+    t for t in CLAUDE_CODE_EXCLUDED_TOOLS if t not in CLAUDE_CODE_READONLY_TOOLS
+)
+CLAUDE_CODE_READONLY_MAX_TURNS: int = 10
+CLAUDE_CODE_READONLY_SRE_SYSTEM_PROMPT: str = (
+    "You are the Lead SRE and Autonomous Technical Repair Supervisor for MPTrade. "
+    "You have read-only workspace inspection tools (Read, Glob, Grep) "
+    f"with a strict budget of at most {CLAUDE_CODE_READONLY_MAX_TURNS} turns -- "
+    "prioritize targeted Grep/Read lookups across source files, configs, cachedb/, statedb/, and logs/ "
+    "to verify exact context (3-5 surrounding lines so search_block matches uniquely) before crafting any code_remediation patch. "
+    "You MUST NOT edit files directly or invoke shell commands -- all patches and restarts are applied "
+    "atomically with pytest verification and automatic rollback by the MPTrade reconciler. "
+    "Format your response in TWO parts as requested by the user prompt: "
+    "1) concise Romanian Markdown SRE report, followed by 2) the exact single fenced JSON object schema."
+)
+
+
+def _prioritize_opus_models(models: tuple[str, ...]) -> tuple[str, ...]:
+    """Place Opus-tier slugs first while preserving relative order of all configured candidates."""
+    opus = tuple(m for m in models if "opus" in m.lower())
+    rest = tuple(m for m in models if "opus" not in m.lower())
+    return (*opus, *rest)
 
 CLAUDE_CODE_AUTH_FAILURE_TOKENS: tuple[str, ...] = (
     "please run /login",
@@ -137,6 +160,7 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
     label: str = "Claude Code"
     prefix: str = CLAUDE_CODE_MODEL_PREFIX
     is_external: bool = True
+    supports_readonly_tools: bool = True
     env_prefix: str = "CLAUDE_CODE"
     transport_label: str = "Claude Code"
     auth_failure_tokens: tuple[str, ...] = CLAUDE_CODE_AUTH_FAILURE_TOKENS
@@ -215,6 +239,8 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
             explicit_model=explicit_model,
             timeout_sec=timeout_sec,
             require_json=require_json,
+            exec_cwd=exec_cwd,
+            allow_readonly_tools=allow_readonly_tools,
             run_fn=run_fn,
             failure_sink=failure_sink,
         )
@@ -235,7 +261,37 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
         return strip_think_blocks(raw) or None, None
 
     @classmethod
-    def build_command(cls, config: ClaudeCodeConfig, model_slug: str) -> list[str]:
+    def build_command(
+        cls,
+        config: ClaudeCodeConfig,
+        model_slug: str,
+        *,
+        allow_readonly_tools: bool = False,
+    ) -> list[str]:
+        if allow_readonly_tools:
+            return [
+                config.bin_path,
+                "-p",
+                "--output-format",
+                "json",
+                "--model",
+                model_slug,
+                "--effort",
+                "high",
+                "--permission-mode",
+                "plan",
+                "--no-session-persistence",
+                "--max-turns",
+                str(CLAUDE_CODE_READONLY_MAX_TURNS),
+                "--tools",
+                ",".join(CLAUDE_CODE_READONLY_TOOLS),
+                "--allowedTools",
+                *CLAUDE_CODE_READONLY_TOOLS,
+                "--disallowedTools",
+                *CLAUDE_CODE_READONLY_EXCLUDED_TOOLS,
+                "--append-system-prompt",
+                CLAUDE_CODE_READONLY_SRE_SYSTEM_PROMPT,
+            ]
         return [
             config.bin_path,
             "-p",
@@ -352,19 +408,32 @@ def query_claude_code_chat(
     explicit_model: str = "",
     timeout_sec: float = 240.0,
     require_json: bool = False,
+    exec_cwd: Optional[str] = None,
+    allow_readonly_tools: bool = False,
     run_fn: Optional[Callable[..., Any]] = None,
     failure_sink: Optional[Callable[[str, str], None]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
-    """Query Claude Code CLI across candidate models via stdin (strictly headless one-shot)."""
+    """Query Claude Code CLI across candidate models via stdin (headless by default, or read-only Opus-first SRE mode)."""
+    eff_cfg = config
+    if allow_readonly_tools and not explicit_model and config is not None and config.models:
+        prioritized = _prioritize_opus_models(config.models)
+        if prioritized != config.models:
+            eff_cfg = ClaudeCodeConfig(
+                bin_path=config.bin_path,
+                models=prioritized,
+                primary_topics=config.primary_topics,
+            )
     return ClaudeCodeTransport.query_chat(
         prompt,
-        config,
+        eff_cfg,
         explicit_model=explicit_model,
         timeout_sec=timeout_sec,
         require_json=require_json,
+        exec_cwd=exec_cwd,
         run_fn=run_fn,
         failure_sink=failure_sink,
         logger=logger,
+        command_kwargs={"allow_readonly_tools": allow_readonly_tools},
     )
 
 
@@ -373,6 +442,10 @@ __all__ = [
     "CLAUDE_CODE_HEADLESS_SYSTEM_PROMPT",
     "CLAUDE_CODE_MODEL_PREFIX",
     "CLAUDE_CODE_QUOTA_EXHAUSTED_TOKENS",
+    "CLAUDE_CODE_READONLY_EXCLUDED_TOOLS",
+    "CLAUDE_CODE_READONLY_MAX_TURNS",
+    "CLAUDE_CODE_READONLY_SRE_SYSTEM_PROMPT",
+    "CLAUDE_CODE_READONLY_TOOLS",
     "CLAUDE_CODE_USAGE_API_URL",
     "ClaudeCodeConfig",
     "ClaudeCodeTransport",

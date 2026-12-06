@@ -693,6 +693,13 @@ def compute_recommended_llm_config_updates(
         and _eligible(fam)
         and {f"{fam}-low", f"{fam}-medium"}.issubset(set(slugs))
     ]
+    claude_opus_fams = [
+        fam
+        for fam, slugs in families.items()
+        if fam.startswith("claude-opus-")
+        and _eligible(fam)
+        and {f"{fam}-medium", f"{fam}-high"}.issubset(set(slugs))
+    ]
 
     cur_default = str(current_config.get("LLM_DEFAULT_MODEL") or "").strip().lower()
     cur_high = str(current_config.get("LLM_HIGH_STAKE_MODEL") or "").strip().lower()
@@ -712,6 +719,16 @@ def compute_recommended_llm_config_updates(
         k: str(current_config.get(k) or "").strip().lower()
         for k in topic_override_keys
     }
+    topic_fb_override_keys = [
+        spec.fallback_override_env_key
+        for spec in TOPIC_SPECS.values()
+        if spec.fallback_override_env_key and str(current_config.get(spec.fallback_override_env_key) or "").strip()
+    ]
+    cur_fb_overrides = {
+        k: [m.strip().lower() for m in str(current_config.get(k) or "").split(",") if m.strip()]
+        for k in topic_fb_override_keys
+    }
+    all_fb_models = [*cur_fallbacks, *(m for ms in cur_fb_overrides.values() for m in ms)]
 
     def _fam_of(slug: str) -> str:
         suf = _extract_effort_suffix(slug)
@@ -722,12 +739,14 @@ def compute_recommended_llm_config_updates(
 
     cur_primary_fam = _fam_of(cur_default)
     cur_flash_fam = _fam_of(cur_compact)
-    cur_claude_fams = [_fam_of(m) for m in cur_fallbacks if m.startswith("claude-")]
+    cur_claude_fams = [_fam_of(m) for m in all_fb_models if m.startswith("claude-sonnet-")]
     cur_claude_fam = cur_claude_fams[0] if cur_claude_fams else ""
+    cur_claude_opus_fams = [_fam_of(m) for m in all_fb_models if m.startswith("claude-opus-")]
+    cur_claude_opus_fam = cur_claude_opus_fams[0] if cur_claude_opus_fams else ""
 
     primary_missing = (
         any(m and _is_paid_gemini(m) and m not in avail_set for m in (cur_default, cur_high, cur_low))
-        or any(_is_paid_gemini(m) and m not in avail_set for m in cur_fallbacks)
+        or any(_is_paid_gemini(m) and m not in avail_set for m in all_fb_models)
         or any(_is_paid_gemini(m) and m not in avail_set for m in cur_overrides.values())
     )
     target_primary_fam = cur_primary_fam
@@ -738,7 +757,7 @@ def compute_recommended_llm_config_updates(
     flash_missing = (
         bool(cur_compact and cur_compact not in avail_set)
         or bool(cur_low and "flash" in cur_low and cur_low not in avail_set)
-        or any("flash" in m and m not in avail_set for m in cur_fallbacks)
+        or any("flash" in m and m not in avail_set for m in all_fb_models)
         or any("flash" in m and m not in avail_set for m in cur_overrides.values())
     )
     target_flash_fam = cur_flash_fam
@@ -747,13 +766,22 @@ def compute_recommended_llm_config_updates(
         target_flash_fam = newest_new_flash or flash_fams[0]
 
     claude_missing = (
-        any(m.startswith("claude-") and m not in avail_set for m in cur_fallbacks)
-        or any(m.startswith("claude-") and m not in avail_set for m in cur_overrides.values())
+        any(m.startswith("claude-sonnet-") and m not in avail_set for m in all_fb_models)
+        or any(m.startswith("claude-sonnet-") and m not in avail_set for m in cur_overrides.values())
     )
     target_claude_fam = cur_claude_fam
     if claude_missing and claude_sonnet_fams:
         newest_new_claude = next((f for f in claude_sonnet_fams if f in new_fams), None)
         target_claude_fam = newest_new_claude or claude_sonnet_fams[0]
+
+    claude_opus_missing = (
+        any(m.startswith("claude-opus-") and m not in avail_set for m in all_fb_models)
+        or any(m.startswith("claude-opus-") and m not in avail_set for m in cur_overrides.values())
+    )
+    target_claude_opus_fam = cur_claude_opus_fam
+    if claude_opus_missing and claude_opus_fams:
+        newest_new_opus = next((f for f in claude_opus_fams if f in new_fams), None)
+        target_claude_opus_fam = newest_new_opus or claude_opus_fams[0]
 
     def _remap_slug(slug: str, default_suf: str) -> Optional[str]:
         if not slug:
@@ -763,6 +791,13 @@ def compute_recommended_llm_config_updates(
         suf = _extract_effort_suffix(slug) or default_suf
         if "flash" in slug and target_flash_fam:
             return _pick_family_tier(target_flash_fam, suf, avail_set)
+        if slug.startswith("claude-opus-"):
+            if target_claude_opus_fam:
+                if remapped := _pick_family_tier(target_claude_opus_fam, suf, avail_set):
+                    return remapped
+            if target_claude_fam:
+                return _pick_family_tier(target_claude_fam, suf, avail_set)
+            return None
         if slug.startswith("claude-") and target_claude_fam:
             return _pick_family_tier(target_claude_fam, suf, avail_set)
         if _is_paid_gemini(slug) and target_primary_fam:
@@ -806,6 +841,17 @@ def compute_recommended_llm_config_updates(
         new_fb_str = ",".join(fb_candidates)
         if new_fb_str and new_fb_str != ",".join(cur_fallbacks):
             updates["LLM_FALLBACK_MODELS"] = new_fb_str
+
+    for fb_key, fb_list in cur_fb_overrides.items():
+        if fb_list and any(m not in avail_set for m in fb_list):
+            ov_candidates: List[str] = []
+            for m in fb_list:
+                remapped = _remap_slug(m, "-high")
+                if remapped and remapped in avail_set and remapped not in ov_candidates:
+                    ov_candidates.append(remapped)
+            new_ov_fb = ",".join(ov_candidates)
+            if new_ov_fb and new_ov_fb != ",".join(fb_list):
+                updates[fb_key] = new_ov_fb
 
     return updates
 

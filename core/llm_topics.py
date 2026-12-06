@@ -88,6 +88,7 @@ class TopicSpec:
     base_timeout_sec: float = DEFAULT_LLM_TIMEOUT_SEC
     model_env_key: str | None = None
     override_env_key: str | None = None
+    fallback_override_env_key: str | None = None
     timeout_env_key: str | None = "LLM_DEFAULT_TIMEOUT_SEC"
     timeout_override_env_key: str | None = None
 
@@ -123,6 +124,26 @@ class TopicSpec:
         return None
 
     @property
+    def preferred_fallback_models(self) -> tuple[str, ...]:
+        """Optional per-topic AGY fallback models from ``fallback_override_env_key`` (empty tuple when unset)."""
+        if not self.fallback_override_env_key:
+            return ()
+        raw = os.environ.get(self.fallback_override_env_key)
+        if not (isinstance(raw, str) and raw.strip()):
+            _ensure_llm_env_loaded(self.fallback_override_env_key)
+            raw = os.environ.get(self.fallback_override_env_key)
+        if not (isinstance(raw, str) and raw.strip()):
+            return ()
+        out: list[str] = []
+        seen: set[str] = set()
+        for tok in raw.split(","):
+            cleaned = tok.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                out.append(cleaned)
+        return tuple(out)
+
+    @property
     def bracket_tag(self) -> str:
         """Canonical '[auto_...]' tag from the thread title."""
         m = _BRACKET_TAG_RE.search(self.title)
@@ -142,6 +163,7 @@ TOPIC_SPECS: dict[str, TopicSpec] = {
         base_timeout_sec=240.0,
         model_env_key="LLM_HIGH_STAKE_MODEL",
         override_env_key="LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR",
+        fallback_override_env_key="LLM_TOPIC_FALLBACK_MODELS_AUTO_TECHNICAL_REPAIR",
         timeout_env_key="LLM_DEFAULT_TIMEOUT_SEC",
         timeout_override_env_key="LLM_TOPIC_TIMEOUT_AUTO_TECHNICAL_REPAIR",
     ),
@@ -239,6 +261,8 @@ def resolve_configured_llm_models(
     for spec in TOPIC_SPECS.values():
         if spec.override_env_key:
             _add(source.get(spec.override_env_key))
+        if spec.fallback_override_env_key:
+            _add(source.get(spec.fallback_override_env_key))
     return tuple(out)
 
 
