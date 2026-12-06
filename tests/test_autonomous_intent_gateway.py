@@ -7276,6 +7276,19 @@ def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_sharp_fall(tem
     inst._provider.get_trade_orders.return_value = _old_buy("TA_OR_abfb8031ae8c436d9259")
     assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"fallbuyer"})) is None
     assert _stop_loss(50040.0)["status"] == "EXECUTED"
+    # Hyperliquid hashes clientOrderId to a 128-bit hex cloid; OrderLedger lookup still resolves the FallBuyer owner
+    inst._provider.get_trade_orders.return_value = _old_buy("0xb9cce93f546accb0edbb63970e68f2fa")
+    with patch(
+        "orchestratorTrade.autonomous_intent_gateway.find_order_audit_record",
+        return_value={"order_id": "o1", "client_order_id": "FB_0123456789abcdef0123456789ab", "owner": "fallbuyer"},
+    ) as mock_audit:
+        assert gw._resolve_recent_bot_opposite_fill(
+            inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"fallbuyer"}), cachedb_dir=gw.cache_dir
+        )
+        assert mock_audit.called
+        rec = _stop_loss(50035.0)
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: fallbuyer BUY 300.")
     inst._provider.get_trade_orders.return_value = []
 
     # The kinematics reader returns the producer's fresh 5m velocity and acceleration, and nothing when stale

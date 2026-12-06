@@ -137,6 +137,7 @@ from providers.nav_history_store import load_and_evaluate_nav_drawdown
 from providers.intent_reconciliation import (
     reconcile_intents_from_execution_audit,
 )
+from providers.execution_audit import find_order_audit_record
 from providers.intent_execution import (
     cancel_existing_ai_open_orders,
     ensure_submit_account_cache_ready,
@@ -623,6 +624,7 @@ class AutonomousIntentGateway:
         actors: Tuple[str, ...] = ("BOT",),
         *,
         owners: Optional[frozenset] = None,
+        cachedb_dir: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Return latest opposite-side fill by ``actors`` (and bot ``owners``, when given) in the last ``window_sec``.
 
@@ -664,14 +666,29 @@ class AutonomousIntentGateway:
             actor = resolve_order_actor(ord_item, known_ai_order_ids=known_ai_oids, venue=inst_venue, symbol=inst.symbol)
             if actor not in actors:
                 continue
-            if owners is not None and resolve_order_owner(extract_client_order_id(ord_item, default="")) not in owners:
-                continue
             ts_s = extract_timestamp_s(ord_item, default=0.0) or 0.0
             px_f = extract_order_price(ord_item, default=0.0) or 0.0
             if ts_s <= 0.0 or ts_s > now_ts + 60.0 or px_f <= 0.0:
                 continue
-            if latest is None or ts_s > latest["ts"]:
-                latest = {"ts": ts_s, "price": px_f, "side": opp, "actor": actor}
+            if latest is not None and ts_s <= latest["ts"]:
+                continue
+            if owners is not None:
+                raw_cid = extract_client_order_id(ord_item, default="") or ""
+                owner = resolve_order_owner(raw_cid)
+                if owner not in owners and (owner in ("unspecified", "unknown") or owner.startswith("alt:")):
+                    # Venues that hash client_order_id (Hyperliquid 128-bit cloid, Kraken userref) resolve owner via OrderLedger.
+                    rec = find_order_audit_record(
+                        order_id=extract_order_id(ord_item, default=""),
+                        client_order_id=raw_cid,
+                        symbol=inst.symbol,
+                        event_ts_s=ts_s,
+                        cachedb_dir=cachedb_dir,
+                    )
+                    if isinstance(rec, dict):
+                        owner = (clean_scalar_str(rec.get("owner")) or "").lower() or resolve_order_owner(rec.get("client_order_id"))
+                if owner not in owners:
+                    continue
+            latest = {"ts": ts_s, "price": px_f, "side": opp, "actor": actor}
         return latest
 
     def _clamp_notional_to_wallet_balance(
@@ -1334,7 +1351,8 @@ class AutonomousIntentGateway:
                     bot_entry_grace_min=grace_min,
                     owner_buys={
                         owner: self._resolve_recent_bot_opposite_fill(
-                            inst, decision, now_ts, all_intents, owner_min * 60.0, owners=frozenset({owner})
+                            inst, decision, now_ts, all_intents, owner_min * 60.0,
+                            owners=frozenset({owner}), cachedb_dir=self.cache_dir,
                         )
                         for owner, owner_min in owner_grace_min.items()
                     },

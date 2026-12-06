@@ -229,7 +229,7 @@ def test_the_resting_bid_rule_is_the_one_the_instrument_probe_uses():
 
 
 def test_only_opted_in_instruments_are_traded():
-    assert fb._instruments() == {"BTCUSDC": (4000.0, 3.0)}
+    assert fb._instruments() == {"BTCUSDC": (4000.0, 3.0), "HYPEUSDC": (2000.0, 4.5)}
 
 
 def test_registry_validates_fallbuyer_paired_keys_and_bounds(tmp_path):
