@@ -2159,6 +2159,20 @@ def test_iteration128_order_guard_provider_objects_and_infinite_qty_rejection():
     assert order_guard.compute_weight_capped_qty(0.5, 100.0, float("inf"), 10.0, 0.0) == 5.0
     assert order_guard.compute_weight_capped_qty(0.5, 100.0, float("-inf"), 10.0, 0.0) == 0.0
     assert order_guard.compute_weight_capped_qty(0.5, 100.0, float("nan"), 10.0, 0.0) == 0.0
+    # Net 24h traded value offsets closed opposite-side fills symmetrically for BUY and SELL
+    assert order_guard.compute_weight_capped_qty(0.05, 55.0, float("inf"), 73.0, 400.77, 417.48) == pytest.approx(73.0 * 0.05)
+    assert order_guard.compute_weight_capped_qty(0.05, 55.0, float("inf"), 73.0, 400.77, 0.0) == 0.0
+    net_prov = SimpleNamespace(
+        name="Hyperliquid",
+        get_orders=lambda sym, side, sec: (
+            [{"time": 1_796_437_611, "price": 57.665, "executedQty": 6.95, "side": "BUY"}]
+            if side == "BUY"
+            else [{"time": 1_796_458_517, "price": 60.0, "executedQty": 6.95, "side": "SELL"}]
+        ),
+    )
+    with patch.object(order_guard, "resolve_trade_weight", return_value=0.05):
+        assert order_guard.weight_limit(net_prov, "HYPEUSDC", "BUY", 55.0, float("inf"), available_qty=73.0) == pytest.approx(73.0 * 0.05)
+        assert order_guard.weight_limit(net_prov, "HYPEUSDC", "SELL", 55.0, float("inf"), available_qty=73.0) == pytest.approx((73.0 * 55.0 + 16.22825) * 0.05 / 55.0 - 16.22825 / 55.0, rel=1e-3)
 
 def test_guard_hierarchy_baseguard_instances_semicolon_strings_and_falsy_tokens_iter171_s1():
     """[ITER171 #1] guard_hierarchy BaseGuard instances, semicolon strings, and falsy tokens."""

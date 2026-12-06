@@ -443,23 +443,23 @@ class TestAligned(unittest.TestCase):
 
 class TestCounterTrend(unittest.TestCase):
     def test_counter_trend_behavior(self):
-        with self.subTest(msg="the middle blocks"):
-            self.assertAlmostEqual(_w(7, order_type="SELL"), 0.02, delta=0.01)
+        with self.subTest(msg="the middle stays at the counter-trend floor"):
+            self.assertAlmostEqual(_w(7, order_type="SELL"), 0.05, delta=0.01)
 
-        with self.subTest(msg="the young end allows a little the old end stays blocked"):
-            self.assertGreater(_w(0.5, order_type="SELL"), 0.1)
-            self.assertAlmostEqual(_w(13, order_type="SELL"), 0.02, delta=0.01)
+        with self.subTest(msg="the young end allows a little the old end stays at the floor"):
+            self.assertGreater(_w(0.5, order_type="SELL"), 0.15)
+            self.assertAlmostEqual(_w(13, order_type="SELL"), 0.05, delta=0.01)
 
         with self.subTest(msg="without the plateau the curve is symmetric"):
             young = _w(0.5, order_type="SELL", lindy_plateau=False)
             old = _w(13, order_type="SELL", lindy_plateau=False)
             self.assertAlmostEqual(young, old, delta=0.03)
-            self.assertGreater(old, 0.1)
+            self.assertGreater(old, 0.15)
             self.assertLess(_w(13, lindy_plateau=False), 0.25)
 
         with self.subTest(msg="never above the counter trend cap"):
             for tl in (0.5, 3, 7, 10, 13, 15, 21):
-                self.assertLessEqual(_w(tl, order_type="SELL"), 0.15 + 1e-9)
+                self.assertLessEqual(_w(tl, order_type="SELL"), 0.25 + 1e-9)
 
 
 class TestZone(unittest.TestCase):
@@ -471,11 +471,11 @@ class TestZone(unittest.TestCase):
             self.assertAlmostEqual(_w(15), 0.86)
 
         with self.subTest(msg="zone 2 counter"):
-            self.assertAlmostEqual(_w(15, order_type="SELL"), 0.15)
+            self.assertAlmostEqual(_w(15, order_type="SELL"), 0.25)
 
         with self.subTest(msg="zone 3 respects alignment"):
             self.assertAlmostEqual(_w(21), 0.22)
-            self.assertAlmostEqual(_w(21, order_type="SELL"), 0.15)
+            self.assertAlmostEqual(_w(21, order_type="SELL"), 0.25)
 
 
 class TestEstimateT(unittest.TestCase):
@@ -509,9 +509,9 @@ class TestWeightForCashPermission(unittest.TestCase):
 
 class TestUnifiedWeightResolution(unittest.TestCase):
     def test_get_chop_weight_cfg_venue(self):
-        self.assertEqual(order_guard.get_chop_weight_cfg("binance"), 0.03)
-        self.assertEqual(order_guard.get_chop_weight_cfg("kraken"), 0.03)
-        self.assertEqual(order_guard.get_chop_weight_cfg(None), 0.03)
+        self.assertEqual(order_guard.get_chop_weight_cfg("binance"), 0.05)
+        self.assertEqual(order_guard.get_chop_weight_cfg("kraken"), 0.05)
+        self.assertEqual(order_guard.get_chop_weight_cfg(None), 0.05)
 
     def test_compute_weight_capped_qty(self):
         adj = order_guard.compute_weight_capped_qty(
@@ -520,7 +520,7 @@ class TestUnifiedWeightResolution(unittest.TestCase):
 
     def test_resolve_trade_weight_fallback(self):
         with patch("priceAnalysis.get_weight_for_cash_permission_at_quant_time", return_value=None):
-            self.assertEqual(order_guard.resolve_trade_weight("UNKNOWNCOIN", "BUY", "binance"), 0.03)
+            self.assertEqual(order_guard.resolve_trade_weight("UNKNOWNCOIN", "BUY", "binance"), 0.05)
 
     def test_backfill_ohlc_series_resamples_to_3min_for_16h_windows(self):
         pa._OHLC_BACKFILL_MEMO.clear()

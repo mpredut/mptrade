@@ -3341,7 +3341,7 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["target_ev_fee_mult"] == pytest.approx(2.0)
     assert cb_cfg["min_target_rr"] == pytest.approx(1.0)
     assert cb_cfg["guard_override_min_confidence"] == pytest.approx(0.92)
-    assert cb_cfg["risk_budget_nav_pct"] == pytest.approx(30.0)
+    assert cb_cfg["risk_budget_nav_pct"] == pytest.approx(45.0)
     assert cb_cfg["stop_loss_bot_entry_grace_min"] == pytest.approx(60.0)
     assert cb_cfg["stop_loss_owner_entry_grace_min"] == {"fallbuyer": pytest.approx(1440.0)}
     assert not any("kinematic" in key or "accel" in key for key in cb_cfg)

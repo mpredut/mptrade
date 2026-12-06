@@ -689,15 +689,19 @@ def _clean_required_qty_or_inf(required_qty) -> float:
     return safe_pos_float(required_qty, 0.0)
 
 
-def compute_weight_capped_qty(weight, price, required_qty, available_qty, traded_24h_value):
-    """Cap per-order quantity using Gaussian/chop weight and 24h traded quote reference."""
+def compute_weight_capped_qty(
+    weight, price, required_qty, available_qty, traded_24h_value, opp_traded_24h_value=0.0
+):
+    """Cap per-order quantity using Gaussian/chop weight and net 24h traded quote reference."""
     w = min(1.0, safe_pos_float(weight, 0.0))
     px = safe_pos_float(price, 0.0)
     req = _clean_required_qty_or_inf(required_qty)
     if req <= 0.0 or w <= 0.0 or px <= 0.0:
         return 0.0
     avail = safe_pos_float(available_qty, 0.0)
-    traded = safe_pos_float(traded_24h_value, 0.0)
+    same_traded = safe_pos_float(traded_24h_value, 0.0)
+    opp_traded = safe_pos_float(opp_traded_24h_value, 0.0)
+    traded = max(0.0, same_traded - opp_traded)
 
     total_ref = traded + avail * px
     max_trade_value = total_ref * w
@@ -710,28 +714,46 @@ def weight_limit(provider, symbol, order_type, price, required_qty, *, available
     """Cap per-order quantity using the Gaussian curve, the platform-agnostic equivalent
     of bapi.apply_weight_limit. Allocate tradable value by trend position so the whole
     amount is not bought or sold at once. priceAnalysis supplies the Gaussian weight;
-    provider.get_orders supplies 24-hour traded value. The shared quantity decision must
-    supply the side-aware balance, which this guard does not re-read. Return the smaller
-    of requested and permitted quantity. Errors propagate so the caller fails closed."""
+    provider.get_orders supplies 24-hour net traded value (same-side minus closed
+    opposite-side fills in the window). The shared quantity decision must supply the
+    side-aware balance, which this guard does not re-read. Return the smaller of
+    requested and permitted quantity. Errors propagate so the caller fails closed."""
     side = require_buy_sell_side(order_type, name="order_type")
     provider_name = normalize_venue_name(provider, default="")
     weight = resolve_trade_weight(symbol, side, provider_name)
     recent = provider.get_orders(symbol, side, 86400)
     if recent is None:
         raise ProviderError(f"weight_limit({symbol}): order history unavailable")
-    traded_value = sum(
+    gross_traded_value = sum(
         qty * px
         for o in recent
         for _ts, qty, px in (_order_ts_qty_price(o),)
     )
+    opp_side = opposite_side(side)
+    opp_traded_value = 0.0
+    try:
+        opp_recent = provider.get_orders(symbol, opp_side, 86400)
+    except Exception:
+        opp_recent = None
+    if isinstance(opp_recent, list) and opp_recent is not recent:
+        opp_traded_value = sum(
+            qty * px
+            for o in opp_recent
+            if (normalize_side(o.get("side")) if isinstance(o, dict) and o.get("side") is not None else opp_side) == opp_side
+            for _ts, qty, px in (_order_ts_qty_price(o),)
+        )
+    traded_value = max(0.0, gross_traded_value - opp_traded_value)
     available = safe_pos_float(available_qty, 0.0)
     px_clean = safe_pos_float(price, 0.0)
     req_clean = _clean_required_qty_or_inf(required_qty)
-    adjusted = compute_weight_capped_qty(weight, px_clean, req_clean, available, traded_value)
+    adjusted = compute_weight_capped_qty(
+        weight, px_clean, req_clean, available, gross_traded_value, opp_traded_value
+    )
     total_ref = traded_value + available * px_clean
     max_trade_value = total_ref * weight
     remaining_value = max(0.0, max_trade_value - traded_value)
     print(f"[WEIGHT] {side} {symbol}: weight={weight} traded24h={traded_value:.2f} "
+          f"(gross={gross_traded_value:.2f}, opp={opp_traded_value:.2f}) "
           f"avail={available:.6f} max={max_trade_value:.2f} remaining={remaining_value:.2f} "
           f"requested={req_clean:.6f} -> {adjusted:.6f}")
     return adjusted

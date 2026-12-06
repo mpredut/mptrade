@@ -409,6 +409,23 @@ class InstrumentCachePreflightTest(TempDirTestCase):
         self.assertAlmostEqual(preflight[2], 0.3)
         self.assertAlmostEqual(submit[3], 0.3)
 
+    def test_apply_weight_limit_nets_closed_opposite_side_24h_volume(self):
+        with (
+            patch.object(
+                pa,
+                "get_weight_for_cash_permission_at_quant_time",
+                return_value=0.05),
+            patch(
+                "binance_api.bapi_allorders.get_total_traded_stats",
+                return_value={
+                    "BUY": {"total_value": 571.11},
+                    "SELL": {"total_value": 600.0},
+                }),
+        ):
+            # Closed round-trip in 24h offsets BUY traded volume to 0 -> full 5% of available qty allowed
+            qty = placeorder.apply_weight_limit("BTCUSDC", "BUY", 41000.0, None, 0.15)
+        self.assertAlmostEqual(qty, 0.15 * 0.05)
+
     def test_market_profit_is_revalidated_at_final_dispatch_boundary(self):
         provider = _BinancePermitProvider()
         instrument = self._binance_instrument(provider)

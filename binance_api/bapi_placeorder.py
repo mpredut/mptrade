@@ -171,18 +171,25 @@ def apply_weight_limit(symbol, order_type, price, required_qty, available_qty):
     try:
         stats = apiorders.get_total_traded_stats(symbol)
         traded_value = safe_nonneg_float(stats[order_type.upper()].get("total_value"), default=None)
+        opp_stats = stats.get(opposite_side(order_type))
+        opp_traded_value = (
+            safe_nonneg_float(opp_stats.get("total_value"), default=0.0)
+            if isinstance(opp_stats, dict) else 0.0
+        ) or 0.0
     except Exception as exc:
         return _fail_open_or_refuse("trade_stats_unavailable", exc)
     if traded_value is None:
         raise SubmissionRefused("invalid_trade_stats")
 
+    net_traded_value = max(0.0, traded_value - opp_traded_value)
     adjusted_qty = ProviderSsotBridgeMixin.compute_order_guard_weight_capped_qty(
         weight=weight, price=price, required_qty=required_qty,
         available_qty=available_qty, traded_24h_value=traded_value,
+        opp_traded_24h_value=opp_traded_value,
     )
-    total_value_reference = traded_value + available_qty * price
+    total_value_reference = net_traded_value + available_qty * price
     max_trade_value = total_value_reference * weight
-    remaining_trade_value = max(0.0, max_trade_value - traded_value)
+    remaining_trade_value = max(0.0, max_trade_value - net_traded_value)
     remaining_trade_qty = remaining_trade_value / price
     if any(safe_float(v, default=None) is None for v in (
         total_value_reference, max_trade_value, remaining_trade_value, remaining_trade_qty, adjusted_qty
@@ -191,7 +198,7 @@ def apply_weight_limit(symbol, order_type, price, required_qty, available_qty):
 
     print(f"apply_weight_limit -> {order_type} {symbol}, "
           f"Available qty {available_qty:.8f}, Weight {weight}, "
-          f"Traded in 24h {traded_value:.2f} USDC, "
+          f"Traded in 24h {net_traded_value:.2f} USDC (gross {traded_value:.2f}, opp {opp_traded_value:.2f}), "
           f"Max trade allowed (24h): {max_trade_value:.2f} USDC, "
           f"Remaining: {remaining_trade_value:.2f} USDC, "
           f"Required qty: {required_qty:.8f}, Final qty: {adjusted_qty:.8f}")

@@ -682,9 +682,9 @@ def get_trade_weight(
     trend: Any,
     order_type: Any,
     exceed_percent: float = 0.4,
-    max_against_trend: float = 0.15,
+    max_against_trend: float = 0.25,
     peak_weight: float = 0.95,
-    min_weight: float = 0.02,
+    min_weight: float = 0.05,
     lindy_plateau: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute Gaussian survival-adjusted allocation weight curve for a trend episode."""
@@ -697,9 +697,9 @@ def get_trade_weight(
     T = T_f
     trend_len = trend_len_f
     exceed_percent = safe_nonneg_float(exceed_percent, 0.4)
-    max_against_trend = safe_nonneg_float(max_against_trend, 0.15)
+    max_against_trend = safe_nonneg_float(max_against_trend, 0.25)
     peak_weight = safe_nonneg_float(peak_weight, 0.95)
-    min_weight = safe_nonneg_float(min_weight, 0.02)
+    min_weight = safe_nonneg_float(min_weight, 0.05)
     side_u = normalize_side(order_type)
     if side_u not in ("BUY", "SELL"):
         return np.array([]), np.array([])
