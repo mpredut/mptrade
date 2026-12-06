@@ -36,7 +36,7 @@ _HL_BT = load_venue_module("hyperliquid", "backtest.py", "test_w10_hl_bt")
 _T212_REPLAY = load_venue_replay_module("t212", "test_w10_t212_replay")
 
 WAVE10_PY_FILES = (
-    "212trading/replay.py",
+    "t212/replay.py",
     "hyperliquid/backtest.py",
     "hyperliquid/market_data.py",
     "hyperliquid/replay.py",
@@ -55,7 +55,7 @@ WAVE10_PY_FILES = (
 )
 
 WAVE10_TEXT_FILES = (
-    "212trading/t212_bot.conf",
+    "t212/t212_bot.conf",
     "offline/research/kraken_continuous_grid/run_all.sh",
     "offline/runners/README.md",
 )

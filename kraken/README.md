@@ -1,6 +1,6 @@
 # Kraken bot — DCA plus take-profit
 
-A port of the `212trading` (Trading 212) strategy onto **Kraken (Spot)**.
+A port of the `t212` (Trading 212) strategy onto **Kraken (Spot)**.
 The same logic: enter at `market − x%`, buy more on the way down (DCA), sell everything at
 `average_price × (1 + TP%)`, then start the cycle again. The symbol is configurable.
 

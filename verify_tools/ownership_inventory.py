@@ -203,8 +203,8 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
     trade_settings = _env(root / "config.txt")
     kraken_env = _env(root / "kraken" / "kraken.conf", root / "kraken" / "kraken_bot.conf", root / "kraken" / ".env")
     hl_env = _env(root / "hyperliquid" / "hyperliquid.conf", root / "hyperliquid" / "hl_bot.conf", root / "hyperliquid" / ".env")
-    t212_conf = root / "212trading" / "t212_bot.conf"
-    t212_env = _env(root / "212trading" / "t212.conf", root / "212trading" / ".env")
+    t212_conf = root / "t212" / "t212_bot.conf"
+    t212_env = _env(root / "t212" / "t212.conf", root / "t212" / ".env")
 
     kraken_pair = kraken_env.get("KRAKEN_PAIR", "HYPEUSD").split("#", 1)[0].strip()
     kraken_ref = _account_ref(kraken_env, "kraken", "kraken-spot-dca")
@@ -326,7 +326,7 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
                 and _parse_bool_flag(profile_env.get("STRAT_EXECUTE"))
                 and not _parse_bool_flag(profile_env.get("T212_BOT_OBSERVE_ONLY"))
             ),
-            source=f"212trading/t212_bot.conf[{profile}]", commands=commands,
+            source=f"t212/t212_bot.conf[{profile}]", commands=commands,
         ))
 
     role_instruments = _fleet_role_instruments(root)

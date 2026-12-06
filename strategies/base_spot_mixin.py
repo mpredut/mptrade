@@ -3,7 +3,7 @@
 Unifies state persistence, open-order lookup, fill accounting, 1-hour volatility resolution,
 adaptive pullback/drop calculation, PositionSnapshot construction, MHDSL stop-loss
 coordination, MDHTP take-profit configuration, and ReentrySnapshot evaluation across
-``strategies/spot_engine.py`` and ``212trading/strategy.py``.
+``strategies/spot_engine.py`` and ``t212/strategy.py``.
 """
 
 from __future__ import annotations

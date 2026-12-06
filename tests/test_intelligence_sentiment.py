@@ -2687,7 +2687,7 @@ def test_open_order_live_dist_recompute_bimodal_vah_and_range_ob_sync(tmp_path):
     assert "SYNCHRONIZED_SPOT_PERP_BUYING" not in sec_3b_text
 
 
-    md_mod = load_venue_modules("212trading", "market_data")
+    md_mod = load_venue_modules("t212", "market_data")
     captured_urls: list[str] = []
 
     def _fake_http_get(url: str, **_kwargs):
@@ -11851,11 +11851,11 @@ def test_item_3_6_scoped_risk_engine_xstock_beta_and_shadow_state_exclusion(tmp_
     assert is_shadow_or_paper_state_filename(".state_SPCXxUSD.json") is False
     assert is_shadow_or_paper_state_filename(".state_NVDA_US_EQ.json") is False
 
-    for sub in ("kraken", "hyperliquid", "212trading", "cachedb"):
+    for sub in ("kraken", "hyperliquid", "t212", "cachedb"):
         (tmp_path / sub).mkdir(parents=True, exist_ok=True)
     # Filename-level shadow/replay states (even with non-empty qty and empty orders) must be skipped
     atomic_write_json(str(tmp_path / "hyperliquid" / ".state_REPLAY.json"), {"qty": 10.0, "cost": 700.0, "orders": []})
-    atomic_write_json(str(tmp_path / "212trading" / ".state_PAPER_NVDA_US_EQ.json"), {"qty": 5.0, "cost_usd": 750.0, "orders": []})
+    atomic_write_json(str(tmp_path / "t212" / ".state_PAPER_NVDA_US_EQ.json"), {"qty": 5.0, "cost_usd": 750.0, "orders": []})
     # Payload-level paper/shadow states (orders=[] after paper fill, or mode="paper" / last_hist_fill_id="PAPER-9") must be skipped
     atomic_write_json(
         str(tmp_path / "hyperliquid" / ".state_HYPE_long.json"),
@@ -14281,7 +14281,7 @@ def test_provider_ohlc_hlo_preservation_and_pretrade_multi_venue_parity(tmp_path
     assert kr_ser.opens == (0.148,)
     assert kr_ser.volumes == (50000.0,)
 
-    # 3. Yahoo extract_yahoo_intraday_chart_bars preserves 6-tuple H/L/O and 212trading.market_data handles it cleanly
+    # 3. Yahoo extract_yahoo_intraday_chart_bars preserves 6-tuple H/L/O and t212.market_data handles it cleanly
     now_s = math.trunc(time.time())
     y_payload = {
         "chart": {
@@ -14307,7 +14307,7 @@ def test_provider_ohlc_hlo_preservation_and_pretrade_multi_venue_parity(tmp_path
     _meta, y_bars = extract_yahoo_intraday_chart_bars(y_payload)
     assert len(y_bars) == 5
     assert y_bars[0] == (now_s - 1200, 149.5, 900.0, 150.2, 148.4, 149.0)
-    md_mod = load_venue_modules("212trading", "market_data")
+    md_mod = load_venue_modules("t212", "market_data")
     monkeypatch.setattr(md_mod, "_can_use_ssot_equity_cache", lambda _sym: None)
     monkeypatch.setattr(md_mod, "_chart", lambda _sym, **_kw: (_meta, y_bars))
     assert md_mod.trend_slope_pct("NVDA", bars=5) > 0.0
@@ -15131,8 +15131,8 @@ def test_faza3a_extended_hours_equities_live_pricing_and_xstock_basis(tmp_path, 
     ts_pre = datetime(2026, 11, 18, 7, 30, tzinfo=ET).timestamp()
     ts_post = datetime(2026, 11, 18, 17, 30, tzinfo=ET).timestamp()
 
-    # 1. 212trading/market_data.get_price_usd returns live PRE/POST extended price over stale RTH bars
-    md_mod = load_venue_modules("212trading", "market_data")
+    # 1. t212/market_data.get_price_usd returns live PRE/POST extended price over stale RTH bars
+    md_mod = load_venue_modules("t212", "market_data")
     monkeypatch.setattr(md_mod, "_can_use_ssot_equity_cache", lambda _sym: None)
     monkeypatch.setattr(
         md_mod,

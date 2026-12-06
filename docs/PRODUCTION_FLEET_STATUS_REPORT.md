@@ -100,7 +100,7 @@ flowchart TD
 | **Kraken ADAUSD** | `326870` | `strategies.spot_dca` (Kraken) | 2,610.74 ADA @ 0.2488 USD | #7 | **+301.28 USD** | Holding; TP / trend trailing |
 | **Binance TradeAll** | `326885` | `tradeall.py` (Multi-pair) | Dynamic Portfolio | Cont. | Positive | Multi-pair linear regression with MarketRegimeContext |
 | **Binance RTrade** | `326894` | `rtrade.py` (Fast pair) | Momentum Spot | Cont. | Positive | Relative momentum trading |
-| **Trading212** | `326872` | `212trading/t212_bot.py` | Equity Watchlist | Cont. | Monitored | Laddered equity limit orders |
+| **Trading212** | `326872` | `t212/t212_bot.py` | Equity Watchlist | Cont. | Monitored | Laddered equity limit orders |
 
 ### 3.2 Calibrated Shared-Engine Configuration (`config.env`)
 

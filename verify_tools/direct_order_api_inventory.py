@@ -38,7 +38,7 @@ class DirectCall:
 # Reviewed low-level boundaries. Strategy modules are present only for venue-specific
 # mechanics whose financial state is persisted by that same owner before the call.
 APPROVED_BOUNDARIES = {
-    "212trading/order_manager.py": {"place_limit_order"},
+    "t212/order_manager.py": {"place_limit_order"},
     "binance_api/bapi.py": {"cancel_order"},
     "binance_api/bapi_placeorder.py": {
         "order_limit_buy", "order_limit_sell",

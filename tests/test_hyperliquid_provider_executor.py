@@ -72,7 +72,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.modules["hl_client"] = hlc_mod
 HLClient = hlc_mod.HLClient
 _round_px = hlc_mod._round_px
-_t212_client_mod, _t212_strat_mod = load_venue_modules("212trading", "t212_client", "strategy")
+_t212_client_mod, _t212_strat_mod = load_venue_modules("t212", "t212_client", "strategy")
 
 
 class FakeInfo:
@@ -1147,15 +1147,15 @@ def test_hyperliquid_strategy_stratparams_from_dict_bool_validation__check_stop_
     assert cli.placed == 0
     assert [o["oid"] for o in strat.s["orders"]] == ["TP-1"]
 
-def test_hyperliquid_replay_validation_212trading_strategy_ladder_validation_owned_iter93_s3(monkeypatch):
-    """[ITER93 #3] hyperliquid.replay validation & 212trading.strategy ladder validation & owned parsing."""
+def test_hyperliquid_replay_validation_t212_strategy_ladder_validation_owned_iter93_s3(monkeypatch):
+    """[ITER93 #3] hyperliquid.replay validation & t212.strategy ladder validation & owned parsing."""
     # 3. hyperliquid.replay validation
     with pytest.raises(ValueError, match="Unsupported Hyperliquid replay engine"):
         _hl_rep_mod.make_hyperliquid_replay_adapter({}, engine="futures")
     with pytest.raises(ValueError, match="fee_pct"):
         _hl_rep_mod.run_replay([(100.0, 101.0, 99.0, 100.0, 1000)], fee_pct=-0.1)
 
-    # 4. 212trading.strategy ladder validation & owned parsing
+    # 4. t212.strategy ladder validation & owned parsing
     with pytest.raises(ValueError, match="generate_tp_ladder requires max_pct >= min_pct"):
         _t212_strat_mod.generate_tp_ladder(steps=3, min_pct=5.0, max_pct=2.0)
     with pytest.raises(ValueError, match="unsupported generate_tp_ladder curve"):
@@ -1535,7 +1535,7 @@ def test_simulate_sys_modules_market_data_polluted_by_hyperliquid_market_data_it
     """[ITER154 #1] Simulate sys.modules['market_data'] polluted by hyperliquid/market_data.py."""
     # 1. Simulate sys.modules["market_data"] polluted by hyperliquid/market_data.py
     monkeypatch.setitem(sys.modules, "market_data", _hl_md_mod)
-    om_mod = load_venue_modules("212trading", "order_manager")
+    om_mod = load_venue_modules("t212", "order_manager")
     assert callable(getattr(om_mod, "get_usd_ron", None))
 
 def test_hyperliquidprovider_underscore_alias_and_long_ask_side_normalization_iter169_s2(monkeypatch):

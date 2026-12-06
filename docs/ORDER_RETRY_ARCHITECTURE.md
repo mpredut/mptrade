@@ -121,7 +121,7 @@ The files are relative to the repository root, unless a path is set through conf
 | Hyperliquid spot-DCA paper | `hyperliquid/.paper_state/.state_<TOKEN>.json` |
 | Hyperliquid legacy directional | `hyperliquid/.state_<COIN>_<direction>.json` |
 | Hyperliquid delta-neutral | `hyperliquid/.state_dn_<COIN>.json` |
-| Trading212 per ticker | `212trading/.state_<TICKER>.json` |
+| Trading212 per ticker | `t212/.state_<TICKER>.json` |
 
 For rtrade, the JSON has `pairs[pair_id]`. Each round holds the identity, the quantity, the
 phase, `intents`, the `state` checkpoint, the timings and the `terminal` marker.

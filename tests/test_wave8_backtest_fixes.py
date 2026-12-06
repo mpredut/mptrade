@@ -37,7 +37,7 @@ from tests.conftest import load_venue_modules, make_fake_chronos_pipeline
 
 ROOT = Path(__file__).resolve().parents[1]
 _KRAKEN_BT, _KRAKEN_COMMON = load_venue_modules("kraken", "backtest", "kraken_common")
-_T212_BT = load_venue_modules("212trading", "backtest")
+_T212_BT = load_venue_modules("t212", "backtest")
 _T212_REPLAY = load_venue_replay_module("t212", "test_w8_t212_replay")
 
 WAVE8_1_PY_FILES = (
@@ -46,9 +46,9 @@ WAVE8_1_PY_FILES = (
     "strategies/spot_rules.py",
     "strategies/state_store.py",
     "strategies/spot_replay.py",
-    "212trading/replay.py",
+    "t212/replay.py",
     "kraken/backtest.py",
-    "212trading/backtest.py",
+    "t212/backtest.py",
     "kraken/shadow_live.py",
     "hyperliquid/shadow_longterm.py",
     "offline/runners/financial_promotion_gate.py",
@@ -182,7 +182,7 @@ def test_sanitize_orders_fast_profit_min_ts_and_state_store_fixes() -> None:
 def test_t212_replay_final_bar_exit_fx_clamp_and_subbar_timeout_scaling() -> None:
     """Verify T212 replay settles final-bar market exits, clamps FX-drifted limit buys, and scales timeouts."""
     cfg = _T212_BT._load_isolated_t212_cfg(
-        str(ROOT / "212trading" / ".env"),
+        str(ROOT / "t212" / ".env"),
         profile="nvda",
     )
     cfg.update({

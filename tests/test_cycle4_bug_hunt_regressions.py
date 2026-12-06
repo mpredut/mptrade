@@ -114,7 +114,7 @@ def test_cycle4_kraken_client_parse_raises_on_empty_and_non_2xx():
 
 
 def test_cycle4_t212_read_cached_rate_limit_and_auth_fail_closed(monkeypatch):
-    t212_mod = importlib.import_module("212trading.t212_client")
+    t212_mod = importlib.import_module("t212.t212_client")
 
     cli = t212_mod.T212Client(
         "k", "s", env="live", min_gap_sec=0.0, order_min_gap_sec=0.0, portfolio_ttl_sec=5.0
@@ -151,7 +151,7 @@ def test_cycle4_t212_read_cached_rate_limit_and_auth_fail_closed(monkeypatch):
 
 
 def test_cycle4_ipo_lazy_order_policy_allows_strategy_only_profile(monkeypatch):
-    ipo_mod = importlib.import_module("212trading.ipo")
+    ipo_mod = importlib.import_module("t212.ipo")
     fake_client = MagicMock()
     fake_client.list_instruments.return_value = [{"ticker": "RGNT_US_EQ", "name": "Regent", "currencyCode": "USD", "isin": "US1"}]
     monkeypatch.setattr(ipo_mod, "build_t212_client_from_env", lambda *_a, **_kw: fake_client)

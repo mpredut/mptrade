@@ -1,5 +1,5 @@
 # t212_provider.py
-"""Trading 212 equity adapter backed by ``212trading/t212_client.py``.
+"""Trading 212 equity adapter backed by ``t212/t212_client.py``.
 
 The portfolio API exposes a current position rather than Binance-style fill history.
 For the shared monitoring interface, ``get_orders`` represents a held position as one
@@ -70,7 +70,7 @@ from .strategy_executor import (
 from credentials import CredentialConfigurationError, CredentialProfileMissingError, t212_credentials
 from instrument_registry import venue_for_symbol
 
-_T212_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "212trading")
+_T212_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "t212")
 _PRICE_DECIMALS = 2
 _VOLUME_DECIMALS = 2
 _ORDER_MIN = 0.01
@@ -105,7 +105,7 @@ class T212Provider(MarketDataProvider):
     _CLIENT_CLASS_NAME = "T212Client"
     _DEFAULT_INTENT_EXECUTOR_TAG = "[auto_sharetrade_executor]"
     _ASSET_SCOPE = "equities"
-    _RUNTIME_ENV_RELPATH = ("212trading", "t212.conf")
+    _RUNTIME_ENV_RELPATH = ("t212", "t212.conf")
     _LIVE_ORDERS_ENV = "T212_LIVE_ORDERS"
     _LIVE_ORDERS_DIR_ATTR = "_T212_DIR"
     _BUY_SLIPPAGE_FEE_BUFFER = 0.998
@@ -130,7 +130,7 @@ class T212Provider(MarketDataProvider):
     _DEFAULT_FILLED_ORDERS_CACHE_FILENAME = CACHE_T212_ORDER_FILLED_FILENAME
     _FILLS_CACHE_MAX_STALE_S = 86400.0 * 30
     _fills_match_fn = staticmethod(_t212_tickers_match)
-    _OHLC_MARKET_DATA_SPEC = (None, "212trading.market_data", "fetch_yahoo_candles")
+    _OHLC_MARKET_DATA_SPEC = (None, "t212.market_data", "fetch_yahoo_candles")
     _OHLC_DEFAULT_INTERVAL = "1h"
     _RECONCILIATION_CAPABILITIES = OrderReconciliationCapabilities(
         lookup_by_client_order_id=False,
@@ -163,13 +163,13 @@ class T212Provider(MarketDataProvider):
     def _build_client_from_dir(cls, *, trade_cache_path: Optional[str] = None):
         # importlib accepts the historical folder name without global sys.path
         # mutation and also works in the installable wheel.
-        T212Client = importlib.import_module("212trading.t212_client").T212Client
-        # Use gitignored 212trading credentials, with fleet environment precedence.
+        T212Client = importlib.import_module("t212.t212_client").T212Client
+        # Use gitignored t212 credentials, with fleet environment precedence.
         values = env_values_map(_T212_DIR, ("T212_API_KEY", "T212_API_SECRET"))
         credentials = t212_credentials(values=values)
         env = folder_or_env_value(_T212_DIR, "T212_ENV")
         if not env:
-            raise RuntimeError("T212_ENV is missing (212trading/.env or environment)")
+            raise RuntimeError("T212_ENV is missing (t212/.env or environment)")
 
         def _opt_float(key: str) -> Optional[float]:
             raw = folder_or_env_value(_T212_DIR, key, strip_comments=True)
@@ -251,7 +251,7 @@ class T212Provider(MarketDataProvider):
     # -- Market data. ----------------------------------------------------------
     @classmethod
     def fetch_public_market_price_usd(cls, symbol: str) -> Optional[float]:
-        market_data = importlib.import_module("212trading.market_data")
+        market_data = importlib.import_module("t212.market_data")
         yahoo_sym = canonical_base_asset(symbol)
         return safe_pos_float(market_data.get_price_usd(yahoo_sym), default=None)
 
@@ -496,7 +496,7 @@ class T212Provider(MarketDataProvider):
                 if asset_u == "RON":
                     return free_ron, blocked_ron
                 try:
-                    market_data = importlib.import_module("212trading.market_data")
+                    market_data = importlib.import_module("t212.market_data")
                     usd_ron = safe_pos_float(market_data.get_usd_ron(), default=4.6)
                 except Exception:
                     market_data = None
@@ -971,7 +971,7 @@ class T212Provider(MarketDataProvider):
         rng: str = "5d",
         interval: str = "5m",
     ) -> tuple[Any, list]:
-        md = importlib.import_module("212trading.market_data")
+        md = importlib.import_module("t212.market_data")
         sym_clean = canonical_base_asset(symbol) or str(symbol or "").strip()
         return md._chart(sym_clean, rng=rng, interval=interval)
 
@@ -994,7 +994,7 @@ class T212Provider(MarketDataProvider):
                 "alert": True,
                 "message": (
                     f"Trading 212 API credentials are missing or incomplete ({exc}). "
-                    "Verify T212_API_KEY and T212_API_SECRET in 212trading/.env."
+                    "Verify T212_API_KEY and T212_API_SECRET in t212/.env."
                 ),
             }
         except Exception as exc:  # noqa: BLE001
@@ -1042,7 +1042,7 @@ class T212Provider(MarketDataProvider):
                 "http_status": status_code,
                 "message": (
                     f"Trading 212 API key rejected (HTTP {status_code}). "
-                    "Verify or regenerate the API key in Trading 212 Settings -> API and update 212trading/.env."
+                    "Verify or regenerate the API key in Trading 212 Settings -> API and update t212/.env."
                 ),
             }
         if status_code == 200:

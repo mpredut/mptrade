@@ -1412,7 +1412,7 @@ def test_harvest_and_synthesize_enriches_hyperliquid_and_t212_cycles(temp_env):
     with open(os.path.join(hl_dir, ".state_HYPE_long.json"), "w", encoding="utf-8") as f:
         json.dump({"qty": 0.0, "cost": 0.0}, f)
 
-    t212_dir = os.path.join(workspace, "212trading")
+    t212_dir = os.path.join(workspace, "t212")
     os.makedirs(t212_dir, exist_ok=True)
     with open(os.path.join(t212_dir, ".state_SPCX_US_EQ.json"), "w", encoding="utf-8") as f:
         json.dump({
@@ -1920,7 +1920,7 @@ def test_kraken_tradable_pairs_xstocks_and_hyperliquid_long_state_symmetry(tmp_p
     kraken_dir.mkdir(parents=True, exist_ok=True)
     hl_dir = tmp_path / "hyperliquid"
     hl_dir.mkdir(parents=True, exist_ok=True)
-    t212_dir = tmp_path / "212trading"
+    t212_dir = tmp_path / "t212"
     t212_dir.mkdir(parents=True, exist_ok=True)
 
     (kraken_dir / "kraken_bot.conf").write_text(
@@ -2477,7 +2477,7 @@ def test_venue_alias_decision_dedup_kraken_pair_matching_and_cross_venue_fills(t
     assert safe_float("3.5", 0.0) == 3.5
     assert safe_pos_float("-1.0", 2.0) == 2.0
 
-    # 9. instrument_registry, order_retry, rtrade_pair, and 212trading normalize venue, side, and T212 ticker aliases
+    # 9. instrument_registry, order_retry, rtrade_pair, and t212 normalize venue, side, and T212 ticker aliases
 
     assert set(select_instruments("trading212", only_enabled=False)) == set(
         select_instruments("t212", only_enabled=False)
@@ -2781,7 +2781,7 @@ def test_prompt_telemetry_accuracy_and_cross_venue_isolation(tmp_path, monkeypat
 
     # 3. T212 Yahoo Finance 5d/5m chart fallback runs even when T212Provider has inherited ohlc_series,
     #    and rate-limited free_balance=None falls back to .state_NVDA_US_EQ.json qty
-    t212_dir = tmp_path / "212trading"
+    t212_dir = tmp_path / "t212"
     t212_dir.mkdir(exist_ok=True)
     (t212_dir / ".state_NVDA_US_EQ.json").write_text(
         json.dumps({"qty": 0.21, "cost_usd": 42.34, "entry_price": 201.62, "last_buy_price": 201.62, "dca_buys": 0}),
@@ -2807,7 +2807,7 @@ def test_prompt_telemetry_accuracy_and_cross_venue_isolation(tmp_path, monkeypat
     fake_md = types.ModuleType("market_data")
     fake_md._chart = lambda sym, rng="5d", interval="5m": ({"regularMarketPrice": 214.0}, fake_bars)
     monkeypatch.setitem(os.sys.modules, "market_data", fake_md)
-    monkeypatch.setitem(os.sys.modules, "212trading.market_data", fake_md)
+    monkeypatch.setitem(os.sys.modules, "t212.market_data", fake_md)
 
     _publish_venue_balances_for_test(reconciler, symbols=["NVDA_US_EQ"])
     reconciler.run_cycle(topic_key="auto_sharetrade_executor", force_rth_open=True)
@@ -3138,7 +3138,7 @@ def test_open_limit_orders_macro_benchmarks_and_last_cycle_execution_status(tmp_
     cache_dir = os.path.join(workspace, "cachedb")
     os.makedirs(cache_dir, exist_ok=True)
     os.makedirs(os.path.join(workspace, "logs"), exist_ok=True)
-    os.makedirs(os.path.join(workspace, "212trading"), exist_ok=True)
+    os.makedirs(os.path.join(workspace, "t212"), exist_ok=True)
     with open(os.path.join(workspace, "instruments.conf"), "w", encoding="utf-8") as f:
         f.write("BTCUSDC|binance|BTC|USDC|1|own_ledger|24x7|\n")
 
@@ -6667,7 +6667,7 @@ def test_iteration40_kraken_bot_fallback_unfilled_limit_status_dust_peak_and_ret
 
 def test_t212_client_cross_process_shared_disk_cache(tmp_path, monkeypatch):
     """Verify T212Client shares fresh portfolio/order snapshots across processes and falls back on HTTP 429."""
-    t212_mod = importlib.import_module("212trading.t212_client")
+    t212_mod = importlib.import_module("t212.t212_client")
     T212Client = t212_mod.T212Client
 
     shared_file = str(tmp_path / ".t212_shared_cache_live_test.json")
@@ -7571,7 +7571,7 @@ def test_cross_market_telemetry_sparse_7d_t212_audit_submit_ts_and_no_qty_format
     cache_dir = tmp_path / "cachedb"
     prices_dir = cache_dir / "prices"
     state_dir = cache_dir / "state"
-    t212_dir = tmp_path / "212trading"
+    t212_dir = tmp_path / "t212"
     audit_dir = tmp_path / "logger" / "execution_audit"
     for d in (prices_dir, state_dir, t212_dir, audit_dir):
         d.mkdir(parents=True, exist_ok=True)

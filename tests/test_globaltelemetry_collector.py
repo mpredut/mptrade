@@ -1333,13 +1333,13 @@ def test_unified_external_macro_collectors_four_pillar_guards_and_venue_runtime_
 
     # Area 3: Parameterized Runtime State Path Resolution in cachepaths.py
     ws_dir = os.path.join(temp_cache_dir, "ws")
-    for v_name, sub_dir in (("kraken", "kraken"), ("hyperliquid", "hyperliquid"), ("t212", "212trading")):
+    for v_name, sub_dir in (("kraken", "kraken"), ("hyperliquid", "hyperliquid"), ("t212", "t212")):
         os.makedirs(os.path.join(ws_dir, sub_dir), exist_ok=True)
     assert resolve_venue_runtime_dir("binance", cache_dir="cachedb") == "cachedb"
     assert resolve_venue_runtime_dir("binance", cache_dir=temp_cache_dir) == temp_cache_dir
     assert resolve_venue_runtime_dir("kraken", workspace_dir=ws_dir) == os.path.join(ws_dir, "kraken")
     assert resolve_venue_runtime_dir("hyperliquid", workspace_dir=ws_dir) == os.path.join(ws_dir, "hyperliquid")
-    assert resolve_venue_runtime_dir("t212", workspace_dir=ws_dir) == os.path.join(ws_dir, "212trading")
+    assert resolve_venue_runtime_dir("t212", workspace_dir=ws_dir) == os.path.join(ws_dir, "t212")
 
     assert resolve_venue_trailing_state_path("binance", cache_dir="cachedb").endswith(
         os.path.join("statedb", "bots", "trailing_state_binance.json")

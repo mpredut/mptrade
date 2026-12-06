@@ -2214,7 +2214,7 @@ def test_intelligence_and_market_monitor_zero_venue_sdk_imports_ast():
     """Enforce zero direct venue SDK imports across all intelligence/ and market_monitor/ modules."""
 
     repo_root = Path(__file__).resolve().parent.parent
-    forbidden_venue_sdks = {"binance_api", "kraken", "hyperliquid", "212trading"}
+    forbidden_venue_sdks = {"binance_api", "kraken", "hyperliquid", "t212"}
 
     for pkg_name in ("intelligence", "market_monitor"):
         pkg_dir = repo_root / pkg_name

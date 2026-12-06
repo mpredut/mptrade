@@ -29,12 +29,12 @@ from strategies.spot_rules import check_fast_profit_reversal
 ROOT = Path(__file__).resolve().parents[1]
 
 WAVE6_PURE_ASCII_FILES = (
-    # Wave 6A (excluding 212trading/strategy.py which intentionally keeps notify_engine markers)
+    # Wave 6A (excluding t212/strategy.py which intentionally keeps notify_engine markers)
     "strategies/spot_rules.py",
     "strategies/spot_replay.py",
     "strategies/spot_engine.py",
-    "212trading/replay.py",
-    "212trading/backtest.py",
+    "t212/replay.py",
+    "t212/backtest.py",
     "kraken/backtest.py",
     "offline/backtests/datasets.py",
     "providers/ohlc_utils.py",
@@ -212,8 +212,8 @@ def test_wave6a_partial_fill_tp_tranches_and_t212_ladder_no_zeno_paradox():
     assert spot_res["fills"] == 6  # 2 entry partial fills + 2 tranche0 partial fills + 2 tranche1 partial fills
 
     # 2. Trading212 multi-rung ladder TP under partial_fill_ratio=0.5 completes cleanly
-    t212_rp = load_venue_module("212trading", "replay.py", "test_w6_t212_rp")
-    t212_bt = load_venue_module("212trading", "backtest.py", "test_w6_t212_bt")
+    t212_rp = load_venue_module("t212", "replay.py", "test_w6_t212_rp")
+    t212_bt = load_venue_module("t212", "backtest.py", "test_w6_t212_bt")
     t212_env = {
         **t212_bt._SIMULATE_ENV_DEFAULTS,
         "STRATEGY_MODE": "avg_tp",
@@ -241,8 +241,8 @@ def test_wave6a_partial_fill_tp_tranches_and_t212_ladder_no_zeno_paradox():
 
 
 def test_wave6a_t212_and_kraken_backtest_isolation_and_replay_guards(monkeypatch):
-    t212_rp = load_venue_module("212trading", "replay.py", "test_w6_t212_rp2")
-    t212_bt = load_venue_module("212trading", "backtest.py", "test_w6_t212_bt2")
+    t212_rp = load_venue_module("t212", "replay.py", "test_w6_t212_rp2")
+    t212_bt = load_venue_module("t212", "backtest.py", "test_w6_t212_bt2")
 
     # 1. Poison ambient STRAT_* in os.environ and verify load_layered_env_config & backtesters ignore it
     monkeypatch.setenv("STRAT_TAKEPROFIT_PCT", "999.0")
@@ -252,7 +252,7 @@ def test_wave6a_t212_and_kraken_backtest_isolation_and_replay_guards(monkeypatch
     assert layered["STRAT_TAKEPROFIT_PCT"] != "999.0"
 
     iso_cfg = t212_bt._load_isolated_t212_cfg(
-        str(ROOT / "212trading" / ".env"),
+        str(ROOT / "t212" / ".env"),
         profile="nvda",
     )
     assert iso_cfg.get("STRAT_TAKEPROFIT_PCT") != "999.0"

@@ -1041,7 +1041,7 @@ def load_fleet_microstructure_snapshots(
 
 
 def _iter_t212_state_files(workspace_dir: str) -> List[Tuple[str, str]]:
-    if not os.path.isdir(t212_dir := os.path.join(workspace_dir, "212trading")):
+    if not os.path.isdir(t212_dir := os.path.join(workspace_dir, "t212")):
         return []
     out: List[Tuple[str, str]] = []
     for st_path in sorted(_glob.glob(os.path.join(t212_dir, ".state_*.json"))):

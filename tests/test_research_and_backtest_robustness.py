@@ -497,7 +497,7 @@ def test_strat_params_from_dict_ignores_removed_fields():
 def test_t212_replay_adapter_historical_fx_alignment():
     """make_t212_replay_adapter aligns fx_records via offline.backtests.datasets without ModuleNotFoundError."""
 
-    mod = load_venue_modules("212trading", "replay")
+    mod = load_venue_modules("t212", "replay")
 
     params = mod._strat.StratParams(
         currency="RON",
@@ -868,7 +868,7 @@ def test_align_spot_interval_params_and_walk_forward_compare_multi_interval():
 def test_hybrid_reentry_equities_base_config_and_backtest_invariants(tmp_path):
     """Verify run_equities BASE_CONFIG, BacktestBroker unbacked SELL guard, and scheduled_pilot diag cache isolation."""
 
-    # 1. run_equities.BASE_CONFIG must satisfy 212trading StratParams.from_env
+    # 1. run_equities.BASE_CONFIG must satisfy t212 StratParams.from_env
     strat_mod, _rp = run_equities._import_t212()
     cfg = dict(run_equities.BASE_CONFIG, YAHOO_SYMBOL="NVDA")
     params = strat_mod.StratParams.from_env(cfg)
@@ -1130,13 +1130,13 @@ def test_ui_mirror_hot_reload_and_research_sweep_guards(tmp_path, monkeypatch):
     assert tradeall_observe._load_cachedb_price_entries("cache_365_price_TEST.jsonl", "TEST") == [[1000, 50.0]]
     assert tradeall_observe._load_cachedb_price_entries("cache_24_price_TEST.json", "TEST") == []
 
-    # 11. analyze_volatility.pullbacks empty input, 212trading/backtest.simulate None/shorthand keys, hyperliquid/backtest.precompute_signal
+    # 11. analyze_volatility.pullbacks empty input, t212/backtest.simulate None/shorthand keys, hyperliquid/backtest.precompute_signal
 
-    mod_av = load_venue_modules("212trading", "analyze_volatility")
+    mod_av = load_venue_modules("t212", "analyze_volatility")
     assert mod_av.pullbacks([]) == []
     assert mod_av.pullbacks([100.0, 80.0, 102.0]) == [20.0]
 
-    mod_t212_bt = load_venue_modules("212trading", "backtest")
+    mod_t212_bt = load_venue_modules("t212", "backtest")
     sim_res = mod_t212_bt.simulate(
         [(100.0, 102.0, 99.0, 101.0), (101.0, 103.0, 100.0, 102.0)],
         {
@@ -1328,7 +1328,7 @@ def test_glob_escape_bracket_paths_and_export_env_parsing(tmp_path):
 
     # 4. autonomous_intent_gateway / instrument_registry discovers T212 configs, Kraken export pairs, and audit files inside bracketed dir
 
-    t212_dir = bracket_dir / "212trading"
+    t212_dir = bracket_dir / "t212"
     t212_dir.mkdir(parents=True, exist_ok=True)
     (t212_dir / "t212_bot.conf").write_text("[nvda]\nenabled = yes\nT212_TICKER = NVDA_US_EQ\n", encoding="utf-8")
     eqs = discover_t212_equities(str(bracket_dir))
@@ -1510,8 +1510,8 @@ def test_venue_market_data_client_and_strategy_edge_cases(tmp_path, monkeypatch)
     """Verify null-safe Yahoo/Kraken/Hyperliquid payloads and T212/HL strategy edge cases."""
 
 
-    # 1. 212trading.market_data._chart and fetch_yahoo_candles handle null chart/indicators/quote
-    t212_md = load_venue_modules("212trading", "market_data")
+    # 1. t212.market_data._chart and fetch_yahoo_candles handle null chart/indicators/quote
+    t212_md = load_venue_modules("t212", "market_data")
     monkeypatch.setattr(t212_md, "http_get", lambda *a, **k: (200, b'{"chart": null}'))
     assert t212_md._chart("NVDA") == (None, [])
     monkeypatch.setattr(
@@ -1521,8 +1521,8 @@ def test_venue_market_data_client_and_strategy_edge_cases(tmp_path, monkeypatch)
     )
     assert t212_md._chart("NVDA") == ({}, [])
 
-    # 2. 212trading.analyze_volatility.fetch_ohlc handles null chart/indicators/meta
-    t212_av = load_venue_modules("212trading", "analyze_volatility")
+    # 2. t212.analyze_volatility.fetch_ohlc handles null chart/indicators/meta
+    t212_av = load_venue_modules("t212", "analyze_volatility")
 
     monkeypatch.setattr(t212_av.urllib.request, "urlopen", lambda *a, **k: MockHttpResponse(b'{"chart": null}'))
     assert t212_av.fetch_ohlc("RGNT", "1d", "5m") == ([], {})
@@ -1548,8 +1548,8 @@ def test_venue_market_data_client_and_strategy_edge_cases(tmp_path, monkeypatch)
     hl_c.info.meta_and_asset_ctxs.return_value = ({"universe": [{"name": "HYPE"}]}, None)
     assert hl_c.funding_rate("HYPE") is None
 
-    # 5. 212trading.strategy.Strategy sanitizes invalid explicit fx_to_usd
-    t212_strat = load_venue_modules("212trading", "strategy")
+    # 5. t212.strategy.Strategy sanitizes invalid explicit fx_to_usd
+    t212_strat = load_venue_modules("t212", "strategy")
     st_t212 = t212_strat.Strategy(
         client=None,
         ticker="NVDA_US_EQ",
@@ -1692,7 +1692,7 @@ def test_binance_market_data_trades_intent_gateway_and_cli_edge_cases(monkeypatc
     assert checker._is_dynamic_symbol("BTC") is False
 
     # 8. T212 order_manager/strategy, Kraken cachemanager/trailing_stop, and Binance trailing_stop state resilience
-    t212_strat_mod = load_venue_modules("212trading", "strategy")
+    t212_strat_mod = load_venue_modules("t212", "strategy")
     sanitized_t212 = t212_strat_mod._sanitize_t212_state({
         "qty": "2.5",
         "cost_usd": "250.0",
@@ -1853,7 +1853,7 @@ def test_binance_market_data_trades_intent_gateway_and_cli_edge_cases(monkeypatc
     assert sig_res["confidence"] == 0.8
     assert sig_res["source"] == "file"
 
-    # 12. Hyperliquid replay/strategy and 212trading strategy/market_data guards
+    # 12. Hyperliquid replay/strategy and t212 strategy/market_data guards
     hl_strat = load_venue_modules("hyperliquid", "strategy")
     sp_hl = hl_strat.StratParams.from_dict({"enable_takeprofit": "false", "signal_gate": "0"})
     assert sp_hl.enable_takeprofit is False
@@ -1865,7 +1865,7 @@ def test_binance_market_data_trades_intent_gateway_and_cli_edge_cases(monkeypatc
     assert empty_rp["total"] == 0.0
     assert empty_rp["initial_capital"] == 500.0
 
-    t212_md2, t212_st2 = load_venue_modules("212trading", "market_data", "strategy")
+    t212_md2, t212_st2 = load_venue_modules("t212", "market_data", "strategy")
 
     base_t212_cfg = dict(run_equities.BASE_CONFIG, YAHOO_SYMBOL="NVDA")
     assert t212_md2.parse_interval_minutes(" 1h ") == 60
@@ -1886,7 +1886,7 @@ def test_binance_market_data_trades_intent_gateway_and_cli_edge_cases(monkeypatc
     monkeypatch.setattr(kc, "_public", lambda method, params=None, fresh=False: {"last": 123, "HYPEUSD": {"pair_decimals": 3}})
     assert kc.pair_info("HYPEUSD") == {"pair_decimals": 3}
 
-    t212_cli_mod, t212_bot_mod = load_venue_modules("212trading", "t212_client", "t212_bot")
+    t212_cli_mod, t212_bot_mod = load_venue_modules("t212", "t212_client", "t212_bot")
 
     tc = t212_cli_mod.T212Client("k", "s", env="demo", min_gap_sec=0.0, portfolio_ttl_sec=1.0, order_min_gap_sec=0.0)
     monkeypatch.setattr(t212_cli_mod, "http_get", lambda url, headers=None: (200, b'{"not": "a_list"}'))
@@ -2432,7 +2432,7 @@ def test_cache_manager_item_validation_and_kraken_trailing_hardening():
 
 def test_venue_market_data_and_client_hardening():
     """Verify Binance, Kraken, Hyperliquid, and T212 market_data/client helpers reject malformed inputs."""
-    t212_md = load_venue_modules("212trading", "market_data")
+    t212_md = load_venue_modules("t212", "market_data")
     hl_client, hl_md = load_venue_modules("hyperliquid", "hl_client", "market_data")
 
     # 1. Binance market_data: non-ASCII digits and invalid symbols
@@ -2466,7 +2466,7 @@ def test_venue_market_data_and_client_hardening():
     assert dummy_hl.cancel("   ", 12345) is False
     assert dummy_hl.cancel(None, 12345) is False  # type: ignore[arg-type]
 
-    # 5. 212trading market_data._chart short-circuits empty/non-string symbol without HTTP call
+    # 5. t212 market_data._chart short-circuits empty/non-string symbol without HTTP call
     assert t212_md._chart("") == (None, [])
     assert t212_md._chart("   ") == (None, [])
     assert t212_md._chart(None) == (None, [])  # type: ignore[arg-type]
@@ -2474,7 +2474,7 @@ def test_venue_market_data_and_client_hardening():
 
 def test_t212_strategy_order_manager_and_ipo_hardening(monkeypatch):
     """Verify T212 strategy, order_manager, and ipo helpers handle malformed inputs safely."""
-    t212_strat, t212_om, t212_ipo = load_venue_modules("212trading", "strategy", "order_manager", "ipo")
+    t212_strat, t212_om, t212_ipo = load_venue_modules("t212", "strategy", "order_manager", "ipo")
     # The pre-order Yahoo quote is informational only; skip the HTTP lookup.
     monkeypatch.setattr(t212_om, "get_price_usd", lambda _sym: None)
 
@@ -2830,7 +2830,7 @@ def test_batch7_hardening():
     orig_path = list(sys.path)
     load_venue_module("hyperliquid", "replay.py", "hl_wf_replay")
     assert list(sys.path) == orig_path
-    load_venue_module("212trading", "replay.py", "t212_wf_replay")
+    load_venue_module("t212", "replay.py", "t212_wf_replay")
     assert list(sys.path) == orig_path
 
 
@@ -3826,7 +3826,7 @@ def test_batch29_cross_venue_module_collision_and_syspath_isolation():
 
     root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     hl_dir = os.path.join(root_dir, "hyperliquid")
-    t212_dir = os.path.join(root_dir, "212trading")
+    t212_dir = os.path.join(root_dir, "t212")
     fake_common_path = os.path.join(root_dir, "offline", "research", "common.py")
 
     # 1. prepare_shadow_runtime keeps root ahead of module_dirs in sys.path
@@ -4381,11 +4381,11 @@ def test_batch35_spot_replay_intelligence_volatility_and_verify_tools_hardening(
 
 
 def test_batch36_t212_hyperliquid_kraken_and_ws_normalize_hardening(monkeypatch):
-    """Verify 212trading strategy/replay/backtest, hyperliquid strategy, kraken_client.add_order, and bapi_ws_normalize."""
+    """Verify t212 strategy/replay/backtest, hyperliquid strategy, kraken_client.add_order, and bapi_ws_normalize."""
 
 
-    # 1. 212trading/strategy.py: _has_open / _find_open / _active_matches_pending handle empty/bool side
-    t212_strat_mod = load_venue_modules("212trading", "strategy")
+    # 1. t212/strategy.py: _has_open / _find_open / _active_matches_pending handle empty/bool side
+    t212_strat_mod = load_venue_modules("t212", "strategy")
     t212_strat = object.__new__(t212_strat_mod.Strategy)
     t212_strat.ticker = "NVDA_US_EQ"
     t212_strat.s = {"pending_submit": None, "orders": [{"side": "BUY", "id": "1"}]}
@@ -4397,8 +4397,8 @@ def test_batch36_t212_hyperliquid_kraken_and_ws_normalize_hardening(monkeypatch)
     assert t212_strat._active_matches_pending({"ticker": "NVDA_US_EQ"}, {"side": ""}) is False
     assert t212_strat._active_matches_pending("not_a_dict", {"side": "BUY"}) is False  # type: ignore[arg-type]
 
-    # 2. 212trading/replay.py: bar_minutes="5" is coerced to float 5.0 without failing dca_trend_gate_pct check or timestamp synth
-    t212_replay_mod = load_venue_modules("212trading", "replay")
+    # 2. t212/replay.py: bar_minutes="5" is coerced to float 5.0 without failing dca_trend_gate_pct check or timestamp synth
+    t212_replay_mod = load_venue_modules("t212", "replay")
     p_t212 = t212_strat_mod.StratParams(
         currency="USD",
         entry_amount=50.0,
@@ -4419,8 +4419,8 @@ def test_batch36_t212_hyperliquid_kraken_and_ws_normalize_hardening(monkeypatch)
     res_t212 = t212_replay_mod.run_replay(bars, p_t212, bar_minutes="5", periods_per_year="20160")  # type: ignore[arg-type]
     assert isinstance(res_t212, dict) and "net" in res_t212
 
-    # 3. 212trading/backtest.py: simulate accepts partial / canonical parameter dicts
-    t212_bt_mod = load_venue_modules("212trading", "backtest")
+    # 3. t212/backtest.py: simulate accepts partial / canonical parameter dicts
+    t212_bt_mod = load_venue_modules("t212", "backtest")
     bt_res = t212_bt_mod.simulate(bars, {"max_budget": 500.0, "entry_discount_pct": 0.3})
     assert isinstance(bt_res, dict) and "net" in bt_res
 
@@ -4988,13 +4988,13 @@ def test_batch40_kraken_hl_t212_client_strategy_replay_hardening():
     assert st_hl["orders"][0]["ts"] == pytest.approx(1000.5)
 
     # 4. t212_client_mod.clean_order_id rejects negative strings and normalizes '+789.0' -> '789'
-    t212_client_mod, t212_strat_mod, t212_rp_mod = load_venue_modules("212trading", "t212_client", "strategy", "replay")
+    t212_client_mod, t212_strat_mod, t212_rp_mod = load_venue_modules("t212", "t212_client", "strategy", "replay")
     assert t212_client_mod.clean_order_id(" +789.0 ") == "789"
     assert t212_client_mod.clean_order_id("-5") is None
     assert t212_client_mod.clean_order_id("+0") is None
     assert t212_client_mod.clean_order_id("-12.0") is None
 
-    # 5. 212trading/strategy.py _sanitize_t212_state normalizes order amount/ts and replay handles string OHLC
+    # 5. t212/strategy.py _sanitize_t212_state normalizes order amount/ts and replay handles string OHLC
     st_t212 = t212_strat_mod._sanitize_t212_state({
         "orders": [{"id": "101", "side": "buy", "qty": "2.0", "limit": "50.0", "amount": "100.0", "ts": "bad_ts"}]
     })
@@ -5462,9 +5462,9 @@ def test_batch48_hyperliquid_and_t212_hardening(monkeypatch):
     assert hl_p.enable_takeprofit is False
     assert hl_p.signal_gate is True
 
-    # 3. 212trading modules: t212_client.place_market_order, strategy._parse_bool_flag, and backtest.simulate
+    # 3. t212 modules: t212_client.place_market_order, strategy._parse_bool_flag, and backtest.simulate
     t212_client_mod, t212_strat_mod, t212_bt_mod = load_venue_modules(
-        "212trading", "t212_client", "strategy", "backtest"
+        "t212", "t212_client", "strategy", "backtest"
     )
 
     assert t212_strat_mod._parse_bool_flag("1.0", default=False) is True
@@ -5678,10 +5678,10 @@ def test_ohlc_tuples_csv_t212_grid_interval_alignment_and_vol_chronos_scalar_gua
 def test_load_venue_module_ssot_stratparams_from_dict_and_hl_candles_validation():
     """Verify load_venue_module sys.path preservation, Spot/T212 StratParams.from_dict defaults, and HL candle continuity validation."""
 
-    # 1. load_venue_module loads hyperliquid and 212trading modules without mutating sys.path
+    # 1. load_venue_module loads hyperliquid and t212 modules without mutating sys.path
     orig_path = list(sys.path)
     hl_replay = load_venue_module("hyperliquid", "replay.py", "test_hl_replay_ssot")
-    t212_replay = load_venue_module("212trading", "replay.py", "test_t212_replay_ssot")
+    t212_replay = load_venue_module("t212", "replay.py", "test_t212_replay_ssot")
     assert sys.path == orig_path
     assert hasattr(hl_replay, "make_hyperliquid_replay_adapter")
     assert hasattr(t212_replay, "make_t212_replay_adapter")
@@ -5840,9 +5840,9 @@ def test_replay_provider_advance_and_harness_custom_replay_and_tradeall_sanitize
 
 
 def test_t212_backtest_simulate_trail_and_calibrate_audit_fmt():
-    """Verify 212trading/backtest.py simulate() with trail_pct/sl/tp overrides and calibrate_execution_audit.format_number."""
+    """Verify t212/backtest.py simulate() with trail_pct/sl/tp overrides and calibrate_execution_audit.format_number."""
 
-    t212_bt = load_venue_module("212trading", "backtest.py", "t212_bt_test")
+    t212_bt = load_venue_module("t212", "backtest.py", "t212_bt_test")
     bars = [(20.0 + (i % 4) * 0.2, 20.5 + (i % 4) * 0.2, 19.5 + (i % 4) * 0.2, 20.1 + (i % 4) * 0.2) for i in range(30)]
     res = t212_bt.simulate(bars, {"budget": 500.0, "entry": 100.0, "dca": 50.0, "tp": 2.0, "drop": 1.5, "sl": 10.0, "trail_pct": 1.0, "trail_min_profit": 2.0})
     assert isinstance(res, dict) and "total" in res

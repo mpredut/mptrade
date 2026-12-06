@@ -20,7 +20,7 @@ from strategies.replay_execution import build_warmup_shadow_prices, normalize_re
 from tests.conftest import TempDirTestCase, load_venue_modules, make_t212_test_env
 
 replay, _t212_bt_mod, _t212_md_mod = load_venue_modules(
-    "212trading", "replay", "backtest", "market_data"
+    "t212", "replay", "backtest", "market_data"
 )
 strategy = replay._strat
 _UNSET = object()
@@ -902,10 +902,10 @@ class T212CancellationLifecycleTest(unittest.TestCase):
 # ============================================================================
 
 
-def test_212trading_replay__fx_rates_accepts_scalar_numeric_strings_without_iter70_s1():
-    """[ITER70 #1] 212trading.replay._fx_rates accepts scalar numeric strings without iterating character-by-character."""
+def test_t212_replay__fx_rates_accepts_scalar_numeric_strings_without_iter70_s1():
+    """[ITER70 #1] t212.replay._fx_rates accepts scalar numeric strings without iterating character-by-character."""
     t212_rep = replay
-    # 1. 212trading.replay._fx_rates accepts scalar numeric strings without iterating character-by-character
+    # 1. t212.replay._fx_rates accepts scalar numeric strings without iterating character-by-character
     assert t212_rep._fx_rates("1.08", 3) == [1.08, 1.08, 1.08]
     with pytest.raises(ValueError):
         t212_rep._fx_rates("not-a-float", 2)
@@ -920,8 +920,8 @@ def test_walk_forward_compare_load_venue_module_registers_sys_modules_before_ite
     assert hasattr(hl_mod, "run_replay")
     assert hasattr(t212_mod, "run_replay")
 
-def test_212trading_replay_run_replay_validates_non_sequence_ohlc_and_iter117_s7():
-    """[ITER117 #7] 212trading.replay.run_replay validates non-sequence ohlc and full OHLC envelope."""
+def test_t212_replay_run_replay_validates_non_sequence_ohlc_and_iter117_s7():
+    """[ITER117 #7] t212.replay.run_replay validates non-sequence ohlc and full OHLC envelope."""
     sp = _params()
     with pytest.raises(ValueError, match="ohlc cannot be empty"):
         replay.run_replay("not-a-sequence", sp)

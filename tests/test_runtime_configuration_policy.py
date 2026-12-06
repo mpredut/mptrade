@@ -57,7 +57,7 @@ def test_venue_env_examples_do_not_duplicate_root_shared_secrets():
         "binance_api/.env.example",
         "kraken/.env.example",
         "hyperliquid/.env.example",
-        "212trading/.env.example",
+        "t212/.env.example",
     ):
         lines = (ROOT / rel).read_text(encoding="utf-8").splitlines()
         defined = {
@@ -120,9 +120,9 @@ def test_live_venue_credentials_use_complete_profile_resolver():
         "kraken/kraken_xstock_watch.py",
         "kraken/trailing_stop.py",
         "providers/kraken_provider.py",
-        "212trading/ipo.py",
-        "212trading/t212_bot.py",
-        "212trading/t212_status.py",
+        "t212/ipo.py",
+        "t212/t212_bot.py",
+        "t212/t212_status.py",
         "providers/t212_provider.py",
     )
     for relative in files:
@@ -313,7 +313,7 @@ class RuntimeImportSafetyTest(unittest.TestCase):
 
             from providers.t212_provider import T212Provider
             from providers import market_api
-            importlib.import_module("212trading.t212_client")
+            importlib.import_module("t212.t212_client")
 
             if market_api._bapi is not None:
                 raise AssertionError("Binance bapi a fost importat eager")
@@ -490,7 +490,7 @@ def test_pyproject_python_version_and_active_packages_aligned():
     assert not (ROOT / "utils.py").exists()
     assert not (ROOT / "lock/cooldown.py").exists()
     expected_packages = {
-        "212trading*",
+        "t212*",
         "binance_api*",
         "discovery*",
         "hyperliquid*",
@@ -881,10 +881,10 @@ def test_secondary_writers_and_t212_ssot_market_data(tmp_path, monkeypatch):
     saved_race = json.loads(race_path.read_text(encoding="utf-8"))
     assert saved_race["points"][0][1] == 130.0
 
-    # 4. 212trading.market_data serves fresh SSOT equity price & 5m slope with 0 Yahoo HTTP calls,
+    # 4. t212.market_data serves fresh SSOT equity price & 5m slope with 0 Yahoo HTTP calls,
     #    while bypassing SSOT inside live_price_fetch_context() and for FX symbols.
     assert T212Provider._SSOT_PRICE_MAX_AGE_SEC >= 15.0
-    md = importlib.import_module("212trading.market_data")
+    md = importlib.import_module("t212.market_data")
     ssot_dir = tmp_path / "ssot_t212"
     (ssot_dir / "prices").mkdir(parents=True, exist_ok=True)
     now_ms = int(time.time() * 1000)
@@ -1231,13 +1231,13 @@ def test_venue_configs_follow_strict_1to1_module_naming_and_no_legacy_fragments(
             assert not (vdir / forbidden).exists(), f"Legacy venue config must not exist: {vdir / forbidden}"
         assert not list(vdir.glob("config.*.env*")), f"Legacy split config.*.env files remain in {vdir}"
 
-    t212_conf = ROOT / "212trading" / "t212_bot.conf"
+    t212_conf = ROOT / "t212" / "t212_bot.conf"
     enabled_names = [name for name, _ in parse_ini_profiles(t212_conf, only_enabled=True)]
     all_names = [name for name, _ in parse_ini_profiles(t212_conf, only_enabled=False)]
     assert enabled_names == ["nvda", "rgnt", "spcx"]
     assert "ant" in all_names and "ant" not in enabled_names
-    assert env_value(ROOT / "212trading", "T212_ENV") == "live"
-    assert env_value(ROOT / "212trading", "STRAT_TAKEPROFIT_PCT") is None
+    assert env_value(ROOT / "t212", "T212_ENV") == "live"
+    assert env_value(ROOT / "t212", "STRAT_TAKEPROFIT_PCT") is None
     assert env_value(ROOT / "binance_api", "BINANCE_BNB_RESERVE_MIN_USDC") == "100.0"
     assert env_value(ROOT / "kraken", "KRAKEN_IDLE_USDC_ALERT_MIN") == "25.0"
     assert env_value(ROOT / "hyperliquid", "HL_MAINNET") == "true"

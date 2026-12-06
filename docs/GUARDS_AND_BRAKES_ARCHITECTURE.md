@@ -266,7 +266,7 @@ All bot and guard alerts flow through `notify_engine.ntfyapi.notify` into dedica
 
 ## 8. In-Trade Fortress: `PositionExitManager` (MHDSL & MDHTP Mirror State Machine)
 
-While `order_guard.py` acts as the **Pre-Trade Fortress** (vetoing or scaling incoming order intents), [`strategies/position_exit_manager.py`](file:///home/predut/mptrade/strategies/position_exit_manager.py) acts as the **In-Trade Fortress** across all fleet engines (`strategies/spot_engine.py`, `monitortrades.py`, and `212trading/strategy.py`).
+While `order_guard.py` acts as the **Pre-Trade Fortress** (vetoing or scaling incoming order intents), [`strategies/position_exit_manager.py`](file:///home/predut/mptrade/strategies/position_exit_manager.py) acts as the **In-Trade Fortress** across all fleet engines (`strategies/spot_engine.py`, `monitortrades.py`, and `t212/strategy.py`).
 
 `PositionExitManager` implements a mathematically symmetrical state machine governing position exits and post-exit re-entries:
 

@@ -161,7 +161,7 @@ os.environ["MPTRADE_STATEDB_DIR"] = _statedb_tmp.name
 _t212_cfg_tmp = tempfile.TemporaryDirectory(
     prefix="mptrade-tests-t212-cfg-",
 )
-_tracked_t212_conf = Path(_botcore_init._REPO_ROOT) / "212trading" / "t212.conf"
+_tracked_t212_conf = Path(_botcore_init._REPO_ROOT) / "t212" / "t212.conf"
 if _tracked_t212_conf.is_file():
     shutil.copyfile(_tracked_t212_conf, Path(_t212_cfg_tmp.name) / "t212.conf")
 from providers import market_api as _mkt_mod, t212_provider as _t212_prov_mod  # noqa: E402
@@ -253,7 +253,7 @@ def _isolate_order_outcomes_journal(tmp_path, _isolation_patch):
 
 @pytest.fixture(autouse=True)
 def _isolate_t212_provider_credentials(_isolation_patch):
-    """Prevent global T212Provider from reading gitignored 212trading/.env live credentials in tests."""
+    """Prevent global T212Provider from reading gitignored t212/.env live credentials in tests."""
     _isolation_patch.setattr(_t212_prov_mod, "_T212_DIR", _t212_cfg_tmp.name)
     for env_key in ("T212_API_KEY", "T212_API_SECRET"):
         _isolation_patch.delenv(env_key, raising=False)

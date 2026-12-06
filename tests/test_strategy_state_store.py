@@ -90,7 +90,7 @@ class JsonStateStoreTest(TempDirTestCase):
 
     def test_base_spot_mixin_and_step_sub_stages_present_on_both_engines(self):
 
-        T212Strategy = load_venue_modules("212trading", "strategy").Strategy
+        T212Strategy = load_venue_modules("t212", "strategy").Strategy
 
         self.assertTrue(issubclass(SpotStrategy, BaseSpotMixin))
         self.assertTrue(issubclass(T212Strategy, BaseSpotMixin))
@@ -179,11 +179,11 @@ def test_strategies_core_modules_dag_and_venue_purity():
 
     strat_dir = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) / "strategies"
     forbidden_import_roots = {
-        "binance_api", "binance", "kraken", "hyperliquid", "212trading",
+        "binance_api", "binance", "kraken", "hyperliquid", "t212",
         "hl_client", "orchestratorOS", "orchestratorTrade",
         "monitortrades", "assetguardian", "rtrade", "tradeall",
     }
-    venue_tokens = ("binance", "kraken", "hyperliquid", "t212", "212trading")
+    venue_tokens = ("binance", "kraken", "hyperliquid", "t212")
     pure_venue_files = {
         "base_spot_mixin.py",
         "mt_position_accounting.py",

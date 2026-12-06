@@ -957,8 +957,8 @@ def discover_hyperliquid_spot(workspace_dir: str) -> list[tuple[str, str, str]]:
 
 
 def discover_t212_equities(workspace_dir: str) -> list[tuple[str, str, str, str]]:
-    """Read enabled equity sections from 212trading/t212_bot.conf to discover Trading212 tickers."""
-    t212_conf = os.path.join(workspace_dir, "212trading", "t212_bot.conf")
+    """Read enabled equity sections from t212/t212_bot.conf to discover Trading212 tickers."""
+    t212_conf = os.path.join(workspace_dir, "t212", "t212_bot.conf")
     if not os.path.isfile(t212_conf):
         return []
     out: list[tuple[str, str, str, str]] = []
@@ -984,7 +984,7 @@ def has_workspace_instrument_sources(
         or os.path.exists(os.path.join(ws_dir, "kraken", "kraken_bot.conf"))
         or os.path.exists(os.path.join(ws_dir, "hyperliquid", "hyperliquid.conf"))
         or os.path.exists(os.path.join(ws_dir, "hyperliquid", "hl_bot.conf"))
-        or (scope_norm in ("all", "equities") and os.path.isdir(os.path.join(ws_dir, "212trading")))
+        or (scope_norm in ("all", "equities") and os.path.isdir(os.path.join(ws_dir, "t212")))
     )
 
 

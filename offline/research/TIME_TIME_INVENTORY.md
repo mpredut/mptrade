@@ -2,7 +2,7 @@
 
 Step 0 of the plan in `UNIFIED_BACKTEST_PLAN.md`: find ALL references to
 `time.time()` in the fleet (tradeall/monitortrades/rtrade/assetguardian) and the bots
-(kraken/hyperliquid/212trading), classified by what removing them would mean --
+(kraken/hyperliquid/t212), classified by what removing them would mean --
 using the time that arrives WITH THE PRICE (the tick's or bar's timestamp), or
 injected from outside (a `Clock`, like `_SimClock` in offline/backtests/tradeall.py).
 
@@ -71,7 +71,7 @@ justifiably Phase 2.
 
 ---
 
-## THE BOTS (position-based: kraken, hyperliquid, 212trading)
+## THE BOTS (position-based: kraken, hyperliquid, t212)
 
 The SAME pattern repeated in all three: when an order is placed, it records
 `"ts": time.time()`; later, `age = (time.time() - ts) / 60` decides whether the
@@ -105,7 +105,7 @@ The same pattern (a ts on the order plus an age on reading) in `strategy.py:164,
 a backtest engine of its own today (unlike kraken) -- it would need
 a new one, following the Kraken pattern, if DN is ever chosen for testing.
 
-### `212trading/strategy.py` plus `market_data.py` -- 10 DECISION occurrences
+### `t212/strategy.py` plus `market_data.py` -- 10 DECISION occurrences
 
 The same order-TTL pattern (lines 301,308,323,329,531) plus specific
 cooldowns (`buy_backoff_until`:313,677; `locked_zero_until`:343,473;
@@ -117,16 +117,16 @@ of its own today.
 
 - `kraken_cachemanager.py` (109,119,190), `kraken_client.py` (54,61),
   `kraken_xstock_watch.py` (97), `hl_client.py` (237),
-  `212trading/order_manager.py` (71,73), `hyperliquid/dn_bot.py` (44) --
+  `t212/order_manager.py` (71,73), `hyperliquid/dn_bot.py` (44) --
   they are all either (a) parameters for REAL calls to the exchange API
   (a lookback window, a local cache TTL), or (b) a SYNCHRONOUS wait loop
   on a real network response. None of them exists "during"
   a backtest (which never touches the network) -- there is nothing to inject them WITH.
 
-### Test files (`hyperliquid/test_dn.py`, `212trading/test_launch_detect.py`)
+### Test files (`hyperliquid/test_dn.py`, `t212/test_launch_detect.py`)
 
 They use `time.time()` to build fixtures (not production code).
-If `delta_neutral.py` and the `212trading` code receive an injectable Clock,
+If `delta_neutral.py` and the `t212` code receive an injectable Clock,
 these tests could move to a fake clock in turn instead of
 `time.time() - X` -- an improvement in test determinism, but NOT something that
 blocks the backtest plan (they are tests, not code that runs inside a backtest).

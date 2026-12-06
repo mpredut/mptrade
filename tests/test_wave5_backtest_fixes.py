@@ -43,7 +43,7 @@ WAVE5_FILES = (
     "hyperliquid/replay.py",
     "hyperliquid/backtest.py",
     "kraken/backtest_trail.py",
-    "212trading/analyze_volatility.py",
+    "t212/analyze_volatility.py",
     # Batch B
     "offline/backtests/comparison.py",
     "offline/backtests/execution_calibration.py",

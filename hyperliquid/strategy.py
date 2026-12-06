@@ -88,7 +88,7 @@ class StratParams(SpotParamsMixin):
     signal_gate: bool = False        # enter only when the trend/prediction favors the direction
     stop_loss_pct: float = 0.0       # close all when unrealized loss exceeds this percentage; 0 disables
     reentry_tolerance_pct: float = 0.0  # deterministically treat near-threshold as DCA hit via are_close
-                                  # 0 preserves the exact legacy behavior; see kraken/212trading
+                                  # 0 preserves the exact legacy behavior; see kraken/t212
     fee_pct: float = HL_FEE_PCT
     sz_decimals: int = 4
 

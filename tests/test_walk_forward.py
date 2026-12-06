@@ -1092,7 +1092,7 @@ def test_wave2_cross_venue_candidate_resolution_and_unmasked_trailing_variants(t
     assert "0.75x live" in hl_desc
 
     # 2. Trading 212 StratParams resolves all 18 standard candidates cleanly and rejects adaptive k*sigma.
-    t212_strat = load_venue_module("212trading", "strategy.py", "test_w2_t212_strat")
+    t212_strat = load_venue_module("t212", "strategy.py", "test_w2_t212_strat")
     t212_base = t212_strat.StratParams.from_dict({
         "currency": "EUR", "yahoo_sym": "NVDA", "entry_amount": 12.032, "dca_amount": 12.032,
         "entry_discount_pct": 0.2, "dca_drop_pct": 3.5, "check_minutes": 5.0,

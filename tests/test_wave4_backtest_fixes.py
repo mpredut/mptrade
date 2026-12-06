@@ -90,8 +90,8 @@ def test_execution_validate_ohlc_bars_error_distinction():
 
 def test_t212_replay_initial_cash_and_backtest_param_unmasking(monkeypatch):
 
-    t212_replay = load_venue_module("212trading", "replay.py", "test_w4_t212_replay")
-    t212_bt = load_venue_module("212trading", "backtest.py", "test_w4_t212_bt")
+    t212_replay = load_venue_module("t212", "replay.py", "test_w4_t212_replay")
+    t212_bt = load_venue_module("t212", "backtest.py", "test_w4_t212_bt")
     StratParams = t212_replay._strat.StratParams
 
     env_cfg = dict(t212_bt._SIMULATE_ENV_DEFAULTS)

@@ -110,8 +110,8 @@ DEFAULT_SOURCES = (
     StateSource("rtrade", cache_relpath(RTRADE_PAIRS_STATE_FILENAME)),
     StateSource("trailing", "statedb/bots/trailing_state_*.json"),
     StateSource("kraken", "kraken/.state_*.json"),
-    StateSource("t212", "212trading/.state_*.json"),
-    StateSource("t212_one_shot", "212trading/.t212_order.*.json"),
+    StateSource("t212", "t212/.state_*.json"),
+    StateSource("t212_one_shot", "t212/.t212_order.*.json"),
     StateSource("hyperliquid", "hyperliquid/.state_*.json"),
 )
 

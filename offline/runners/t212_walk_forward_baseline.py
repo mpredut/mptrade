@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Trading212 walk-forward baseline over the live engine and Yahoo OHLC.
 
-The configuration comes straight from ``212trading/t212_bot.conf``. The runner
+The configuration comes straight from ``t212/t212_bot.conf``. The runner
 optimises no parameters and never contacts the Trading212 order API.
 """
 
@@ -15,7 +15,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-T212_DIR = ROOT / "212trading"
+T212_DIR = ROOT / "t212"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -93,7 +93,7 @@ def fx_quote(currency: str) -> tuple[str, bool]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag, default_val, help_text in (
-        ("--profile", "nvda", "section in 212trading/t212_bot.conf"),
+        ("--profile", "nvda", "section in t212/t212_bot.conf"),
         ("--range", "2y", "range Yahoo: 60d, 1y, 2y etc."),
         ("--interval", "1d", "interval Yahoo: 5m, 1h, 1d"),
     ):

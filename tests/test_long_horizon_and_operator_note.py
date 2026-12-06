@@ -1674,7 +1674,7 @@ def test_offline_and_manual_ohlc_scripts_normalize_via_market_api_and_shared_hel
     from kraken import backtest as kr_bt, backtest_trail as kr_trail, shadow_live as kr_sl
     from offline.runners import fetch_hyperliquid_candles as fhc, t212_walk_forward_baseline as t212_wf
     hl_bt = load_venue_module("hyperliquid", "backtest.py", "test_hl_backtest_mod")
-    t212_bt = load_venue_module("212trading", "backtest.py", "test_t212_backtest_mod")
+    t212_bt = load_venue_module("t212", "backtest.py", "test_t212_backtest_mod")
 
     assert kr_bt.fetch_candles("HYPEUSD", 60) == [(10.0, 12.0, 9.0, 11.0)]
     assert kr_trail.fetch_with_time("BTCUSD", 240) == [(1700000000, 10.0, 12.0, 9.0, 11.0)]

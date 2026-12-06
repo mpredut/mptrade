@@ -38,7 +38,7 @@ shared walk-forward evaluator
         +-- Kraken adapter ------> kraken/Strategy.step
         +-- Binance adapter -----> binance_api/Strategy.step
         +-- Hyperliquid adapter -> hyperliquid/Strategy.step
-        +-- Trading212 adapter --> 212trading/Strategy.step
+        +-- Trading212 adapter --> t212/Strategy.step
 ```
 
 Kraken:

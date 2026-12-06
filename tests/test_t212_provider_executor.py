@@ -43,7 +43,7 @@ from tests.conftest import TempDirTestCase, load_venue_modules
     _t212_bot_mod,
     _t212_av_mod,
 ) = load_venue_modules(
-    "212trading",
+    "t212",
     "t212_client",
     "market_data",
     "strategy",
@@ -127,7 +127,7 @@ class T212ExecutorContractTest(unittest.TestCase):
 
         # 2. Position NOT held in portfolio: fallback to get_price_usd via t212_to_yahoo
         self.fake.portfolio_result = []
-        md = importlib.import_module("212trading.market_data")
+        md = importlib.import_module("t212.market_data")
         with patch.object(md, "get_price_usd", return_value=125.50) as mock_feed:
             price = self.provider.get_current_price("NVDA_US_EQ")
             self.assertEqual(price, 125.50)
@@ -826,9 +826,9 @@ def test_t212client_place_limit_order_place_market_order_reject_bool_nan_inf_bef
     with pytest.raises(ValueError):
         cli.place_market_order("NVDA_US_EQ", float("inf"))
 
-def test_212trading_strategy_generate_tp_ladder_adapt_ladder_rungs__avg_cost__portfolio_position_step_iter50_s2():
-    """[ITER50 #2] 212trading/strategy: generate_tp_ladder, adapt_ladder_rungs, _avg_cost, _portfolio_position, step."""
-    # 2. 212trading/strategy: generate_tp_ladder, adapt_ladder_rungs, _avg_cost, _portfolio_position, step
+def test_t212_strategy_generate_tp_ladder_adapt_ladder_rungs__avg_cost__portfolio_position_step_iter50_s2():
+    """[ITER50 #2] t212/strategy: generate_tp_ladder, adapt_ladder_rungs, _avg_cost, _portfolio_position, step."""
+    # 2. t212/strategy: generate_tp_ladder, adapt_ladder_rungs, _avg_cost, _portfolio_position, step
     with pytest.raises(ValueError):
         _t212_strat_mod.generate_tp_ladder(True, 10.0, 5)
     with pytest.raises(ValueError):
@@ -857,9 +857,9 @@ def test_212trading_strategy_generate_tp_ladder_adapt_ladder_rungs__avg_cost__po
     st.step(float("nan"))
     st.step(True)
 
-def test_212trading_replay__fx_rates__ols_slope_pct_reject_bool_nan_inf_iter50_s3():
-    """[ITER50 #3] 212trading/replay: _fx_rates & _ols_slope_pct reject bool/NaN/Inf."""
-    # 3. 212trading/replay: _fx_rates & _ols_slope_pct reject bool/NaN/Inf
+def test_t212_replay__fx_rates__ols_slope_pct_reject_bool_nan_inf_iter50_s3():
+    """[ITER50 #3] t212/replay: _fx_rates & _ols_slope_pct reject bool/NaN/Inf."""
+    # 3. t212/replay: _fx_rates & _ols_slope_pct reject bool/NaN/Inf
     with pytest.raises(ValueError):
         _t212_rep_mod._fx_rates(True, 3)
     with pytest.raises(ValueError):
@@ -886,9 +886,9 @@ def test_t212provider_order_status_rejects_nan_inf_filledquantity_filledvalue_fe
     with pytest.raises(ProviderError):
         tp.order_status("NVDA_US_EQ", "ORD1")
 
-def test_212trading_order_manager__portfolio_qty__matching_active_orders__reconcile_record_iter53_s1():
-    """[ITER53 #1] 212trading/order_manager: _portfolio_qty, _matching_active_orders, _reconcile_record."""
-    # 1. 212trading/order_manager: _portfolio_qty, _matching_active_orders, _reconcile_record
+def test_t212_order_manager__portfolio_qty__matching_active_orders__reconcile_record_iter53_s1():
+    """[ITER53 #1] t212/order_manager: _portfolio_qty, _matching_active_orders, _reconcile_record."""
+    # 1. t212/order_manager: _portfolio_qty, _matching_active_orders, _reconcile_record
     cli_nan_pf = SimpleNamespace(get_portfolio=lambda: [{"ticker": "NVDA_US_EQ", "quantity": float("nan")}])
     assert _t212_om_mod._portfolio_qty(cli_nan_pf, "NVDA_US_EQ") is None
     cli_bool_pf = SimpleNamespace(get_portfolio=lambda: [{"ticker": "NVDA_US_EQ", "quantity": True}])
@@ -903,9 +903,9 @@ def test_212trading_order_manager__portfolio_qty__matching_active_orders__reconc
     assert _t212_om_mod._matching_active_orders(cli_orders, {"ticker": "NVDA_US_EQ", "qty": 1.0, "limit_price": 100.0}) == []
     assert _t212_om_mod._matching_active_orders(cli_orders, {"ticker": "NVDA_US_EQ", "qty": True, "limit_price": 100.0}) is None
 
-def test_212trading_strategy_py_generate_tp_ladder__active_order_identity_iter57_s4():
-    """[ITER57 #4] 212trading/strategy.py generate_tp_ladder & _active_order_identity."""
-    # 4. 212trading/strategy.py generate_tp_ladder & _active_order_identity
+def test_t212_strategy_py_generate_tp_ladder__active_order_identity_iter57_s4():
+    """[ITER57 #4] t212/strategy.py generate_tp_ladder & _active_order_identity."""
+    # 4. t212/strategy.py generate_tp_ladder & _active_order_identity
     with pytest.raises(ValueError, match="min_pct > -100"):
         _t212_strat_mod.generate_tp_ladder(-100.0, 10.0, 3, curve="geometric")
     with pytest.raises(ValueError, match="min_pct > -100"):
@@ -920,9 +920,9 @@ def test_212trading_strategy_py_generate_tp_ladder__active_order_identity_iter57
     assert qty is None
     assert limit is None
 
-def test_212trading_strategy_py_stratparams_from_env_rejects_nan_in_iter58_s6():
-    """[ITER58 #6] 212trading/strategy.py StratParams.from_env rejects NaN in STRAT_TP_LADDER."""
-    # 6. 212trading/strategy.py StratParams.from_env rejects NaN in STRAT_TP_LADDER
+def test_t212_strategy_py_stratparams_from_env_rejects_nan_in_iter58_s6():
+    """[ITER58 #6] t212/strategy.py StratParams.from_env rejects NaN in STRAT_TP_LADDER."""
+    # 6. t212/strategy.py StratParams.from_env rejects NaN in STRAT_TP_LADDER
     base_env = {
         "STRATEGY_MODE": "avg_tp",
         "STRAT_TP_LADDER": "5:nan,10:50",
@@ -943,7 +943,7 @@ def test_t212provider_free_balance_eur_converts_ron_using_usd_ron_eur_usd_iter61
     fake_md = MagicMock()
     fake_md.get_usd_ron.return_value = 4.60
     fake_md.get_eur_usd.return_value = 1.08
-    monkeypatch.setattr("importlib.import_module", lambda name: fake_md if name == "212trading.market_data" else __import__(name))
+    monkeypatch.setattr("importlib.import_module", lambda name: fake_md if name == "t212.market_data" else __import__(name))
     assert tp.free_balance("USD") == pytest.approx(108.0)
     assert tp.free_balance("EUR") == pytest.approx(100.0)
 
@@ -957,9 +957,9 @@ def test_t212provider_free_balance_eur_converts_ron_using_usd_ron_eur_usd_iter61
     with pytest.raises(ProviderError, match="invalid fill values"):
         tp.order_status("NVDA_US_EQ", "ord-1")
 
-def test_212trading_market_data_212trading_strategy_generate_tp_ladder_iter69_s4():
-    """[ITER69 #4] 212trading.market_data & 212trading.strategy.generate_tp_ladder."""
-    # 4. 212trading.market_data & 212trading.strategy.generate_tp_ladder
+def test_t212_market_data_t212_strategy_generate_tp_ladder_iter69_s4():
+    """[ITER69 #4] t212.market_data & t212.strategy.generate_tp_ladder."""
+    # 4. t212.market_data & t212.strategy.generate_tp_ladder
     with pytest.raises(ValueError):
         _t212_md_mod.parse_interval_minutes(None)
     assert canonical_base_asset(None) == ""
@@ -968,9 +968,9 @@ def test_212trading_market_data_212trading_strategy_generate_tp_ladder_iter69_s4
     ladder = _t212_strat_mod.generate_tp_ladder(1.0, 5.0, steps=2.0)
     assert len(ladder) == 2
 
-def test_212trading_t212_bot_verify_instrument_isin_tolerates_non_dict_items_in_iter70_s2():
-    """[ITER70 #2] 212trading.t212_bot.verify_instrument_isin tolerates non-dict items in instruments list."""
-    # 2. 212trading.t212_bot.verify_instrument_isin tolerates non-dict items in instruments list
+def test_t212_bot_verify_instrument_isin_tolerates_non_dict_items_in_iter70_s2():
+    """[ITER70 #2] t212.t212_bot.verify_instrument_isin tolerates non-dict items in instruments list."""
+    # 2. t212.t212_bot.verify_instrument_isin tolerates non-dict items in instruments list
     dummy_t212 = SimpleNamespace(list_instruments=lambda: ["bad-item", {"ticker": "NVDA_US_EQ", "isin": "US67066G1040"}])
     assert _t212_bot_mod.verify_instrument_isin(dummy_t212, "NVDA_US_EQ", "US67066G1040") is True
 
@@ -1004,9 +1004,9 @@ def test_t212client_validates_env_ticker_timevalidity_and_get_historical_order_r
     assert tc.get_historical_order(None) is None
     assert tc.get_historical_order(True) is None
 
-def test_212trading_market_data_validation_future_timestamp_protection_iter91_s2(monkeypatch):
-    """[ITER91 #2] 212trading.market_data validation & future-timestamp protection."""
-    # 2. 212trading.market_data validation & future-timestamp protection
+def test_t212_market_data_validation_future_timestamp_protection_iter91_s2(monkeypatch):
+    """[ITER91 #2] t212.market_data validation & future-timestamp protection."""
+    # 2. t212.market_data validation & future-timestamp protection
     assert canonical_base_asset(True) == ""
     assert canonical_base_asset(" nvda_us_eq ") == "NVDA"
     with pytest.raises(ValueError, match="invalid symbol"):
@@ -1029,14 +1029,14 @@ def test_212trading_market_data_validation_future_timestamp_protection_iter91_s2
     assert cm_res["launched"] is False
     assert cm_res["trading"] is False
 
-def test_212trading_order_manager_ticker_validity_validation_iter91_s3():
-    """[ITER91 #3] 212trading.order_manager ticker/validity validation."""
-    # 3. 212trading.order_manager ticker/validity validation
+def test_t212_order_manager_ticker_validity_validation_iter91_s3():
+    """[ITER91 #3] t212.order_manager ticker/validity validation."""
+    # 3. t212.order_manager ticker/validity validation
     assert _t212_om_mod.place_order_with_retry(None, "", 1.0, 100.0, "DAY", True) is False
     assert _t212_om_mod.place_order_with_retry(None, "NVDA_US_EQ", 1.0, 100.0, None, True) is False
 
-def test_t212client_get_order_status_cancel_order_212trading_t212_bot_relative_import_isolation_iter94_s1(monkeypatch):
-    """[ITER94 #1] T212Client get_order_status / cancel_order & 212trading.t212_bot relative import isolation & verify_instrument_isin validation."""
+def test_t212client_get_order_status_cancel_order_t212_bot_relative_import_isolation_iter94_s1(monkeypatch):
+    """[ITER94 #1] T212Client get_order_status / cancel_order & t212.t212_bot relative import isolation & verify_instrument_isin validation."""
     # 1. T212Client get_order_status / cancel_order
     cli = t212_client.T212Client(
         "k", "s", env="demo", min_gap_sec=0.0, portfolio_ttl_sec=1.0, order_min_gap_sec=0.0
@@ -1046,9 +1046,9 @@ def test_t212client_get_order_status_cancel_order_212trading_t212_bot_relative_i
     assert cli.cancel_order("  ") is False
     assert cli.cancel_order(False) is False
 
-    # 2. 212trading.t212_bot relative import isolation & verify_instrument_isin validation
+    # 2. t212.t212_bot relative import isolation & verify_instrument_isin validation
     monkeypatch.setitem(sys.modules, "strategy", object())
-    t212_bot_mod = importlib.import_module("212trading.t212_bot")
+    t212_bot_mod = importlib.import_module("t212.t212_bot")
     assert t212_bot_mod.verify_instrument_isin(cli, "", "US123") is False
     assert t212_bot_mod.verify_instrument_isin(cli, True, "US123") is False
     assert t212_bot_mod.verify_instrument_isin(cli, "SPCX_US_EQ", "") is True
@@ -1067,10 +1067,10 @@ def test_t212provider_string_live_enabled_empty_symbol_in__position_and_iter95_s
     assert t212_p.get_orders("SPCX_US_EQ", True, 3600.0) == []
     assert t212_p.get_orders("SPCX_US_EQ", "INVALID", 3600.0) == []
 
-def test_212trading_ipo_import_works_even_when_212trading_is_iter103_s5():
-    """[ITER103 #5] 212trading.ipo import works even when 212trading is not at sys.path[0]."""
-    # 5. 212trading.ipo import works even when 212trading is not at sys.path[0]
-    mod_ipo = importlib.import_module("212trading.ipo")
+def test_t212_ipo_import_works_even_when_t212_is_iter103_s5():
+    """[ITER103 #5] t212.ipo import works even when t212 is not at sys.path[0]."""
+    # 5. t212.ipo import works even when t212 is not at sys.path[0]
+    mod_ipo = importlib.import_module("t212.ipo")
     assert hasattr(mod_ipo, "wait_for_launch")
 
 def test_t212provider_iter111_s3():
@@ -1084,9 +1084,9 @@ def test_t212provider_iter111_s3():
     assert t_prov.pair_precision(123) is None
     assert t_prov.pair_precision("   ") is None
 
-def test_212trading_market_data__chart_url_encodes_symbol_range_and_iter117_s5(monkeypatch):
-    """[ITER117 #5] 212trading.market_data._chart URL-encodes symbol, range, and interval."""
-    # 5. 212trading.market_data._chart URL-encodes symbol, range, and interval
+def test_t212_market_data__chart_url_encodes_symbol_range_and_iter117_s5(monkeypatch):
+    """[ITER117 #5] t212.market_data._chart URL-encodes symbol, range, and interval."""
+    # 5. t212.market_data._chart URL-encodes symbol, range, and interval
     called_urls = []
     monkeypatch.setattr(_t212_md_mod, "http_get", lambda url, **_kw: called_urls.append(url) or (0, b""))
     _t212_md_mod._chart("BRK/B?x=1", rng="5d&foo=1", interval="5m#bar")
@@ -1095,9 +1095,9 @@ def test_212trading_market_data__chart_url_encodes_symbol_range_and_iter117_s5(m
     assert "range=5d%26foo%3D1" in called_urls[0]
     assert "interval=5m%23bar" in called_urls[0]
 
-def test_212trading_order_manager__persist_marker_and_integer_sanitization_iter117_s6(monkeypatch, tmp_path):
-    """[ITER117 #6] 212trading.order_manager._persist_marker and integer sanitization."""
-    # 6. 212trading.order_manager._persist_marker and integer sanitization
+def test_t212_order_manager__persist_marker_and_integer_sanitization_iter117_s6(monkeypatch, tmp_path):
+    """[ITER117 #6] t212.order_manager._persist_marker and integer sanitization."""
+    # 6. t212.order_manager._persist_marker and integer sanitization
     marker_path = tmp_path / "marker.json"
     monkeypatch.setattr(_t212_om_mod, "_marker_path", lambda _t, test=False: str(marker_path))
     _t212_om_mod._persist_marker({"version": 2, "ticker": "SPCX_US_EQ"}, str(marker_path))
@@ -1218,9 +1218,9 @@ def test__sanitize_t212_state_parses_string_boolean_flags_false_false_and_iter14
     )
     assert bad_ps["pending_submit"] is None
 
-def test_212trading_analyze_volatility_py_pct_pullbacks_iter150_s2():
-    """[ITER150 #2] 212trading/analyze_volatility.py pct & pullbacks."""
-    # 2. 212trading/analyze_volatility.py pct & pullbacks
+def test_t212_analyze_volatility_py_pct_pullbacks_iter150_s2():
+    """[ITER150 #2] t212/analyze_volatility.py pct & pullbacks."""
+    # 2. t212/analyze_volatility.py pct & pullbacks
     assert _t212_av_mod.pct(True, 100.0) == 0.0
     assert _t212_av_mod.pct(100.0, float("nan")) == 0.0
     assert _t212_av_mod.pct(100.0, -5.0) == 0.0
@@ -1680,7 +1680,7 @@ def test_t212_all_balances_fail_closed_preserves_disk_cache_and_404_cancel_prese
     import cacheaccount
     from types import SimpleNamespace
 
-    monkeypatch.setitem(sys.modules, "212trading.market_data", SimpleNamespace(get_usd_ron=lambda: 4.6))
+    monkeypatch.setitem(sys.modules, "t212.market_data", SimpleNamespace(get_usd_ron=lambda: 4.6))
 
     # 1. Dependent cross-check: seed cache_balance_t212.json, then fail portfolio OR cash -> disk snapshot untouched.
     bal_path = tmp_path / "cache_balance_t212.json"
@@ -1768,7 +1768,7 @@ def test_t212_all_balances_fail_closed_preserves_disk_cache_and_404_cancel_prese
 def test_pass20_t212_shared_endpoint_pacing_truthy_zero_http_ts_invariant_and_crosscheck(tmp_path, monkeypatch):
     """Pass 20 invariant & cross-check: truthy '0' in T212 shared-cache http_ts falls back to valid ts instead of skipping cross-process rate-limit pacing."""
     import importlib
-    t212_client_mod = importlib.import_module("212trading.t212_client")
+    t212_client_mod = importlib.import_module("t212.t212_client")
 
     shared_path = tmp_path / "t212_shared_cache.json"
     now_s = 1_795_000_000.0
@@ -1810,9 +1810,9 @@ def test_pass23_t212_launch_watcher_lifecycle_and_strategy_backoff_invariants_cr
     import threading
     from types import SimpleNamespace
 
-    lw = importlib.import_module("212trading.listing_watcher")
-    tbl = importlib.import_module("212trading.t212_broker_lifecycle")
-    strat_mod = importlib.import_module("212trading.strategy")
+    lw = importlib.import_module("t212.listing_watcher")
+    tbl = importlib.import_module("t212.t212_broker_lifecycle")
+    strat_mod = importlib.import_module("t212.strategy")
 
     # 1. Pure invariant: wait_for_launch retries cleanly when check_market raises transiently instead of crashing
     stop_ev = threading.Event()
@@ -1909,8 +1909,8 @@ def test_pass36_t212_client_history_backoff_unexpected_json_and_lifecycle_future
        resting BUYs with corrupt far-future order ts once price drifts.
     """
     import importlib
-    tbl = importlib.import_module("212trading.t212_broker_lifecycle")
-    strat_mod = importlib.import_module("212trading.strategy")
+    tbl = importlib.import_module("t212.t212_broker_lifecycle")
+    strat_mod = importlib.import_module("t212.strategy")
 
     # 1 & 2. T212Client cold-cache 429 history backoff + unexpected JSON root type backoff
     hist_calls = {"n": 0}

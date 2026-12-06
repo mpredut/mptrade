@@ -1775,8 +1775,8 @@ def test_iter51_hl_client_strict_empty_str_portfolio_ssot_forwarding_and_daemon_
     daemon_ssot.write_daemon_heartbeat_files([str(tmp_path / "hb.json")], {"ok": True}, use_save_json_state=True)
     assert len(saved_hb) == 1 and saved_hb[0][1] == {"ok": True}
 
-    # 4. 212trading/market_data.py parse_interval_minutes rejects non-ASCII or signed prefixes
-    md_mod = load_venue_modules("212trading", "market_data")
+    # 4. t212/market_data.py parse_interval_minutes rejects non-ASCII or signed prefixes
+    md_mod = load_venue_modules("t212", "market_data")
     assert md_mod.parse_interval_minutes("5m") == 5
     for bad_iv in ("+5m", "5 m", "٥m"):
         with pytest.raises(ValueError, match="invalid Yahoo interval"):
@@ -3586,8 +3586,8 @@ def test_iter70_t212_state_ms_shadow_vol_tradeall_and_rtrade_recovery():
         calculate_volatility_1h(pts_sec, 60.0)
     )
 
-    # 5. 212trading _sanitize_t212_state normalizes ms timestamps on orders, pending_submit, and backoff/fail_until keys
-    t212_mod = load_venue_modules("212trading", "strategy")
+    # 5. t212 _sanitize_t212_state normalizes ms timestamps on orders, pending_submit, and backoff/fail_until keys
+    t212_mod = load_venue_modules("t212", "strategy")
     sanitized = t212_mod._sanitize_t212_state(
         {
             "buy_backoff_until": 1700000500000.0,
@@ -5890,7 +5890,7 @@ def test_iter90_cross_cycle_dca_buys_multi_fill_oversold_pnl_taker_horizon_claus
 
     ws_t212 = tmp_path / "ws_t212"
     cdir_t212 = ws_t212 / "cachedb"
-    t212_dir = ws_t212 / "212trading"
+    t212_dir = ws_t212 / "t212"
     cdir_t212.mkdir(parents=True, exist_ok=True)
     t212_dir.mkdir(parents=True, exist_ok=True)
     (t212_dir / ".state_RGNT_US_EQ.json").write_text(
@@ -8428,7 +8428,7 @@ def test_iter23_cycle_realized_pnl_sync_legacy_whale_refresh_and_post_rth_zero_v
 def test_iter108_portfolio_collector_and_scope_filter_equity_crypto_isolation(tmp_path):
 
     # 1. harvest_venue_cycles and harvest_tradable_positions_and_orders isolate bare t212 COIN from crypto COINUSDC
-    t212_dir = tmp_path / "212trading"
+    t212_dir = tmp_path / "t212"
     t212_dir.mkdir(parents=True, exist_ok=True)
     (t212_dir / ".state_COIN_US_EQ.json").write_text(
         json.dumps({"qty": 2.0, "cost_usd": 480.0, "avg_cost": 240.0, "entry_price": 240.0}),

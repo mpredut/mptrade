@@ -16,7 +16,7 @@ The automated trading fleet employs a modular, shared execution engine for spot 
    - **Coverage:** Every single strategy, exit rule, and profit guard implemented in the shared engine is **100% available and compatible with both Kraken and Hyperliquid**.
 2. **Independent Engines:**
    - **Binance (`tradeall.py`, `rtrade.py`, `assetguardian.py`):** Uses a distinct pipeline based on multi-timeframe linear regression (`pricewindow.py`), Kalman filter direction gating, and `binance_api/trailing_stop.py`.
-   - **Trading212 (`212trading/t212_bot.py`):** Dedicated IPO/equity watcher with laddered exits.
+   - **Trading212 (`t212/t212_bot.py`):** Dedicated IPO/equity watcher with laddered exits.
 
 ---
 

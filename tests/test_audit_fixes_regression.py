@@ -7461,7 +7461,7 @@ def test_free_balance_ssot_refactor_atomic_locked_xstock_reconcile_and_t212_repr
         lambda: SimpleNamespace(get_cash=lambda: {"free": 4600.0, "blocked": 920.0}),
     )
     import sys
-    monkeypatch.setitem(sys.modules, "212trading.market_data", SimpleNamespace(get_usd_ron=lambda: 4.6))
+    monkeypatch.setitem(sys.modules, "t212.market_data", SimpleNamespace(get_usd_ron=lambda: 4.6))
     assert t212_p.free_and_locked_balance("USD") == pytest.approx((1000.0, 200.0))
 
     # End-to-end live collect() test: exchange returns atomic (5143.79, 1004.66), and order reprices 1s after bal_ts ->
@@ -7745,7 +7745,7 @@ def test_layer3_cache_balance_manager_eliminates_inversion_and_splits_positions_
         "open_orders_by_symbol",
         lambda _syms: {"NVDA_US_EQ": [{"side": "SELL", "origQty": 1.5, "executedQty": 0.5}]},
     )
-    monkeypatch.setitem(sys.modules, "212trading.market_data", SimpleNamespace(get_usd_ron=lambda: 4.6))
+    monkeypatch.setitem(sys.modules, "t212.market_data", SimpleNamespace(get_usd_ron=lambda: 4.6))
     t212_all = t212_p.all_free_and_locked_balances(["NVDA_US_EQ", "USD"])
     assert t212_all["USD"] == pytest.approx((100.0, 20.0))
     assert t212_all["NVDA_US_EQ"] == pytest.approx((4.0, 1.0))

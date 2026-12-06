@@ -543,7 +543,7 @@ class TestUnifiedWeightResolution(unittest.TestCase):
 
     def test_equity_fetch_klines_and_rth_gap_bridging(self):
 
-        md = importlib.import_module("212trading.market_data")
+        md = importlib.import_module("t212.market_data")
         # Simulate 5 trading days of RTH 1h bars (7 bars/day with 17.5h overnight gaps and a 65h weekend gap)
         raw_bars = []
         t0 = 1_700_000_000.0

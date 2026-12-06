@@ -28,7 +28,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 hl_backtest, hl_replay, _hl_md, _hl_signals, _hl_client_mod = load_venue_modules(
     "hyperliquid", "backtest", "replay", "market_data", "signals", "hl_client"
 )
-_t212_replay_mod = load_venue_modules("212trading", "replay")
+_t212_replay_mod = load_venue_modules("t212", "replay")
 make_hyperliquid_replay_adapter = hl_replay.make_hyperliquid_replay_adapter
 run_replay = hl_replay.run_replay
 

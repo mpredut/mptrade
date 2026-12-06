@@ -49,8 +49,8 @@ flowchart TD
 1. **Single Source of Truth (SSOT):** Canonical definition and resolution for all domain state, configuration, and rules.
    - Process manifest: [`procs.conf`](file:///home/predut/mptrade/procs.conf)
    - Risk guards & thresholds: [`order_guard.conf`](file:///home/predut/mptrade/order_guard.conf)
-   - General provider configs (`<provider>.conf`): [`binance_api/binance.conf`](file:///home/predut/mptrade/binance_api/binance.conf), [`kraken/kraken.conf`](file:///home/predut/mptrade/kraken/kraken.conf), [`hyperliquid/hyperliquid.conf`](file:///home/predut/mptrade/hyperliquid/hyperliquid.conf), [`212trading/t212.conf`](file:///home/predut/mptrade/212trading/t212.conf)
-   - Per-module strategy/trailing configs (1:1 `<module>.conf`): [`kraken/kraken_bot.conf`](file:///home/predut/mptrade/kraken/kraken_bot.conf), [`hyperliquid/hl_bot.conf`](file:///home/predut/mptrade/hyperliquid/hl_bot.conf), [`212trading/t212_bot.conf`](file:///home/predut/mptrade/212trading/t212_bot.conf), and `*/trailing_stop.conf`
+   - General provider configs (`<provider>.conf`): [`binance_api/binance.conf`](file:///home/predut/mptrade/binance_api/binance.conf), [`kraken/kraken.conf`](file:///home/predut/mptrade/kraken/kraken.conf), [`hyperliquid/hyperliquid.conf`](file:///home/predut/mptrade/hyperliquid/hyperliquid.conf), [`t212/t212.conf`](file:///home/predut/mptrade/t212/t212.conf)
+   - Per-module strategy/trailing configs (1:1 `<module>.conf`): [`kraken/kraken_bot.conf`](file:///home/predut/mptrade/kraken/kraken_bot.conf), [`hyperliquid/hl_bot.conf`](file:///home/predut/mptrade/hyperliquid/hl_bot.conf), [`t212/t212_bot.conf`](file:///home/predut/mptrade/t212/t212_bot.conf), and `*/trailing_stop.conf`
 2. **Unification & Compaction (Single Linear Choke Points):** Fragmented execution and guard logic is consolidated into single linear choke points. All venues route order submissions strictly through [`Instrument.place()`](file:///home/predut/mptrade/instrument.py) and [`order_guard.profit_guard()`](file:///home/predut/mptrade/order_guard.py).
 3. **Fail-Closed Safety:** If local market cache, account balance telemetry, or WebSocket connectivity drops, submissions are deferred or refused (`account_cache_not_fresh`, `stale_cache_guard`) to protect capital.
 4. **Separation of Concerns (SoC):** Mathematical pricing, risk guard vetting, exchange transport, and telemetry collection reside in decoupled modules.
@@ -201,7 +201,7 @@ PROCS.CONF
 │   ├── Kraken-TAO                (kraken/kraken_bot.py --pair TAOUSD)
 │   ├── Kraken-ADA                (kraken/kraken_bot.py --pair ADAUSD)
 │   ├── xStock-watch              (kraken/kraken_xstock_watch.py)
-│   ├── T212-bot                  (212trading/t212_bot.py)
+│   ├── T212-bot                  (t212/t212_bot.py)
 │   ├── Kraken-trailing           (kraken/trailing_stop.py)
 │   └── Binance-trailing          (binance_api/trailing_stop.py)
 └── Fleet Daemons (role=fleet)

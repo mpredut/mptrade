@@ -3099,7 +3099,7 @@ def test_cache_modules_delegate_venue_ws_protocols_to_providers():
         "providers.hyperliquid_provider",
         "providers.t212_provider",
     }
-    forbidden_root_pkgs = {"binance_api", "kraken", "hyperliquid", "212trading"}
+    forbidden_root_pkgs = {"binance_api", "kraken", "hyperliquid", "t212"}
     for mod_name in (
         "cacheInterface.py",
         "cacheaccount.py",

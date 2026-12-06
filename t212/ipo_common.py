@@ -34,19 +34,19 @@ _PROFILE_EXCLUDE_KEYS = frozenset({"enabled"})
 
 
 def load_t212_market_data():
-    """Load ``212trading/market_data.py`` without colliding with other venue ``market_data`` modules."""
+    """Load ``t212/market_data.py`` without colliding with other venue ``market_data`` modules."""
     here = os.path.dirname(os.path.abspath(__file__))
     return load_local_module(here, "market_data", module_key="t212_market_data", register=False)
 
 
 def t212_provider_config_path(cfg_dir: str | None = None) -> str:
-    """Return the canonical path to the general Trading 212 provider config ``212trading/t212.conf``."""
+    """Return the canonical path to the general Trading 212 provider config ``t212/t212.conf``."""
     base_dir = cfg_dir or os.path.dirname(os.path.abspath(__file__))
     return os.path.abspath(os.path.join(base_dir, T212_PROVIDER_CONFIG_FILENAME))
 
 
 def t212_config_path(cfg_dir: str | None = None) -> str:
-    """Return the canonical 1:1 path to ``212trading/t212_bot.conf``."""
+    """Return the canonical 1:1 path to ``t212/t212_bot.conf``."""
     base_dir = cfg_dir or os.path.dirname(os.path.abspath(__file__))
     return os.path.abspath(os.path.join(base_dir, T212_CONFIG_FILENAME))
 

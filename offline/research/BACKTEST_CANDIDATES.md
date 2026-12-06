@@ -170,7 +170,7 @@ That is why the Kraken changes are damped (to the midpoint) and modest rather th
 ## The hyperliquid/212 OHLC engines -- run 28 Jul (they existed, but had never been run seriously)
 
 `hyperliquid/backtest.py --mode sweep` (HYPE, 90 days, buy & hold +38.2%) and
-`212trading/backtest.py --mode sweep` (NVDA/SPCX/RGNT, 2 years):
+`t212/backtest.py --mode sweep` (NVDA/SPCX/RGNT, 2 years):
 - HYPE: top +18.23% (tp=1.5/drop=1.0) -- BELOW buy & hold (+38.2%), the normal DCA+TP pattern
   on a strongly rising market (it exits with a profit and misses the rest of the climb).
 - NVDA (buy & hold +76.4%): top only +1.38% -- far BELOW buy & hold, the same pattern.
@@ -182,7 +182,7 @@ That is why the Kraken changes are damped (to the midpoint) and modest rather th
 down) beats buy & hold decisively; on assets that RISE a lot, it stays below (the normal
 opportunity cost of any take-profit).
 
-**An important methodological caveat**: the sweep grid in `212trading/backtest.py`
+**An important methodological caveat**: the sweep grid in `t212/backtest.py`
 (`tpin{1,1.5,2,3,5}%, dropin{1,2,3,5}%`) is HARDCODED at SMALL percentages -- entirely
 DISJOINT from RGNT's LIVE config (`STRAT_TAKEPROFIT_PCT=35, STRAT_DCA_DROP_PCT=40`,
 explicitly designed for parabolic moves). So the results above do NOT validate

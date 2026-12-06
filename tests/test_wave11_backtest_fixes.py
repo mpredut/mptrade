@@ -40,11 +40,11 @@ from strategies.replay_metrics import (
 from tests.conftest import load_venue_modules
 
 ROOT = Path(__file__).resolve().parents[1]
-_T212_BT = load_venue_modules("212trading", "backtest")
+_T212_BT = load_venue_modules("t212", "backtest")
 _KR_BT = load_venue_modules("kraken", "backtest")
 
 WAVE11_PY_FILES = (
-    "212trading/backtest.py",
+    "t212/backtest.py",
     "kraken/backtest.py",
     "offline/backtests/comparison.py",
     "offline/backtests/promotion.py",

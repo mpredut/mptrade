@@ -11,7 +11,7 @@ from binance_api import bapi_ws_bridge as bapi_ws_health
 from cacheaccount import CacheOrderFilledManager
 from tests.conftest import load_venue_modules
 
-order_manager = load_venue_modules("212trading", "order_manager")
+order_manager = load_venue_modules("t212", "order_manager")
 _REAL_MARKER_PATH = order_manager._marker_path  # marker_env replaces it in every test
 
 
@@ -297,10 +297,10 @@ def test_account_cache_health_require_int_accepts_integer_floats_and_normalize_c
     assert bch.normalize_class_name(CacheOrderFilledManager) == "CacheOrderFilledManager"
 
 
-def test_212trading_order_manager_waiting_with_sentinel_order_id_returns_false_iter153_s1(tmp_path, monkeypatch):
-    """[ITER153 #1] 212trading/order_manager: waiting with sentinel order_id='0' returns False, not True."""
-    om = load_venue_modules("212trading", "order_manager")
-    # 1. 212trading/order_manager: waiting with sentinel order_id="0" returns False, not True
+def test_t212_order_manager_waiting_with_sentinel_order_id_returns_false_iter153_s1(tmp_path, monkeypatch):
+    """[ITER153 #1] t212/order_manager: waiting with sentinel order_id='0' returns False, not True."""
+    om = load_venue_modules("t212", "order_manager")
+    # 1. t212/order_manager: waiting with sentinel order_id="0" returns False, not True
     monkeypatch.setattr(om, "_marker_path", lambda ticker, test=False: str(tmp_path / f"marker_{ticker}.json"))
     monkeypatch.setattr(om, "get_price_usd", lambda sym: 100.0)
     marker_file = tmp_path / "marker_NVDA_US_EQ.json"
@@ -325,9 +325,9 @@ def test_212trading_order_manager_waiting_with_sentinel_order_id_returns_false_i
     assert res_wait is False
 
 
-def test_212trading_order_manager_partial_fill_on_cancelled_or_expired_order(tmp_path, monkeypatch):
+def test_t212_order_manager_partial_fill_on_cancelled_or_expired_order(tmp_path, monkeypatch):
     """poll_order_until_terminal and _reconcile_record preserve actual filledQuantity on CANCELLED/EXPIRED without conflating orderedQuantity."""
-    om = load_venue_modules("212trading", "order_manager")
+    om = load_venue_modules("t212", "order_manager")
     notified = []
     monkeypatch.setattr(om, "notify", lambda **kw: notified.append(kw))
     monkeypatch.setattr(om, "_marker_path", lambda ticker, test=False: str(tmp_path / f"marker_{ticker}.json"))

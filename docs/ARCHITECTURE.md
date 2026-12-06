@@ -7,7 +7,7 @@ A design snapshot (mid-2026). Check the specifics in the code.
 `botcore.py` is the single source for `.env`, numeric conversions, single-instance
 locking, the clock/log and the stdlib HTTP transport (`GET`, JSON, form and generic
 methods). `kraken/kraken_common.py`, `hyperliquid/common.py` and
-`212trading/ipo_common.py` keep only genuine display or runtime particularities and
+`t212/ipo_common.py` keep only genuine display or runtime particularities and
 re-export the old API for compatibility.
 
 `notify_engine/ntfyapi.py` (`bind_notify()`) centralises how the symbol is chosen from the environment.

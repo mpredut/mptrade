@@ -598,7 +598,7 @@ def test_load_tradable_instruments_discovers_hyperliquid_and_rth_gated_t212(temp
     with open(os.path.join(hl_dir, "hyperliquid.conf"), "w", encoding="utf-8") as f:
         f.write("HL_MAINNET=true\nHL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=HYPE\n")
 
-    t212_dir = os.path.join(ws, "212trading")
+    t212_dir = os.path.join(ws, "t212")
     os.makedirs(t212_dir, exist_ok=True)
     with open(os.path.join(t212_dir, "t212.conf"), "w", encoding="utf-8") as f:
         f.write("T212_LIVE_ORDERS=true\nT212_ORDER_VALIDITY=DAY\n")

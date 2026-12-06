@@ -340,7 +340,7 @@ def extract_cfg_int(cfg: Any, key: str, default: int) -> int:
 
 VENUE_REPLAY_DIRS: dict[str, str] = {
     "hyperliquid": "hyperliquid",
-    "t212": "212trading",
+    "t212": "t212",
 }
 
 
@@ -351,7 +351,7 @@ def load_venue_module(
     *,
     reload: bool = False,
 ):
-    """Load a module from a venue directory (e.g. 'hyperliquid', '212trading') while preserving sys.path."""
+    """Load a module from a venue directory (e.g. 'hyperliquid', 't212') while preserving sys.path."""
     root = Path(__file__).resolve().parents[2]
     venue_dir = (root / subdir).resolve()
     stem = filename[:-3] if filename.endswith(".py") else filename

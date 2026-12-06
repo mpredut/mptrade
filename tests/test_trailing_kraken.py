@@ -1066,7 +1066,7 @@ def test_trailing_core_is_venue_agnostic_ast():
             ):
                 docstring_nodes.add(node.body[0].value)
 
-    forbidden_venues = ("binance", "kraken", "hyperliquid", "t212", "212trading")
+    forbidden_venues = ("binance", "kraken", "hyperliquid", "t212")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

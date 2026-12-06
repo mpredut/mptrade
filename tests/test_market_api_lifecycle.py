@@ -505,7 +505,7 @@ def test_provider_dag_purity_and_submit_order_unification(monkeypatch):
         "binance_api",
         "kraken",
         "hyperliquid",
-        "212trading",
+        "t212",
     }
     for base_mod_file in (
         "base.py",
@@ -598,8 +598,8 @@ def test_provider_dag_purity_and_submit_order_unification(monkeypatch):
     )
     venue_transport_modules = (
         *(f"binance_api/{m}" for m in binance_transport_modules),
-        "212trading/t212_client.py",
-        "212trading/market_data.py",
+        "t212/t212_client.py",
+        "t212/market_data.py",
         "kraken/kraken_client.py",
         "kraken/market_data.py",
         "hyperliquid/hl_client.py",
@@ -657,7 +657,7 @@ def test_provider_dag_purity_and_submit_order_unification(monkeypatch):
         "order_retry.py",
         "order_retry_worker.py",
     )
-    forbidden_venue_sdks = {"binance_api", "binance", "kraken", "hyperliquid", "212trading", "hl_client"}
+    forbidden_venue_sdks = {"binance_api", "binance", "kraken", "hyperliquid", "t212", "hl_client"}
     for gw_file in gateway_modules:
         gw_src = (root / gw_file).read_text(encoding="utf-8")
         gw_tree = ast.parse(gw_src, filename=gw_file)
@@ -1475,7 +1475,7 @@ def test_t212_broker_lifecycle_soc_and_ssot_boundaries():
     from tests.conftest import load_venue_modules
 
     t212_bl, t212_strat, t212_om = load_venue_modules(
-        "212trading", "t212_broker_lifecycle", "strategy", "order_manager"
+        "t212", "t212_broker_lifecycle", "strategy", "order_manager"
     )
     assert issubclass(t212_bl.T212BrokerLifecycleMixin, BaseSpotMixin)
     assert issubclass(t212_strat.Strategy, t212_bl.T212BrokerLifecycleMixin)
@@ -1485,7 +1485,7 @@ def test_t212_broker_lifecycle_soc_and_ssot_boundaries():
     assert t212_om.t212_active_order_matches is t212_bl.t212_active_order_matches
 
     root = Path(__file__).resolve().parent.parent
-    bl_tree = ast.parse((root / "212trading" / "t212_broker_lifecycle.py").read_text(encoding="utf-8"))
+    bl_tree = ast.parse((root / "t212" / "t212_broker_lifecycle.py").read_text(encoding="utf-8"))
     bl_imports = {
         alias.name
         for node in ast.walk(bl_tree)
@@ -1498,7 +1498,7 @@ def test_t212_broker_lifecycle_soc_and_ssot_boundaries():
     }
     assert bl_imports.isdisjoint({"strategy", "market_data", "t212_bot", "replay", "backtest", "order_manager"})
 
-    strat_tree = ast.parse((root / "212trading" / "strategy.py").read_text(encoding="utf-8"))
+    strat_tree = ast.parse((root / "t212" / "strategy.py").read_text(encoding="utf-8"))
     strat_imported_names = {
         alias.name
         for node in ast.walk(strat_tree)

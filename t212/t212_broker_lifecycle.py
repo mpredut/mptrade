@@ -1,7 +1,7 @@
 """T212 state sanitization, durable pending-submit mechanics, order placement, and portfolio reconciliation.
 
 Isolates Trading 212 broker transport, response-loss recovery, fill accounting, and
-portfolio/order reconciliation from ``212trading/strategy.py`` signal/ladder/exit rules,
+portfolio/order reconciliation from ``t212/strategy.py`` signal/ladder/exit rules,
 while sharing active-order matching and portfolio position lookup with ``order_manager.py``.
 """
 

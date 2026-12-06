@@ -247,7 +247,7 @@ class ReplayDeterminismTest(unittest.TestCase):
 
     def test_t212_strategy_replay_cache_immunity(self):
         """T212 strategy in replay mode must isolate from external volatility cache."""
-        mod = load_venue_modules("212trading", "strategy")
+        mod = load_venue_modules("t212", "strategy")
 
         client = MagicMock()
         client.get_order.return_value = None

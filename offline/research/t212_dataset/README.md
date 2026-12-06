@@ -4,7 +4,7 @@ Date: 2026-08-20
 
 The CSVs are canonical Yahoo copies, without the trailing tail of candles still forming. The
 hashes and the ranges are in `manifest.json`. Each profile's configuration is read directly
-from `212trading/config.<profile>.env`; the runner uses the same `Strategy.step()` as live and
+from `t212/config.<profile>.env`; the runner uses the same `Strategy.step()` as live and
 never contacts the T212 order API.
 
 ## Results

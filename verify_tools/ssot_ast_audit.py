@@ -81,14 +81,14 @@ CACHEPRICE_POLLER_ALIASES = frozenset({
     "VenuePriceStreamBase",
     "fetch_price_with_deadline",
 })
-VENUE_LEAF_DIRS = ("binance_api/", "kraken/", "hyperliquid/", "212trading/", "market_monitor/")
+VENUE_LEAF_DIRS = ("binance_api/", "kraken/", "hyperliquid/", "t212/", "market_monitor/")
 VENUE_TOKENS = frozenset({"binance", "kraken", "hyperliquid", "t212", "trading212"})
-VENUE_LITERAL_SUBSTRINGS = ("binance", "kraken", "hyperliquid", "t212", "212trading")
+VENUE_LITERAL_SUBSTRINGS = ("binance", "kraken", "hyperliquid", "t212")
 VENUE_BRANCH_EXCLUDED_TOP_DIRS = frozenset({
     "binance_api",
     "kraken",
     "hyperliquid",
-    "212trading",
+    "t212",
     "tests",
     "offline",
     "verify_tools",
@@ -138,7 +138,7 @@ FORBIDDEN_STATE_STORE_IMPORTS = frozenset({
     "binance_api",
     "kraken",
     "hyperliquid",
-    "212trading",
+    "t212",
 })
 FORBIDDEN_LAYER2_IMPORTS = frozenset({
     "account_cache_health",
@@ -156,7 +156,7 @@ FORBIDDEN_LAYER2_IMPORTS = frozenset({
     "binance_api",
     "kraken",
     "hyperliquid",
-    "212trading",
+    "t212",
 })
 CACHE_MODULES = frozenset({
     "cacheInterface.py",
@@ -181,7 +181,7 @@ FORBIDDEN_CACHE_UPWARD = frozenset({
     "binance_api",
     "kraken",
     "hyperliquid",
-    "212trading",
+    "t212",
 })
 FORBIDDEN_CACHE_EXACT_PROVIDERS = frozenset({
     "providers.binance_provider",
@@ -215,7 +215,7 @@ FORBIDDEN_PROVIDER_BASE_IMPORTS = frozenset({
     "binance_api",
     "kraken",
     "hyperliquid",
-    "212trading",
+    "t212",
 })
 PROVIDER_NON_FACADE_MODULES = frozenset({
     "providers/base.py",
@@ -333,8 +333,8 @@ VENUE_TRANSPORT_MODULES = frozenset({
     "binance_api/bapi_ws_bridge.py",
     "binance_api/bapi_ws_normalize.py",
     "binance_api/market_data.py",
-    "212trading/t212_client.py",
-    "212trading/market_data.py",
+    "t212/t212_client.py",
+    "t212/market_data.py",
     "kraken/kraken_client.py",
     "kraken/market_data.py",
     "hyperliquid/hl_client.py",
@@ -357,14 +357,14 @@ ORDER_GATEWAY_MODULES = frozenset({
     "order_retry_worker.py",
 })
 FORBIDDEN_GATEWAY_VENUE_SDKS = frozenset({
-    "binance_api", "binance", "kraken", "hyperliquid", "212trading", "hl_client",
+    "binance_api", "binance", "kraken", "hyperliquid", "t212", "hl_client",
 })
-FORBIDDEN_VENUE_SDK_ROOTS = frozenset({"binance", "binance_api", "kraken", "hyperliquid", "212trading"})
+FORBIDDEN_VENUE_SDK_ROOTS = frozenset({"binance", "binance_api", "kraken", "hyperliquid", "t212"})
 VENUE_SDK_EXEMPT_PREFIXES = (
     "binance_api/",
     "kraken/",
     "hyperliquid/",
-    "212trading/",
+    "t212/",
     "providers/",
     "tests/",
     "archive/",
@@ -373,7 +373,7 @@ VENUE_SDK_EXEMPT_PREFIXES = (
 )
 VENUE_SDK_EXEMPT_FILES = frozenset({"verify_tools/verify_account_facade.py"})
 STRATEGIES_FORBIDDEN_IMPORTS = frozenset({
-    "binance_api", "binance", "kraken", "hyperliquid", "212trading",
+    "binance_api", "binance", "kraken", "hyperliquid", "t212",
     "hl_client", "orchestratorOS", "orchestratorTrade",
     "monitortrades", "assetguardian", "rtrade", "tradeall",
 })

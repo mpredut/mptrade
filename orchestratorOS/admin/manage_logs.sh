@@ -11,7 +11,7 @@ source "$SCRIPT_DIR/../lib/env_common.sh"
 
 echo "=== manage_logs $(date '+%Y-%m-%d %H:%M:%S') ==="
 
-STREAM_DIRS=(logs kraken hyperliquid 212trading binance_api)
+STREAM_DIRS=(logs kraken hyperliquid t212 binance_api)
 for d in "${STREAM_DIRS[@]}"; do
     mkdir -p "$ROOT/$d/archive"
 done
@@ -28,7 +28,7 @@ if [ -r "$POLICY" ]; then
 $ROOT/logs/*.log
 $ROOT/kraken/*.log
 $ROOT/hyperliquid/*.log
-$ROOT/212trading/*.log
+$ROOT/t212/*.log
 $ROOT/binance_api/*.log
 {
     size ${LOGROTATE_MAX_SIZE:-20M}

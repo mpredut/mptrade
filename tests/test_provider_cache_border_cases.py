@@ -1804,9 +1804,9 @@ def test_botcore_reexport_sync_t212_check_market_and_shadow_env_border_cases(
         botcore._sync_reexport_modules()
     assert bt_eval.load_layered_env_config is botcore.load_layered_env_config
 
-    # 4. 212trading/market_data.py::check_market guards NaN/None bar volumes, closes, and ms timestamps
+    # 4. t212/market_data.py::check_market guards NaN/None bar volumes, closes, and ms timestamps
     t212_md = botcore.load_local_module(
-        Path(__file__).resolve().parents[1] / "212trading",
+        Path(__file__).resolve().parents[1] / "t212",
         "market_data",
         module_key="t212_md_border_test",
         register=False,
@@ -2717,7 +2717,7 @@ def test_wave15_bind_attr_call_monkeypatch_seams_isolated_cfg_loader_and_nan_ts_
     with pytest.raises(ValueError):
         hl_client_mod._round_px(25.0, True)
 
-    t212_client_mod = load_venue_modules("212trading", "t212_client")
+    t212_client_mod = load_venue_modules("t212", "t212_client")
     t212_cli = t212_client_mod.T212Client.__new__(t212_client_mod.T212Client)
     monkeypatch.setattr(t212_cli, "_read_cached_dict_list", lambda attr, path, label: [{"attr": attr, "path": path, "label": label}])
     assert t212_cli.get_portfolio() == [{"attr": "_pf_cache", "path": "/equity/portfolio", "label": "portfolio"}]
@@ -3046,7 +3046,7 @@ def test_wave18_sentiment_eval_loader_execution_gate_market_flag_and_duplicate_d
     assert Instrument._check_abort_and_execution_gate(ctx_ok) is True
 
     # 3. T212 Strategy _adopt_pending_submit & _submit_pending_order honor "market": "false" as LIMIT
-    t212_strat_mod = load_venue_modules("212trading", "strategy")
+    t212_strat_mod = load_venue_modules("t212", "strategy")
     captured_submits: list[tuple[Any, Any]] = []
     t212_stub = t212_strat_mod.Strategy.__new__(t212_strat_mod.Strategy)
     t212_stub.ticker = "NVDA_US_EQ"
@@ -3168,7 +3168,7 @@ def test_wave19_is_market_order_state_flag_replay_ownership_and_ntfy_border_case
     spot_stub.s["orders"].append({"side": "sell", "market": "true"})
     assert spot_stub._has_pending_market_exit() is True
 
-    t212_strat_mod = load_venue_modules("212trading", "strategy")
+    t212_strat_mod = load_venue_modules("t212", "strategy")
     sanitized_mkt = t212_strat_mod._sanitize_t212_state(
         {
             "pending_submit": {
@@ -3742,7 +3742,7 @@ def test_wave22_first_pos_float_cli_bounds_replay_end_exit_and_string_zero_fallb
     assert ticket is not None and ticket.price == 61250.0 and ticket.qty == 0.02
 
     # 6. T212 Strategy._close_cycle & portfolio_evaluator.parse_venue_cycle_state string-zero fallbacks
-    t212_strat_mod = load_venue_modules("212trading", "strategy")
+    t212_strat_mod = load_venue_modules("t212", "strategy")
     t212_strat_cls = t212_strat_mod.Strategy
     st_inst = t212_strat_cls.__new__(t212_strat_cls)
     st_inst.ticker = "NVDA_US_EQ"
@@ -4405,7 +4405,7 @@ def test_wave25_guard_decision_unpack_macro_zero_age_and_patch_seam_border_cases
     monkeypatch.setattr(cachetrend, "get_short_trend_manager", lambda: sentinel_mgr)
     assert MarketDataProvider.get_ssot_short_trend_manager() is sentinel_mgr
 
-    t212_strat_mod = load_venue_modules("212trading", "strategy")
+    t212_strat_mod = load_venue_modules("t212", "strategy")
     t212_strat = t212_strat_mod.Strategy.__new__(t212_strat_mod.Strategy)
     t212_strat.p = SimpleNamespace(tp_ladder=[(5.0, 0.5)])
     t212_strat.s = {"tp_sold_levels": None}
@@ -4474,7 +4474,7 @@ def test_wave26_post_only_ssot_tick_fanout_and_border_cases(monkeypatch, tmp_pat
     ws_empty.mkdir()
     assert has_workspace_instrument_sources(ws_empty) is False
     assert has_workspace_instrument_sources(None) is False
-    (ws_empty / "212trading").mkdir()
+    (ws_empty / "t212").mkdir()
     assert has_workspace_instrument_sources(ws_empty, asset_scope="crypto") is False
     assert has_workspace_instrument_sources(ws_empty, asset_scope="EQUITIES") is True
     assert has_workspace_instrument_sources(ws_empty, asset_scope="all") is True
@@ -4644,8 +4644,8 @@ def test_wave27_price_poller_deadlines_canonical_imports_and_border_cases(tmp_pa
     assert vp_res and vp_res.get("poc_px") is not None
 
     # 6. T212 Strategy._reconcile_real handles _unconfirmed_zero_polls=None and listing_watcher._wait clamps negative sleep
-    t212_strat_mod = load_venue_modules("212trading", "strategy")
-    t212_lw_mod = load_venue_modules("212trading", "listing_watcher")
+    t212_strat_mod = load_venue_modules("t212", "strategy")
+    t212_lw_mod = load_venue_modules("t212", "listing_watcher")
     strat_obj = t212_strat_mod.Strategy.__new__(t212_strat_mod.Strategy)
     strat_obj.ticker = "NVDA_US_EQ"
     strat_obj.yahoo_sym = "NVDA"
@@ -4716,7 +4716,7 @@ def test_wave27_price_poller_deadlines_canonical_imports_and_border_cases(tmp_pa
 def test_wave28_spot_params_bool_ssot_ohlc_drop_incomplete_and_border_cases(tmp_path, monkeypatch):
     """Verify Wave 28 SSOT bool normalization on SpotParamsMixin/HL StratParams, cross-venue drop_incomplete='false' symmetry, BaseSpotMixin._qty_for/replay_mode, AssetGuardian pending dict guard, KalmanStateTracker._write_state, and negative ob_mid_price fallbacks."""
     # 1. SpotParamsMixin.__post_init__ normalizes string booleans across spot_engine and T212 StratParams
-    t212_strat_mod = load_venue_modules("212trading", "strategy")
+    t212_strat_mod = load_venue_modules("t212", "strategy")
     t212_p = t212_strat_mod.StratParams.from_dict(
         {
             "enable_takeprofit": "false",
@@ -4827,7 +4827,7 @@ def test_wave28_spot_params_bool_ssot_ohlc_drop_incomplete_and_border_cases(tmp_
     ]
     assert len(hl_md_mod.normalize_closed_candles(hl_rows, now_ms=1700004000000, drop_incomplete="false")) == 2
 
-    t212_md_mod = load_venue_modules("212trading", "market_data")
+    t212_md_mod = load_venue_modules("t212", "market_data")
     now_sec = math.trunc(time.time())
     bar_start = (now_sec // 300) * 300
     monkeypatch.setattr(
@@ -4987,9 +4987,9 @@ def test_wave29_ssot_price_candidates_t212_peek_lexicon_and_border_cases(tmp_pat
     prov_zero._ssot_price_cache_path = str(cp_file)
     assert prov_zero._cached_current_price("AVGO_US_EQ") is None
 
-    # 4. 212trading/market_data resolves _EQ non-US equity SSOT price & ms-timestamp OHLC; T212Client._peek_cached handles boot monotonic < _pf_ttl
-    t212_md = load_venue_modules("212trading", "market_data")
-    t212_cli_mod = load_venue_modules("212trading", "t212_client")
+    # 4. t212/market_data resolves _EQ non-US equity SSOT price & ms-timestamp OHLC; T212Client._peek_cached handles boot monotonic < _pf_ttl
+    t212_md = load_venue_modules("t212", "market_data")
+    t212_cli_mod = load_venue_modules("t212", "t212_client")
     eq_dir = tmp_path / "eq_cachedb"
     eq_dir.mkdir()
     real_now = time.time()
@@ -8282,8 +8282,8 @@ def test_wave47_order_gateway_guards_registry_and_retry_scalar_border_cases(monk
     (ws_dir / "hyperliquid").mkdir(parents=True)
     atomic_write_text(str(ws_dir / "hyperliquid" / "hl_bot.conf"), "HL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=none\n")
     assert ireg.discover_hyperliquid_spot(str(ws_dir)) == [("HYPEUSDC", "HYPE", "USDC")]
-    (ws_dir / "212trading").mkdir(parents=True)
-    atomic_write_text(str(ws_dir / "212trading" / "t212_bot.conf"), "[nvda]\nenabled = yes\nT212_TICKER = null\nSTRAT_PAIR = NVDA_US_EQ\n")
+    (ws_dir / "t212").mkdir(parents=True)
+    atomic_write_text(str(ws_dir / "t212" / "t212_bot.conf"), "[nvda]\nenabled = yes\nT212_TICKER = null\nSTRAT_PAIR = NVDA_US_EQ\n")
     assert ireg.discover_t212_equities(str(ws_dir)) == [("T212_NVDA", "NVDA_US_EQ", "NVDA_US_EQ", "USD")]
     assert ireg.has_workspace_instrument_sources("null") is False
     discovered = ireg.discover_tradable_specs(
@@ -8495,7 +8495,7 @@ def test_wave48_venue_clients_trailing_monitororder_and_open_order_id_scalar_bor
         with pytest.raises(SubmissionRefused):
             bapi_placeorder.cancel_opposite_orders("BUY", bad_sym, 100.0)
 
-    # 3. HLClient, 212trading order_manager/market_data, trailing_core, trailing_stop, monitororder scalar hygiene.
+    # 3. HLClient, t212 order_manager/market_data, trailing_core, trailing_stop, monitororder scalar hygiene.
     repo_root = Path(__file__).resolve().parents[1]
     hl_mod = botcore.load_local_module(str(repo_root / "hyperliquid"), "hl_client")
     assert hl_mod.HLClient._coin_candidates("null") == ()
@@ -8505,8 +8505,8 @@ def test_wave48_venue_clients_trailing_monitororder_and_open_order_id_scalar_bor
     assert hl_dummy.spot_order("null", True, 1.0, 10.0) == (False, None, "invalid pair")
     assert hl_dummy.spot_order("@107", True, 1.0, 10.0, tif="none") == (False, None, "invalid tif")
 
-    t212_om = botcore.load_local_module(str(repo_root / "212trading"), "order_manager")
-    t212_md = botcore.load_local_module(str(repo_root / "212trading"), "market_data")
+    t212_om = botcore.load_local_module(str(repo_root / "t212"), "order_manager")
+    t212_md = botcore.load_local_module(str(repo_root / "t212"), "market_data")
     assert t212_om.place_order_with_retry(None, "null", 1.0, 100.0, "DAY", dry_run=True) is False
     assert t212_om.place_order_with_retry(None, "NVDA_US_EQ", 1.0, 100.0, "none", dry_run=True) is False
     with pytest.raises(ValueError, match="invalid range"):

@@ -36,7 +36,7 @@ from tests.conftest import load_venue_modules
 
 ROOT = Path(__file__).resolve().parents[1]
 HL_REPLAY = bt_eval.load_venue_replay_module("hyperliquid", "test_wave14_hl_replay")
-T212_BT = load_venue_modules("212trading", "backtest")
+T212_BT = load_venue_modules("t212", "backtest")
 KRAKEN_BT = load_venue_modules("kraken", "backtest")
 
 WAVE14_PY_FILES = (
@@ -58,7 +58,7 @@ WAVE14_PY_FILES = (
     "offline/runners/t212_walk_forward_baseline.py",
     "offline/runners/fetch_hyperliquid_candles.py",
     "offline/research/slice_dense_archive.py",
-    "212trading/backtest.py",
+    "t212/backtest.py",
     "kraken/backtest.py",
     "tests/test_wave14_backtest_fixes.py",
 )
@@ -404,7 +404,7 @@ def test_cli_tokens_fee_bounds_and_walk_forward_compare_guards(
         wfc._build_venue_evaluator("kraken", {"fee_pct_per_leg": 100.0, "strategy_params": {}})
     t212_params = dataclasses.asdict(twf.StratParams.from_env(
         T212_BT._load_isolated_t212_cfg(
-            str(ROOT / "212trading/.env"),
+            str(ROOT / "t212/.env"),
             profile="nvda",
         )
     ))
@@ -427,12 +427,12 @@ def test_cli_tokens_fee_bounds_and_walk_forward_compare_guards(
     with pytest.raises(SystemExit):
         sda.main(["-bad", "7"])
 
-    # 212trading/backtest.py and kraken/backtest.py reject fee >= 100 and invalid entry_pct/dca_pct before network I/O
+    # t212/backtest.py and kraken/backtest.py reject fee >= 100 and invalid entry_pct/dca_pct before network I/O
     with pytest.raises(ValueError, match="entry_pct"):
         T212_BT.simulate([(10.0, 10.5, 9.5, 10.0)] * 25, {"budget": 500.0, "entry_pct": -5.0})
-    monkeypatch.setattr(sys, "argv", ["212trading/backtest.py", "--fee", "100"])
+    monkeypatch.setattr(sys, "argv", ["t212/backtest.py", "--fee", "100"])
     assert T212_BT.main() == 1
-    monkeypatch.setattr(sys, "argv", ["212trading/backtest.py", "--profile", "../bad"])
+    monkeypatch.setattr(sys, "argv", ["t212/backtest.py", "--profile", "../bad"])
     assert T212_BT.main() == 1
     monkeypatch.setattr(sys, "argv", ["kraken/backtest.py", "--fee", "100"])
     assert KRAKEN_BT.main() == 1

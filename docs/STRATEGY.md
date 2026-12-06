@@ -47,7 +47,7 @@ used to be 14 — an old sell blocked re-entry after a crash (the TAO incident, 
   `min_profit_pct` before activation (so it does not sell at a loss on a normal dip).
 
 ## Centralized Position Exit Manager (`PositionExitManager`: MHDSL & MDHTP)
-Consolidated in [`strategies/position_exit_manager.py`](file:///home/predut/mptrade/strategies/position_exit_manager.py), this engine provides a unified, provider-agnostic mirror state machine across Binance (`monitortrades.py`), Kraken/Hyperliquid (`strategies/spot_engine.py`), and Trading 212 (`212trading/strategy.py`):
+Consolidated in [`strategies/position_exit_manager.py`](file:///home/predut/mptrade/strategies/position_exit_manager.py), this engine provides a unified, provider-agnostic mirror state machine across Binance (`monitortrades.py`), Kraken/Hyperliquid (`strategies/spot_engine.py`), and Trading 212 (`t212/strategy.py`):
 - **Take-Profit (MDHTP):**
   - **Priority 0 (Hard TP Spike):** Optional instant partial liquidation (e.g. +20% spike sells 50%).
   - **Priority 1 (Trend Riding Initiation):** When trend is UP, defers exit at `gain_threshold` and rides the rally, tracking peak price and peak gain.
@@ -64,7 +64,7 @@ Consolidated in [`strategies/position_exit_manager.py`](file:///home/predut/mptr
   - **Post-TP / Sale:** In bull trends, tracks peak and awaits healthy pullback; in sideways ranges, demands a discount drop below the last sale price.
 
 
-## T212 (`212trading/t212_bot.py` — one process, one thread per enabled section in `t212_bot.conf`)
+## T212 (`t212/t212_bot.py` — one process, one thread per enabled section in `t212_bot.conf`)
 - **Profit guard** (SPCX, NVDA): it sells ONLY at a profit (TP); `STRAT_STOP_LOSS_PCT=30` is the
   catastrophe net only; it buys ONLY below the last sale (the re-entry guard). It does not sell at a
   normal loss (the accepted risk: capital locked up during a decline, exiting at a loss only at -30%).

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Trading 212 strategy grid (runs on DEV): live profiles vs variants, continuous runs.
 
-The live engine (212trading/strategy.py) through 212trading/replay.py, on Yahoo bars:
+The live engine (t212/strategy.py) through t212/replay.py, on Yahoo bars:
 1h since Oct 2023 (Yahoo range=730d, ~3 years) and 1d over ~10 years, one continuous run per dataset
 (state carries across cycles, as live) plus fresh-state 90-day windows on 1h bars.
 
-Each live profile (212trading/t212_bot.conf [nvda]/[spcx]/[rgnt]) runs on its own asset and on a basket of
+Each live profile (t212/t212_bot.conf [nvda]/[spcx]/[rgnt]) runs on its own asset and on a basket of
 US stocks/ETFs, to separate what is specific to one chart from what generalises.
 
 Harness-only variant FLAGS["peak"]: after a take-profit, ratchet last_sell_price up to the
@@ -47,7 +47,7 @@ def _step(self, price, *args, **kwargs):
     return _orig_step(self, price, *args, **kwargs)
 
 
-_T212_CONF = os.path.join(REPO, "212trading", "t212_bot.conf")
+_T212_CONF = os.path.join(REPO, "t212", "t212_bot.conf")
 PROFILES = {
     p: parse_ini_section(_T212_CONF, p, defaults_section="strategy_defaults", exclude_keys=frozenset({"enabled"}))
     for p in ("nvda", "spcx", "rgnt")

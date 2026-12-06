@@ -15,10 +15,10 @@ from botcore import float_env, parse_dotenv
 from tests.conftest import TempDirTestCase, load_venue_modules, make_t212_test_env
 
 ROOT = Path(__file__).resolve().parents[1]
-T212_DIR = ROOT / "212trading"
+T212_DIR = ROOT / "t212"
 
 ipo_common, strategy, market_data, t212_bot, listing_watcher = load_venue_modules(
-    "212trading", "ipo_common", "strategy", "market_data", "t212_bot", "listing_watcher"
+    "t212", "ipo_common", "strategy", "market_data", "t212_bot", "listing_watcher"
 )
 
 
@@ -79,7 +79,7 @@ def test_t212_launchers_use_the_shared_environment_loader():
 
 def test_t212_environment_precedence_is_effective(monkeypatch, tmp_path):
     root = tmp_path / "checkout"
-    t212 = root / "212trading"
+    t212 = root / "t212"
     t212.mkdir(parents=True, exist_ok=True)
     (root / ".env").write_text("LAYER=shared\nSHARED_ONLY=yes\n", encoding="utf-8")
     secrets = t212 / ".env"

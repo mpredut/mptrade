@@ -1430,8 +1430,8 @@ VENUE_CAPABILITIES: dict[str, VenueCapabilities] = {
         trailing_config_filename="trailing_stop.conf",
     ),
     "t212": VenueCapabilities(
-        runtime_state_dir="212trading",
-        code_dir="212trading",
+        runtime_state_dir="t212",
+        code_dir="t212",
         provider_config_filename="t212.conf",
         bot_config_filename="t212_bot.conf",
     ),
@@ -2147,10 +2147,9 @@ def telemetry_cache_file_path(cache_dir: object, prefix: str, symbol: object) ->
 
 
 VENUE_RUNTIME_DIR_MAP: dict[str, str] = {
-    "binance": "cachedb",
-    "kraken": "kraken",
-    "hyperliquid": "hyperliquid",
-    "t212": "212trading",
+    venue: caps.runtime_state_dir
+    for venue, caps in VENUE_CAPABILITIES.items()
+    if caps.runtime_state_dir
 }
 
 

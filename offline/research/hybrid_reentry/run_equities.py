@@ -5,7 +5,7 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-T212_DIR = os.path.join(ROOT, "212trading")
+T212_DIR = os.path.join(ROOT, "t212")
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
