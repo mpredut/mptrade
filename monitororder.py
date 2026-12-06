@@ -1063,7 +1063,17 @@ def _dispatch_native_or_cancel_replace(
         native_refused = native_outcome.get("state") == "refused"
         if not native_refused and not lookup_confirmed_absent:
             # Ambiguous native replacement without confirmed absence of the child order:
-            # defer to outbox reconciliation by client_order_id instead of risking a duplicate submit.
+            # preserve anchor price & near-market dwell under child CIDs (including 128-bit venue CID)
+            # in case the replacement landed on venue, and defer to outbox reconciliation.
+            _carry_over_replacement_tracking(
+                order_id=order_id,
+                oid_str=oid_str,
+                price_f=price_f,
+                client_order_id=client_order_id,
+                symbol=symbol,
+                provider_name=provider_name,
+                initial_prices=initial_prices,
+            )
             unk_reason = native_reason or (
                 f"native_replace_lookup_error:{lookup_error}" if lookup_error else "native_replace_unknown"
             )
@@ -1268,31 +1278,58 @@ def _dispatch_native_or_cancel_replace(
                 f"replacement intent was removed ({failure_reason}).")
         else:
             # Preserve anchor price and near-market dwell clock under child client_order_id
-            # (and venue 128-bit CID) so outbox-retried replacements inherit them cleanly.
-            orig_init_px = safe_pos_float(initial_prices.get(order_id), default=None)
-            if orig_init_px is None:
-                orig_init_px = safe_pos_float(initial_prices.get(oid_str), default=None) or price_f
-            prev_near_ts = safe_pos_float(_near_market_since.get(oid_str), default=None)
-            child_cids = [client_order_id] if client_order_id else []
-            prov_obj = _resolve_provider(symbol, provider_name)
-            derive_fn = getattr(prov_obj, "derive_client_order_id", None) if prov_obj is not None else None
-            if client_order_id and callable(derive_fn):
-                try:
-                    venue_cid = clean_scalar_str(derive_fn(client_order_id))
-                    if venue_cid and venue_cid not in child_cids:
-                        child_cids.append(venue_cid)
-                except Exception:
-                    pass
-            for c_key in child_cids:
-                lru_dict_put(initial_prices, c_key, orig_init_px, MAX_TRACKED_ORDER_IDS)
-                if prev_near_ts is not None:
-                    lru_dict_put(_near_market_since, c_key, prev_near_ts, MAX_TRACKED_ORDER_IDS)
-            if child_cids:
-                _mark_state_dirty()
+            # (base CID for revision bumps + venue 128-bit CID) so outbox-retried replacements inherit them.
+            _carry_over_replacement_tracking(
+                order_id=order_id,
+                oid_str=oid_str,
+                price_f=price_f,
+                client_order_id=client_order_id,
+                symbol=symbol,
+                provider_name=provider_name,
+                initial_prices=initial_prices,
+            )
             print(
                 f"The {order_type} replacement was not accepted immediately; "
                 "the persisted intent stays in the shared outbox for a retry."
             )
+
+
+def _carry_over_replacement_tracking(
+    *,
+    order_id,
+    oid_str: str,
+    price_f: float,
+    client_order_id: str,
+    symbol: str,
+    provider_name: str,
+    initial_prices: dict,
+) -> None:
+    """Copy anchor price and near-market dwell timestamp onto child replacement CID keys."""
+    if not client_order_id:
+        return
+    orig_init_px = safe_pos_float(initial_prices.get(order_id), default=None)
+    if orig_init_px is None:
+        orig_init_px = safe_pos_float(initial_prices.get(oid_str), default=None) or price_f
+    prev_near_ts = safe_pos_float(_near_market_since.get(oid_str), default=None)
+    child_cids = [client_order_id]
+    if "_" in client_order_id:
+        cid_base = client_order_id.rsplit("_", 1)[0]
+        if cid_base and cid_base not in child_cids:
+            child_cids.append(cid_base)
+    prov_obj = _resolve_provider(symbol, provider_name)
+    derive_fn = getattr(prov_obj, "derive_client_order_id", None) if prov_obj is not None else None
+    if callable(derive_fn):
+        try:
+            venue_cid = clean_scalar_str(derive_fn(client_order_id))
+            if venue_cid and venue_cid not in child_cids:
+                child_cids.append(venue_cid)
+        except Exception:
+            pass
+    for c_key in child_cids:
+        lru_dict_put(initial_prices, c_key, orig_init_px, MAX_TRACKED_ORDER_IDS)
+        if prev_near_ts is not None:
+            lru_dict_put(_near_market_since, c_key, prev_near_ts, MAX_TRACKED_ORDER_IDS)
+    _mark_state_dirty()
 
 
 def monitor_open_orders_by_type(
@@ -1398,8 +1435,11 @@ def monitor_open_orders_by_type(
         is_manual_owner = _is_manual_order(owner, cid)
         effective_owner = "manual" if is_manual_owner else owner
 
+        cid_base = cid.rsplit("_", 1)[0] if cid and "_" in cid else ""
         if rc.order_matches_owner(cid, "monitororder") or (
             cid and (cid in _near_market_since or cid in initial_prices)
+        ) or (
+            cid_base and (cid_base in _near_market_since or cid_base in initial_prices)
         ):
             _derived_replacement_order_ids.add(oid_str)
         already_notified = oid_str in _notified_placed_order_ids

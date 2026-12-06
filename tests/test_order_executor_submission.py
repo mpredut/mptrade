@@ -1137,3 +1137,262 @@ def test_step_5b4_intent_execution_and_venue_fee_maintenance_canonical_intents(m
     assert res_fee["has_pending_bnb_order"] is False
     assert "placed_order_id" not in res_fee
     assert all(ev[0][0] != "submit_accepted" for ev in audit_events)
+
+
+def test_post_5b4_adversarial_audit_fixes_and_final_live_producers(monkeypatch, tmp_path) -> None:
+    import assetguardian as ag
+    from binance_api import trailing_stop as binance_ts
+    from instrument import Instrument, _accepted_order_payload, _zero_fill_terminal_non_fill_status
+    import monitororder as mo
+    import order_guard as og
+    import order_retry as oq
+    import order_retry_worker as oqw
+    from providers.strategy_executor import OrderReconciliationCapabilities, OrderStatus, SubmissionRefused
+    from strategies import mt_position_accounting as mt_acc
+    from trailing_core import StrategyExecutorTrailingAdapter
+
+    # 1. order_guard.conf resolves ai_executor, trailing_stop, venue_fee_maintenance without KeyError
+    for mod_name in ("ai_executor", "trailing_stop", "venue_fee_maintenance"):
+        for side_s in ("BUY", "SELL"):
+            assert og.get_profit_guard_mode_cfg("binance", side_s, module=mod_name) in {
+                "strict", "dynamic", "hybrid", "last", "average", "off"
+            }
+
+    # 2. order_retry: awaiting_cancel status_error cleared on open release, mark_claimed_submission_absent
+    # works on awaiting_cancel, enqueue does not overwrite status_error, and worker fails closed without caps.
+    q_file = tmp_path / "order_retry_queue.jsonl"
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(q_file))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "order_retry_queue.lock"))
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+
+    rec_id = oq.enqueue(
+        "HYPEUSDC",
+        "SELL",
+        1.0,
+        {"client_order_id": "MO_MN_OR_9001_0", "post_only": True},
+        requested_price=60.0,
+        ref_price=60.0,
+        failure_reason="monitor_order_replace",
+        provider_name="hyperliquid",
+        lifecycle="awaiting_cancel",
+        replaces_order_id="9001",
+        replaces_original_qty=1.0,
+        submission_state="unknown",
+        ttl_sec=3600.0,
+    )
+    assert rec_id
+    now_t = 1_800_000_000.0
+    claimed = oq.claim([rec_id], now=now_t)[0]
+    assert claimed is not None
+    assert oq.complete_claim(claimed, "status_error", now_t, failure_reason="transient_502") is True
+    # Enqueue must NOT overwrite/extend awaiting_cancel while status_error is set
+    before_rec = oq.load_all()[0]
+    assert before_rec.get("status_error") == "transient_502"
+    oq.enqueue(
+        "HYPEUSDC",
+        "SELL",
+        2.5,
+        {"client_order_id": "MO_MN_OR_9001_0", "post_only": False},
+        requested_price=61.0,
+        ref_price=61.0,
+        failure_reason="monitor_order_replace",
+        provider_name="hyperliquid",
+        lifecycle="awaiting_cancel",
+        replaces_order_id="9001",
+        replaces_original_qty=2.5,
+        ttl_sec=7200.0,
+    )
+    after_rec = oq.load_all()[0]
+    assert after_rec["qty"] == pytest.approx(1.0)
+    assert after_rec.get("status_error") == "transient_502"
+
+    # Worker fails closed when reconciliation_capabilities returns None (no duplicate activation!)
+    claimed2 = oq.claim([rec_id], now=now_t + 5.0)[0]
+    stats_none = {"succeeded": 0, "reconciled": 0, "quarantined": 0}
+    fake_mkt_no_caps = SimpleNamespace(
+        reconciliation_capabilities=lambda *_a, **_kw: None,
+        order_status=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not skip reconciliation")),
+    )
+    oqw._process_awaiting_cancel_claim(fake_mkt_no_caps, claimed2, "HYPEUSDC", "hyperliquid", now_t + 5.0, stats_none)
+    assert oq.load_all()[0]["lifecycle"] == "awaiting_cancel"
+    assert oq.load_all()[0]["status_error"] == "reconciliation_capabilities_unavailable"
+
+    # Worker reconciles child NOT_FOUND -> mark_claimed_submission_absent persists refused on awaiting_cancel
+    # AND open order_status clears status_error on release!
+    claimed3 = oq.claim([rec_id], now=now_t + 10.0)[0]
+    stats_open = {"succeeded": 0, "reconciled": 0, "quarantined": 0}
+    monkeypatch.setattr(oqw, "_reconcile_client_order", lambda *_a, **_kw: (oqw._RECONCILE_NOT_FOUND, None))
+    monkeypatch.setattr(oqw, "_is_not_found_absence_reliable", lambda *_a, **_kw: (True, None))
+    fake_mkt_open = SimpleNamespace(
+        reconciliation_capabilities=lambda *_a, **_kw: OrderReconciliationCapabilities(
+            lookup_by_client_order_id=True, not_found_reliable_for_seconds=86400.0
+        ),
+        order_status=lambda *_a, **_kw: OrderStatus(
+            "open", 0.0, 0.0, 0.0, venue_status="OPEN"
+        ),
+    )
+    oqw._process_awaiting_cancel_claim(fake_mkt_open, claimed3, "HYPEUSDC", "hyperliquid", now_t + 10.0, stats_open)
+    cleared_rec = oq.load_all()[0]
+    assert cleared_rec["lifecycle"] == "awaiting_cancel"
+    assert cleared_rec["submission_state"] == "refused"
+    assert "status_error" not in cleared_rec
+
+    # 3. Instrument.place rejects compound zero-fill terminal status (MINTRADENTLREJECTED) as definitive refusal
+    # (no submit_accepted, no ACKED, no stranded outbox record), while partial-fill EXPIRED stays accepted.
+    assert _zero_fill_terminal_non_fill_status({"orderId": "1", "status": "MINTRADENTLREJECTED", "executedQty": "0"}) == "MINTRADENTLREJECTED"
+    assert _accepted_order_payload({"orderId": "1", "status": "MINTRADENTLREJECTED", "executedQty": "0"}) is False
+    assert _zero_fill_terminal_non_fill_status({"orderId": "2", "status": "EXPIRED_IN_MATCH", "executedQty": "0"}) == "EXPIRED_IN_MATCH"
+    assert _accepted_order_payload({"orderId": "3", "status": "EXPIRED", "executedQty": "0.25"}) is True
+
+    import botcore
+    import instrument as inst_mod
+    from tests.conftest import DummySpotExecutionProvider
+
+    inst_audit_events: list[str] = []
+    monkeypatch.setattr(inst_mod, "_EXECUTION_AUDIT", SimpleNamespace(record=lambda ev, **_kw: inst_audit_events.append(ev)))
+    monkeypatch.setattr(botcore, "is_trade_enabled", lambda: True)
+    # Clear retry queue for clean end-to-end verification
+    q_file.write_text("", encoding="utf-8")
+
+    class _RejectingHLProvider(DummySpotExecutionProvider):
+        def place_order(self, symbol, side, price, qty, **kwargs):
+            return {"orderId": "hl_e2e_1", "status": "MINTRADENTLREJECTED", "executedQty": "0"}
+
+    fake_hl_prov = _RejectingHLProvider(name="hyperliquid", symbol="HYPEUSDC")
+    e2e_inst = Instrument(
+        "HYPE", "HYPEUSDC", "hyperliquid", base="HYPE", quote="USDC",
+        api=SimpleNamespace(provider_by_name=lambda _p: fake_hl_prov, provider_for=lambda _s: fake_hl_prov),
+    )
+    e2e_ctx: dict = {}
+    e2e_res = e2e_inst.place(
+        "BUY", 60.0, 0.2, market=True, smart=False, module="ai_executor",
+        bypass_guards={"all"}, intent_id="intent_hl_e2e", client_order_id="AI_intent_hl_e2e",
+        _outcome_context=e2e_ctx,
+    )
+    assert e2e_res is None
+    assert e2e_ctx["state"] == "refused"
+    assert e2e_ctx["reason"] == "venue_status:MINTRADENTLREJECTED"
+    assert "submit_accepted" not in inst_audit_events
+    assert "submit_refused" in inst_audit_events
+    assert oq.load_all() == []
+
+    # 4. monitororder._carry_over_replacement_tracking persists cid, cid_base, and 128-bit venue_cid
+    init_px_map: dict = {"9001": 60.0}
+    monkeypatch.setattr(mo, "_near_market_since", {"9001": 1_800_000_000.0})
+    monkeypatch.setattr(
+        mo,
+        "_resolve_provider",
+        lambda *_a, **_kw: SimpleNamespace(derive_client_order_id=lambda _c: "0xdeadbeef1234"),
+    )
+    mo._carry_over_replacement_tracking(
+        order_id="9001",
+        oid_str="9001",
+        price_f=60.0,
+        client_order_id="MO_TA_OR_9001_0",
+        symbol="HYPEUSDC",
+        provider_name="hyperliquid",
+        initial_prices=init_px_map,
+    )
+    for key in ("MO_TA_OR_9001_0", "MO_TA_OR_9001", "0xdeadbeef1234"):
+        assert init_px_map[key] == pytest.approx(60.0)
+        assert mo._near_market_since[key] == pytest.approx(1_800_000_000.0)
+
+    # 5. AssetGuardian SELL preemption defer timer records without wiping on timeout and expires cleanly
+    ag._PREEMPT_TREND_DEFER_SINCE.clear()
+    monkeypatch.setattr(ag, "TREND_DEFER_MAX_SECONDS", 60.0)
+    monkeypatch.setattr(ag._og, "gt_s_enforce_sell_enabled", lambda: True)
+    saved_campaigns: list[dict] = []
+    monkeypatch.setattr(ag, "_save_symbol_campaign", lambda _sym, _kind, st: saved_campaigns.append(dict(st)))
+    st_exist = {"trough_price": 100.0, "initial_qty": 1.0}
+    st_exist = ag._record_preempt_trend_defer("TAOUSDC", "sell", "SELL", 9.0, st_exist)
+    assert "trend_defer" in st_exist
+    st_exist["trend_defer"]["started_at"] -= 120.0
+    # Calling _record_preempt_trend_defer again MUST NOT erase or reset expired trend_defer
+    st_exist2 = ag._record_preempt_trend_defer("TAOUSDC", "sell", "SELL", 9.0, st_exist)
+    assert ag._is_trend_defer_expired("TAOUSDC", "SELL", 9.0, st_exist2) is True
+    # Brand-new campaign (empty state) tracks defer in _PREEMPT_TREND_DEFER_SINCE
+    ag._record_preempt_trend_defer("TAOUSDC", "sell", "SELL", 9.0, {})
+    ag._PREEMPT_TREND_DEFER_SINCE[("TAOUSDC", "SELL", 9.0)] -= 120.0
+    assert ag._is_trend_defer_expired("TAOUSDC", "SELL", 9.0, {}) is True
+    ag._clear_campaign_trend_defer("TAOUSDC", "sell", {})
+    assert ("TAOUSDC", "SELL", 9.0) not in ag._PREEMPT_TREND_DEFER_SINCE
+
+    # 6. Binance trailing_stop invalid_side raises SubmissionRefused cleanly before crossing helper
+    ts_inst = binance_ts.TrailingStop.__new__(binance_ts.TrailingStop)
+    ts_inst.po = SimpleNamespace(place=lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not place")))
+    monkeypatch.setattr(ts_inst, "_submit_and_clear_if_refused", lambda _i, _p, fn: fn())
+    with pytest.raises(SubmissionRefused) as exc_side:
+        ts_inst._submit_lifecycle_order(
+            {"intent_id": "t_bad", "client_order_id": "TS_BAD"}, lambda _x: None,
+            "TAOUSDC", "HOLD", 1.0, 150.0, kind="TRAIL_REBUY", market=False,
+        )
+    assert exc_side.value.reason == "invalid_side"
+
+    # 7. Shared StrategyExecutorTrailingAdapter uses fee-aware post_only via OrderIntent (Kraken LIMIT -> post_only=True)
+    submitted_trail: list[dict] = []
+
+    class _DummyKrakenTrailing(StrategyExecutorTrailingAdapter):
+        _VENUE_SLUG = "kraken"
+        _LOG_TAG = "KR-TRAIL"
+        _NOTIFY_SOURCE_SUFFIX = "-trail"
+
+        def __init__(self):
+            self.core = SimpleNamespace(min_notional=10.0)
+
+        def _executor_for(self, _pair):
+            return SimpleNamespace(
+                submit_order_with_intent=lambda iid, pair, side, qty, price, **kw: (
+                    submitted_trail.append({"iid": iid, "pair": pair, "side": side, "qty": qty, "price": price, **kw}),
+                    "kr_oid_1",
+                )[1]
+            )
+
+        def _submit_and_clear_if_refused(self, intent, persist, fn):
+            return fn()
+
+    kr_trail = _DummyKrakenTrailing()
+    kr_trail._submit_lifecycle_order(
+        {"intent_id": "kr_t_1", "client_order_id": "KR_TS_1"},
+        lambda _x: None,
+        "TAOUSD",
+        "BUY",
+        1.0,
+        150.0,
+        kind="TRAIL_REBUY",
+        bypass_guards={"all"},
+        market=False,
+    )
+    kr_trail._submit_lifecycle_order(
+        {"intent_id": "kr_t_2", "client_order_id": "KR_TS_2"},
+        lambda _x: None,
+        "TAOUSD",
+        "SELL",
+        1.0,
+        150.0,
+        kind="TRAIL_SELL",
+        bypass_guards={"all"},
+        market=True,
+    )
+    assert submitted_trail[0]["post_only"] is True   # Kraken LIMIT rebuy stays passive maker!
+    assert submitted_trail[1]["post_only"] is False  # MARKET exit is never post_only
+
+    # 8. mt_position_accounting._restore_resting_tp_orders emits canonical OrderIntent kwargs
+    restored_calls: list[tuple] = []
+    fake_tp_inst = SimpleNamespace(
+        provider_name="binance",
+        place=lambda side, px, qty, **kw: (restored_calls.append((side, px, qty, kw)), {"orderId": "tp_r1"})[1],
+    )
+    mt_acc._restore_resting_tp_orders(
+        fake_tp_inst,
+        "TAOUSDC",
+        [{"orderId": "old_tp_1", "price": "165.0", "origQty": "2.0", "executedQty": "0.0"}],
+        2.0,
+        "refused",
+    )
+    assert len(restored_calls) == 1
+    assert restored_calls[0][3]["module"] == "monitortrades"
+    assert restored_calls[0][3]["post_only"] is True
+    assert restored_calls[0][3]["smart"] is False
+    assert restored_calls[0][3]["wait_for_trend"] is True
+    assert restored_calls[0][3]["caller_owns_retry"] is True
+    assert restored_calls[0][3]["kind"] == "TP"

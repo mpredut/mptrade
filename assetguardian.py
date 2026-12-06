@@ -1345,13 +1345,72 @@ def _save_symbol_campaign(symbol, kind, campaign):
         cycle["state_root"] = copy.deepcopy(new_root)
 
 
+_PREEMPT_TREND_DEFER_SINCE: dict[tuple[str, str, float], float] = {}
+
+
 def _clear_campaign_trend_defer(symbol, kind, state):
+    side_u = "SELL" if str(kind or "").lower() == "sell" else "BUY"
+    for k in [key for key in _PREEMPT_TREND_DEFER_SINCE if key[0] == symbol and key[1] == side_u]:
+        _PREEMPT_TREND_DEFER_SINCE.pop(k, None)
     if not isinstance(state, dict) or "trend_defer" not in state:
         return state
     cleaned = dict(state)
     cleaned.pop("trend_defer", None)
     _save_symbol_campaign(symbol, kind, cleaned)
     return cleaned
+
+
+def _is_trend_defer_expired(symbol, side, threshold, state, *, now_ts: float | None = None) -> bool:
+    """Return True when GT_S defer timer (on campaign state or brand-new preempt tracker) reached max defer."""
+    side_u = str(side).upper()
+    if side_u == "SELL" and not _og.gt_s_enforce_sell_enabled():
+        return True
+    max_defer_s = safe_pos_float(TREND_DEFER_MAX_SECONDS, default=0.0) or 0.0
+    if max_defer_s <= 0.0:
+        return False
+    thr_f = safe_pos_float(threshold, default=None)
+    if thr_f is None:
+        return False
+    now = (time.time() * 1.0) if now_ts is None else now_ts
+    started_at = None
+    defer = state.get("trend_defer") if isinstance(state, dict) else None
+    if (
+        isinstance(defer, dict)
+        and str(defer.get("side") or "").upper() == side_u
+        and _finite_float(defer.get("threshold"), positive=True) == thr_f
+    ):
+        started_at = _finite_float(defer.get("started_at"), positive=True)
+    if started_at is None:
+        started_at = _finite_float(_PREEMPT_TREND_DEFER_SINCE.get((symbol, side_u, thr_f)), positive=True)
+    return started_at is not None and started_at <= now and (now - started_at) >= max_defer_s
+
+
+def _record_preempt_trend_defer(symbol, kind, side, threshold, state):
+    """Start (without wiping on timeout) the GT_S defer timer while preemption is blocked by short trend."""
+    side_u = str(side).upper()
+    thr_f = safe_pos_float(threshold, default=None)
+    if thr_f is None:
+        return state
+    now = time.time() * 1.0
+    if isinstance(state, dict) and state:
+        defer = state.get("trend_defer")
+        same_intent = (
+            isinstance(defer, dict)
+            and str(defer.get("side") or "").upper() == side_u
+            and _finite_float(defer.get("threshold"), positive=True) == thr_f
+        )
+        started_at = _finite_float(defer.get("started_at"), positive=True) if same_intent else None
+        if started_at is None or started_at > now:
+            updated = dict(state)
+            updated["trend_defer"] = {"side": side_u, "threshold": thr_f, "started_at": now}
+            _save_symbol_campaign(symbol, kind, updated)
+            return updated
+        return state
+    key = (symbol, side_u, thr_f)
+    prev_ts = _finite_float(_PREEMPT_TREND_DEFER_SINCE.get(key), positive=True)
+    if prev_ts is None or prev_ts > now:
+        _PREEMPT_TREND_DEFER_SINCE[key] = now
+    return state
 
 
 def _trend_defer_ready(symbol, kind, side, threshold, state):
@@ -1371,6 +1430,8 @@ def _trend_defer_ready(symbol, kind, side, threshold, state):
     )
     started_at = (_finite_float(defer.get("started_at"), positive=True)
                   if same_intent else None)
+    if started_at is None:
+        started_at = _finite_float(_PREEMPT_TREND_DEFER_SINCE.get((symbol, side_u, thr_f)), positive=True)
     try:
         short_tm = cm.get_short_trend_manager()
         should_wait = pw.should_wait_short_trend(
@@ -1996,8 +2057,12 @@ def _sell_campaign_tier(symbol, current_price, minimum_row, free_qty, provider,
             is not None
         )
 
-    def _can_preempt_sell() -> bool:
-        return canceled_orders_out is None or not _is_short_trend_waiting(symbol, "SELL")
+    def _can_preempt_sell(due_thr: float | None = None) -> bool:
+        if canceled_orders_out is None or not _is_short_trend_waiting(symbol, "SELL"):
+            return True
+        if due_thr is not None and _is_trend_defer_expired(symbol, "SELL", due_thr, state):
+            return True
+        return False
 
     def _refresh_free_base() -> float | None:
         if not callable(getattr(provider, "free_balance", None)):
@@ -2030,7 +2095,10 @@ def _sell_campaign_tier(symbol, current_price, minimum_row, free_qty, provider,
             ref_trough = _finite_float((state or {}).get("trough_price") or minimum_row.get("price"), positive=True)
             cand_growth = (((current_price - ref_trough) / ref_trough) * 100.0) if ref_trough else None
             blocking_sells = _filter_blocking_sells(open_sells, needs_locked=True)
-            if blocking_sells and _has_due_sell_tier_at(cand_growth) and _can_preempt_sell():
+            cand_due = _first_due_sell_tier(
+                cand_growth, completed_existing, sell_mult, portfolio_growth_pct, vol_mult, active_tiers=active_tiers
+            )
+            if blocking_sells and cand_due is not None and _can_preempt_sell(cand_due[0]):
                 rem_blocking = _resolve_blocking_sell_orders(
                     symbol, blocking_sells, canceled_orders_out=canceled_orders_out
                 )
@@ -2125,7 +2193,7 @@ def _sell_campaign_tier(symbol, current_price, minimum_row, free_qty, provider,
     if not open_sells:
         _rtrade_sell_block_since.pop(symbol, None)
     had_open_sells = bool(open_sells)
-    if open_sells and _can_preempt_sell():
+    if open_sells and _can_preempt_sell(due_threshold):
         open_sells = _resolve_blocking_sell_orders(
             symbol, open_sells, canceled_orders_out=canceled_orders_out
         )
@@ -2392,8 +2460,7 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
                 and _is_short_trend_waiting(symbol, "SELL")
             ):
                 evaluation["pending_tier"] = True
-                if isinstance(sell_state, dict) and sell_state:
-                    _, sell_state = _trend_defer_ready(symbol, "sell", "SELL", due_sell_pair[0], sell_state)
+                sell_state = _record_preempt_trend_defer(symbol, "sell", "SELL", due_sell_pair[0], sell_state)
             else:
                 sell_state = _clear_campaign_trend_defer(symbol, "sell", sell_state)
         evaluation["growth"] = rolling_growth_percent if effective_growth is None else effective_growth
@@ -2485,7 +2552,11 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
                         if not ready_pre:
                             return False
                         preempt_defer_timed_out = bool(pre_state.pop("_trend_defer_timed_out", False))
+                    elif _is_trend_defer_expired(symbol, "BUY", due_buy_tier[0], {}):
+                        _clear_campaign_trend_defer(symbol, "buy", {})
+                        preempt_defer_timed_out = True
                     else:
+                        _record_preempt_trend_defer(symbol, "buy", "BUY", due_buy_tier[0], {})
                         return False
                 if preempt_lower_priority_open_orders(
                     provider,

@@ -789,6 +789,28 @@ class _LivePairVenue:
         kind = f"rtrade:{reason}:{pair_id or 'unknown-pair'}:revision:{revision}"
         intent_id = f"rtrade-{pair_id or 'unknown'}-{reason}-{side.lower()}-r{revision}"
         client_id = rtrade_client_order_id(pair_id or "unknown", side, store_kind)
+        venue_name = resolve_symbol_provider_name(
+            self.symbol,
+            market_api=mkt,
+            explicit_venue=getattr(self.executor, "name", None),
+            fallback="default",
+            lowercase=True,
+        ) or "default"
+        exit_policy = resolve_execution_policy("rtrade", kind=kind, is_forced=True)
+        exit_intent = OrderIntent(
+            intent_id=intent_id,
+            owner="rtrade",
+            venue=venue_name,
+            symbol=self.symbol,
+            side=side,
+            order_type="MARKET",
+            policy=exit_policy,
+            qty=final_qty,
+            reference_price=price,
+            client_order_id=client_id,
+            kind=kind,
+        )
+        exit_kw = build_intent_place_kwargs(exit_intent, crossing_allowed=True, force=True)
         replacement_after_cancel = cache_permit is not None
         if cache_permit is None:
             cache_permit = self.preflight_order(side, final_qty, price=None, market=True, kind=kind)
@@ -796,9 +818,10 @@ class _LivePairVenue:
             self.pair_store.intent(pair_id, side, price, final_qty, client_id, kind=store_kind, symbol=self.symbol)
         try:
             order_id = self.audited_executor.submit_order_with_intent(
-                intent_id, self.symbol, side, final_qty, price=None,
-                market=True, kind=kind, reference_price=price,
-                client_order_id=client_id, cache_permit=cache_permit,
+                exit_intent.intent_id, self.symbol, exit_intent.side, final_qty, price=None,
+                market=True, kind=exit_kw["kind"], reference_price=price,
+                client_order_id=exit_kw["client_order_id"], cache_permit=cache_permit,
+                post_only=exit_kw["post_only"],
             )
         except SubmissionRefused as exc:
             if self.pair_store is not None and pair_id:

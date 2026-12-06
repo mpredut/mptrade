@@ -367,46 +367,64 @@ def _fetch_claimed_order_status(
 def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
     """Advance an ``awaiting_cancel`` replacement claim once the replaced order cancels or terminates."""
     confirmed_child_absent = False
-    if (
-        (clean_scalar_str(r.get("submission_state")) or "").lower() in {"producer_claimed", "unknown"}
-        and (caps := _reconciliation_capabilities(mkt, symbol, provider_name)) is not None
-        and caps.lookup_by_client_order_id
-    ):
-        reconciliation_state, existing_order = _reconcile_client_order(
-            mkt, symbol, record_client_order_id(r), provider_name=provider_name
-        )
-        if reconciliation_state == _RECONCILE_FOUND:
-            if _complete_reconciled_order(mkt, r, existing_order, now, provider_name=provider_name):
-                stats["succeeded"] += 1
-                stats["reconciled"] += 1
-            return
-        if reconciliation_state != _RECONCILE_NOT_FOUND:
+    sub_state = (clean_scalar_str(r.get("submission_state")) or "").lower()
+    if sub_state in {"producer_claimed", "unknown"}:
+        caps = _reconciliation_capabilities(mkt, symbol, provider_name)
+        if caps is None:
             oq.complete_claim(
-                r, "status_error", now, failure_reason="replacement_client_lookup_unavailable"
+                r, "status_error", now, failure_reason="reconciliation_capabilities_unavailable"
             )
             return
-        absence_reliable, not_found_reason = _is_not_found_absence_reliable(
-            mkt, r, symbol, provider_name, now
-        )
-        if not absence_reliable:
-            quarantine_reason = not_found_reason or "lookup_unavailable"
-            stats["quarantined"] += 1
-            newly_quarantined = _alert_reconciliation_quarantine(r, reason=quarantine_reason)
-            oq.complete_claim(r, "release", now)
-            if newly_quarantined:
-                _audit_event(
-                    r, "reconciliation_deferred",
-                    failure_reason=r.get("last_failure_reason"),
-                    reconciliation_state=reconciliation_state,
-                    quarantine_reason=quarantine_reason,
+        if not caps.lookup_by_client_order_id:
+            if sub_state == "unknown":
+                quarantine_reason = "lookup_unavailable"
+                stats["quarantined"] += 1
+                newly_quarantined = _alert_reconciliation_quarantine(r, reason=quarantine_reason)
+                oq.complete_claim(r, "release", now)
+                if newly_quarantined:
+                    _audit_event(
+                        r, "reconciliation_deferred",
+                        failure_reason=r.get("last_failure_reason"),
+                        reconciliation_state=_RECONCILE_UNAVAILABLE,
+                        quarantine_reason=quarantine_reason,
+                    )
+                return
+        else:
+            reconciliation_state, existing_order = _reconcile_client_order(
+                mkt, symbol, record_client_order_id(r), provider_name=provider_name
+            )
+            if reconciliation_state == _RECONCILE_FOUND:
+                if _complete_reconciled_order(mkt, r, existing_order, now, provider_name=provider_name):
+                    stats["succeeded"] += 1
+                    stats["reconciled"] += 1
+                return
+            if reconciliation_state != _RECONCILE_NOT_FOUND:
+                oq.complete_claim(
+                    r, "status_error", now, failure_reason="replacement_client_lookup_unavailable"
                 )
-            return
-        confirmed_child_absent = True
-        mark_absent_fn = getattr(oq, "mark_claimed_submission_absent", None)
-        if callable(mark_absent_fn):
-            cleared = mark_absent_fn(r)
-            if isinstance(cleared, dict):
-                r = cleared
+                return
+            absence_reliable, not_found_reason = _is_not_found_absence_reliable(
+                mkt, r, symbol, provider_name, now
+            )
+            if not absence_reliable:
+                quarantine_reason = not_found_reason or "lookup_unavailable"
+                stats["quarantined"] += 1
+                newly_quarantined = _alert_reconciliation_quarantine(r, reason=quarantine_reason)
+                oq.complete_claim(r, "release", now)
+                if newly_quarantined:
+                    _audit_event(
+                        r, "reconciliation_deferred",
+                        failure_reason=r.get("last_failure_reason"),
+                        reconciliation_state=reconciliation_state,
+                        quarantine_reason=quarantine_reason,
+                    )
+                return
+            confirmed_child_absent = True
+            mark_absent_fn = getattr(oq, "mark_claimed_submission_absent", None)
+            if callable(mark_absent_fn):
+                cleared = mark_absent_fn(r)
+                if isinstance(cleared, dict):
+                    r = cleared
     replaced_order_id = clean_order_id(r.get("replaces_order_id")) or ""
     status = _fetch_claimed_order_status(
         mkt,
@@ -425,7 +443,7 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
         replacement_qty = oq.compute_replacement_qty(r.get("replaces_original_qty"), status)
         activation = oq.activate_claimed_replacement(r, replacement_qty, now)
         if activation == "activated":
-            oq.complete_claim(r, "release", now)
+            oq.complete_claim(r, "release", now, clear_status_error=True)
             _audit_event(
                 r, "replacement_cancel_confirmed",
                 replaced_order_id=replaced_order_id, replacement_qty=replacement_qty,
@@ -447,7 +465,7 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
         )
     else:
         release_kw = {"submission_state": "refused"} if confirmed_child_absent else {}
-        oq.complete_claim(r, "release", now, **release_kw)
+        oq.complete_claim(r, "release", now, clear_status_error=True, **release_kw)
 
 
 def _process_accepted_claim(mkt, r, symbol, provider_name, now, stats):

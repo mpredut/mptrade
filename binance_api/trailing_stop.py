@@ -337,23 +337,23 @@ class TrailingStop(TrailingAdapterBase):
                                 kind="TRAIL", bypass_guards=None, market=False):
         """Submit through Instrument without losing its typed refusal state."""
         outcome_context = {}
+        side_u = clean_upper_scalar(side) or ""
         if bypass_guards is None:
-            bypass_guards = {"all"} if side == "SELL" else {"math_reference"}
+            bypass_guards = {"all"} if side_u == "SELL" else {"math_reference"}
         is_market = _parse_bool_flag(market, False)
         use_crossing = (not is_market) and allows_near_market_crossing("binance", pair)
         price_f = safe_pos_float(price, None)
         submit_price = price
-        if use_crossing and price_f is not None:
-            cand = compute_near_market_limit_price(side, price_f, MONITOR_MIN_PROC / 100.0, crossing=True)
+        if side_u in {"BUY", "SELL"} and use_crossing and price_f is not None:
+            cand = compute_near_market_limit_price(side_u, price_f, MONITOR_MIN_PROC / 100.0, crossing=True)
             sell_anchor = safe_pos_float(
                 intent.get("sell_price") if isinstance(intent, dict) else None, default=None
             )
-            if side == "BUY" and sell_anchor is not None and price_f < sell_anchor <= cand:
+            if side_u == "BUY" and sell_anchor is not None and price_f < sell_anchor <= cand:
                 cand = price_f
             submit_price = cand
 
         def submit_once():
-            side_u = clean_upper_scalar(side) or ""
             if side_u not in {"BUY", "SELL"}:
                 outcome_context.update(accepted=False, state="refused", reason="invalid_side")
                 raise SubmissionRefused("invalid_side")
@@ -374,7 +374,7 @@ class TrailingStop(TrailingAdapterBase):
                 client_order_id=intent.get("client_order_id") if isinstance(intent, dict) else None,
                 outcome_context=outcome_context,
             )
-            response = self.po.place(pair, side, submit_price, qty, **place_kw)
+            response = self.po.place(pair, side_u, submit_price, qty, **place_kw)
             return propagate_submission_refusal(response, outcome_context)
 
         return self._submit_and_clear_if_refused(intent, persist, submit_once)

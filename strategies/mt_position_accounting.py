@@ -25,6 +25,7 @@ from botcore import (
     timeToHMS,
 )
 from guard_hierarchy import GUARD_REGISTRY
+from order_executor import OrderIntent, build_intent_place_kwargs, resolve_execution_policy
 import order_guard
 import order_retry
 from order_lifecycle import restore_cancelled_orders
@@ -279,19 +280,34 @@ def _restore_resting_tp_orders(inst, symbol: str, cancelled_orders: list[dict], 
     """Restore previously cancelled TP orders if Stop-Loss submission failed."""
     if not cancelled_orders:
         return
+
+    def _restore_one_tp(p: dict) -> bool:
+        ord_px = safe_pos_float(extract_order_price(p, default=0.0), default=None)
+        rem_q = safe_pos_float(extract_remaining_qty(p, default=0.0), default=None)
+        if ord_px is None or rem_q is None:
+            return False
+        prov_name = clean_scalar_str(getattr(inst, "provider_name", None)) or "default"
+        policy = resolve_execution_policy("monitortrades", kind="TP")
+        tp_intent = OrderIntent(
+            intent_id=f"mt_restore_tp:{symbol}:{extract_order_id(p, default='ord')}",
+            owner="monitortrades",
+            venue=prov_name,
+            symbol=symbol,
+            side="SELL",
+            order_type="LIMIT",
+            policy=policy,
+            qty=rem_q,
+            limit_price=ord_px,
+            reference_price=ord_px,
+            kind="TP",
+        )
+        place_kw = build_intent_place_kwargs(tp_intent, crossing_allowed=False, wait_for_trend=True)
+        place_kw["caller_owns_retry"] = True
+        return bool(inst.place("SELL", ord_px, rem_q, **place_kw))
+
     _mt_attr("restore_cancelled_orders", restore_cancelled_orders)(
         cancelled_orders,
-        restore_fn=lambda p: bool(
-            inst.place(
-                "SELL",
-                extract_order_price(p, default=0.0),
-                extract_remaining_qty(p, default=0.0),
-                kind="TP",
-                smart=False,
-                wait_for_trend=True,
-                caller_owns_retry=True,
-            )
-        ),
+        restore_fn=_restore_one_tp,
         log_fn=lambda msg: print(f"[{symbol}] {msg}"),
         reason=f"Stop-Loss was not placed (sellable_qty={sellable_qty}, state={sl_state})",
     )

@@ -548,7 +548,7 @@ def enqueue(
                 ):
                     claim_until = safe_float(item.get("claim_until"), default=0.0) or 0.0
                     item_sub_state = (clean_scalar_str(item.get("submission_state")) or "").lower()
-                    if claim_until <= now and item_sub_state not in {"producer_claimed", "unknown"}:
+                    if claim_until <= now and item_sub_state not in {"producer_claimed", "unknown"} and not item.get("status_error"):
                         existing_cid = record_client_order_id(item)
                         updated_place = dict(base_placement)
                         if existing_cid:
@@ -1139,6 +1139,7 @@ def _without_superseded_accepted(
 def complete_claim(
     claimed, outcome, now=None, *, failure_reason=None,
     order=None, status=None, provider_name=None, submission_state=None,
+    clear_status_error: bool = False,
 ):
     """Finalize one exact leased revision without losing accepted-order tracking."""
     if not isinstance(claimed, dict):
@@ -1185,6 +1186,7 @@ def complete_claim(
                     rec["last_status_ts"] = 0.0
                     rec["last_failure_reason"] = None
                     rec["submission_state"] = "accepted"
+                    rec.pop("status_error", None)
                     if provider_name is not None:
                         rec["provider_name"] = str(provider_name)
                     if isinstance(order, dict) and order.get("status") is not None:
@@ -1236,6 +1238,7 @@ def complete_claim(
                 rec["ttl_started_ts"] = now
                 if rec.get("ttl_sec") is not None:
                     rec["expires_at_ts"] = now + resolve_record_ttl(rec)
+                rec.pop("status_error", None)
                 _set_safe_to_discard(rec, False)
                 rec["last_failure_reason"] = (
                     "terminal_" + str(getattr(status, "venue_status", "") or getattr(status, "status", "unknown")).lower()
@@ -1251,6 +1254,9 @@ def complete_claim(
                         rec.get("id", ""), revision, prefix=rec.get("prefix") or placement.get("prefix") or "OR"
                     ),
                 }
+            elif outcome == "release":
+                if clear_status_error:
+                    rec.pop("status_error", None)
             elif outcome == "failure":
                 prev_attempts = max(
                     max(0, exact_int(rec.get("attempts"), 0)),
@@ -1302,13 +1308,14 @@ def mark_claimed_submission_absent(claimed):
                 and exact_int(rec.get("revision"), 0) == exact_int(claimed.get("claim_revision"), -1)
             ):
                 continue
-            if _record_lifecycle(rec, default="") != "submit_pending":
+            lifecycle = _record_lifecycle(rec, default="")
+            if lifecycle not in {"submit_pending", "awaiting_cancel"}:
                 break
             rec["submission_state"] = "refused"
             cur_reason = (clean_scalar_str(rec.get("last_failure_reason")) or "").lower()
             if not cur_reason or cur_reason in POSSIBLY_SUBMITTED_REASONS:
                 rec["last_failure_reason"] = "reconciled_absent"
-            _set_safe_to_discard(rec, True)
+            _set_safe_to_discard(rec, lifecycle == "submit_pending")
             updated = dict(rec)
             _write_nolock(existing)
             break
@@ -1365,6 +1372,7 @@ def activate_claimed_replacement(claimed, qty, now=None):
                 )
                 if rec.get("ttl_sec") is not None:
                     rec["expires_at_ts"] = now + resolve_record_ttl(rec)
+                rec.pop("status_error", None)
                 _set_safe_to_discard(rec, False)
                 result = "activated"
             break

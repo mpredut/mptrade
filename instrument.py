@@ -36,7 +36,7 @@ from instrument_registry import (
 import pricewindow as pw
 from providers.base import MarketDataProvider
 from providers import order_id_context
-from providers.order_ohlc_utils import resolve_market_flag
+from providers.order_ohlc_utils import extract_executed_qty, resolve_market_flag
 from botcore import (
     _parse_bool_flag,
     clean_order_id,
@@ -55,6 +55,7 @@ from botcore import (
 from providers.market_api import api as _default_api
 from providers.execution_audit import ExecutionAudit
 from providers.order_ledger import OrderEventType, get_default_ledger_writer
+from providers.order_status_ssot import is_terminal_non_fill_venue_status
 from providers.quantity import (
     check_order_filter_refusal,
     extract_regime_buy_scale,
@@ -71,11 +72,25 @@ import order_retry
 _EXECUTION_AUDIT = ExecutionAudit()
 
 
+def _zero_fill_terminal_non_fill_status(payload) -> str:
+    """Return uppercase terminal non-fill venue status when payload proves 0-fill rejection/cancel/expiry."""
+    if not isinstance(payload, dict):
+        return ""
+    st_u = clean_upper_scalar(payload.get("status")) or ""
+    if not st_u:
+        return ""
+    if is_terminal_non_fill_venue_status(st_u) or st_u in {"FAILED", "ERROR", "REFUSED"}:
+        filled_q = safe_nonneg_float(extract_executed_qty(payload), default=0.0) or 0.0
+        if filled_q <= 0.0:
+            return st_u
+    return ""
+
+
 def _accepted_order_payload(payload):
     """Return whether a provider payload proves venue acceptance, never fill."""
     if not isinstance(payload, dict):
         return False
-    if (clean_upper_scalar(payload.get("status")) or "") in {"REJECTED", "CANCELED", "CANCELLED", "EXPIRED", "FAILED"}:
+    if _zero_fill_terminal_non_fill_status(payload):
         return False
     return extract_order_id(payload) is not None
 
@@ -652,6 +667,7 @@ class Instrument:
                         "invalid_price",
                     }
                     and not terminal_filter_refusal
+                    and not (isinstance(ctx.reason, str) and ctx.reason.startswith("venue_status:"))
                 )
             )
         ):
@@ -683,6 +699,7 @@ class Instrument:
                                     "aborted_by_caller",
                                     "invalid_price",
                                 }
+                                or (isinstance(ctx.reason, str) and ctx.reason.startswith("venue_status:"))
                             )
                             else "deferred"
                             if order_retry.is_non_failure_deferral(ctx.reason)
@@ -1595,6 +1612,10 @@ class Instrument:
         response = dispatch(ctx.side_u, ctx.price, ctx.qty, **provider_kwargs)
         if _accepted_order_payload(response):
             ctx.order, ctx.reason = response, None
+        elif bad_venue_st := _zero_fill_terminal_non_fill_status(response):
+            ctx.order = None
+            ctx.submit_attempted = False
+            ctx.reason = f"venue_status:{bad_venue_st}"
         else:
             ctx.order, ctx.reason = None, "response_without_order_id"
         return ctx.order

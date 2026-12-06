@@ -77,6 +77,7 @@ from instrument_registry import (
     venue_default_quote,
 )
 from notify_engine.ntfyapi import emit_trade_notification
+from order_executor import OrderIntent, build_intent_place_kwargs, resolve_execution_policy
 import order_guard
 from order_lifecycle import (
     StrategyExecutorLifecycleApi,
@@ -84,6 +85,7 @@ from order_lifecycle import (
     TrackedOrderResult,
 )
 from providers.execution_audit import AuditedStrategyExecutor, intent_client_order_id
+from providers.venue_fee_maintenance import allows_near_market_crossing
 from state_stores.trailing_state import TrailingStateStore
 
 
@@ -1677,19 +1679,50 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
                     intent["requested_qty"] = qty
                     intent["submitted_qty"] = qty
 
+        side_u = clean_upper_scalar(side) or "SELL"
+        market_flag = _parse_bool_flag(market, False)
+        venue_slug = clean_scalar_str(getattr(self, "_VENUE_SLUG", None)) or "default"
+        use_crossing = (not market_flag) and allows_near_market_crossing(venue_slug, pair)
+        price_f = safe_pos_float(price, default=None)
+        if not market_flag and price_f is None:
+            intent["refusal_reason"] = "invalid_price"
+            persist(None)
+            return TrackedOrderResult(outcome="refused", intent=intent, status=None)
+        policy = resolve_execution_policy("trailing_stop", kind=kind, is_forced=market_flag)
+        order_intent = OrderIntent(
+            intent_id=clean_scalar_str(intent.get("intent_id")) or f"trailing_stop:{kind or 'TRAIL'}:{side_u}:{pair}",
+            owner="trailing_stop",
+            venue=venue_slug,
+            symbol=pair,
+            side=side_u,
+            order_type="MARKET" if market_flag else "LIMIT",
+            policy=policy,
+            qty=safe_pos_float(qty, default=None),
+            limit_price=None if market_flag else price_f,
+            reference_price=price_f,
+            client_order_id=clean_scalar_str(intent.get("client_order_id")),
+            kind=kind,
+            bypass_guards=frozenset(normalized_bypass),
+        )
+        place_kw = build_intent_place_kwargs(
+            order_intent,
+            crossing_allowed=use_crossing,
+            force=market_flag,
+        )
+
         return self._submit_and_clear_if_refused(
             intent,
             persist,
             lambda: exec_api.submit_order_with_intent(
                 intent["intent_id"],
                 pair,
-                side.lower(),
+                side_u.lower(),
                 qty,
                 price,
-                market=market,
+                market=market_flag,
                 kind=kind,
                 client_order_id=intent["client_order_id"],
-                post_only=False,
+                post_only=place_kw["post_only"],
             ),
         )
 

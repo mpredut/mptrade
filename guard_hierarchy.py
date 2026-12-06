@@ -595,6 +595,12 @@ _MODULE_REFERENCE_KEYS = frozenset({
     "vexecutor_rise_buy_reference", "vexecutor_rise_sell_reference",
 })
 
+_OPTIONAL_MODULE_REFERENCE_KEYS = frozenset({
+    "ai_executor_buy_reference", "ai_executor_sell_reference",
+    "trailing_stop_buy_reference", "trailing_stop_sell_reference",
+    "venue_fee_maintenance_buy_reference", "venue_fee_maintenance_sell_reference",
+})
+
 _REQUIRED_ORDER_GUARD_KEYS = frozenset(
     {f"default{sfx}" for sfx in _VENUE_DEFAULT_SUFFIXES}
     | _MODULE_REFERENCE_KEYS
@@ -732,7 +738,7 @@ def _validate_margins_cfg(m: Dict[str, Any], path: str) -> None:
 
     for key, val in m.items():
         if key.endswith("_buy_reference") or key.endswith("_sell_reference"):
-            if key in _MODULE_REFERENCE_KEYS:
+            if key in _MODULE_REFERENCE_KEYS or key in _OPTIONAL_MODULE_REFERENCE_KEYS:
                 sval = (clean_scalar_str(val) or "").lower() or None
                 if sval != "venue":
                     validate_profit_guard_mode_cfg(val)

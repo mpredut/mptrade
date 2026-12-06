@@ -185,11 +185,12 @@ def get_profit_guard_mode_cfg(
 
     if mod:
         mod_key = f"{mod}_{side_l}_reference"
-        if mod_key not in m:
+        if mod_key in m:
+            mod_val = (clean_scalar_str(m[mod_key]) or "").lower()
+            if mod_val != "venue":
+                return validate_profit_guard_mode_cfg(mod_val)
+        elif mod_key not in _gh._OPTIONAL_MODULE_REFERENCE_KEYS:
             raise KeyError(f"Missing required module config key {mod_key!r} in order_guard.conf")
-        mod_val = (clean_scalar_str(m[mod_key]) or "").lower()
-        if mod_val != "venue":
-            return validate_profit_guard_mode_cfg(mod_val)
 
     return validate_profit_guard_mode_cfg(
         _venue_cfg(venue, f"_{side_l}_reference", margins=m, required=True)

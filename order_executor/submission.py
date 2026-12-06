@@ -40,10 +40,12 @@ _PARTIAL_VENUE_STATUSES: frozenset[str] = frozenset({
 
 _TERMINAL_NON_FILL_VENUE_STATES: dict[str, ExecutionState] = {
     "REJECTED": ExecutionState.REJECTED_PERMANENT,
+    "REFUSED": ExecutionState.REJECTED_PERMANENT,
     "CANCELED": ExecutionState.CANCELED,
     "CANCELLED": ExecutionState.CANCELED,
     "EXPIRED": ExecutionState.EXPIRED,
     "FAILED": ExecutionState.FAILED,
+    "ERROR": ExecutionState.FAILED,
 }
 
 _DISPOSITION_TO_EXECUTION_STATE: dict[RefusalDisposition, ExecutionState] = {

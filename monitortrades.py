@@ -952,18 +952,33 @@ def _execute_take_profit(
     tp_cid = (pending_tp or {}).get("client_order_id")
     tp_outcome_ctx = {}
     is_forced_tp = bool(tp_decision.forced)
+    cur_px_f = safe_pos_float(current_price, default=None)
+    if not is_forced_tp and cur_px_f is None:
+        if prev_tp_state:
+            _TP_RIDE_STATE[symbol] = prev_tp_state
+            _save_mt_state()
+        return False
     prov_name = resolve_symbol_provider_name(
         symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
     ) or ""
     use_crossing = (not is_forced_tp) and allows_near_market_crossing(prov_name, symbol)
     tp_price = (
-        compute_near_market_limit_price("SELL", current_price, MONITOR_MIN_PROC / 100.0, crossing=True)
-        if use_crossing
+        compute_near_market_limit_price("SELL", cur_px_f, MONITOR_MIN_PROC / 100.0, crossing=True)
+        if (use_crossing and cur_px_f is not None)
         else current_price
     )
-    if tp_price < snapshot.avg_buy_price and current_price >= snapshot.avg_buy_price and not bypass_pg:
-        tp_price = current_price
+    if (
+        cur_px_f is not None
+        and (tp_px_f := safe_pos_float(tp_price, default=None)) is not None
+        and tp_px_f < snapshot.avg_buy_price
+        and cur_px_f >= snapshot.avg_buy_price
+        and not bypass_pg
+    ):
+        tp_price = cur_px_f
     if not is_forced_tp and safe_pos_float(tp_price, default=None) is None:
+        if prev_tp_state:
+            _TP_RIDE_STATE[symbol] = prev_tp_state
+            _save_mt_state()
         return False
     place_kw = _build_mt_place_kwargs(
         inst=inst,
