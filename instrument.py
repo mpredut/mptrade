@@ -55,7 +55,11 @@ from botcore import (
 from providers.market_api import api as _default_api
 from providers.execution_audit import ExecutionAudit
 from providers.order_ledger import OrderEventType, get_default_ledger_writer
-from providers.order_status_ssot import zero_fill_terminal_non_fill_status
+from providers.order_status_ssot import (
+    STALE_ACCOUNT_CACHE_REASONS,
+    parse_venue_status_reason,
+    zero_fill_terminal_non_fill_status,
+)
 from providers.quantity import (
     check_order_filter_refusal,
     extract_regime_buy_scale,
@@ -64,7 +68,11 @@ from providers.quantity import (
     round_provider_qty,
 )
 from providers.strategy_executor import SubmissionRefused
-from order_executor import resolve_execution_policy
+from order_executor.policy import (
+    NON_RETRYABLE_PRE_SUBMIT_REASONS,
+    is_retryable_post_only_venue_refusal,
+    resolve_execution_policy,
+)
 import order_guard
 import order_lifecycle
 import order_retry
@@ -107,12 +115,7 @@ def _is_aborted(cb: Any) -> bool:
     return _eval_callable_bool_gate(cb, missing_default=False)
 
 
-_SELL_FAIL_OPEN_CACHE_REASONS = frozenset(
-    {"account_cache_not_fresh", "account_cache_snapshot_changed"}
-)
-_RETRYABLE_POST_ONLY_VENUE_STATUSES = frozenset(
-    {"EXPIRED", "CANCELED", "CANCELLED", "POST_ONLY_REJECTED", "BADALOPXREJECTED"}
-)
+_SELL_FAIL_OPEN_CACHE_REASONS = STALE_ACCOUNT_CACHE_REASONS
 
 
 @dataclass(slots=True)
@@ -629,16 +632,14 @@ class Instrument:
             caller=caller,
             regime_context=ctx.regime_context,
         )
-        is_venue_status_refusal = isinstance(ctx.reason, str) and ctx.reason.startswith("venue_status:")
-        venue_status_tok = ctx.reason.split(":", 1)[1].upper() if is_venue_status_refusal else ""
-        venue_retryable_post_only = bool(
-            is_venue_status_refusal
-            and not ctx.is_market
-            and effective_post_only
-            and venue_status_tok in _RETRYABLE_POST_ONLY_VENUE_STATUSES
-            and resolve_execution_policy(
+        is_venue_status_refusal = parse_venue_status_reason(ctx.reason) is not None
+        venue_retryable_post_only = is_retryable_post_only_venue_refusal(
+            ctx.reason,
+            post_only=effective_post_only,
+            is_market=ctx.is_market,
+            allow_resubmit=resolve_execution_policy(
                 ctx.caller_module or "default", kind=ctx.order_kind
-            ).allow_terminal_resubmit
+            ).allow_terminal_resubmit,
         )
         terminal_venue_status_refusal = is_venue_status_refusal and not venue_retryable_post_only
         if ctx.order is not None and not ctx.caller_owns_retry:
@@ -679,14 +680,7 @@ class Instrument:
             and (
                 ctx.prequeued_record_id is not None
                 or (
-                    ctx.reason
-                    not in {
-                        "account_cache_not_fresh",
-                        "execution_disabled",
-                        "trading_disabled",
-                        "aborted_by_caller",
-                        "invalid_price",
-                    }
+                    ctx.reason not in (NON_RETRYABLE_PRE_SUBMIT_REASONS | {"account_cache_not_fresh"})
                     and not terminal_filter_refusal
                     and not terminal_venue_status_refusal
                 )
@@ -719,13 +713,7 @@ class Instrument:
                             "success"
                             if (
                                 terminal_filter_refusal
-                                or ctx.reason
-                                in {
-                                    "execution_disabled",
-                                    "trading_disabled",
-                                    "aborted_by_caller",
-                                    "invalid_price",
-                                }
+                                or ctx.reason in NON_RETRYABLE_PRE_SUBMIT_REASONS
                                 or terminal_venue_status_refusal
                             )
                             else "deferred"

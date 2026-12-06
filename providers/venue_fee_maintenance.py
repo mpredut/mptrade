@@ -9,7 +9,6 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Type
 
 import botcore
 from botcore import (
-    FileLock,
     _parse_bool_flag,
     exact_pos_int,
     extract_order_id,
@@ -43,7 +42,7 @@ from .base import MarketDataProvider
 from .execution_audit import ExecutionAudit, new_intent_id
 from .hyperliquid_provider import HyperliquidProvider, _call_hl_info_read
 from .kraken_provider import KrakenProvider
-from .order_ohlc_utils import extract_remaining_qty
+from .order_ohlc_utils import extract_executed_qty, extract_remaining_qty
 from .order_status_ssot import zero_fill_terminal_non_fill_status
 from .quantity import BinanceOrderRules
 from .strategy_executor import SubmissionRefused
@@ -161,13 +160,6 @@ def _partition_venue_maintenance_payload(
         if k in _FEE_MAINTENANCE_WORKFLOW_KEYS or k not in _FEE_SCHEDULE_EXCHANGE_KEYS:
             workflow[k] = v
     return sched, workflow
-
-
-def resolve_fee_maintenance_state_path(
-    cache_dir: Optional[str] = None, *, migrate: bool = False
-) -> str:
-    """Resolve the canonical ``venue_fee_maintenance_state.json`` path via its 1:1 store."""
-    return VenueFeeMaintenanceStateStore.resolve_path(cache_dir, migrate=migrate)
 
 
 def resolve_fee_schedule_cache_path(
@@ -395,11 +387,6 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
         return default_maker_bps, default_taker_bps, {}
 
     @classmethod
-    def _extract_base_fee_bps(cls, cli: Any) -> tuple[float, float]:
-        maker_bps, taker_bps, _ = cls._extract_symbol_fee_schedule_bps(cli)
-        return maker_bps, taker_bps
-
-    @classmethod
     def _extract_symbol_limits(cls, cli: Any, target_syms: List[str]) -> Dict[str, Dict[str, float]]:
         info_by_sym: Dict[str, dict] = {}
         ex_fn = getattr(cli, "get_exchange_info", None)
@@ -579,10 +566,9 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                             "client_order_id": coid,
                             "kind": "fee_reserve",
                             "post_only": True,
-                            "smart": False,
-                            "module": "venue_fee_maintenance",
-                            "ttl_sec": stale_sec,
                         }
+                    eff_kind = str(fee_place_kw.get("kind") or "fee_reserve")
+                    eff_coid = str(fee_place_kw.get("client_order_id") or coid)
                     audit.record(
                         "submit_requested",
                         intent_id=intent_id,
@@ -592,8 +578,8 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                         qty=qty_f,
                         price=px_f,
                         market=False,
-                        kind=str(fee_place_kw.get("kind") or "fee_reserve"),
-                        client_order_id=str(fee_place_kw.get("client_order_id") or coid),
+                        kind=eff_kind,
+                        client_order_id=eff_coid,
                     )
                     try:
                         order = placeorder_mod._submit_binance_order(
@@ -602,9 +588,9 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                             qty_f,
                             price=px_f,
                             market=False,
-                            client_order_id=str(fee_place_kw.get("client_order_id") or coid),
+                            client_order_id=eff_coid,
                             api_client=cli,
-                            kind=str(fee_place_kw.get("kind") or "fee_reserve"),
+                            kind=eff_kind,
                             post_only=_parse_bool_flag(fee_place_kw.get("post_only"), True),
                         )
                     except SubmissionRefused as ref_exc:
@@ -619,16 +605,21 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                             qty=qty_f,
                             price=px_f,
                             market=False,
-                            kind="fee_reserve",
-                            client_order_id=coid,
+                            kind=eff_kind,
+                            client_order_id=eff_coid,
                         )
                         topup_action = f"refused:{ref_exc}"
                         retry_soon = True
                         order = None
 
+                    rej_st = (
+                        zero_fill_terminal_non_fill_status(order, executed_qty=extract_executed_qty(order))
+                        if isinstance(order, dict)
+                        else ""
+                    )
                     if (
                         isinstance(order, dict)
-                        and not zero_fill_terminal_non_fill_status(order)
+                        and not rej_st
                         and (oid := extract_order_id(order, default=None))
                     ):
                         placed_order_id = str(oid)
@@ -646,8 +637,8 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                             qty=qty_f,
                             price=sub_px,
                             market=False,
-                            kind="fee_reserve",
-                            client_order_id=coid,
+                            kind=eff_kind,
+                            client_order_id=eff_coid,
                         )
                         events.append(
                             {
@@ -668,7 +659,6 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                             }
                         )
                     elif not retry_soon:
-                        rej_st = zero_fill_terminal_non_fill_status(order)
                         audit.record(
                             "submit_refused" if rej_st else "submit_unknown",
                             intent_id=intent_id,
@@ -680,8 +670,8 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                             qty=qty_f,
                             price=px_f,
                             market=False,
-                            kind="fee_reserve",
-                            client_order_id=coid,
+                            kind=eff_kind,
+                            client_order_id=eff_coid,
                             **({"order_id": str(rej_oid)} if isinstance(order, dict) and (rej_oid := extract_order_id(order, default=None)) else {}),
                             **({"venue_status": rej_st} if rej_st else {}),
                         )
@@ -1341,7 +1331,6 @@ __all__ = [
     "read_persisted_venue_fee_schedule",
     "read_persisted_venue_fee_spec",
     "resolve_effective_venue_fee_spec",
-    "resolve_fee_maintenance_state_path",
     "resolve_fee_schedule_cache_path",
     "run_venue_fee_maintenance",
 ]

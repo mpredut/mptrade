@@ -4,13 +4,10 @@ import re
 from typing import Any, Callable, List, Mapping, Optional
 
 from botcore import (
-    ClosedPriceSeries,  # noqa: F401
     _first_mapped,
     _nonneg_abs_float,
     _parse_bool_flag,
-    _parse_epoch_or_iso_s,  # noqa: F401
     _pos_abs_float,
-    _ts_ms_to_s,  # noqa: F401
     clean_order_id,
     clean_scalar_str,
     clean_upper_scalar,
@@ -20,7 +17,6 @@ from botcore import (
     extract_order_qty,
     extract_order_side,
     extract_timestamp_ms,
-    extract_timestamp_s,  # noqa: F401
     normalize_epoch_sec,
     normalize_scalar_order_id,
     normalize_side,
@@ -80,6 +76,7 @@ from .order_id_context import (  # noqa: F401
     resolve_venue_provider_class,
 )
 from .order_status_ssot import (
+    OPEN_WORKING_OR_EMPTY_VENUE_STATUSES,
     UNFILLED_ORDER_STATUSES,
     is_non_fill_order_status,
 )
@@ -346,7 +343,7 @@ def normalize_open_order(
     norm_status = (
         "PARTIALLY_FILLED"
         if (exec_f > 0 and rem_f > 0)
-        else ("NEW" if raw_status in ("OPEN", "PENDING", "WORKING", "RESTING", "") else raw_status)
+        else ("NEW" if raw_status in OPEN_WORKING_OR_EMPTY_VENUE_STATUSES else raw_status)
     )
     descr = order.get("descr") if isinstance(order.get("descr"), dict) else {}
     cand_type = clean_scalar_str(order.get("type"))

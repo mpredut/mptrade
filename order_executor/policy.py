@@ -25,6 +25,11 @@ from providers.order_id_context import (
     REPRICEABLE_BOTS,
 )
 from providers.order_ohlc_utils import POST_ONLY_CROSS_TOKENS
+from providers.order_status_ssot import (
+    STALE_ACCOUNT_CACHE_REASONS,
+    is_retryable_post_only_venue_status,
+    parse_venue_status_reason,
+)
 
 from .models import (
     CrossingMode,
@@ -68,12 +73,10 @@ TERMINAL_FILTER_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
     "tick size check failed",
 )
 
-DEFERRAL_REASONS: frozenset[str] = frozenset({
+DEFERRAL_REASONS: frozenset[str] = STALE_ACCOUNT_CACHE_REASONS | frozenset({
     "daily_limit",
     "trend_deferred",
     "medium_trend_deferred",
-    "account_cache_not_fresh",
-    "account_cache_snapshot_changed",
     "retry_price_unfavorable",
     "defer_wait",
     "market_closed",
@@ -83,9 +86,15 @@ DEFERRAL_SUBSTRINGS: tuple[str, ...] = (
     "defer_wait",
     "trend_deferred",
     "daily_limit",
-    "account_cache_not_fresh",
-    "account_cache_snapshot_changed",
+    *sorted(STALE_ACCOUNT_CACHE_REASONS),
 )
+
+NON_RETRYABLE_PRE_SUBMIT_REASONS: frozenset[str] = frozenset({
+    "execution_disabled",
+    "trading_disabled",
+    "aborted_by_caller",
+    "invalid_price",
+})
 
 AMBIGUOUS_SUBMIT_REASONS: frozenset[str] = frozenset({
     "submit_pending",
@@ -204,6 +213,22 @@ def is_terminal_filter_refusal(reason: object) -> bool:
     )
 
 
+def is_retryable_post_only_venue_refusal(
+    reason: object,
+    *,
+    post_only: object,
+    is_market: object = False,
+    allow_resubmit: object = True,
+) -> bool:
+    """Return True when a ``venue_status:*`` refusal is a retryable post-only cross/expiry."""
+    if not _parse_bool_flag(allow_resubmit, True) or _parse_bool_flag(is_market, False):
+        return False
+    if not _parse_bool_flag(post_only, False):
+        return False
+    tok = parse_venue_status_reason(reason)
+    return bool(tok) and is_retryable_post_only_venue_status(tok)
+
+
 def classify_refusal_disposition(
     reason: object,
     *,
@@ -222,9 +247,8 @@ def classify_refusal_disposition(
         return RefusalDisposition.AMBIGUOUS
     if low in DEFERRAL_REASONS or any(tok in low for tok in DEFERRAL_SUBSTRINGS):
         return RefusalDisposition.DEFERRED
-    if low.startswith("venue_status:"):
-        v_tok = low.split(":", 1)[1].strip()
-        if v_tok in {"expired", "canceled", "cancelled", "post_only_rejected", "badalopxrejected"}:
+    if (v_tok := parse_venue_status_reason(raw)) is not None:
+        if is_retryable_post_only_venue_status(v_tok):
             return RefusalDisposition.RETRY_TRANSIENT
         return RefusalDisposition.REJECTED_PERMANENT
     if (
@@ -481,6 +505,7 @@ __all__ = [
     "DEFERRAL_REASONS",
     "DEFERRAL_SUBSTRINGS",
     "MARKET_ESCALATION_RETRY_TTL_SEC",
+    "NON_RETRYABLE_PRE_SUBMIT_REASONS",
     "PERMANENT_REFUSAL_EXACT",
     "PERMANENT_REFUSAL_PREFIXES",
     "PERMANENT_REFUSAL_SUBSTRINGS",
@@ -492,6 +517,7 @@ __all__ = [
     "TRANSIENT_RETRY_SUBSTRINGS",
     "classify_refusal_disposition",
     "is_defer_wait_reason",
+    "is_retryable_post_only_venue_refusal",
     "is_terminal_filter_refusal",
     "normalize_policy_owner",
     "resolve_execution_policy",

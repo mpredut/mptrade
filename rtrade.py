@@ -58,8 +58,8 @@ from providers.market_api import api as mkt, resolve_symbol_provider_name
 api = mkt
 from providers.quantity import balance_cap_quantity, decide_quantity
 from providers.ohlc_utils import ProviderError
+from providers.order_status_ssot import STALE_ACCOUNT_CACHE_REASONS
 from providers.strategy_executor import SubmissionRefused
-from providers.venue_fee_maintenance import allows_near_market_crossing
 from rtrade_pair_store import RTradePairStore, rtrade_client_order_id
 from strategies.rtrade_pair import (
     OrderSnapshot as PairOrderSnapshot,
@@ -294,10 +294,7 @@ class _LivePairVenue:
                 self.symbol, side, qty, price, market=_parse_bool_flag(market, default=False), kind=kind
             )
         except SubmissionRefused as exc:
-            if normalize_side(side) == "SELL" and exc.reason in {
-                "account_cache_not_fresh",
-                "account_cache_snapshot_changed",
-            }:
+            if normalize_side(side) == "SELL" and exc.reason in STALE_ACCOUNT_CACHE_REASONS:
                 print(f"[{self.symbol}] SELL preflight failing OPEN on {exc.reason} so exit is not trapped")
                 return None
             raise
@@ -388,7 +385,6 @@ class _LivePairVenue:
         venue_name = resolve_symbol_provider_name(
             self.symbol, market_api=mkt, explicit_venue=getattr(self, "provider_name", None), lowercase=True
         ) or ""
-        crossing_allowed = allows_near_market_crossing(venue_name, self.symbol)
 
         def submit_once():
             if safe_pos_float(price, default=None) is None:
@@ -401,7 +397,6 @@ class _LivePairVenue:
                 price=price,
                 qty=qty,
                 is_forced=False,
-                crossing_allowed=crossing_allowed,
                 bypass_guards={"G_PROF", "GLLM1"} if RTRADE_BYPASS_PROFIT_GUARD else {"GLLM1"},
                 intent_id=intent.get("intent_id") if isinstance(intent, dict) else None,
                 client_order_id=client_id,
@@ -960,10 +955,7 @@ def _preflight_routed_order(symbol, side, qty, price=None, *, market=False, kind
     try:
         return preflight(symbol, side, qty, price, market=market, kind=kind)
     except SubmissionRefused as exc:
-        if normalize_side(side) == "SELL" and exc.reason in {
-            "account_cache_not_fresh",
-            "account_cache_snapshot_changed",
-        }:
+        if normalize_side(side) == "SELL" and exc.reason in STALE_ACCOUNT_CACHE_REASONS:
             print(f"[{symbol}] SELL preflight failing OPEN on {exc.reason} so exit is not trapped")
             return None
         raise
@@ -1134,7 +1126,6 @@ class TradingBot:
             outcome_context.update(accepted=False, state="refused", reason="invalid_price")
             return None
         venue_name = resolve_symbol_provider_name(self.symbol, market_api=mkt, lowercase=True) or ""
-        crossing_allowed = allows_near_market_crossing(venue_name, self.symbol)
         if is_opp_filled():
             if adjustment_percent == MIN_adjustment_percent:
                 print(f"[{self.symbol}] entering the urgent {side} path")
@@ -1146,7 +1137,6 @@ class TradingBot:
                 price=target_price,
                 qty=target_qty,
                 is_forced=False,
-                crossing_allowed=crossing_allowed,
                 bypass_guards={"G_PROF", "GLLM1"},
                 kind="rtrade_legacy_quote",
                 safeback_seconds=RTRADE_DESPERATE_SAFEBACK_SEC,
@@ -1190,7 +1180,6 @@ class TradingBot:
             price=target_price,
             qty=target_qty,
             is_forced=False,
-            crossing_allowed=crossing_allowed,
             bypass_guards={"G_PROF", "GLLM1"} if RTRADE_BYPASS_PROFIT_GUARD else {"GLLM1"},
             kind="rtrade_legacy_quote",
             hours=normal_hours,
@@ -1239,7 +1228,6 @@ class TradingBot:
             followup_forced = _parse_bool_flag(_followup_force(self.symbol, opp_side), False)
             if followup_forced or safe_pos_float(opp_price, default=None) is not None:
                 venue_name = resolve_symbol_provider_name(self.symbol, market_api=mkt, lowercase=True) or ""
-                followup_crossing = allows_near_market_crossing(venue_name, self.symbol)
                 followup_kw = _build_rtrade_place_kwargs(
                     venue=venue_name,
                     symbol=self.symbol,
@@ -1247,7 +1235,6 @@ class TradingBot:
                     price=opp_price,
                     qty=total_qty,
                     is_forced=followup_forced,
-                    crossing_allowed=followup_crossing,
                     bypass_guards={"G_PROF", "GLLM1"},
                     kind="rtrade_followup",
                     hours=RTRADE_FOLLOWUP_HOURS,

@@ -35,7 +35,7 @@ from providers.venue_fee_maintenance import (
 )
 from order_retry import get_accepted_order_owner_map, resolve_accepted_order
 from providers.quantity import resolve_assets
-from state_io import load_json_state, read_json_dict, save_json_state
+from state_io import read_json_dict
 from guard_hierarchy import GUARD_REGISTRY
 from intelligence.macro_sentiment_ssot import load_cached_sentiment_advisor_eval, sentiment_buy_regime
 import order_guard as _og
@@ -54,7 +54,6 @@ from instrument_registry import casefold_get, symbols_for
 # Load tunable parameters from the versioned, secret-free config before reading
 # environment variables below. load_dotenv does not overwrite real environment.
 from botcore import (
-    FileLock,
     _parse_bool_flag,
     clamp_float,
     coerce_finite_float,
@@ -76,7 +75,7 @@ from botcore import (
     touch_module_heartbeat,
     validate_required_env_keys,
 )
-from cachepaths import CachedbRoot, cache_path, resolve_cachedb_filepath
+from cachepaths import CachedbRoot
 from state_stores.assetguardian_state import AssetguardianStateStore
 load_root_config()
 
@@ -191,9 +190,6 @@ class AssetGuardianState:
         self.path = path or AssetguardianStateStore.default_path()
         self.lock_path = self.path + ".lock"
         self.fail_closed = _parse_bool_flag(fail_closed, default=True)
-
-    def _resolved_paths(self, *, migrate: bool = False) -> tuple[str, str]:
-        return AssetguardianStateStore.resolve_paths(self.path, self.lock_path, migrate=migrate)
 
     def load(self):
         return AssetguardianStateStore.load_state(
@@ -2023,14 +2019,6 @@ def _sell_campaign_tier(symbol, current_price, minimum_row, free_qty, provider,
     )
 
     completed_existing = _completed_tier_values(state)
-
-    def _has_due_sell_tier_at(g_val: float | None) -> bool:
-        return (
-            _first_due_sell_tier(
-                g_val, completed_existing, sell_mult, portfolio_growth_pct, vol_mult, active_tiers=active_tiers
-            )
-            is not None
-        )
 
     def _can_preempt_sell(due_thr: float | None = None) -> bool:
         if canceled_orders_out is None or not _is_short_trend_waiting(symbol, "SELL"):

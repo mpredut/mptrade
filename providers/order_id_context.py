@@ -52,9 +52,9 @@ _GENERIC_CID_TOKENS = frozenset({"OR", "MAINTHREAD", "WORKER", "BOT", "ORDER", "
 _CLIENT_ORDER_ID_KEYS = ("clientOrderId", "client_order_id", "cloid", "cl_ord_id", "userref")
 
 # Declarative SSOT table: (prefix, owner_name, telemetry_module, match_mode).
-# - "token": registers both "<pfx>_" and "<pfx>" in BOT_PREFIX_MAP and matches token-bounded CIDs.
-# - "stem": registers "<pfx>" in BOT_PREFIX_MAP and matches stem-prefixed CIDs (e.g. AGS/AGB).
-# - "prefix_only": registers "<pfx>_" in BOT_PREFIX_MAP.
+# - "token": matches token-bounded CIDs ("<pfx>_..." or exact "<pfx>").
+# - "stem": matches stem-prefixed CIDs (e.g. AGS/AGB).
+# - "prefix_only": matches "<pfx>_..." CIDs.
 BOT_CID_SPEC_TABLE: tuple[tuple[str, Optional[str], Optional[str], str], ...] = (
     ("MO_MN", "manual", "manual", "token"),
     ("MO_TA", "tradeall", "tradeall", "token"),
@@ -99,25 +99,7 @@ BOT_CID_SPEC_TABLE: tuple[tuple[str, Optional[str], Optional[str], str], ...] = 
     ("T", "trade", None, "prefix_only"),
 )
 
-BOT_PREFIX_MAP: dict[str, str] = {}
-for _pfx, _owner, _tel_mod, _mode in BOT_CID_SPEC_TABLE:
-    if _owner is None:
-        continue
-    if _mode == "token":
-        BOT_PREFIX_MAP[f"{_pfx}_"] = _owner
-        BOT_PREFIX_MAP[_pfx] = _owner
-    elif _mode == "stem":
-        BOT_PREFIX_MAP[_pfx] = _owner
-    elif _mode == "prefix_only":
-        BOT_PREFIX_MAP[f"{_pfx}_"] = _owner
-
-_SORTED_BOT_PREFIXES = tuple(sorted(BOT_PREFIX_MAP.items(), key=lambda kv: len(kv[0]), reverse=True))
 _SORTED_BOT_CID_SPECS = tuple(sorted(BOT_CID_SPEC_TABLE, key=lambda row: len(row[0]), reverse=True))
-_BOT_CID_PREFIX_MODULES: tuple[tuple[str, str], ...] = tuple(
-    (_pfx, _tel_mod)
-    for _pfx, _owner, _tel_mod, _mode in BOT_CID_SPEC_TABLE
-    if _tel_mod is not None
-)
 
 
 KNOWN_BOT_PROCESS_CODES = frozenset(_PROCESS_NAME_OVERRIDES.values()) | frozenset({"MN", "AI"})

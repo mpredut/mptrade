@@ -6,7 +6,7 @@ this module depends only on ``botcore`` and sibling ``order_executor`` domain mo
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Optional
 
 from botcore import (
@@ -19,6 +19,14 @@ from botcore import (
     safe_pos_float,
 )
 
+from providers.intent_state import build_ai_enforce_place_kwargs_base
+from providers.order_status_ssot import (
+    PARTIAL_VENUE_STATUSES,
+    classify_terminal_non_fill_bucket,
+    is_filled_venue_status,
+    parse_venue_status_reason,
+)
+
 from .models import (
     CrossingMode,
     ExecutionState,
@@ -28,24 +36,11 @@ from .models import (
 )
 from .policy import classify_refusal_disposition, resolve_execution_policy
 
-_FILLED_VENUE_STATUSES: frozenset[str] = frozenset({
-    "FILLED",
-    "CLOSED",
-})
-
-_PARTIAL_VENUE_STATUSES: frozenset[str] = frozenset({
-    "PARTIALLY_FILLED",
-    "PARTIAL",
-})
-
-_TERMINAL_NON_FILL_VENUE_STATES: dict[str, ExecutionState] = {
+_TERMINAL_BUCKET_TO_EXECUTION_STATE: dict[str, ExecutionState] = {
     "REJECTED": ExecutionState.REJECTED_PERMANENT,
-    "REFUSED": ExecutionState.REJECTED_PERMANENT,
     "CANCELED": ExecutionState.CANCELED,
-    "CANCELLED": ExecutionState.CANCELED,
     "EXPIRED": ExecutionState.EXPIRED,
     "FAILED": ExecutionState.FAILED,
-    "ERROR": ExecutionState.FAILED,
 }
 
 _DISPOSITION_TO_EXECUTION_STATE: dict[RefusalDisposition, ExecutionState] = {
@@ -126,16 +121,8 @@ def build_intent_place_kwargs(
 
 
 def _classify_venue_status_token(venue_status: str) -> Optional[ExecutionState]:
-    if venue_status in _TERMINAL_NON_FILL_VENUE_STATES:
-        return _TERMINAL_NON_FILL_VENUE_STATES[venue_status]
-    if venue_status and "PENDING" not in venue_status:
-        if venue_status == "EXPIRED_IN_MATCH" or venue_status.endswith("EXPIRED"):
-            return ExecutionState.EXPIRED
-        if venue_status.endswith("REJECTED"):
-            return ExecutionState.REJECTED_PERMANENT
-        if venue_status.endswith(("CANCELED", "CANCELLED", "CANCEL")):
-            return ExecutionState.CANCELED
-    return None
+    bucket = classify_terminal_non_fill_bucket(venue_status, include_failed=True)
+    return _TERMINAL_BUCKET_TO_EXECUTION_STATE.get(bucket) if bucket else None
 
 
 def classify_submission_outcome(
@@ -147,9 +134,9 @@ def classify_submission_outcome(
         venue_status = ""
         if isinstance(order_res, Mapping):
             venue_status = clean_upper_scalar(order_res.get("status")) or ""
-        if venue_status in _FILLED_VENUE_STATUSES:
+        if is_filled_venue_status(venue_status):
             return ExecutionState.FILLED, None
-        if venue_status in _PARTIAL_VENUE_STATUSES:
+        if venue_status in PARTIAL_VENUE_STATUSES:
             return ExecutionState.PARTIAL, None
         if (term_state := _classify_venue_status_token(venue_status)) is not None:
             return term_state, venue_status.lower()
@@ -160,8 +147,7 @@ def classify_submission_outcome(
     category_s = (clean_scalar_str(ctx.get("category")) or "").lower()
     reason_s = clean_scalar_str(ctx.get("reason"))
     pre_submit_refused = state_s == "refused" or category_s == "refused_pre_submit"
-    if pre_submit_refused and reason_s and reason_s.lower().startswith("venue_status:"):
-        v_tok = clean_upper_scalar(reason_s.split(":", 1)[1]) or ""
+    if pre_submit_refused and (v_tok := parse_venue_status_reason(reason_s)):
         if (term_state := _classify_venue_status_token(v_tok)) is not None:
             return term_state, reason_s
     submit_attempted = not pre_submit_refused
@@ -338,30 +324,22 @@ def build_ai_enforce_place_kwargs(
     outcome_ctx: dict[str, Any],
     max_slippage_ratio: float = 0.005,
 ) -> dict[str, Any]:
-    """Build canonical AI enforce ``Instrument.place`` kwargs from ``OrderIntent`` + ``ExecutionPolicy``.
-
-    Preserves ``Instrument.place`` pre-queue tracking (custom ``ttl_sec`` + OrderLedger recording)
-    by omitting ``caller_owns_retry``, emits ``module='ai_executor'`` and ``smart=False`` on both
-    LIMIT and MARKET orders, and keeps explicit ``market=not is_limit`` parity.
-    """
+    """Validate AI enforce intent against ``OrderIntent`` + ``ExecutionPolicy`` and build kwargs."""
     limit_flag = _parse_bool_flag(is_limit, False)
-    if limit_flag and safe_pos_float(price, default=None) is None:
-        raise ValueError(f"AI enforce LIMIT intent requires a positive price, got {price!r}")
-
-    ttl_s = safe_pos_float(intent.get("order_ttl_sec"), default=None) if (limit_flag and isinstance(intent, Mapping)) else None
-    prov_obj = getattr(inst, "_provider", None)
-    venue_supports_po = bool(
-        prov_obj is not None
-        and callable(getattr(prov_obj, "supports_post_only", None))
-        and _parse_bool_flag(prov_obj.supports_post_only(), False)
+    place_kwargs = build_ai_enforce_place_kwargs_base(
+        inst=inst,
+        intent=intent,
+        intent_id=intent_id,
+        client_order_id=client_order_id,
+        decision=decision,
+        target_qty=target_qty,
+        price=price,
+        is_limit=limit_flag,
+        bypass_guards=bypass_guards,
+        outcome_ctx=outcome_ctx,
+        max_slippage_ratio=max_slippage_ratio,
     )
-    explicit_po = intent.get("post_only") if isinstance(intent, Mapping) else None
-    crossing_allowed = bool(limit_flag and explicit_po is False)
-    emit_post_only = bool(limit_flag and (isinstance(explicit_po, bool) or venue_supports_po))
-    is_deep_passive = bool(limit_flag and explicit_po is not False and (explicit_po is True or venue_supports_po))
-    preserved_bypass = set(bypass_guards) if isinstance(bypass_guards, Iterator) else bypass_guards
-
-    built = build_producer_place_kwargs(
+    build_producer_intent_and_kwargs(
         owner="ai_executor",
         venue=getattr(inst, "provider_name", None),
         symbol=clean_scalar_str(getattr(inst, "symbol", None)) or "UNKNOWN",
@@ -370,36 +348,15 @@ def build_ai_enforce_place_kwargs(
         limit_price=price,
         reference_price=price,
         is_market=not limit_flag,
-        is_deep_passive=is_deep_passive,
-        crossing_allowed=crossing_allowed,
+        is_deep_passive=bool(place_kwargs.get("post_only") is True),
+        crossing_allowed=bool(limit_flag and place_kwargs.get("post_only") is False),
         wait_for_trend=False,
         intent_id=intent_id,
         client_order_id=client_order_id,
-        ttl_sec=ttl_s,
-        bypass_guards=preserved_bypass,
+        ttl_sec=place_kwargs.get("ttl_sec"),
+        bypass_guards=place_kwargs["bypass_guards"],
         include_intent_id=True,
     )
-    built.pop("caller_owns_retry", None)
-    built.pop("force", None)
-    if not emit_post_only:
-        built.pop("post_only", None)
-
-    place_kwargs: dict[str, Any] = {
-        "side": decision,
-        "qty": target_qty,
-        "price": price,
-        "market": not limit_flag,
-        "enforce_business_minimum": False,
-        "wait_for_trend": False,
-        "regime_context": None,
-        "_outcome_context": outcome_ctx,
-        **built,
-        "intent_id": intent_id,
-        "client_order_id": client_order_id,
-        "bypass_guards": preserved_bypass,
-    }
-    if not limit_flag:
-        place_kwargs["slippage"] = max_slippage_ratio
     return place_kwargs
 
 

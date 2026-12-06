@@ -13,13 +13,10 @@ does not require the SDK or credentials. Unavailable read dependencies generally
 """
 from __future__ import annotations
 
-import contextlib
 import inspect
-import io
 import math
 import os
 import re
-import sys
 import threading
 import time
 from typing import Any, List, Optional, Sequence
@@ -361,40 +358,6 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             return self._log_provider_balance_error(
                 "HL", "get_current_price", symbol, e, fmt="[{tag}] {label}({asset}) failed: {exc}"
             )
-
-    def spot_balances_and_mid(self, coin: str = "HYPE", quote: str = "USDC") -> dict:
-        """Return read-only spot balances and mid price for ``coin``/``quote`` without polluting sys.modules."""
-        saved_common = sys.modules.get("common")
-        had_common = "common" in sys.modules
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                self._load_env()
-                HLClient = _hl_client_module().HLClient
-                addr = self._env_account_address(env=self._hl_env_map())
-                c = HLClient.public(account_address=addr, mainnet=True)
-                ss = c.info.spot_user_state(addr)
-                mid = safe_float(c.spot_mid(c.resolve_spot_pair(coin)), 0.0)
-        finally:
-            if had_common:
-                sys.modules["common"] = saved_common
-            else:
-                sys.modules.pop("common", None)
-        raw_balances = (
-            ss.get("balances")
-            if isinstance(ss, dict) and isinstance(ss.get("balances"), list)
-            else []
-        )
-        coin_u = clean_upper_scalar(coin) or "HYPE"
-        quote_u = clean_upper_scalar(quote) or "USDC"
-        base_qty = next(
-            (safe_nonneg_float(b.get("total"), 0.0) for b in raw_balances if isinstance(b, dict) and clean_upper_scalar(b.get("coin")) == coin_u),
-            0.0,
-        )
-        quote_qty = next(
-            (safe_nonneg_float(b.get("total"), 0.0) for b in raw_balances if isinstance(b, dict) and clean_upper_scalar(b.get("coin")) == quote_u),
-            0.0,
-        )
-        return {"qty": base_qty, "cash_usd": quote_qty, "mid": mid}
 
     def _fetch_price_history(self, symbol: str, lookback_h: float) -> Optional[List]:
         """Fetch ascending granular spot closes over the last ``lookback_h`` hours from Hyperliquid."""
@@ -877,14 +840,8 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                 tok in low
                 for tok in (
                     "order has zero size",
-                    "invalid price",
-                    "invalid size",
                     "min value",
-                    "minimum value",
                     "must be a valid",
-                    "badalopx",
-                    "post only",
-                    "insufficient",
                     "not enough",
                     "permission",
                     "rejected",

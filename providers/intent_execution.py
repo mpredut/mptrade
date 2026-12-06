@@ -36,6 +36,7 @@ from .intent_state import (
     _resolve_clamped_intent_notional,
     ai_intent_client_order_id,
     append_intent_history,
+    build_ai_enforce_place_kwargs_base,
     collect_known_ai_order_ids,
     extract_intent_horizon_hours,
     extract_intent_limit_price,
@@ -57,7 +58,9 @@ from .order_ohlc_utils import (
     extract_orig_qty,
 )
 from .order_status_ssot import (
+    STALE_ACCOUNT_CACHE_REASONS,
     is_active_or_filled_status,
+    is_open_working_status,
     is_cancel_or_expire_status,
     zero_fill_terminal_non_fill_status,
 )
@@ -179,8 +182,6 @@ def record_shadow_intent_observation(
     is_limit: bool = False,
     dispatch_notify_fn: Optional[Callable[..., Any]] = None,
     log: Optional[Any] = None,
-    retry_delay_sec: Optional[float] = None,
-    sleep_fn: Optional[Callable[[float], Any]] = None,
 ) -> dict[str, Any]:
     """Record a shadow-mode intent observation and dispatch notification."""
     guard_allowed = _parse_bool_flag(guard_allowed, False)
@@ -281,51 +282,20 @@ def _build_ai_enforce_place_kwargs(
     outcome_ctx: dict[str, Any],
     max_slippage_ratio: float = AI_MARKET_MAX_SLIPPAGE_RATIO,
 ) -> dict[str, Any]:
-    """Self-contained Layer-3 parity builder for AI enforce ``Instrument.place`` kwargs.
-
-    Layer-6 callers (``orchestratorTrade.autonomous_intent_gateway``) inject the canonical
-    ``order_executor.build_ai_enforce_place_kwargs`` builder so ``providers`` stays strictly
-    acyclic with ``order_executor`` while direct Layer-3 callers preserve identical kwargs.
-    """
-    limit_flag = _parse_bool_flag(is_limit, False)
-    px_f = safe_pos_float(price, default=None)
-    if limit_flag and px_f is None:
-        raise ValueError(f"AI enforce LIMIT intent requires a positive price, got {price!r}")
-
-    ttl_s = safe_pos_float(intent.get("order_ttl_sec"), default=None) if (limit_flag and isinstance(intent, Mapping)) else None
-    prov_obj = getattr(inst, "_provider", None)
-    venue_supports_po = bool(
-        prov_obj is not None
-        and callable(getattr(prov_obj, "supports_post_only", None))
-        and _parse_bool_flag(prov_obj.supports_post_only(), False)
+    """Delegate Layer-3 AI enforce kwargs assembly to canonical ``build_ai_enforce_place_kwargs_base``."""
+    return build_ai_enforce_place_kwargs_base(
+        inst=inst,
+        intent=intent,
+        intent_id=intent_id,
+        client_order_id=client_order_id,
+        decision=decision,
+        target_qty=target_qty,
+        price=price,
+        is_limit=is_limit,
+        bypass_guards=bypass_guards,
+        outcome_ctx=outcome_ctx,
+        max_slippage_ratio=max_slippage_ratio,
     )
-    explicit_po = intent.get("post_only") if isinstance(intent, Mapping) else None
-
-    place_kwargs: dict[str, Any] = {
-        "side": decision,
-        "qty": target_qty,
-        "price": price,
-        "market": not limit_flag,
-        "smart": False,
-        "module": "ai_executor",
-        "enforce_business_minimum": False,
-        "wait_for_trend": False,
-        "intent_id": intent_id,
-        "client_order_id": client_order_id,
-        "regime_context": None,
-        "bypass_guards": bypass_guards,
-        "_outcome_context": outcome_ctx,
-    }
-    if limit_flag:
-        if explicit_po is False:
-            place_kwargs["post_only"] = False
-        elif explicit_po is True or venue_supports_po:
-            place_kwargs["post_only"] = True
-        if ttl_s is not None:
-            place_kwargs["ttl_sec"] = ttl_s
-    else:
-        place_kwargs["slippage"] = max_slippage_ratio
-    return place_kwargs
 
 
 def execute_enforce_intent_order(
@@ -423,7 +393,7 @@ def execute_enforce_intent_order(
             if (
                 stale_cache_retries < 3
                 and refused_state
-                and reason_str in ("account_cache_not_fresh", "account_cache_snapshot_changed")
+                and reason_str in STALE_ACCOUNT_CACHE_REASONS
             ):
                 stale_cache_retries += 1
                 _cleanup_refused_retry_records()
@@ -484,7 +454,7 @@ def execute_enforce_intent_order(
                         else ""
                     )
                     is_resting = (venue_st != "FILLED") and (
-                        is_limit or venue_st in ("NEW", "OPEN", "RESTING", "ACCEPTED", "PENDING", "WORKING")
+                        is_limit or is_open_working_status(venue_st) or venue_st == "ACCEPTED"
                     )
                     _ntfyapi.dispatch_order_event_notification(
                         inst.symbol,

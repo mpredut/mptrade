@@ -26,7 +26,6 @@ from botcore import (
     parse_dotenv,
     parse_ratio_or_pct,
     require_nonneg_float,
-    require_pos_float,
     required_bool_env,
     required_float_env,
     resolve_now_ts,
@@ -34,7 +33,6 @@ from botcore import (
     safe_nonneg_float,
     safe_pos_float,
     secondsToDays,
-    secondsToHours,
     touch_module_heartbeat,
 )
 import cachetrend as cm
@@ -55,7 +53,6 @@ from providers.base import MarketDataProvider
 from providers.order_id_context import extract_client_order_id
 from providers.order_status_ssot import (
     is_filled_venue_status,
-    is_open_working_status,
     is_terminal_non_fill_venue_status,
     is_working_or_pending_venue_status,
 )

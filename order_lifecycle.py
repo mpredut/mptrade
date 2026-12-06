@@ -50,10 +50,10 @@ from notify_engine import ntfyapi as alert
 from providers import order_id_context as rc
 from providers.base import MarketDataProvider
 from providers.order_ohlc_utils import (
-    POST_ONLY_CROSS_TOKENS,
     extract_orig_qty,
     extract_remaining_qty,
 )
+from providers.order_status_ssot import STALE_ACCOUNT_CACHE_REASONS
 from providers.ohlc_utils import ProviderError
 from providers.strategy_executor import (
     capture_submission,
@@ -100,21 +100,6 @@ def _status_from_terminal_payload(payload) -> Optional[OrderStatus]:
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
     return status if status.terminal else None
-
-
-_DEFINITIVE_REFUSAL_TOKENS = (
-    "insufficient funds",
-    "insufficient margin",
-    "order minimum not met",
-    "volume minimum not met",
-    "cost minimum not met",
-    "invalid price",
-    "invalid arguments",
-    "permission denied",
-    "positions limit exceeded",
-    "tick size check failed",
-    *POST_ONLY_CROSS_TOKENS,
-)
 
 
 def propagate_submission_refusal(response, outcome_context):
@@ -461,7 +446,7 @@ class TrackedOrderLifecycle:
             err_text = str(pending.get("submit_error") or pending.get("refusal_reason") or "").lower()
             if (
                 str(pending.get("submission_outcome") or "").strip().lower() == "refused"
-                or any(token in err_text for token in _DEFINITIVE_REFUSAL_TOKENS)
+                or MarketDataProvider._is_definitive_refusal(err_text)
             ):
                 persist(None)
                 return TrackedOrderResult("refused", pending)
@@ -882,10 +867,7 @@ def restore_cancelled_instrument_orders(
             res = place_fn(**place_kw)
             if res:
                 break
-            if attempt < 3 and outcome_ctx.get("reason") in (
-                "account_cache_not_fresh",
-                "account_cache_snapshot_changed",
-            ):
+            if attempt < 3 and outcome_ctx.get("reason") in STALE_ACCOUNT_CACHE_REASONS:
                 eff_sleep(delay)
                 continue
             break

@@ -38,6 +38,24 @@ ACCEPTED_WORKING_VENUE_STATUSES: frozenset[str] = frozenset({
 
 OPEN_WORKING_OR_EMPTY_VENUE_STATUSES: frozenset[str] = ACCEPTED_WORKING_VENUE_STATUSES | frozenset({""})
 
+PARTIAL_VENUE_STATUSES: frozenset[str] = frozenset({
+    "PARTIALLY_FILLED",
+    "PARTIAL",
+})
+
+RETRYABLE_POST_ONLY_VENUE_STATUSES: frozenset[str] = frozenset({
+    "EXPIRED",
+    "CANCELED",
+    "CANCELLED",
+    "POST_ONLY_REJECTED",
+    "BADALOPXREJECTED",
+})
+
+STALE_ACCOUNT_CACHE_REASONS: frozenset[str] = frozenset({
+    "account_cache_not_fresh",
+    "account_cache_snapshot_changed",
+})
+
 CANCEL_OR_EXPIRE_VENUE_STATUSES: frozenset[str] = frozenset({
     "CANCELED",
     "CANCELLED",
@@ -241,15 +259,7 @@ def classify_venue_order_status(
     is_terminal = local_status in TERMINAL_SNAPSHOT_ORDER_STATUSES
     is_filled = local_status == "closed"
     is_terminal_non_fill = local_status in {"canceled", "expired"}
-    is_confirmed_cancel = bool(
-        v_u in {"CANCELED", "CANCELLED", "ARCHIVED_CANCELED"}
-        or (
-            local_status == "canceled"
-            and v_u.endswith(("CANCELED", "CANCELLED", "CANCEL"))
-            and "REJECT" not in v_u
-            and "PENDING" not in v_u
-        )
-    )
+    is_confirmed_cancel = _is_confirmed_cancel_tokens(v_u, local_status)
     return NormalizedVenueStatus(
         local_status=local_status,
         venue_status=venue_status,
@@ -331,17 +341,23 @@ def is_terminal_audit_status(venue_status: object, local_status: object = None) 
     )
 
 
+def _is_confirmed_cancel_tokens(v_u: str, l_lc: str) -> bool:
+    return bool(
+        v_u in {"CANCELED", "CANCELLED", "ARCHIVED_CANCELED"}
+        or (
+            l_lc == "canceled"
+            and v_u.endswith(("CANCELED", "CANCELLED", "CANCEL"))
+            and "REJECT" not in v_u
+            and "PENDING" not in v_u
+        )
+    )
+
+
 def is_confirmed_cancel_order_status(status: object) -> bool:
     """Return True when an ``OrderStatus`` proves a venue cancellation (excluding rejections/pending)."""
-    v_u = _norm_upper_status(getattr(status, "venue_status", None))
-    if v_u in {"CANCELED", "CANCELLED", "ARCHIVED_CANCELED"}:
-        return True
-    s_lc = _norm_lower_status(getattr(status, "status", None))
-    return bool(
-        s_lc == "canceled"
-        and (v_u.endswith("CANCELED") or v_u.endswith("CANCELLED") or v_u.endswith("CANCEL"))
-        and "REJECT" not in v_u
-        and "PENDING" not in v_u
+    return _is_confirmed_cancel_tokens(
+        _norm_upper_status(getattr(status, "venue_status", None)),
+        _norm_lower_status(getattr(status, "status", None)),
     )
 
 
@@ -353,6 +369,44 @@ def is_terminal_non_fill_venue_status(status: object) -> bool:
     if v_u in TERMINAL_CANCEL_VENUE_STATUSES or v_u in {"ARCHIVED_CANCELED", "EXPIRED_IN_MATCH"}:
         return True
     return v_u.endswith(("CANCELED", "CANCELLED", "CANCEL", "EXPIRED", "REJECTED"))
+
+
+def parse_venue_status_reason(reason: object) -> Optional[str]:
+    """Extract uppercase venue status token from ``venue_status:<STATUS>`` reasons, else ``None``."""
+    raw = clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or ""
+    if not raw.lower().startswith("venue_status:"):
+        return None
+    return clean_upper_scalar(raw.split(":", 1)[1]) or ""
+
+
+def is_retryable_post_only_venue_status(status_or_reason: object) -> bool:
+    """Return True when a venue status or ``venue_status:*`` reason is a retryable post-only rejection/expiry."""
+    parsed = parse_venue_status_reason(status_or_reason)
+    v_u = parsed if parsed is not None else _norm_upper_status(status_or_reason)
+    return bool(v_u) and v_u in RETRYABLE_POST_ONLY_VENUE_STATUSES
+
+
+def classify_terminal_non_fill_bucket(
+    status: object, *, include_failed: bool = False
+) -> Optional[str]:
+    """Classify a terminal non-fill venue status into ``EXPIRED``, ``REJECTED``, ``CANCELED``, or ``FAILED``."""
+    v_u = _norm_upper_status(status)
+    if not v_u:
+        return None
+    if v_u in {"CANCELED", "CANCELLED", "CANCELED_OR_EXPIRED", "ARCHIVED_CANCELED"}:
+        return "CANCELED"
+    if is_terminal_non_fill_venue_status(v_u):
+        if v_u == "EXPIRED_IN_MATCH" or v_u.endswith("EXPIRED"):
+            return "EXPIRED"
+        if v_u.endswith("REJECTED"):
+            return "REJECTED"
+        return "CANCELED"
+    if include_failed:
+        if v_u == "REFUSED":
+            return "REJECTED"
+        if v_u in {"FAILED", "ERROR"}:
+            return "FAILED"
+    return None
 
 
 def zero_fill_terminal_non_fill_status(payload: object, *, executed_qty: object = None) -> str:
@@ -459,16 +513,17 @@ def classify_order_evidence_state(
     qty_complete = rq is not None and rq > 0.0 and fq >= rq * FILL_COMPLETE_QTY_RATIO
     qty_strictly_partial = rq is not None and rq > 0.0 and fq < rq * FILL_COMPLETE_QTY_RATIO
 
-    if v_u in {"PARTIALLY_FILLED", "PARTIAL"}:
+    if v_u in PARTIAL_VENUE_STATUSES:
         return "PARTIAL"
-    if v_u in {"EXPIRED", "EXPIRED_IN_MATCH"} or (is_terminal_non_fill_venue_status(v_u) and v_u.endswith("EXPIRED")):
+    term_bucket = classify_terminal_non_fill_bucket(v_u)
+    if term_bucket == "EXPIRED":
         return "EXPIRED"
     if not collapse_cancel_variants:
-        if v_u in {"REPLACED", "REJECTED"}:
-            return v_u
-        if is_terminal_non_fill_venue_status(v_u) and v_u.endswith("REJECTED"):
+        if v_u == "REPLACED":
+            return "REPLACED"
+        if term_bucket == "REJECTED":
             return "REJECTED"
-    if v_u == "REPLACED" or v_u in CANCEL_OR_EXPIRE_VENUE_STATUSES or is_terminal_non_fill_venue_status(v_u):
+    if v_u == "REPLACED" or term_bucket is not None:
         return "CANCELED"
     if v_u and is_open_working_status(v_u, allow_empty=False):
         if not require_qty_match_for_filled and qty_complete:
@@ -505,7 +560,7 @@ def classify_order_lifecycle_state(
         return CanonicalOrderState.PARTIALLY_FILLED if fq > 0.0 else CanonicalOrderState.OPEN_WORKING
     if v_u in ("FILLED", "CLOSED") or l_lc in ("filled", "closed"):
         return CanonicalOrderState.FILLED
-    if v_u == "PARTIALLY_FILLED" or l_lc == "partially_filled":
+    if v_u in PARTIAL_VENUE_STATUSES or l_lc == "partially_filled":
         return CanonicalOrderState.PARTIALLY_FILLED
     if fq > 0.0:
         if oq is not None and fq + 1e-12 < oq and not is_cancel_or_expire_status(v_u, l_lc, include_composite=True):
@@ -515,17 +570,12 @@ def classify_order_lifecycle_state(
         return CanonicalOrderState.FILLED
     if v_u == "REPLACED" or l_lc == "replaced":
         return CanonicalOrderState.REPLACED
-    if v_u == "EXPIRED" or l_lc == "expired":
+    term_bucket = classify_terminal_non_fill_bucket(v_u)
+    if term_bucket == "EXPIRED" or l_lc == "expired":
         return CanonicalOrderState.EXPIRED
-    if v_u == "REJECTED" or l_lc == "rejected":
+    if term_bucket == "REJECTED" or l_lc == "rejected":
         return CanonicalOrderState.REJECTED
-    if v_u in ("CANCELED", "CANCELLED", "CANCELED_OR_EXPIRED") or l_lc in ("canceled", "cancelled", "canceled_or_expired"):
-        return CanonicalOrderState.CANCELED
-    if is_terminal_non_fill_venue_status(v_u):
-        if v_u == "EXPIRED_IN_MATCH" or v_u.endswith("EXPIRED"):
-            return CanonicalOrderState.EXPIRED
-        if v_u.endswith("REJECTED"):
-            return CanonicalOrderState.REJECTED
+    if term_bucket == "CANCELED" or l_lc in ("canceled", "cancelled", "canceled_or_expired"):
         return CanonicalOrderState.CANCELED
     if sub_lc == "refused" or v_u in ("REFUSED", "BLOCKED_BY_GUARD") or l_lc in ("refused", "refused_before_submit"):
         return CanonicalOrderState.REFUSED_PRE_SUBMIT
@@ -556,13 +606,10 @@ def format_prompt_intent_status(
         if in_open_book:
             return "PARTIALLY_FILLED" if fq > 0.0 else "OPEN_RESTING"
         if it_u == "EXECUTED":
-            if fq > 0.0 and (
-                v_u == "PARTIALLY_FILLED"
-                or v_u in TERMINAL_CANCEL_VENUE_STATUSES
-                or is_terminal_non_fill_venue_status(v_u)
-            ):
+            is_term_nf = is_terminal_non_fill_venue_status(v_u)
+            if fq > 0.0 and (v_u == "PARTIALLY_FILLED" or is_term_nf):
                 return "PARTIALLY_FILLED"
-            if v_u in TERMINAL_CANCEL_VENUE_STATUSES or is_terminal_non_fill_venue_status(v_u):
+            if is_term_nf:
                 return v_u
             if is_unfilled_resting_limit:
                 return "OPEN_RESTING"

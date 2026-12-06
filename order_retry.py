@@ -44,11 +44,7 @@ from cachepaths import (
 from order_executor.models import RefusalDisposition
 from order_executor.policy import (
     AMBIGUOUS_SUBMIT_REASONS,
-    DEFERRAL_REASONS,
     MARKET_ESCALATION_RETRY_TTL_SEC,
-    TERMINAL_FILTER_REFUSAL_PREFIXES as _TERMINAL_FILTER_PREFIXES,
-    TERMINAL_FILTER_REFUSAL_REASONS as _TERMINAL_FILTER_REASONS,
-    TERMINAL_FILTER_REFUSAL_SUBSTRINGS as _TERMINAL_FILTER_SUBSTRINGS,
     classify_refusal_disposition,
     is_defer_wait_reason,
     is_terminal_filter_refusal as _policy_is_terminal_filter_refusal,
@@ -58,7 +54,7 @@ from providers import order_id_context as rc
 from providers.base import MarketDataProvider
 from providers.execution_audit import ExecutionAudit, find_order_audit_record
 from providers.order_ohlc_utils import extract_orig_qty
-resolve_order_actor = rc.resolve_order_actor
+from providers.order_status_ssot import STALE_ACCOUNT_CACHE_REASONS
 record_client_order_id = rc.record_client_order_id
 from providers.strategy_executor import OrderStatus
 from state_io import (
@@ -95,12 +91,6 @@ _INVALID_RETRY_CONFIG = [
 if _INVALID_RETRY_CONFIG:
     raise ValueError("Invalid order-retry configuration: " + "; ".join(_INVALID_RETRY_CONFIG))
 
-NON_FAILURE_DEFERRAL_REASONS = DEFERRAL_REASONS
-TERMINAL_FILTER_REFUSAL_REASONS = _TERMINAL_FILTER_REASONS
-TERMINAL_FILTER_REFUSAL_PREFIXES = _TERMINAL_FILTER_PREFIXES
-TERMINAL_FILTER_REFUSAL_SUBSTRINGS = _TERMINAL_FILTER_SUBSTRINGS
-
-
 def is_terminal_filter_refusal(reason) -> bool:
     """Return whether unchanged order data can never pass its venue filters."""
     return _policy_is_terminal_filter_refusal(reason)
@@ -109,16 +99,13 @@ def is_terminal_filter_refusal(reason) -> bool:
 POSSIBLY_SUBMITTED_REASONS = frozenset({""}) | AMBIGUOUS_SUBMIT_REASONS
 
 
-def _record_lifecycle(rec: object, default: str = "submit_pending") -> str:
+def record_lifecycle(rec: object, default: str = "submit_pending") -> str:
     if not isinstance(rec, dict):
         return ""
     raw = rec.get("lifecycle")
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return default
     return s.lower() if (s := clean_scalar_str(raw)) is not None else ""
-
-
-record_lifecycle = _record_lifecycle
 
 
 def submission_requires_reconciliation(rec) -> bool:
@@ -135,7 +122,7 @@ def submission_requires_reconciliation(rec) -> bool:
 
 def is_possibly_submitted(rec):
     """Return whether an intent may already exist at its configured venue."""
-    if _record_lifecycle(rec) != "submit_pending":
+    if record_lifecycle(rec) != "submit_pending":
         return False
     return submission_requires_reconciliation(rec)
 
@@ -276,7 +263,7 @@ def valid_record(rec):
     revision = exact_int(rec.get("revision", 0), default=-1)
     if qty is None or created is None or revision < 0:
         return False
-    lifecycle = _record_lifecycle(rec)
+    lifecycle = record_lifecycle(rec)
     lifecycle_ok = lifecycle in {"awaiting_cancel", "submit_pending", "accepted"}
     if lifecycle == "accepted" and extract_order_id(rec.get("order_id")) is None:
         lifecycle_ok = False
@@ -323,7 +310,7 @@ def _same_deferred_stream(left, right):
     """Return whether two pending pre-submit deferrals represent one current intent."""
     if any(
         not isinstance(item, dict)
-        or _record_lifecycle(item) != "submit_pending"
+        or record_lifecycle(item) != "submit_pending"
         or not _is_consolidated_deferral_reason(item.get("last_failure_reason"))
         for item in (left, right)
     ):
@@ -356,7 +343,7 @@ _PRIOR_VENUE_EVIDENCE_KEYS = (
 
 def _has_prior_venue_evidence(rec):
     """Return whether a record may represent an order or terminal remainder."""
-    if _record_lifecycle(rec) != "submit_pending":
+    if record_lifecycle(rec) != "submit_pending":
         return True
     if any(rec.get(key) not in (None, "", [], {}) for key in _PRIOR_VENUE_EVIDENCE_KEYS):
         return True
@@ -391,7 +378,7 @@ def _set_safe_to_discard(rec, eligible):
 
 def _safe_to_evict_for_capacity(rec):
     """Return whether capacity pressure may safely discard this record."""
-    if _record_lifecycle(rec) != "submit_pending" or any(
+    if record_lifecycle(rec) != "submit_pending" or any(
         key in rec for key in ("claim_token", "claim_revision", "claim_until")
     ):
         return False
@@ -553,7 +540,7 @@ def enqueue(
         if lifecycle == "awaiting_cancel":
             for item in existing:
                 if (
-                    _record_lifecycle(item, default="") == "awaiting_cancel"
+                    record_lifecycle(item, default="") == "awaiting_cancel"
                     and normalize_venue_name(item.get("provider_name")) == provider_key
                     and _canonical_queue_symbol(item.get("symbol")) == sym_key
                     and normalize_side(item.get("side")) == side_u
@@ -617,7 +604,7 @@ def enqueue(
                 if (
                     _canonical_queue_symbol(e.get("symbol")) == sym_key
                     and normalize_side(e.get("side")) == side_u
-                    and _record_lifecycle(e) == "submit_pending"
+                    and record_lifecycle(e) == "submit_pending"
                     and (not provider_key or not e_provider or provider_key == e_provider)
                 ):
                     e["requested_price"] = requested_price
@@ -674,7 +661,7 @@ def enqueue(
         if RETRY_MAX_QUEUE > 0 and len(existing) >= RETRY_MAX_QUEUE:
             pending = [
                 (index, item) for index, item in enumerate(existing)
-                if _record_lifecycle(item) == "submit_pending"
+                if record_lifecycle(item) == "submit_pending"
                 and _safe_to_evict_for_capacity(item)
             ]
             deferred = [
@@ -831,7 +818,7 @@ def _safe_load_all() -> list:
 def _active_order_keys(r: dict) -> tuple[str, ...]:
     if not isinstance(r, dict):
         return ()
-    lc = _record_lifecycle(r, default="")
+    lc = record_lifecycle(r, default="")
     if lc != "accepted" and not (lc == "submit_pending" and r.get("order_id") is None):
         return ()
     raw_cid = record_client_order_id(r)
@@ -1018,7 +1005,7 @@ def get_accepted_order_ids_for_owner(symbol: str, owner: str) -> list:
     out = []
     for r in _safe_load_all():
         if (
-            _record_lifecycle(r, default="") == "accepted"
+            record_lifecycle(r, default="") == "accepted"
             and _canonical_queue_symbol(r.get("symbol")) == target_sym
         ):
             oid_str = extract_order_id(r.get("order_id"))
@@ -1142,7 +1129,7 @@ def _without_superseded_accepted(
         item for item in items
         if item.get("id") == keep_id
         or not (
-            _record_lifecycle(item, default="") == "accepted"
+            record_lifecycle(item, default="") == "accepted"
             and _canonical_queue_symbol(item.get("symbol")) == replaced_symbol
             and extract_order_id(item.get("order_id"), default="") == replaced_order_id
         )
@@ -1332,7 +1319,7 @@ def mark_claimed_submission_absent(claimed):
                 and exact_int(rec.get("revision"), 0) == exact_int(claimed.get("claim_revision"), -1)
             ):
                 continue
-            lifecycle = _record_lifecycle(rec, default="")
+            lifecycle = record_lifecycle(rec, default="")
             if lifecycle not in {"submit_pending", "awaiting_cancel"}:
                 break
             rec["submission_state"] = "refused"
@@ -1375,7 +1362,7 @@ def activate_claimed_replacement(claimed, qty, now=None, *, rotate_client_order_
                 and exact_int(rec.get("revision"), 0) == exact_int(claimed.get("claim_revision"), -1)
             ):
                 continue
-            if _record_lifecycle(rec, default="") != "awaiting_cancel":
+            if record_lifecycle(rec, default="") != "awaiting_cancel":
                 break
             current_qty = safe_nonneg_float(rec.get("qty"), default=0.0)
             if qty > current_qty + max(1e-12, current_qty * 1e-9):
@@ -1450,11 +1437,11 @@ def resolve_accepted_order(symbol, order_id) -> bool:
             _canonical_queue_symbol(rec.get("symbol")) == target_sym
             and (
                 (
-                    _record_lifecycle(rec, default="") == "accepted"
+                    record_lifecycle(rec, default="") == "accepted"
                     and extract_order_id(rec.get("order_id")) == target_oid
                 )
                 or (
-                    _record_lifecycle(rec, default="") == "awaiting_cancel"
+                    record_lifecycle(rec, default="") == "awaiting_cancel"
                     and extract_order_id(rec.get("replaces_order_id")) == target_oid
                     and (clean_scalar_str(rec.get("submission_state")) or "").lower()
                     not in {"producer_claimed", "unknown"}
@@ -1462,7 +1449,7 @@ def resolve_accepted_order(symbol, order_id) -> bool:
             )
         )
     )
-    accepted_removed = [rec for rec in removed_records if _record_lifecycle(rec, default="") == "accepted"]
+    accepted_removed = [rec for rec in removed_records if record_lifecycle(rec, default="") == "accepted"]
     if accepted_removed:
         try:
             audit = ExecutionAudit()
@@ -1502,7 +1489,7 @@ def advance_claimed_status(claimed: dict, status: OrderStatus, now=None) -> Outb
     """Persist one accepted order-status transition without venue I/O."""
     if not isinstance(status, OrderStatus):
         raise TypeError("status must be OrderStatus")
-    if _record_lifecycle(claimed, default="") != "accepted":
+    if record_lifecycle(claimed, default="") != "accepted":
         raise ValueError("status transition requires an accepted claimed record")
 
     if not status.terminal:
@@ -1589,7 +1576,7 @@ def is_safe_to_supersede_record(rec: object) -> bool:
     """Return True iff ``rec`` may be safely discarded as superseded without dropping an accepted or in-flight order."""
     if not isinstance(rec, dict):
         return False
-    lc = _record_lifecycle(rec)
+    lc = record_lifecycle(rec)
     if lc not in ("submit_pending", "awaiting_cancel"):
         return False
     if lc == "submit_pending":
@@ -1618,7 +1605,7 @@ def resolve(symbol, side):
             lambda rec: (
                 _canonical_queue_symbol(rec.get("symbol")) == target_sym
                 and normalize_side(rec.get("side")) == side_u
-                and _record_lifecycle(rec) == "submit_pending"
+                and record_lifecycle(rec) == "submit_pending"
                 and is_safe_to_supersede_record(rec)
             )
         )
@@ -1698,7 +1685,7 @@ def is_expired(rec, now=None):
     if not isinstance(rec, dict):
         return True
     if (
-        _record_lifecycle(rec) in {"accepted", "awaiting_cancel"}
+        record_lifecycle(rec) in {"accepted", "awaiting_cancel"}
         or is_possibly_submitted(rec)
     ):
         return False
@@ -1737,9 +1724,6 @@ def opt_nonneg_ts(rec: dict, key: str) -> Optional[float]:
     return 0.0 if val is None else safe_nonneg_float(val, default=None)
 
 
-_opt_nonneg_ts = opt_nonneg_ts
-
-
 def _clean_id_set(items) -> set[str]:
     if items is None or isinstance(items, (bool, dict)):
         return set()
@@ -1762,19 +1746,19 @@ def is_due(rec, now=None, *, poll_interval_sec=None):
     if not isinstance(rec, dict):
         return False
     now_f = safe_nonneg_float(time.time() if now is None else now, default=None)
-    claim_until = _opt_nonneg_ts(rec, "claim_until")
-    created = _opt_nonneg_ts(rec, "created_ts")
+    claim_until = opt_nonneg_ts(rec, "claim_until")
+    created = opt_nonneg_ts(rec, "created_ts")
     if now_f is None or claim_until is None or created is None:
         return False
-    lifecycle = _record_lifecycle(rec)
+    lifecycle = record_lifecycle(rec)
     if lifecycle in {"accepted", "awaiting_cancel"}:
-        last_st = _opt_nonneg_ts(rec, "last_status_ts")
-        acc_ts = _opt_nonneg_ts(rec, "accepted_ts")
+        last_st = opt_nonneg_ts(rec, "last_status_ts")
+        acc_ts = opt_nonneg_ts(rec, "accepted_ts")
         if last_st is None or acc_ts is None:
             return False
         base = max(last_st, acc_ts, created)
     else:
-        last_att = _opt_nonneg_ts(rec, "last_attempt_ts")
+        last_att = opt_nonneg_ts(rec, "last_attempt_ts")
         if last_att is None:
             return False
         base = max(last_att, created)
@@ -1786,12 +1770,7 @@ def is_due(rec, now=None, *, poll_interval_sec=None):
         (
             lifecycle == "submit_pending"
             and (
-                rec_reason in {
-                    "account_cache_not_fresh",
-                    "account_cache_snapshot_changed",
-                    "trend_deferred",
-                    "defer_wait",
-                }
+                rec_reason in (STALE_ACCOUNT_CACHE_REASONS | {"trend_deferred"})
                 or is_defer_wait_reason(rec_reason)
                 or rec_kind in {"monitor_order_replace", "monitor_order_replace_market"}
                 or resolve_record_ttl(rec) <= RETRY_INTERVAL_SEC
@@ -1854,7 +1833,7 @@ def discard_refused_intent_records(intent_id: str) -> list[str]:
             isinstance(rec, dict)
             and clean_order_id(rec.get("id")) is not None
             and clean_order_id(rec.get("intent_id")) == iid_str
-            and _record_lifecycle(rec) == "submit_pending"
+            and record_lifecycle(rec) == "submit_pending"
             and (
                 (clean_scalar_str(rec.get("submission_state")) or "").lower() == "refused"
                 or (
@@ -1924,7 +1903,7 @@ def discard_superseded_symbol_records(
             "clientOrderId": record_client_order_id(rec) or clean_order_id(rec.get("prefix")) or "",
             "intent_id": clean_order_id(rec.get("intent_id")) or "",
         }
-        is_ai_rec = resolve_order_actor(rec_probe, ai_oids) == "AI"
+        is_ai_rec = rc.resolve_order_actor(rec_probe, ai_oids) == "AI"
         return bool(is_ai_rec or include_bots_b)
 
     removed = _remove_matching_locked(_matches_superseded)

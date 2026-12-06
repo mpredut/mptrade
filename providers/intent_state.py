@@ -7,6 +7,7 @@ Durable JSON persistence wrappers live in ``providers/intent_state_store.py`` an
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from functools import lru_cache
 from typing import Any, Callable, Mapping, Optional
 
@@ -1010,6 +1011,62 @@ def order_matches_intent_client_id(
     return bool(allow_untagged_ai_actor and resolve_order_actor(order) == "AI")
 
 
+def build_ai_enforce_place_kwargs_base(
+    *,
+    inst: Any,
+    intent: Mapping[str, Any],
+    intent_id: str,
+    client_order_id: str,
+    decision: str,
+    target_qty: float,
+    price: float,
+    is_limit: bool,
+    bypass_guards: Any,
+    outcome_ctx: dict[str, Any],
+    max_slippage_ratio: float = 0.005,
+) -> dict[str, Any]:
+    """Single pure Layer-3 kwargs assembler for AI enforce ``Instrument.place`` calls."""
+    limit_flag = _parse_bool_flag(is_limit, False)
+    if limit_flag and safe_pos_float(price, default=None) is None:
+        raise ValueError(f"AI enforce LIMIT intent requires a positive price, got {price!r}")
+
+    ttl_s = safe_pos_float(intent.get("order_ttl_sec"), default=None) if (limit_flag and isinstance(intent, Mapping)) else None
+    prov_obj = getattr(inst, "_provider", None)
+    venue_supports_po = bool(
+        prov_obj is not None
+        and callable(getattr(prov_obj, "supports_post_only", None))
+        and _parse_bool_flag(prov_obj.supports_post_only(), False)
+    )
+    explicit_po = intent.get("post_only") if isinstance(intent, Mapping) else None
+    preserved_bypass = set(bypass_guards) if isinstance(bypass_guards, Iterator) else bypass_guards
+
+    place_kwargs: dict[str, Any] = {
+        "side": decision,
+        "qty": target_qty,
+        "price": price,
+        "market": not limit_flag,
+        "smart": False,
+        "module": "ai_executor",
+        "enforce_business_minimum": False,
+        "wait_for_trend": False,
+        "intent_id": intent_id,
+        "client_order_id": client_order_id,
+        "regime_context": None,
+        "bypass_guards": preserved_bypass,
+        "_outcome_context": outcome_ctx,
+    }
+    if limit_flag:
+        if explicit_po is False:
+            place_kwargs["post_only"] = False
+        elif explicit_po is True or venue_supports_po:
+            place_kwargs["post_only"] = True
+        if ttl_s is not None:
+            place_kwargs["ttl_sec"] = ttl_s
+    else:
+        place_kwargs["slippage"] = max_slippage_ratio
+    return place_kwargs
+
+
 __all__ = [
     "_clean_intent_symbol",
     "_extract_intent_id",
@@ -1020,6 +1077,7 @@ __all__ = [
     "_resolve_clamped_intent_notional",
     "ai_intent_client_order_id",
     "append_intent_history",
+    "build_ai_enforce_place_kwargs_base",
     "collect_canceled_order_ids",
     "collect_known_ai_order_ids",
     "decision_has_cancel_directive",

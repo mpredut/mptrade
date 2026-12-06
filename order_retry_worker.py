@@ -45,6 +45,7 @@ from order_executor.models import RefusalDisposition
 from order_executor.policy import (
     REPLACE_BYPASS_GUARDS,
     classify_refusal_disposition,
+    is_retryable_post_only_venue_refusal,
     resolve_execution_policy,
 )
 import order_retry as oq
@@ -52,7 +53,10 @@ from providers.execution_audit import ExecutionAudit
 from providers.market_api import api as mkt, resolve_symbol_provider_name
 from providers.order_id_context import record_client_order_id
 from providers.order_ohlc_utils import is_post_only_cross_refusal
-from providers.order_status_ssot import is_confirmed_cancel_order_status
+from providers.order_status_ssot import (
+    is_confirmed_cancel_order_status,
+    parse_venue_status_reason,
+)
 from providers.quantity import resolve_assets
 from providers.venue_fee_maintenance import compute_near_market_limit_price
 from state_io import (
@@ -246,12 +250,6 @@ def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: f
     retry_stage = "standard"
     eff_kind = clean_scalar_str(r.get("kind")) or clean_scalar_str(kwargs.get("kind")) or ""
     is_replace = "monitor_order_replace" in eff_kind
-    owner = oq.infer_concrete_record_owner(r)
-    policy = resolve_execution_policy(
-        owner,
-        kind=eff_kind,
-        is_forced=_parse_bool_flag(kwargs.get("force"), False),
-    )
     if is_replace or fixed_limit:
         kwargs["wait_for_trend"] = _parse_bool_flag(kwargs.get("wait_for_trend"), not fixed_limit)
     else:
@@ -267,9 +265,6 @@ def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: f
         )
         if side_u == "SELL":
             kwargs["allow_math_reference_sell"] = True
-    elif retry_stage == "salvage" and side_u == "SELL" and policy.allow_salvage_loss_bypass:
-        kwargs["bypass_guards"] = sorted(_normalize_bypass_set(kwargs.get("bypass_guards")) | {"G_PROF", "math_reference"})
-        kwargs["allow_math_reference_sell"] = True
     return side_u, age_sec, age_progress, retry_stage
 
 
@@ -672,18 +667,12 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         refusal_reason, submit_attempted=(submission_state != "refused")
     )
     rec_kind_lc = (clean_scalar_str(r.get("kind")) or "").lower()
-    reason_lc = str(refusal_reason or "").lower()
-    is_venue_status_fail = reason_lc.startswith("venue_status:")
-    eff_post_only = _parse_bool_flag(outcome_context.get("post_only"), kwargs.get("post_only") is True)
-    is_post_only_venue_cross = (
-        eff_post_only
-        and reason_lc in {
-            "venue_status:expired",
-            "venue_status:canceled",
-            "venue_status:cancelled",
-            "venue_status:post_only_rejected",
-            "venue_status:badalopxrejected",
-        }
+    is_venue_status_fail = parse_venue_status_reason(refusal_reason) is not None
+    eff_post_only = _parse_bool_flag(
+        outcome_context.get("post_only"), _parse_bool_flag(kwargs.get("post_only"), False)
+    )
+    is_post_only_venue_cross = is_retryable_post_only_venue_refusal(
+        refusal_reason, post_only=eff_post_only
     )
     retryable_post_only_cross = (
         (is_post_only_cross_refusal(refusal_reason) or is_post_only_venue_cross)
@@ -697,7 +686,6 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         and not retryable_post_only_cross
         and (
             disposition == RefusalDisposition.REJECTED_PERMANENT
-            or oq.is_terminal_filter_refusal(refusal_reason)
             or is_venue_status_fail
         )
     ):

@@ -29,10 +29,6 @@ from .intent_state import (
     intent_venue_client_order_ids,
 )
 from .intent_telemetry import (  # noqa: F401
-    _attach_intent_age_fields,
-    _filter_intents_by_scope,
-    _is_open_resting_detail,
-    _resolve_executed_open_resting_detail,
     _resolve_intent_execution_details,
     build_last_cycle_execution_status,
     summarize_recent_ai_intents,
@@ -48,7 +44,6 @@ from .order_ledger import OrderLedgerReader
 from .order_ohlc_utils import extract_executed_qty
 from .order_status_ssot import (
     ACCEPTED_WORKING_VENUE_STATUSES,
-    CANCEL_OR_EXPIRE_VENUE_STATUSES,
     OPEN_WORKING_OR_EMPTY_VENUE_STATUSES,
     RECONCILABLE_AI_INTENT_STATUSES,
     TERMINAL_CANCEL_VENUE_STATUSES,
@@ -73,14 +68,6 @@ def _classify_audit_fill_state(
     norm_st = "PARTIALLY_FILLED" if is_partial else "FILLED"
     is_term = norm_st == "FILLED" or (ev == "order_terminal" and is_cancel_or_expire)
     return norm_st, is_term
-
-
-def _is_terminal_fill_record(rec: dict[str, Any]) -> bool:
-    v_stat, l_stat, *_, is_fill = _extract_audit_fill_metrics(rec)
-    if not is_fill:
-        return False
-    _, is_term = _classify_audit_fill_state(str(rec.get("event") or ""), v_stat, l_stat)
-    return is_term
 
 
 def _fill_record_rank(rec: dict[str, Any]) -> tuple[int, int, float, float]:
@@ -444,11 +431,7 @@ def _apply_failed_intent_audit_record(
     if is_cancel_terminal:
         if st_up == "FAILED":
             return False
-        raw_v_status = (
-            v_stat
-            if (v_stat in CANCEL_OR_EXPIRE_VENUE_STATUSES or is_terminal_non_fill_venue_status(v_stat))
-            else l_stat.upper()
-        )
+        raw_v_status = v_stat if is_terminal_non_fill_venue_status(v_stat) else l_stat.upper()
         target_state, action_lbl, reason_val = "FAILED", "RECONCILED_TERMINAL", raw_v_status
         is_term = ev == "order_terminal"
         exec_qty_s, quote_qty_s = "0", ""
@@ -550,11 +533,7 @@ def _apply_executed_intent_audit_record(
             and rec_ts is not None
         )
     ):
-        norm_cancel = (
-            v_stat
-            if (v_stat in CANCEL_OR_EXPIRE_VENUE_STATUSES or is_terminal_non_fill_venue_status(v_stat))
-            else "CANCELED"
-        )
+        norm_cancel = v_stat if is_terminal_non_fill_venue_status(v_stat) else "CANCELED"
         exec_pay["status"] = norm_cancel
         if ev in ("order_terminal", "cancel_accepted"):
             if rec_ts is not None:
@@ -655,12 +634,7 @@ def reconcile_intents_from_execution_audit(
 
 
 __all__ = [
-    "_attach_intent_age_fields",
     "_classify_audit_fill_state",
-    "_filter_intents_by_scope",
-    "_is_open_resting_detail",
-    "_is_terminal_fill_record",
-    "_resolve_executed_open_resting_detail",
     "_resolve_intent_execution_details",
     "build_last_cycle_execution_status",
     "reconcile_intents_from_execution_audit",

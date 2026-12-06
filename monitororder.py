@@ -1,5 +1,4 @@
 from collections import OrderedDict
-import sys
 import time
 
 # Project imports.
@@ -8,7 +7,6 @@ from intelligence import resolve_cached_volatility_1h_pct
 import instrument_registry as sym
 from providers import order_id_context as rc
 from providers.order_ohlc_utils import extract_orig_qty, extract_remaining_qty
-extract_client_order_id = rc.extract_client_order_id
 from cachepaths import normalize_venue_name, split_symbol_assets
 from providers.market_api import (  # Single guarded proxy (Instrument.place).
     api as mkt,
@@ -16,7 +14,10 @@ from providers.market_api import (  # Single guarded proxy (Instrument.place).
 )
 api = mkt
 from providers.ohlc_utils import ProviderError
-from providers.order_status_ssot import is_confirmed_cancel_order_status
+from providers.order_status_ssot import (
+    is_confirmed_cancel_order_status,
+    parse_venue_status_reason,
+)
 from providers.strategy_executor import SubmissionRefused
 from providers.venue_fee_maintenance import (
     allows_near_market_crossing,
@@ -66,7 +67,6 @@ MIN_PROC = order_lifecycle.MONITOR_MIN_PROC
 TICK_CUSHION = order_lifecycle.MONITOR_TICK_CUSHION
 MAX_PROC = order_lifecycle.MONITOR_MAX_PROC
 INITIAL_MAX_PROC = order_lifecycle.MONITOR_INITIAL_MAX_PROC
-MID_PROC = order_lifecycle.MONITOR_MID_PROC
 REPRICE_OFFSET = MIN_PROC / 100.0
 MAX_TRACKED_ORDER_IDS = 10_000
 MONITOR_OPEN_ORDER_INTERVAL = required_int_env("MONITOR_OPEN_ORDER_INTERVAL")
@@ -1100,7 +1100,7 @@ def _dispatch_native_or_cancel_replace(
                 "before any further submission."
             )
             return
-        native_venue_rejected = native_refused and native_reason.startswith("venue_status:")
+        native_venue_rejected = native_refused and parse_venue_status_reason(native_reason) is not None
         if native_refused and not native_venue_rejected and native_reason not in {"replace_not_attempted", "replace_cancel_only"}:
             order_retry.complete_claim(replacement_claim, "success")
             cd_sec, cd_tier = _record_reprice_refusal_cooldown(oid_str, native_reason or "refused")
@@ -1284,7 +1284,7 @@ def _dispatch_native_or_cancel_replace(
             replacement_claim, claim_outcome,
             failure_reason=failure_reason,
             submission_state=submission_state,
-            rotate_client_order_id=bool(claim_outcome == "failure" and failure_reason.startswith("venue_status:")))
+            rotate_client_order_id=bool(claim_outcome == "failure" and parse_venue_status_reason(failure_reason) is not None))
         if terminal_pre_submit_refusal:
             _clear_initial_order_price(initial_prices, order_id, oid_str)
             print(
@@ -1357,7 +1357,7 @@ def monitor_open_orders_by_type(
     Each replacement is persisted as ``awaiting_cancel`` before the old venue
     order is touched. Only explicit venue confirmation of cancellation makes that
     durable record submittable. ``failed_orders`` remains a compatibility-only
-    argument for old callers; this function neither writes nor drains it.
+    argument for legacy callers; this function neither writes nor drains it.
     """
     if clean_upper_scalar(symbol) is None:
         return
@@ -1434,7 +1434,7 @@ def monitor_open_orders_by_type(
         if not oid_str:
             print(f"Invalid order ID ({order_id}) for {symbol}, skipping.")
             continue
-        cid = extract_client_order_id(order, default="") or ""
+        cid = rc.extract_client_order_id(order, default="") or ""
         order_ts = extract_timestamp_s(order, default=0.0) or 0.0
         owner = order_retry.resolve_tracked_order_owner(
             oid_str,

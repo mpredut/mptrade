@@ -52,10 +52,10 @@ from providers.order_id_context import (
     resolve_order_owner,
 )
 from providers.order_status_ssot import (
-    CANCEL_OR_EXPIRE_VENUE_STATUSES,
     FILL_COMPLETE_QTY_RATIO,
     TERMINAL_AUDIT_VENUE_STATUSES,
     classify_order_evidence_state,
+    classify_terminal_non_fill_bucket,
     is_open_working_status,
     is_terminal_non_fill_venue_status,
 )
@@ -577,7 +577,7 @@ def _normalize_terminal_venue_status(terminal_state: str, raw_vst: Optional[str]
         OrderLedgerState.REPLACED.value,
         OrderLedgerState.REJECTED.value,
     }:
-        if vst and (vst in CANCEL_OR_EXPIRE_VENUE_STATUSES or is_terminal_non_fill_venue_status(vst)):
+        if vst and is_terminal_non_fill_venue_status(vst):
             return vst
         return st
     if st == OrderLedgerState.FAILED.value:
@@ -1161,10 +1161,8 @@ def ledger_row_to_audit_record(
         elif ev == OrderEventType.RECOVERED.value:
             ev_out = "order_recovered"
         elif ev == OrderEventType.STATUS.value:
-            is_non_fill_term = bool(
-                vst_out and (vst_out in CANCEL_OR_EXPIRE_VENUE_STATUSES or is_terminal_non_fill_venue_status(vst_out))
-            )
-            is_term_vst = bool(vst_out and (vst_out in TERMINAL_AUDIT_VENUE_STATUSES or is_non_fill_term))
+            term_bucket = classify_terminal_non_fill_bucket(vst_out) if vst_out else None
+            is_term_vst = bool(vst_out and (vst_out in TERMINAL_AUDIT_VENUE_STATUSES or term_bucket is not None))
             ev_out = (
                 "order_terminal_retry"
                 if (is_retry_ev and is_term_vst)
@@ -1172,13 +1170,8 @@ def ledger_row_to_audit_record(
             )
             if vst_out in {"FILLED", "CLOSED"}:
                 status_out = "closed"
-            elif is_non_fill_term:
-                if "EXPIRED" in vst_out:
-                    status_out = "expired"
-                elif "REJECTED" in vst_out:
-                    status_out = "rejected"
-                else:
-                    status_out = "canceled"
+            elif term_bucket is not None:
+                status_out = term_bucket.lower()
             else:
                 status_out = "open"
         elif ev == OrderEventType.RECONCILED_FILLED.value:
