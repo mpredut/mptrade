@@ -54,6 +54,10 @@ _REQUIRED_CFG_KEYS: tuple[str, ...] = (
 )
 
 _HTTP_TIMEOUT_SEC: float = 15.0
+_PIA_HTTP_HEADERS: dict[str, str] = {
+    "User-Agent": "privateinternetaccess.com/3.7.2",
+    "Accept": "application/json",
+}
 
 
 def load_credentials_health_config(
@@ -196,8 +200,12 @@ class AllVenuesCredentialProbe(VenueCredentialProbeBase):
             return list(self._providers_fn() or ())
         from providers.market_api import api as mkt_api
 
-        fn = getattr(mkt_api, "providers", None)
-        return list(fn() or ()) if callable(fn) else []
+        raw = getattr(mkt_api, "providers", None)
+        if callable(raw):
+            return list(raw() or ())
+        if isinstance(raw, (list, tuple)):
+            return list(raw)
+        return []
 
     def probe(self, *, now_ts: float, cfg: Mapping[str, Any]) -> list[dict[str, Any]]:
         warn_d = safe_pos_float(cfg.get("warn_days"), default=14.0) or 14.0
@@ -278,6 +286,13 @@ class PiaVpnAccountProbe(InfraAccountProbeBase):
         except ValueError:
             return None
 
+    @staticmethod
+    def _is_waf_block_403(status_code: int, body: bytes) -> bool:
+        if status_code != 403 or not body:
+            return False
+        low = body.decode("utf-8", errors="ignore").lower()
+        return any(tok in low for tok in ("error code:", "cloudflare", "<html", "access denied by"))
+
     def _probe_account(
         self,
         *,
@@ -293,7 +308,7 @@ class PiaVpnAccountProbe(InfraAccountProbeBase):
             headers=auth_headers,
             timeout=_HTTP_TIMEOUT_SEC,
         )
-        if status_code in (401, 403):
+        if status_code == 401 or (status_code == 403 and not self._is_waf_block_403(status_code, body)):
             return _normalize_probe_report(
                 {
                     "target": "pia_account",
@@ -428,7 +443,7 @@ class PiaVpnAccountProbe(InfraAccountProbeBase):
             payload={"tokens": [tok for _, _, _, tok in dip_specs]},
             timeout=_HTTP_TIMEOUT_SEC,
         )
-        if status_code in (401, 403):
+        if status_code == 401 or (status_code == 403 and not self._is_waf_block_403(status_code, body)):
             return [
                 _normalize_probe_report(
                     {
@@ -631,10 +646,11 @@ class PiaVpnAccountProbe(InfraAccountProbeBase):
         tok_status, tok_body = self._http_fn(
             "POST",
             f"{base_url}/token",
+            headers=dict(_PIA_HTTP_HEADERS),
             form={"username": user, "password": password},
             timeout=_HTTP_TIMEOUT_SEC,
         )
-        if tok_status in (401, 403):
+        if tok_status == 401 or (tok_status == 403 and not self._is_waf_block_403(tok_status, tok_body)):
             return [_normalize_probe_report(
                 {
                     "target": "pia_account",
@@ -681,7 +697,7 @@ class PiaVpnAccountProbe(InfraAccountProbeBase):
                 checked_ts=now_ts,
             )]
 
-        auth_headers = {"Authorization": f"Token {token}"}
+        auth_headers = {**_PIA_HTTP_HEADERS, "Authorization": f"Token {token}"}
         reports: list[dict[str, Any]] = [
             self._probe_account(
                 base_url=base_url,

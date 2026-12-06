@@ -941,6 +941,17 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                 "alert": False,
                 "message": "Hyperliquid signer or account address unavailable.",
             }
+        if not (acct_addr.lower().startswith("0x") and len(acct_addr) == 42):
+            return {
+                "venue": "hyperliquid",
+                "status": "invalid_key",
+                "severity": "critical",
+                "alert": True,
+                "message": (
+                    f"Hyperliquid HL_ACCOUNT_ADDRESS has invalid length ({len(acct_addr)} chars; expected 42-char 0x address). "
+                    "Verify HL_ACCOUNT_ADDRESS in hyperliquid/.env."
+                ),
+            }
         # Main account private key (non-agent) does not expire via extra_agents.
         if signer_addr.lower() == acct_addr.lower():
             return {

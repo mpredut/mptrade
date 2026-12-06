@@ -68,7 +68,7 @@ def test_binance_provider_check_execution_auth_health(monkeypatch) -> None:
 
     fake_bapi = SimpleNamespace(
         client=SimpleNamespace(
-            get_account_api_restrictions=lambda: (_ for _ in ()).throw(_Err2015("APIError(code=-2015): Invalid API-key, IP, or permissions"))
+            get_account_api_permissions=lambda: (_ for _ in ()).throw(_Err2015("APIError(code=-2015): Invalid API-key, IP, or permissions"))
         )
     )
     monkeypatch.setattr(bp_mod, "_get_bapi", lambda: fake_bapi)
@@ -78,7 +78,7 @@ def test_binance_provider_check_execution_auth_health(monkeypatch) -> None:
     assert rep_2015["alert"] is True
 
     # 2. Spot trading permission disabled -> critical permission_error
-    fake_bapi.client.get_account_api_restrictions = lambda: {
+    fake_bapi.client.get_account_api_permissions = lambda: {
         "ipRestrict": True,
         "enableSpotAndMarginTrading": False,
     }
@@ -87,7 +87,7 @@ def test_binance_provider_check_execution_auth_health(monkeypatch) -> None:
     assert rep_perm["alert"] is True
 
     # 3. 90-day unrestricted-IP expiry within warn window (8 days)
-    fake_bapi.client.get_account_api_restrictions = lambda: {
+    fake_bapi.client.get_account_api_permissions = lambda: {
         "ipRestrict": False,
         "enableSpotAndMarginTrading": True,
         "tradingAuthorityExpirationTime": int((now_s + 8.0 * 86400.0) * 1000),
@@ -99,7 +99,7 @@ def test_binance_provider_check_execution_auth_health(monkeypatch) -> None:
     assert rep_warn["remaining_days"] == pytest.approx(8.0)
 
     # 4. Broken Ed25519 WS key when BINANCE_API_KEY_WS is configured -> invalid_key
-    fake_bapi.client.get_account_api_restrictions = lambda: {
+    fake_bapi.client.get_account_api_permissions = lambda: {
         "ipRestrict": True,
         "enableSpotAndMarginTrading": True,
     }
@@ -127,7 +127,7 @@ def test_binance_provider_check_execution_auth_health(monkeypatch) -> None:
     assert rep_ok["ws_ed25519_ok"] is True
 
     # 6. Transient network error -> check_error (no false alert)
-    fake_bapi.client.get_account_api_restrictions = lambda: (_ for _ in ()).throw(TimeoutError("read timed out"))
+    fake_bapi.client.get_account_api_permissions = lambda: (_ for _ in ()).throw(TimeoutError("read timed out"))
     rep_net = prov.check_execution_auth_health(now_ts=now_s)
     assert rep_net["status"] == "check_error"
     assert rep_net["alert"] is False
@@ -222,11 +222,12 @@ def test_pia_vpn_account_and_dedicated_ip_expiry_probe() -> None:
     }
 
     def _mock_http(method, url, headers=None, payload=None, form=None, timeout=None):
+        assert isinstance(headers, dict) and headers.get("User-Agent"), "explicit User-Agent required to avoid Cloudflare 1010"
         if url.endswith("/token"):
             assert form == {"username": "p1234567", "password": "super-secret-pass"}
             return 200, json.dumps({"token": "tok_xyz"}).encode()
         if url.endswith("/account"):
-            assert headers == {"Authorization": "Token tok_xyz"}
+            assert headers.get("Authorization") == "Token tok_xyz"
             return 200, json.dumps({
                 "plan": "yearly",
                 "active": True,
@@ -236,6 +237,7 @@ def test_pia_vpn_account_and_dedicated_ip_expiry_probe() -> None:
                 "expiration_time": int(now_s + 9.0 * 86400.0),
             }).encode()
         if url.endswith("/dedicated_ip"):
+            assert headers.get("Authorization") == "Token tok_xyz"
             assert payload == {"tokens": ["DIP_SECRET_DE_TOKEN", "DIP_SECRET_BE_TOKEN"]}
             return 200, json.dumps([
                 {
@@ -286,6 +288,32 @@ def test_pia_vpn_account_and_dedicated_ip_expiry_probe() -> None:
     assert len(rep_401) == 1
     assert rep_401[0]["status"] == "auth_failed"
     assert rep_401[0]["alert"] is True
+
+    # Verify Cloudflare WAF 403 (error code: 1010) is treated as transient check_error, not false auth_failed
+    probe_cf = PiaVpnAccountProbe(
+        http_fn=lambda *_a, **_kw: (403, b"error code: 1010\n"),
+        secret_getter=lambda k: secrets.get(k, ""),
+    )
+    rep_cf = probe_cf.probe(now_ts=now_s, cfg=cfg)
+    assert len(rep_cf) == 1
+    assert rep_cf[0]["status"] == "check_error"
+    assert rep_cf[0]["alert"] is False
+
+
+def test_all_venues_probe_resolves_market_api_providers_property(monkeypatch) -> None:
+    """AllVenuesCredentialProbe must enumerate MarketApi.providers when exposed as a @property list."""
+    from providers import market_api as mkt_mod
+
+    fake_prov = SimpleNamespace(
+        name="SyntheticVenue",
+        check_execution_auth_health=lambda **kw: {"venue": "synthetic", "status": "ok", "severity": "ok", "alert": False},
+    )
+    monkeypatch.setattr(mkt_mod, "api", SimpleNamespace(providers=[fake_prov]))
+    probe = AllVenuesCredentialProbe()
+    reps = probe.probe(now_ts=1_796_570_000.0, cfg=load_credentials_health_config(_base_cfg()))
+    assert len(reps) == 1
+    assert reps[0]["target"] == "synthetic"
+    assert reps[0]["status"] == "ok"
 
 
 def test_coordinator_persistence_cooldown_recovery_and_passive_sre_visibility(tmp_path) -> None:

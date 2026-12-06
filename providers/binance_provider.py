@@ -610,14 +610,17 @@ class BinanceProvider(MarketDataProvider):
                 "alert": False,
                 "message": f"Binance client initialization error: {exc}",
             }
-        restrictions_fn = getattr(client, "get_account_api_restrictions", None)
+        restrictions_fn = (
+            getattr(client, "get_account_api_permissions", None)
+            or getattr(client, "get_account_api_restrictions", None)
+        )
         if not callable(restrictions_fn):
             return {
                 "venue": "binance",
                 "status": "check_error",
                 "severity": "ok",
                 "alert": False,
-                "message": "Binance client get_account_api_restrictions() unavailable.",
+                "message": "Binance client get_account_api_permissions() unavailable.",
             }
         try:
             info = restrictions_fn()
