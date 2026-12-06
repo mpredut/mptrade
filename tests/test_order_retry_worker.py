@@ -2025,8 +2025,8 @@ def test_order_retry_worker_priority_lanes_and_refusal_dispositions(tmp_path, mo
     # Enqueue P2_PASSIVE earliest, then P1_ACTIVE, then P0_PROTECTIVE latest
     oq.enqueue(
         "ETHUSDC", "BUY", 1.0,
-        {"client_order_id": "FB_1", "module": "fallbuyer"},
-        requested_price=2000.0, kind="FALLBUYER", now=t0,
+        {"client_order_id": "VX_1", "module": "vexecutor"},
+        requested_price=2000.0, kind="VEXECUTOR", now=t0,
     )
     oq.enqueue(
         "BTCUSDC", "BUY", 0.01,

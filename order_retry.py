@@ -1470,7 +1470,7 @@ def advance_claimed_status(claimed: dict, status: OrderStatus, now=None) -> Outb
     current_qty = safe_pos_float(getattr(status, "orig_qty", None), default=None) or safe_nonneg_float(claimed.get("qty"), default=0.0)
     remaining_qty = max(0.0, current_qty - status.filled_qty)
     # DAY-validity venues (T212) expire unfilled orders at the session close, and caller-owned
-    # short-horizon / passive policies (ai_executor, fallbuyer, venue_fee_maintenance) disable
+    # short-horizon / passive policies (ai_executor, vexecutor, venue_fee_maintenance) disable
     # terminal resubmission so expired/rejected orders are never resurrected up to RETRY_TTL_SEC.
     rec_owner = infer_concrete_record_owner(claimed)
     rec_policy = resolve_execution_policy(rec_owner, kind=claimed.get("kind"))

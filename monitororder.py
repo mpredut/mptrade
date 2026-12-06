@@ -82,11 +82,11 @@ MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT = require_pos_float(
 # Order Market TTL configurations (in seconds)
 MAX_GLOBAL_ORDER_TTL_SEC = required_float_env("MAX_GLOBAL_ORDER_TTL_SEC")  # 3 days hard cap
 DEFAULT_ORDER_TTL_SEC = required_float_env("DEFAULT_ORDER_TTL_SEC")        # 4 hours
-_FB_MAX_WINDOW_MIN = max(
-    require_pos_float(tok, "FB_FALL_WINDOWS_MIN")
-    for tok in split_csv(required_env("FB_FALL_WINDOWS_MIN"))
+_VX_MAX_WINDOW_MIN = max(
+    require_pos_float(tok, "VX_WINDOWS_MIN")
+    for tok in split_csv(required_env("VX_WINDOWS_MIN"))
 )
-FALLBUYER_DEFAULT_ORDER_TTL_SEC = _FB_MAX_WINDOW_MIN * required_float_env("FB_BID_VALIDITY_WINDOWS") * 60.0
+VEXECUTOR_DEFAULT_ORDER_TTL_SEC = _VX_MAX_WINDOW_MIN * required_float_env("VX_BID_VALIDITY_WINDOWS") * 60.0
 MODULE_ORDER_TTLS = {
     "rtrade": required_float_env("RTRADE_DEFAULT_ORDER_TTL_SEC"),            # 5 minutes
     "tradeall": required_float_env("TRADEALL_DEFAULT_ORDER_TTL_SEC"),       # 2 hours
@@ -94,7 +94,7 @@ MODULE_ORDER_TTLS = {
     "manual": required_float_env("MANUAL_DEFAULT_ORDER_TTL_SEC"),         # 24 hours
     "ai_executor": required_float_env("AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC"),  # 4 minutes default (per-order custom_ttl_map overrides for deep passive limits)
     "monitororder": required_float_env("TRADEALL_DEFAULT_ORDER_TTL_SEC"),   # 2 hours
-    "fallbuyer": FALLBUYER_DEFAULT_ORDER_TTL_SEC,                           # Derived from FB_FALL_WINDOWS_MIN x FB_BID_VALIDITY_WINDOWS (16h)
+    "vexecutor": VEXECUTOR_DEFAULT_ORDER_TTL_SEC,                           # Derived from VX_WINDOWS_MIN x VX_BID_VALIDITY_WINDOWS (16h)
 }
 
 

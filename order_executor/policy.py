@@ -164,7 +164,7 @@ _PROTECTIVE_KINDS: frozenset[str] = frozenset({
 })
 
 _PASSIVE_ONLY_OWNERS: frozenset[str] = frozenset({
-    "fallbuyer",
+    "vexecutor",
     "venue_fee_maintenance",
 })
 
@@ -285,8 +285,8 @@ POLICY_PROFILES: dict[str, ExecutionPolicy] = {
         allow_terminal_resubmit=False,
         market_escalation_respect_profit_guard=False,
     ),
-    "fallbuyer": _make_profile(
-        "fallbuyer",
+    "vexecutor": _make_profile(
+        "vexecutor",
         priority_lane=PriorityLane.P2_PASSIVE,
         guard_profile="passive_grid",
         crossing_mode=CrossingMode.PASSIVE_ONLY,

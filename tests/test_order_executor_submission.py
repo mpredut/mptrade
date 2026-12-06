@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import fallbuyer as fb
+import vexecutor as fb
 import order_lifecycle
 import order_retry as oq
 import tradeall as ta
@@ -58,10 +58,10 @@ def test_build_intent_place_kwargs_crossing_modes_and_retry_modes() -> None:
     assert kw_maker["post_only"] is True
 
     # PASSIVE_ONLY policy forces post_only=True even if crossing_allowed=True
-    pol_fb = resolve_execution_policy("fallbuyer", ttl_sec=57600.0)
+    pol_fb = resolve_execution_policy("vexecutor", ttl_sec=57600.0)
     intent_fb = OrderIntent(
-        intent_id="FB_abc123",
-        owner="fallbuyer",
+        intent_id="VX_abc123",
+        owner="vexecutor",
         venue="binance",
         symbol="BTCUSDC",
         side="BUY",
@@ -69,9 +69,9 @@ def test_build_intent_place_kwargs_crossing_modes_and_retry_modes() -> None:
         policy=pol_fb,
         qty=0.05,
         limit_price=60000.0,
-        client_order_id="FB_abc123",
-        kind="FALLBUYER_DEEP_BID",
-        motivation="fallbuyer_deep_bid",
+        client_order_id="VX_abc123",
+        kind="VEXECUTOR_DEEP_BID",
+        motivation="vexecutor_deep_bid",
         ttl_sec=57600.0,
         bypass_guards=frozenset({"G_QLIMIT1", "GI_WHALE"}),
     )
@@ -81,9 +81,9 @@ def test_build_intent_place_kwargs_crossing_modes_and_retry_modes() -> None:
     assert kw_fb["post_only"] is True
     assert kw_fb["caller_owns_retry"] is True
     assert kw_fb["wait_for_trend"] is True
-    assert kw_fb["module"] == "fallbuyer"
-    assert kw_fb["client_order_id"] == "FB_abc123"
-    assert kw_fb["kind"] == "FALLBUYER_DEEP_BID"
+    assert kw_fb["module"] == "vexecutor"
+    assert kw_fb["client_order_id"] == "VX_abc123"
+    assert kw_fb["kind"] == "VEXECUTOR_DEEP_BID"
     assert kw_fb["ttl_sec"] == pytest.approx(57600.0)
     assert kw_fb["bypass_guards"] == {"G_QLIMIT1", "GI_WHALE"}
     assert "intent_id" not in kw_fb
@@ -162,7 +162,7 @@ def test_classify_submission_outcome_and_submit_order_intent() -> None:
     assert seen["kw"]["provider_name"] == "binance"
 
 
-def test_tradeall_and_fallbuyer_emit_canonical_policy_kwargs(monkeypatch) -> None:
+def test_tradeall_and_vexecutor_emit_canonical_policy_kwargs(monkeypatch) -> None:
     with (
         patch.object(ta, "_kalman_gate_blocks", return_value=(False, "off", None)),
         patch.object(ta, "TRADEALL_FIRE_SYMBOLS", {"TAOUSDC"}),
@@ -188,7 +188,7 @@ def test_tradeall_and_fallbuyer_emit_canonical_policy_kwargs(monkeypatch) -> Non
     monkeypatch.setattr(fb.mkt, "place", _fake_fb_place)
     monkeypatch.setattr(fb.mkt, "provider_name_for", lambda _s: "binance")
     monkeypatch.setattr(fb.mkt, "provider_by_name", lambda _n: SimpleNamespace(free_balance=lambda _a: 500.0))
-    monkeypatch.setattr(fb.FallbuyerStateStore, "save_state", lambda _r, _p: None)
+    monkeypatch.setattr(fb.VexecutorStateStore, "save_state", lambda _r, _p: None)
     fake_lc = SimpleNamespace(
         new_intent=lambda **kw: dict(kw),
         submit=lambda intent, persist, submit: (
@@ -204,9 +204,9 @@ def test_tradeall_and_fallbuyer_emit_canonical_policy_kwargs(monkeypatch) -> Non
     assert captured[0]["smart"] is False
     assert captured[0]["force"] is False
     assert captured[0]["caller_owns_retry"] is True
-    assert captured[0]["module"] == "fallbuyer"
+    assert captured[0]["module"] == "vexecutor"
     assert captured[0]["ttl_sec"] == pytest.approx(57600.0)
-    assert captured[0]["kind"] == "FALLBUYER_DEEP_BID"
+    assert captured[0]["kind"] == "VEXECUTOR_DEEP_BID"
 
 
 def test_bug1a_pre_stage4_refusal_tags_submission_state_and_discards_cleanly(tmp_path, monkeypatch) -> None:
@@ -331,16 +331,16 @@ def test_bug1b_advance_claimed_status_blocks_ai_and_passive_84h_resurrection(tmp
     assert trans_ai.action == "terminal"
     assert oq.get(ai_rec) is None
 
-    # 2. Fallbuyer passive order must NOT retry_terminal either
+    # 2. Vexecutor passive order must NOT retry_terminal either
     fb_rec = oq.enqueue(
         "BTCUSDC",
         "BUY",
         0.05,
-        {"client_order_id": "FB_deep_1", "module": "fallbuyer"},
+        {"client_order_id": "VX_deep_1", "module": "vexecutor"},
         requested_price=58000.0,
         now=1000.0,
         provider_name="binance",
-        kind="FALLBUYER_DEEP_BID",
+        kind="VEXECUTOR_DEEP_BID",
     )
     assert oq.complete_claim(
         oq.claim([fb_rec], now=1001.0)[0],

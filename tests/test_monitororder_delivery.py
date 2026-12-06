@@ -522,7 +522,7 @@ class TestMonitororderTTLResolution:
         assert monitororder.resolve_effective_order_ttl("1", "RT_rtrade-TAOUSDC_1_abc", owner="rtrade") == 300.0
         assert monitororder.resolve_effective_order_ttl("2", "TA_OR_abc_0", owner="tradeall") == 7200.0
         assert monitororder.resolve_effective_order_ttl("3", "MN_abc_0", owner="manual") == 86400.0
-        assert monitororder.resolve_effective_order_ttl("5", "FB_deadbeef", owner="fallbuyer") == 57600.0
+        assert monitororder.resolve_effective_order_ttl("5", "VX_deadbeef", owner="vexecutor") == 57600.0
         assert monitororder.resolve_effective_order_ttl("4", "UNKNOWN_0", owner="unknown") == 14400.0
 
     def test_custom_ttl_from_map(self):
@@ -1185,13 +1185,13 @@ def test_configurable_market_escalation_after_timeout_and_guardrails(monkeypatch
     assert "market" not in placed[0][4]
     assert placed[0][4]["kind"] == "monitor_order_replace"
 
-    # 6. Passive fallbuyer order aged >= 180s is NEVER escalated even when enabled
+    # 6. Passive vexecutor order aged >= 180s is NEVER escalated even when enabled
     monitororder.reset_monitororder_state_for_test()
     monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_ENABLED", True)
     open_fb = {
         "90008": {
             "orderId": "90008",
-            "clientOrderId": "FB_dip_1",
+            "clientOrderId": "VX_dip_1",
             "price": 100.0,
             "origQty": 1.0,
             "quantity": 1.0,

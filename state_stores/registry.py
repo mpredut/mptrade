@@ -9,7 +9,7 @@ from cachepaths import (
     CACHE_FEE_SCHEDULE_FILENAME,
     CACHE_MACRO_LEXICON_FILENAME,
     CACHE_T_TREND_FILENAME,
-    FALLBUYER_STATE_FILENAME,
+    VEXECUTOR_STATE_FILENAME,
     LLM_QUOTA_STATUS_FILENAME,
     LLM_TOPIC_THREADS_FILENAME,
     MICROSTRUCTURE_CYCLE_HISTORY_FILENAME,
@@ -92,10 +92,10 @@ CRITICAL_STATE_SPECS: tuple[StateFileSpec, ...] = (
         subdomain="bots",
     ),
     StateFileSpec(
-        filename=FALLBUYER_STATE_FILENAME,
-        const_name="FALLBUYER_STATE_FILENAME",
-        owner_module="state_stores/fallbuyer_state.py",
-        store_class="FallbuyerStateStore",
+        filename=VEXECUTOR_STATE_FILENAME,
+        const_name="VEXECUTOR_STATE_FILENAME",
+        owner_module="state_stores/vexecutor_state.py",
+        store_class="VexecutorStateStore",
         subdomain="bots",
     ),
     StateFileSpec(

@@ -3368,7 +3368,7 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["guard_override_min_confidence"] == pytest.approx(0.92)
     assert cb_cfg["risk_budget_nav_pct"] == pytest.approx(45.0)
     assert cb_cfg["stop_loss_bot_entry_grace_min"] == pytest.approx(60.0)
-    assert cb_cfg["stop_loss_owner_entry_grace_min"] == {"fallbuyer": pytest.approx(1440.0)}
+    assert cb_cfg["stop_loss_owner_entry_grace_min"] == {"vexecutor": pytest.approx(1440.0)}
     assert not any("kinematic" in key or "accel" in key for key in cb_cfg)
 
     # 2. Pure unit tests on evaluate_ai_intent_circuit_breaker
@@ -7236,15 +7236,15 @@ def test_ai_stop_loss_deferral_pure_entry_grace_and_sharp_fall():
     assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 3660.0}, bot_entry_grace_min=60.0, **base)[0]
     assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 120.0}, bot_entry_grace_min=0.0, **base)[0]
     # An owner with a longer grace: its BUY five hours ago still holds the stop-loss, another bot's does not
-    held = dict(owner_buys={"fallbuyer": {"ts": now - 5 * 3600.0}}, owner_entry_grace_min={"fallbuyer": 1440.0})
+    held = dict(owner_buys={"vexecutor": {"ts": now - 5 * 3600.0}}, owner_entry_grace_min={"vexecutor": 1440.0})
     ok, rsn, m = evaluate_ai_stop_loss_deferral(recent_bot_buy=None, bot_entry_grace_min=60.0, **held, **base)
-    assert not ok and rsn == "ai_stop_loss_bot_entry_grace(TAOUSDC@binance: fallbuyer BUY 300.0m ago < 1440m)"
-    assert m == {"bot_buy_age_min": 300.0, "bot_entry_grace_min": 1440.0, "bot_buy_owner": "fallbuyer"}
+    assert not ok and rsn == "ai_stop_loss_bot_entry_grace(TAOUSDC@binance: vexecutor BUY 300.0m ago < 1440m)"
+    assert m == {"bot_buy_age_min": 300.0, "bot_entry_grace_min": 1440.0, "bot_buy_owner": "vexecutor"}
     assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 5 * 3600.0}, bot_entry_grace_min=60.0, **base)[0]
     assert evaluate_ai_stop_loss_deferral(
-        owner_buys={"fallbuyer": {"ts": now - 25 * 3600.0}}, owner_entry_grace_min={"fallbuyer": 1440.0}, **base
+        owner_buys={"vexecutor": {"ts": now - 25 * 3600.0}}, owner_entry_grace_min={"vexecutor": 1440.0}, **base
     )[0]
-    assert evaluate_ai_stop_loss_deferral(owner_buys={"fallbuyer": None}, owner_entry_grace_min={"fallbuyer": 1440.0}, **base)[0]
+    assert evaluate_ai_stop_loss_deferral(owner_buys={"vexecutor": None}, owner_entry_grace_min={"vexecutor": 1440.0}, **base)[0]
     # Sharp fall: at least one profit margin per kinematic window (1.15% / 5 min = 0.23 %/min), whatever the acceleration
     assert KINEMATIC_WINDOW_MIN == 5.0
     ok, rsn, m = evaluate_ai_stop_loss_deferral(vel_5m=-2.03, **base)  # the TAO stop of 2026-12-05 01:09
@@ -7323,8 +7323,8 @@ def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_sharp_fall(tem
     inst._provider.get_trade_orders.return_value = []
     assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 3600.0) is None
 
-    # A FallBuyer fill five hours ago is held through its own 24h grace; another bot's fill of that age is not
-    gw.stop_loss_owner_entry_grace_min = {"fallbuyer": 1440.0}
+    # A VExecutor fill five hours ago is held through its own 24h grace; another bot's fill of that age is not
+    gw.stop_loss_owner_entry_grace_min = {"vexecutor": 1440.0}
     old_ms = (time.time() - 5 * 3600.0) * 1000.0
 
     def _old_buy(cid):
@@ -7336,29 +7336,29 @@ def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_sharp_fall(tem
              patch.object(gw, "_resolve_live_kinematics_5m", return_value=(None, None)):
             return gw.process_intent(_lane_intent("SELL", conf=0.93, px=px), instruments_map={"BTC": inst})
 
-    inst._provider.get_trade_orders.return_value = _old_buy("FB_0123456789abcdef0123456789ab")
-    assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"fallbuyer"}))
+    inst._provider.get_trade_orders.return_value = _old_buy("VX_0123456789abcdef0123456789ab")
+    assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"vexecutor"}))
     rec = _stop_loss(50050.0)
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
-    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: fallbuyer BUY 300.")
+    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: vexecutor BUY 300.")
     assert rec["circuit_breaker_reason"].endswith("< 1440m)")
     inst.place.assert_not_called()
     inst._provider.get_trade_orders.return_value = _old_buy("TA_OR_abfb8031ae8c436d9259")
-    assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"fallbuyer"})) is None
+    assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"vexecutor"})) is None
     assert _stop_loss(50040.0)["status"] == "EXECUTED"
-    # Hyperliquid hashes clientOrderId to a 128-bit hex cloid; OrderLedger lookup still resolves the FallBuyer owner
+    # Hyperliquid hashes clientOrderId to a 128-bit hex cloid; OrderLedger lookup still resolves the VExecutor owner
     inst._provider.get_trade_orders.return_value = _old_buy("0xb9cce93f546accb0edbb63970e68f2fa")
     with patch(
         "orchestratorTrade.autonomous_intent_gateway.find_order_audit_record",
-        return_value={"order_id": "o1", "client_order_id": "FB_0123456789abcdef0123456789ab", "owner": "fallbuyer"},
+        return_value={"order_id": "o1", "client_order_id": "VX_0123456789abcdef0123456789ab", "owner": "vexecutor"},
     ) as mock_audit:
         assert gw._resolve_recent_bot_opposite_fill(
-            inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"fallbuyer"}), cachedb_dir=gw.cache_dir
+            inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"vexecutor"}), cachedb_dir=gw.cache_dir
         )
         assert mock_audit.called
         rec = _stop_loss(50035.0)
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
-    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: fallbuyer BUY 300.")
+    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: vexecutor BUY 300.")
     inst._provider.get_trade_orders.return_value = []
 
     # The kinematics reader returns the producer's fresh 5m velocity and acceleration, and nothing when stale

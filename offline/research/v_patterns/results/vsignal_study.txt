@@ -1,0 +1,293 @@
+
+===== BTCUSDT: 5.9 years of 1-minute data =====
+-- anchor 2% / 60m: RISE episodes 391 (66.0/yr), FALL episodes 399 (67.3/yr)
+   A  buy the rise at market    n 391 | 1h: net +0.00 exc +0.20 t +3.2 up  47% | 4h: net +0.02 exc +0.21 t +2.2 up  50% | 24h: net +0.10 exc +0.26 t +1.3 up  52% | 72h: net +0.42 exc +0.54 t +1.8 up  52%
+      24h excess by year (n/mean): 2021:101/+0.2 2022:78/-0.3 2023:46/+0.5 2024:74/+0.8 2025:50/-0.0 2026:42/+0.6
+   A  pullback bid 0.25x under : n 246 mean -0.07 med +0.03 up  50% p5  -6.2 worst  -19.6
+   A  spike ask    0.25x above : n 286 mean -0.31 med -0.49 up  45% p5  -6.5 worst  -13.7   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n 151 mean +0.03 med +0.23 up  52% p5  -5.7 worst  -15.3
+   A  spike ask    0.50x above : n 191 mean -0.34 med -0.53 up  42% p5  -7.0 worst  -13.3   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  89 mean +0.48 med +0.67 up  57% p5  -5.2 worst  -14.3
+   A  spike ask    0.75x above : n 133 mean -0.32 med -0.53 up  44% p5  -6.8 worst  -12.9   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 399 | 1h: net -0.30 exc -0.10 t -1.8 up  42% | 4h: net -0.28 exc -0.08 t -1.0 up  45% | 24h: net -0.25 exc -0.05 t -0.3 up  47% | 72h: net -0.22 exc -0.01 t -0.0 up  50%
+   B0 deep bid 0.75x (today)   : n 137 mean +0.32 med +0.24 up  53% p5  -5.5 worst  -11.1
+   B  V recovered 50% in 4h     n 206 | 1h: net -0.20 exc -0.00 t -0.0 up  36% | 4h: net -0.05 exc +0.14 t +1.2 up  50% | 24h: net -0.03 exc +0.10 t +0.4 up  48% | 72h: net +0.03 exc +0.08 t +0.2 up  51%
+      share of fall episodes 52%, bought 1.5% above the low (median); 24h excess by year: 2021:64/+0.5 2022:27/-0.3 2023:21/+0.5 2024:38/+0.1 2025:27/-0.1 2026:29/-0.4
+   B  V recovered 50% in 24h    n 332 | 1h: net -0.14 exc +0.06 t +1.0 up  33% | 4h: net -0.11 exc +0.08 t +0.8 up  45% | 24h: net -0.16 exc -0.00 t -0.0 up  47% | 72h: net -0.08 exc +0.04 t +0.1 up  51%
+      share of fall episodes 83%, bought 1.7% above the low (median); 24h excess by year: 2021:97/+0.2 2022:66/-0.6 2023:35/+0.4 2024:55/+0.4 2025:40/-0.1 2026:39/-0.3
+   B  V recovered 100% in 4h    n  54 | 1h: net -0.18 exc +0.02 t +0.2 up  39% | 4h: net -0.27 exc -0.08 t -0.4 up  39% | 24h: net -0.23 exc -0.11 t -0.2 up  43% | 72h: net -0.04 exc -0.03 t -0.0 up  48%
+      share of fall episodes 14%, bought 2.8% above the low (median); 24h excess by year: 2021:24/-0.1 2022:6/-0.1 2023:4/+3.1 2024:8/-0.5 2025:5/-1.3 2026:7/-0.5
+   B  V recovered 100% in 24h   n 164 | 1h: net -0.15 exc +0.05 t +0.6 up  38% | 4h: net -0.24 exc -0.05 t -0.3 up  41% | 24h: net -0.63 exc -0.48 t -1.7 up  41% | 72h: net -0.33 exc -0.23 t -0.5 up  48%
+      share of fall episodes 41%, bought 3.3% above the low (median); 24h excess by year: 2021:54/-0.3 2022:31/-1.7 2023:14/+0.4 2024:26/+0.7 2025:22/-1.3 2026:17/-0.2
+-- anchor 3% / 60m: RISE episodes 202 (34.1/yr), FALL episodes 195 (32.9/yr)
+   A  buy the rise at market    n 202 | 1h: net -0.11 exc +0.08 t +0.7 up  40% | 4h: net -0.12 exc +0.06 t +0.3 up  47% | 24h: net -0.20 exc -0.08 t -0.3 up  48% | 72h: net +0.10 exc +0.16 t +0.4 up  52%
+      24h excess by year (n/mean): 2021:80/-0.5 2022:42/-0.1 2023:19/+0.0 2024:27/+0.5 2025:17/+0.5 2026:17/-0.1
+   A  pullback bid 0.25x under : n 133 mean -0.29 med -0.30 up  50% p5  -8.0 worst  -19.6
+   A  spike ask    0.25x above : n 134 mean -0.02 med -0.34 up  46% p5  -7.5 worst  -10.1   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n  67 mean -0.66 med -0.53 up  42% p5  -9.5 worst  -15.3
+   A  spike ask    0.50x above : n  89 mean -0.24 med -0.16 up  48% p5  -8.0 worst   -9.5   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  45 mean +0.25 med +0.54 up  58% p5  -6.8 worst  -13.0
+   A  spike ask    0.75x above : n  44 mean -0.68 med -0.07 up  50% p5  -7.5 worst   -9.0   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 195 | 1h: net +0.06 exc +0.26 t +2.4 up  53% | 4h: net +0.07 exc +0.25 t +1.6 up  50% | 24h: net +0.26 exc +0.38 t +1.4 up  53% | 72h: net +0.49 exc +0.55 t +1.3 up  57%
+   B0 deep bid 0.75x (today)   : n  57 mean +1.81 med +1.86 up  79% p5  -4.9 worst   -9.7
+   B  V recovered 50% in 4h     n 110 | 1h: net -0.28 exc -0.09 t -0.8 up  40% | 4h: net -0.09 exc +0.08 t +0.4 up  47% | 24h: net +0.05 exc +0.10 t +0.2 up  45% | 72h: net +0.22 exc +0.16 t +0.3 up  57%
+      share of fall episodes 56%, bought 2.2% above the low (median); 24h excess by year: 2021:45/-0.7 2022:15/+1.6 2023:12/-0.4 2024:17/+0.7 2025:11/+0.3 2026:10/+0.8
+   B  V recovered 50% in 24h    n 164 | 1h: net -0.15 exc +0.04 t +0.4 up  42% | 4h: net -0.09 exc +0.08 t +0.5 up  45% | 24h: net +0.10 exc +0.17 t +0.5 up  48% | 72h: net +0.37 exc +0.36 t +0.8 up  59%
+      share of fall episodes 84%, bought 2.5% above the low (median); 24h excess by year: 2021:60/-0.3 2022:31/+0.5 2023:17/+0.1 2024:27/+0.5 2025:16/+0.6 2026:13/+0.4
+   B  V recovered 100% in 4h    n  22 | 1h: net -0.14 exc +0.05 t +0.3 up  36% | 4h: net -0.43 exc -0.28 t -0.6 up  27% | 24h: net -0.75 exc -0.75 t -0.7 up  41% | 72h: net -1.25 exc -1.36 t -1.0 up  36%
+      share of fall episodes 11%, bought 4.0% above the low (median); 24h excess by year: 2021:15/-1.2 2022:4/-0.8 2023:1/-0.5 2024:2/+2.4
+   B  V recovered 100% in 24h   n  78 | 1h: net -0.12 exc +0.07 t +0.4 up  38% | 4h: net -0.20 exc -0.02 t -0.1 up  38% | 24h: net -1.30 exc -1.20 t -1.9 up  41% | 72h: net -1.57 exc -1.53 t -1.8 up  42%
+      share of fall episodes 40%, bought 4.9% above the low (median); 24h excess by year: 2021:31/-1.4 2022:20/-1.3 2023:5/-1.2 2024:11/-0.7 2025:8/-1.4 2026:3/+0.2
+-- anchor 4% / 60m: RISE episodes 97 (16.4/yr), FALL episodes 104 (17.6/yr)
+   A  buy the rise at market    n  97 | 1h: net -0.11 exc +0.09 t +0.4 up  45% | 4h: net -0.20 exc -0.03 t -0.1 up  46% | 24h: net +0.46 exc +0.53 t +1.0 up  57% | 72h: net +0.22 exc +0.23 t +0.3 up  52%
+      24h excess by year (n/mean): 2021:40/+1.4 2022:22/-0.5 2023:10/+0.4 2024:12/-0.2 2025:7/-0.8 2026:6/+1.8
+   A  pullback bid 0.25x under : n  60 mean +0.97 med +1.33 up  62% p5  -9.5 worst  -16.7
+   A  spike ask    0.25x above : n  66 mean -0.34 med -0.44 up  48% p5  -8.4 worst  -11.1   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n  35 mean +1.36 med +1.00 up  66% p5  -6.7 worst  -14.3
+   A  spike ask    0.50x above : n  36 mean -0.14 med +0.05 up  53% p5  -8.4 worst  -15.2   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  21 mean +1.44 med +1.69 up  67% p5  -9.4 worst  -12.7
+   A  spike ask    0.75x above : n  18 mean -1.34 med -0.84 up  44% p5  -8.2 worst  -13.3   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 104 | 1h: net +0.25 exc +0.44 t +2.5 up  61% | 4h: net +0.35 exc +0.51 t +2.1 up  62% | 24h: net +0.26 exc +0.32 t +0.6 up  59% | 72h: net +1.13 exc +1.06 t +1.6 up  62%
+   B0 deep bid 0.75x (today)   : n  24 mean +2.92 med +2.85 up  71% p5  -3.9 worst  -11.1
+   B  V recovered 50% in 4h     n  64 | 1h: net +0.17 exc +0.36 t +2.1 up  47% | 4h: net -0.10 exc +0.06 t +0.2 up  47% | 24h: net +0.18 exc +0.18 t +0.3 up  50% | 72h: net +0.56 exc +0.38 t +0.5 up  56%
+      share of fall episodes 62%, bought 3.0% above the low (median); 24h excess by year: 2021:31/+0.4 2022:8/-0.2 2023:10/-0.5 2024:7/-0.1 2025:5/+0.9 2026:3/+0.6
+   B  V recovered 50% in 24h    n  90 | 1h: net +0.08 exc +0.27 t +2.0 up  47% | 4h: net -0.20 exc -0.04 t -0.2 up  41% | 24h: net +0.47 exc +0.49 t +1.1 up  52% | 72h: net +0.88 exc +0.77 t +1.1 up  58%
+      share of fall episodes 87%, bought 3.2% above the low (median); 24h excess by year: 2021:39/+0.8 2022:15/+0.3 2023:12/-0.1 2024:13/+0.5 2025:6/+0.8 2026:5/-0.1
+   B  V recovered 100% in 4h    n  13 | 1h: net +0.05 exc +0.24 t +0.8 up  62% | 4h: net -0.82 exc -0.66 t -0.9 up  23% | 24h: net -2.49 exc -2.50 t -1.3 up  46% | 72h: net -2.90 exc -3.03 t -1.4 up  31%
+      share of fall episodes 12%, bought 5.5% above the low (median); 24h excess by year: 2021:10/-1.7 2022:2/-7.6 2023:1/-0.5
+   B  V recovered 100% in 24h   n  37 | 1h: net +0.04 exc +0.23 t +1.0 up  46% | 4h: net -0.22 exc -0.05 t -0.1 up  35% | 24h: net -1.41 exc -1.36 t -1.6 up  38% | 72h: net -1.42 exc -1.42 t -1.3 up  43%
+      share of fall episodes 36%, bought 6.3% above the low (median); 24h excess by year: 2021:21/-1.3 2022:9/-1.2 2023:2/-1.7 2024:2/-2.3 2025:3/-1.6
+
+===== ETHUSDT: 5.9 years of 1-minute data =====
+-- anchor 3% / 60m: RISE episodes 309 (52.1/yr), FALL episodes 312 (52.7/yr)
+   A  buy the rise at market    n 309 | 1h: net -0.06 exc +0.14 t +1.7 up  46% | 4h: net -0.04 exc +0.15 t +1.1 up  52% | 24h: net +0.26 exc +0.38 t +1.3 up  52% | 72h: net +0.71 exc +0.72 t +1.7 up  53%
+      24h excess by year (n/mean): 2021:80/-0.1 2022:66/+0.0 2023:23/+1.1 2024:41/+0.8 2025:57/+0.9 2026:42/+0.4
+   A  pullback bid 0.25x under : n 189 mean +0.42 med +0.17 up  50% p5  -7.6 worst  -20.6
+   A  spike ask    0.25x above : n 225 mean -0.39 med -0.76 up  44% p5  -8.8 worst  -16.6   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n 109 mean +0.65 med +0.47 up  57% p5  -8.7 worst  -20.0
+   A  spike ask    0.50x above : n 143 mean -0.04 med -0.08 up  48% p5  -9.4 worst  -15.9   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  60 mean -0.15 med +0.38 up  52% p5  -9.4 worst  -19.1
+   A  spike ask    0.75x above : n  85 mean -0.44 med -0.70 up  46% p5  -9.9 worst  -19.1   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 312 | 1h: net -0.23 exc -0.03 t -0.4 up  46% | 4h: net -0.30 exc -0.11 t -0.7 up  46% | 24h: net -0.18 exc -0.05 t -0.2 up  49% | 72h: net +0.35 exc +0.41 t +0.9 up  54%
+   B0 deep bid 0.75x (today)   : n 111 mean +0.56 med +1.11 up  59% p5  -7.0 worst  -16.3
+   B  V recovered 50% in 4h     n 172 | 1h: net -0.19 exc +0.00 t +0.0 up  31% | 4h: net -0.11 exc +0.06 t +0.3 up  42% | 24h: net +0.13 exc +0.16 t +0.5 up  52% | 72h: net +0.88 exc +0.72 t +1.2 up  58%
+      share of fall episodes 55%, bought 2.3% above the low (median); 24h excess by year: 2021:59/+0.1 2022:23/-0.0 2023:11/-0.3 2024:28/+0.8 2025:30/-0.3 2026:21/+0.5
+   B  V recovered 50% in 24h    n 263 | 1h: net -0.17 exc +0.02 t +0.3 up  34% | 4h: net -0.22 exc -0.05 t -0.4 up  43% | 24h: net -0.15 exc -0.09 t -0.3 up  48% | 72h: net +0.69 exc +0.59 t +1.3 up  57%
+      share of fall episodes 84%, bought 2.6% above the low (median); 24h excess by year: 2021:83/-0.4 2022:50/+0.3 2023:17/-0.1 2024:41/+0.5 2025:44/-0.7 2026:28/+0.2
+   B  V recovered 100% in 4h    n  35 | 1h: net -0.04 exc +0.14 t +0.7 up  49% | 4h: net -0.36 exc -0.20 t -0.5 up  49% | 24h: net -0.25 exc -0.22 t -0.3 up  51% | 72h: net -0.04 exc -0.24 t -0.2 up  57%
+      share of fall episodes 11%, bought 4.2% above the low (median); 24h excess by year: 2021:15/-0.3 2022:2/-1.7 2023:1/+0.4 2024:6/-1.0 2025:6/+2.2 2026:5/-1.3
+   B  V recovered 100% in 24h   n 121 | 1h: net -0.04 exc +0.15 t +1.2 up  46% | 4h: net -0.09 exc +0.07 t +0.3 up  50% | 24h: net -0.44 exc -0.41 t -0.8 up  48% | 72h: net -0.15 exc -0.38 t -0.5 up  52%
+      share of fall episodes 39%, bought 4.7% above the low (median); 24h excess by year: 2021:45/-0.6 2022:21/+0.9 2023:4/-1.7 2024:20/-0.5 2025:17/-0.8 2026:14/-0.7
+-- anchor 4% / 60m: RISE episodes 169 (28.5/yr), FALL episodes 182 (30.7/yr)
+   A  buy the rise at market    n 169 | 1h: net -0.04 exc +0.15 t +1.0 up  46% | 4h: net +0.07 exc +0.23 t +1.0 up  49% | 24h: net +0.40 exc +0.44 t +0.9 up  54% | 72h: net +0.83 exc +0.71 t +1.0 up  54%
+      24h excess by year (n/mean): 2021:55/+0.5 2022:36/-1.4 2023:11/+0.6 2024:16/+3.9 2025:27/+1.0 2026:24/-0.1
+   A  pullback bid 0.25x under : n 110 mean +1.12 med +1.05 up  59% p5 -10.4 worst  -22.6
+   A  spike ask    0.25x above : n 120 mean -0.37 med -0.65 up  42% p5  -9.3 worst  -15.2   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n  57 mean -0.13 med -0.51 up  47% p5 -10.6 worst  -20.7
+   A  spike ask    0.50x above : n  71 mean -1.02 med -0.86 up  42% p5 -10.3 worst  -18.9   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  30 mean -1.05 med -1.39 up  40% p5 -15.0 worst  -19.8
+   A  spike ask    0.75x above : n  41 mean -1.52 med -2.10 up  39% p5 -10.7 worst  -16.4   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 182 | 1h: net -0.01 exc +0.18 t +1.5 up  54% | 4h: net -0.33 exc -0.17 t -0.8 up  47% | 24h: net -0.14 exc -0.08 t -0.2 up  49% | 72h: net -0.06 exc -0.15 t -0.2 up  49%
+   B0 deep bid 0.75x (today)   : n  49 mean +1.76 med +2.87 up  59% p5  -6.0 worst  -12.4
+   B  V recovered 50% in 4h     n  92 | 1h: net -0.25 exc -0.07 t -0.5 up  36% | 4h: net -0.15 exc -0.01 t -0.0 up  41% | 24h: net +0.16 exc +0.15 t +0.3 up  53% | 72h: net +0.10 exc -0.13 t -0.1 up  53%
+      share of fall episodes 51%, bought 3.1% above the low (median); 24h excess by year: 2021:35/-0.4 2022:9/-1.1 2023:6/+0.0 2024:15/+0.6 2025:16/+1.7 2026:11/+0.2
+   B  V recovered 50% in 24h    n 147 | 1h: net -0.23 exc -0.05 t -0.4 up  37% | 4h: net -0.25 exc -0.10 t -0.5 up  44% | 24h: net -0.05 exc -0.03 t -0.1 up  52% | 72h: net +0.14 exc -0.03 t -0.0 up  52%
+      share of fall episodes 81%, bought 3.5% above the low (median); 24h excess by year: 2021:49/-0.7 2022:23/+1.1 2023:10/+0.7 2024:22/-0.3 2025:28/+0.5 2026:15/-0.6
+   B  V recovered 100% in 4h    n  14 | 1h: net -0.47 exc -0.29 t -0.9 up  36% | 4h: net -0.58 exc -0.44 t -0.6 up  21% | 24h: net -1.71 exc -1.68 t -0.7 up  43% | 72h: net -2.13 exc -2.20 t -0.8 up  36%
+      share of fall episodes 8%, bought 5.5% above the low (median); 24h excess by year: 2021:8/-1.9 2022:2/-1.1 2025:2/-0.0 2026:2/-3.1
+   B  V recovered 100% in 24h   n  62 | 1h: net -0.19 exc -0.01 t -0.1 up  40% | 4h: net -0.47 exc -0.34 t -0.9 up  47% | 24h: net -1.04 exc -1.10 t -1.3 up  47% | 72h: net -1.63 exc -1.98 t -1.6 up  47%
+      share of fall episodes 34%, bought 6.9% above the low (median); 24h excess by year: 2021:27/-1.8 2022:12/-1.7 2023:3/-2.3 2024:7/+2.0 2025:9/-0.6 2026:4/-0.6
+-- anchor 5% / 60m: RISE episodes 97 (16.4/yr), FALL episodes 108 (18.2/yr)
+   A  buy the rise at market    n  97 | 1h: net +0.13 exc +0.32 t +1.7 up  48% | 4h: net -0.06 exc +0.09 t +0.3 up  45% | 24h: net +0.54 exc +0.56 t +0.7 up  56% | 72h: net +0.62 exc +0.44 t +0.4 up  48%
+      24h excess by year (n/mean): 2021:34/+1.4 2022:21/-1.0 2023:6/-1.1 2024:10/+3.2 2025:13/+1.1 2026:13/-0.9
+   A  pullback bid 0.25x under : n  68 mean +1.02 med +1.15 up  57% p5 -11.7 worst  -23.1
+   A  spike ask    0.25x above : n  68 mean -0.71 med -0.80 up  41% p5 -10.4 worst  -18.9   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n  31 mean -0.11 med -0.76 up  45% p5 -12.6 worst  -21.2
+   A  spike ask    0.50x above : n  37 mean -1.07 med -2.13 up  38% p5  -9.7 worst  -15.2   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  14 mean -3.25 med -3.34 up  21% p5 -14.8 worst  -20.0
+   A  spike ask    0.75x above : n  18 mean -1.96 med -1.54 up  33% p5 -11.2 worst  -14.1   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 108 | 1h: net +0.25 exc +0.44 t +2.2 up  53% | 4h: net +0.15 exc +0.30 t +1.0 up  50% | 24h: net +0.52 exc +0.55 t +0.8 up  61% | 72h: net +0.53 exc +0.38 t +0.4 up  57%
+   B0 deep bid 0.75x (today)   : n  29 mean +3.10 med +3.70 up  72% p5 -12.7 worst  -20.5
+   B  V recovered 50% in 4h     n  63 | 1h: net -0.11 exc +0.07 t +0.3 up  40% | 4h: net +0.04 exc +0.18 t +0.4 up  46% | 24h: net +0.21 exc +0.19 t +0.2 up  51% | 72h: net -1.05 exc -1.31 t -1.0 up  46%
+      share of fall episodes 58%, bought 4.0% above the low (median); 24h excess by year: 2021:25/+1.3 2022:10/-5.7 2023:4/+0.3 2024:9/+1.0 2025:8/+3.7 2026:7/-0.5
+   B  V recovered 50% in 24h    n  94 | 1h: net -0.12 exc +0.06 t +0.4 up  40% | 4h: net -0.19 exc -0.05 t -0.2 up  43% | 24h: net +0.70 exc +0.70 t +1.0 up  54% | 72h: net -0.33 exc -0.55 t -0.6 up  52%
+      share of fall episodes 87%, bought 4.4% above the low (median); 24h excess by year: 2021:34/+1.4 2022:18/-1.3 2023:4/+0.3 2024:11/+1.1 2025:19/+1.6 2026:8/-0.2
+   B  V recovered 100% in 4h    n   8 | 1h: net +0.19 exc +0.35 t +0.7 up  50% | 4h: net +1.54 exc +1.60 t +1.6 up  62% | 24h: net -0.08 exc -0.38 t -0.1 up  62% | 72h: net +1.11 exc +0.25 t +0.1 up  62%
+      share of fall episodes 7%, bought 6.5% above the low (median); 24h excess by year: 2021:7/-0.9 2024:1/+3.3
+   B  V recovered 100% in 24h   n  37 | 1h: net +0.07 exc +0.25 t +1.0 up  46% | 4h: net -0.13 exc -0.02 t -0.0 up  54% | 24h: net -1.11 exc -1.23 t -1.0 up  49% | 72h: net -1.12 exc -1.62 t -0.9 up  57%
+      share of fall episodes 34%, bought 7.9% above the low (median); 24h excess by year: 2021:20/-1.9 2022:8/-2.2 2024:3/+1.7 2025:5/+1.0 2026:1/-0.5
+
+===== SOLUSDT: 5.9 years of 1-minute data =====
+-- anchor 3.5% / 60m: RISE episodes 371 (62.6/yr), FALL episodes 371 (62.6/yr)
+   A  buy the rise at market    n 371 | 1h: net -0.08 exc +0.11 t +1.1 up  44% | 4h: net +0.10 exc +0.26 t +1.5 up  47% | 24h: net +0.72 exc +0.66 t +2.0 up  51% | 72h: net +1.30 exc +0.69 t +1.3 up  52%
+      24h excess by year (n/mean): 2021:88/+2.2 2022:75/+0.2 2023:60/+1.5 2024:60/+0.0 2025:55/-0.3 2026:33/-1.3
+   A  pullback bid 0.25x under : n 265 mean +0.84 med -0.03 up  50% p5  -8.0 worst  -14.1
+   A  spike ask    0.25x above : n 249 mean -1.17 med -1.07 up  44% p5 -11.9 worst  -25.2   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n 161 mean +0.93 med +0.35 up  53% p5  -8.5 worst  -14.0
+   A  spike ask    0.50x above : n 172 mean -1.43 med -1.42 up  42% p5 -12.5 worst  -29.2   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  92 mean +1.34 med +0.66 up  59% p5  -8.5 worst  -13.1
+   A  spike ask    0.75x above : n 109 mean -1.36 med -1.42 up  42% p5 -12.6 worst  -23.6   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 371 | 1h: net +0.05 exc +0.23 t +2.7 up  54% | 4h: net +0.11 exc +0.26 t +1.8 up  54% | 24h: net +0.32 exc +0.23 t +0.7 up  51% | 72h: net +1.12 exc +0.49 t +0.9 up  54%
+   B0 deep bid 0.75x (today)   : n 116 mean +1.16 med +1.47 up  64% p5  -7.3 worst  -13.7
+   B  V recovered 50% in 4h     n 248 | 1h: net -0.19 exc -0.01 t -0.1 up  42% | 4h: net -0.04 exc +0.09 t +0.5 up  49% | 24h: net -0.00 exc -0.24 t -0.6 up  49% | 72h: net +1.09 exc -0.06 t -0.1 up  52%
+      share of fall episodes 67%, bought 2.6% above the low (median); 24h excess by year: 2021:64/+0.2 2022:37/-0.0 2023:53/-0.8 2024:46/+0.3 2025:26/-1.6 2026:22/+0.0
+   B  V recovered 50% in 24h    n 338 | 1h: net -0.20 exc -0.01 t -0.2 up  41% | 4h: net -0.12 exc +0.01 t +0.1 up  48% | 24h: net -0.05 exc -0.21 t -0.6 up  47% | 72h: net +0.75 exc -0.15 t -0.3 up  53%
+      share of fall episodes 91%, bought 2.9% above the low (median); 24h excess by year: 2021:79/-0.0 2022:66/-0.0 2023:65/-0.6 2024:56/+0.3 2025:45/-1.0 2026:27/+0.0
+   B  V recovered 100% in 4h    n  51 | 1h: net -0.05 exc +0.12 t +0.4 up  45% | 4h: net +0.11 exc +0.21 t +0.4 up  41% | 24h: net +1.29 exc +0.93 t +1.0 up  55% | 72h: net +3.02 exc +1.43 t +1.0 up  55%
+      share of fall episodes 14%, bought 4.7% above the low (median); 24h excess by year: 2021:15/+4.5 2022:6/+2.4 2023:11/-1.0 2024:10/-0.8 2025:4/-2.8 2026:5/-0.9
+   B  V recovered 100% in 24h   n 175 | 1h: net -0.20 exc -0.02 t -0.1 up  38% | 4h: net -0.13 exc -0.02 t -0.1 up  41% | 24h: net -0.10 exc -0.38 t -0.7 up  47% | 72h: net +0.85 exc -0.44 t -0.5 up  49%
+      share of fall episodes 47%, bought 5.5% above the low (median); 24h excess by year: 2021:52/-0.0 2022:27/+0.1 2023:33/-0.6 2024:30/+0.2 2025:21/-3.0 2026:12/+0.7
+-- anchor 4.5% / 60m: RISE episodes 259 (43.7/yr), FALL episodes 249 (42.0/yr)
+   A  buy the rise at market    n 259 | 1h: net +0.04 exc +0.22 t +1.6 up  46% | 4h: net +0.18 exc +0.29 t +1.4 up  50% | 24h: net +0.89 exc +0.62 t +1.5 up  54% | 72h: net +2.23 exc +1.04 t +1.3 up  55%
+      24h excess by year (n/mean): 2021:84/+1.7 2022:52/-0.9 2023:45/+0.7 2024:35/+0.7 2025:30/+0.3 2026:13/-0.4
+   A  pullback bid 0.25x under : n 181 mean +1.14 med +0.72 up  52% p5  -8.4 worst  -12.4
+   A  spike ask    0.25x above : n 183 mean -0.32 med -0.27 up  49% p5 -13.5 worst  -24.4   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n 103 mean +1.35 med +0.85 up  56% p5  -8.3 worst  -11.2
+   A  spike ask    0.50x above : n 128 mean -0.47 med -0.67 up  48% p5 -13.1 worst  -23.5   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  57 mean +2.44 med +1.87 up  61% p5  -7.7 worst   -9.7
+   A  spike ask    0.75x above : n  84 mean -0.94 med -1.43 up  44% p5 -14.4 worst  -22.3   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 249 | 1h: net +0.16 exc +0.34 t +2.7 up  55% | 4h: net +0.41 exc +0.53 t +2.8 up  55% | 24h: net +1.10 exc +0.84 t +1.9 up  55% | 72h: net +2.65 exc +1.53 t +2.2 up  61%
+   B0 deep bid 0.75x (today)   : n  73 mean +3.73 med +3.23 up  74% p5 -10.3 worst  -18.8
+   B  V recovered 50% in 4h     n 165 | 1h: net -0.23 exc -0.06 t -0.4 up  42% | 4h: net +0.07 exc +0.16 t +0.6 up  47% | 24h: net +0.96 exc +0.56 t +1.1 up  52% | 72h: net +2.37 exc +0.79 t +0.9 up  57%
+      share of fall episodes 66%, bought 3.3% above the low (median); 24h excess by year: 2021:55/+1.8 2022:27/+0.4 2023:34/-1.4 2024:26/-0.0 2025:14/+1.7 2026:9/+1.2
+   B  V recovered 50% in 24h    n 228 | 1h: net -0.12 exc +0.06 t +0.5 up  45% | 4h: net -0.00 exc +0.09 t +0.4 up  47% | 24h: net +0.39 exc +0.05 t +0.1 up  49% | 72h: net +1.86 exc +0.44 t +0.6 up  57%
+      share of fall episodes 92%, bought 3.7% above the low (median); 24h excess by year: 2021:73/+0.8 2022:44/-0.3 2023:46/-1.0 2024:30/-0.2 2025:23/+0.2 2026:12/+0.9
+   B  V recovered 100% in 4h    n  33 | 1h: net -0.22 exc -0.06 t -0.2 up  55% | 4h: net -0.50 exc -0.47 t -0.8 up  42% | 24h: net +1.87 exc +1.15 t +1.2 up  64% | 72h: net +3.71 exc +1.18 t +0.7 up  52%
+      share of fall episodes 13%, bought 6.4% above the low (median); 24h excess by year: 2021:15/+3.3 2022:3/-0.9 2023:8/-2.0 2024:4/+0.2 2025:2/+5.7 2026:1/-4.9
+   B  V recovered 100% in 24h   n 103 | 1h: net -0.14 exc +0.02 t +0.1 up  46% | 4h: net -0.19 exc -0.12 t -0.4 up  44% | 24h: net +1.22 exc +0.72 t +1.0 up  57% | 72h: net +1.96 exc +0.06 t +0.1 up  51%
+      share of fall episodes 41%, bought 7.3% above the low (median); 24h excess by year: 2021:42/+0.6 2022:17/+0.2 2023:17/-0.6 2024:13/+2.5 2025:9/+1.9 2026:5/+1.6
+-- anchor 6% / 60m: RISE episodes 147 (24.8/yr), FALL episodes 124 (20.9/yr)
+   A  buy the rise at market    n 147 | 1h: net -0.13 exc +0.04 t +0.2 up  47% | 4h: net -0.00 exc +0.08 t +0.2 up  45% | 24h: net +0.99 exc +0.59 t +0.8 up  58% | 72h: net +3.03 exc +1.45 t +1.3 up  60%
+      24h excess by year (n/mean): 2021:51/+1.6 2022:26/-2.4 2023:31/+0.7 2024:20/+1.0 2025:15/+1.8 2026:4/-0.9
+   A  pullback bid 0.25x under : n 106 mean +2.11 med +2.24 up  64% p5 -11.4 worst  -30.2
+   A  spike ask    0.25x above : n 100 mean -0.07 med -1.60 up  43% p5 -14.3 worst  -22.5   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n  60 mean +1.88 med +3.23 up  67% p5 -14.3 worst  -27.1
+   A  spike ask    0.50x above : n  61 mean -1.29 med -1.27 up  39% p5 -15.7 worst  -20.5   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  27 mean +2.45 med +3.70 up  59% p5 -12.6 worst  -21.9
+   A  spike ask    0.75x above : n  37 mean -1.67 med -3.14 up  41% p5 -18.0 worst  -19.1   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 124 | 1h: net +0.92 exc +1.09 t +5.4 up  66% | 4h: net +1.38 exc +1.45 t +3.4 up  65% | 24h: net +2.82 exc +2.39 t +3.2 up  65% | 72h: net +5.43 exc +3.86 t +3.3 up  63%
+   B0 deep bid 0.75x (today)   : n  31 mean +7.61 med +6.79 up  71% p5  -3.1 worst   -8.5
+   B  V recovered 50% in 4h     n  87 | 1h: net -0.34 exc -0.18 t -0.7 up  41% | 4h: net +0.21 exc +0.27 t +0.5 up  49% | 24h: net +1.69 exc +1.16 t +1.3 up  57% | 72h: net +4.56 exc +2.74 t +2.0 up  59%
+      share of fall episodes 70%, bought 4.9% above the low (median); 24h excess by year: 2021:34/+1.7 2022:15/+1.8 2023:15/+0.3 2024:14/+0.6 2025:7/+0.4 2026:2/-1.1
+   B  V recovered 50% in 24h    n 117 | 1h: net -0.24 exc -0.08 t -0.4 up  44% | 4h: net +0.07 exc +0.12 t +0.3 up  50% | 24h: net +1.62 exc +1.09 t +1.4 up  58% | 72h: net +4.17 exc +2.36 t +2.0 up  62%
+      share of fall episodes 94%, bought 5.2% above the low (median); 24h excess by year: 2021:49/+1.8 2022:22/-0.1 2023:19/+1.3 2024:15/+0.6 2025:9/-0.0 2026:3/+2.7
+   B  V recovered 100% in 4h    n  18 | 1h: net +0.22 exc +0.38 t +0.6 up  44% | 4h: net -0.46 exc -0.39 t -0.4 up  39% | 24h: net +2.21 exc +1.87 t +1.0 up  56% | 72h: net +5.95 exc +4.43 t +1.6 up  61%
+      share of fall episodes 15%, bought 8.8% above the low (median); 24h excess by year: 2021:9/+3.9 2022:6/+0.2 2023:1/-5.0 2024:1/-5.4 2025:1/+7.7
+   B  V recovered 100% in 24h   n  61 | 1h: net +0.02 exc +0.17 t +0.5 up  44% | 4h: net +0.14 exc +0.15 t +0.2 up  44% | 24h: net +0.88 exc +0.18 t +0.1 up  52% | 72h: net +4.32 exc +2.10 t +1.2 up  56%
+      share of fall episodes 49%, bought 10.2% above the low (median); 24h excess by year: 2021:33/-0.3 2022:11/+0.8 2023:8/-0.0 2024:5/+4.0 2025:3/-2.3 2026:1/-1.2
+
+===== ARBUSDT: 3.7 years of 1-minute data =====
+-- anchor 4% / 60m: RISE episodes 191 (51.6/yr), FALL episodes 200 (54.0/yr)
+   A  buy the rise at market    n 191 | 1h: net +0.14 exc +0.33 t +2.2 up  50% | 4h: net +0.49 exc +0.69 t +2.6 up  49% | 24h: net +0.26 exc +0.52 t +1.1 up  50% | 72h: net +0.57 exc +1.04 t +1.4 up  52%
+      24h excess by year (n/mean): 2023:35/+1.2 2024:51/-0.4 2025:57/+0.6 2026:48/+1.0
+   A  pullback bid 0.25x under : n 129 mean -0.49 med -0.64 up  46% p5 -10.1 worst  -16.8
+   A  spike ask    0.25x above : n 136 mean -0.41 med -0.49 up  46% p5 -13.0 worst  -23.2   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n  82 mean -0.79 med -0.86 up  45% p5 -10.4 worst  -15.1
+   A  spike ask    0.50x above : n  85 mean -1.24 med -1.47 up  46% p5 -13.6 worst  -22.3   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  44 mean +0.49 med +0.99 up  61% p5  -8.5 worst  -11.9
+   A  spike ask    0.75x above : n  63 mean -0.86 med -1.22 up  41% p5 -13.8 worst  -20.9   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 200 | 1h: net -0.02 exc +0.18 t +1.2 up  52% | 4h: net -0.10 exc +0.11 t +0.5 up  50% | 24h: net +0.09 exc +0.35 t +0.8 up  50% | 72h: net +1.06 exc +1.55 t +2.3 up  53%
+   B0 deep bid 0.75x (today)   : n  73 mean +1.16 med +1.23 up  59% p5  -8.7 worst  -20.8
+   B  V recovered 50% in 4h     n 127 | 1h: net -0.09 exc +0.11 t +0.8 up  46% | 4h: net -0.42 exc -0.24 t -1.0 up  40% | 24h: net -0.11 exc +0.04 t +0.1 up  47% | 72h: net +0.56 exc +0.79 t +0.9 up  50%
+      share of fall episodes 64%, bought 3.2% above the low (median); 24h excess by year: 2023:28/+1.0 2024:41/+0.4 2025:27/-0.9 2026:31/-0.5
+   B  V recovered 50% in 24h    n 182 | 1h: net -0.15 exc +0.05 t +0.5 up  43% | 4h: net -0.41 exc -0.21 t -1.1 up  40% | 24h: net -0.22 exc -0.02 t -0.0 up  47% | 72h: net +0.74 exc +1.11 t +1.6 up  49%
+      share of fall episodes 91%, bought 3.4% above the low (median); 24h excess by year: 2023:35/+1.1 2024:51/+0.6 2025:53/-1.6 2026:43/+0.2
+   B  V recovered 100% in 4h    n  25 | 1h: net -0.25 exc -0.05 t -0.2 up  52% | 4h: net -0.30 exc -0.12 t -0.2 up  48% | 24h: net -0.83 exc -0.72 t -0.5 up  40% | 72h: net -0.21 exc +0.04 t +0.0 up  40%
+      share of fall episodes 12%, bought 5.7% above the low (median); 24h excess by year: 2023:3/+2.7 2024:8/+2.1 2025:7/-2.3 2026:7/-3.7
+   B  V recovered 100% in 24h   n  73 | 1h: net +0.17 exc +0.36 t +1.9 up  49% | 4h: net +0.52 exc +0.69 t +2.0 up  58% | 24h: net +0.99 exc +1.10 t +1.3 up  51% | 72h: net +1.77 exc +1.95 t +1.6 up  53%
+      share of fall episodes 36%, bought 6.3% above the low (median); 24h excess by year: 2023:13/+2.4 2024:26/+1.5 2025:16/+0.3 2026:18/+0.2
+-- anchor 6% / 60m: RISE episodes 68 (18.4/yr), FALL episodes 84 (22.7/yr)
+   A  buy the rise at market    n  68 | 1h: net +0.76 exc +0.95 t +3.7 up  59% | 4h: net +1.84 exc +2.02 t +3.5 up  68% | 24h: net +2.41 exc +2.54 t +2.6 up  56% | 72h: net +3.74 exc +3.94 t +2.9 up  56%
+      24h excess by year (n/mean): 2023:11/+2.8 2024:20/+1.6 2025:18/+3.0 2026:19/+2.9
+   A  pullback bid 0.25x under : n  36 mean +2.71 med +0.33 up  53% p5  -8.1 worst  -12.7
+   A  spike ask    0.25x above : n  56 mean -2.14 med -1.17 up  39% p5 -16.2 worst  -20.7   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n  15 mean +3.26 med +0.79 up  60% p5  -5.6 worst   -6.8
+   A  spike ask    0.50x above : n  36 mean -2.91 med -2.34 up  33% p5 -17.6 worst  -19.8   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n   8 mean +2.72 med +0.67 up  50% p5  -4.1 worst   -4.5
+   A  spike ask    0.75x above : n  26 mean -2.03 med -0.81 up  42% p5 -17.8 worst  -18.5   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n  84 | 1h: net +0.30 exc +0.49 t +1.2 up  65% | 4h: net +0.00 exc +0.19 t +0.4 up  61% | 24h: net +0.60 exc +0.73 t +1.0 up  61% | 72h: net +1.94 exc +2.13 t +2.0 up  54%
+   B0 deep bid 0.75x (today)   : n  18 mean +1.57 med +1.50 up  67% p5 -10.1 worst  -15.1
+   B  V recovered 50% in 4h     n  53 | 1h: net -0.18 exc +0.02 t +0.1 up  45% | 4h: net +0.07 exc +0.25 t +0.4 up  53% | 24h: net +0.62 exc +0.68 t +0.8 up  49% | 72h: net +1.74 exc +1.77 t +1.2 up  53%
+      share of fall episodes 63%, bought 4.9% above the low (median); 24h excess by year: 2023:11/+3.0 2024:19/-0.6 2025:12/+1.5 2026:11/-0.4
+   B  V recovered 50% in 24h    n  72 | 1h: net -0.26 exc -0.07 t -0.3 up  40% | 4h: net -0.12 exc +0.06 t +0.1 up  49% | 24h: net +0.40 exc +0.51 t +0.7 up  50% | 72h: net +1.71 exc +1.85 t +1.6 up  53%
+      share of fall episodes 86%, bought 5.0% above the low (median); 24h excess by year: 2023:14/+2.5 2024:22/-0.1 2025:20/+0.5 2026:16/-0.4
+   B  V recovered 100% in 4h    n   5 | 1h: net -0.15 exc +0.04 t +0.1 up  60% | 4h: net +0.17 exc +0.35 t +0.3 up  80% | 24h: net +1.74 exc +2.01 t +0.7 up  60% | 72h: net +9.28 exc +10.00 t +1.2 up  60%
+      share of fall episodes 6%, bought 8.7% above the low (median); 24h excess by year: 2025:2/+4.6 2026:3/+0.3
+   B  V recovered 100% in 24h   n  29 | 1h: net -0.59 exc -0.40 t -1.4 up  38% | 4h: net -0.64 exc -0.48 t -1.0 up  48% | 24h: net -0.62 exc -0.60 t -0.5 up  38% | 72h: net +0.49 exc +0.46 t +0.2 up  48%
+      share of fall episodes 35%, bought 9.1% above the low (median); 24h excess by year: 2023:6/+2.6 2024:10/-2.0 2025:6/+0.6 2026:7/-2.4
+-- anchor 8% / 60m: RISE episodes 36 (9.7/yr), FALL episodes 33 (8.9/yr)
+   A  buy the rise at market    n  36 | 1h: net +0.49 exc +0.69 t +1.5 up  49% | 4h: net +1.65 exc +1.84 t +2.1 up  66% | 24h: net +3.26 exc +3.39 t +2.2 up  63% | 72h: net +5.32 exc +5.56 t +2.6 up  63%
+      24h excess by year (n/mean): 2023:5/+5.8 2024:11/+4.2 2025:11/+1.4 2026:8/+3.5
+   A  pullback bid 0.25x under : n  22 mean +1.84 med -0.22 up  50% p5  -8.9 worst  -12.7
+   A  spike ask    0.25x above : n  24 mean -3.69 med -4.33 up  29% p5 -16.0 worst  -18.2   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n  13 mean +2.64 med +0.27 up  54% p5  -9.4 worst  -10.7
+   A  spike ask    0.50x above : n  15 mean -4.23 med -3.13 up  20% p5 -16.1 worst  -17.2   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n   5 mean +0.47 med -2.26 up  40% p5  -8.4 worst   -8.7
+   A  spike ask    0.75x above : n   7 mean -4.60 med -5.13 up  43% p5 -13.1 worst  -15.4   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n  33 | 1h: net +0.67 exc +0.86 t +0.8 up  73% | 4h: net +1.83 exc +2.00 t +2.0 up  73% | 24h: net +3.23 exc +3.26 t +2.2 up  82% | 72h: net +4.32 exc +4.24 t +3.0 up  67%
+   B0 deep bid 0.75x (today)   : n   8 mean +4.70 med +5.81 up  75% p5 -10.9 worst  -12.0
+   B  V recovered 50% in 4h     n  24 | 1h: net +0.44 exc +0.63 t +1.2 up  54% | 4h: net +1.92 exc +2.10 t +2.5 up  62% | 24h: net +3.15 exc +3.24 t +2.0 up  62% | 72h: net +4.63 exc +4.70 t +2.3 up  79%
+      share of fall episodes 73%, bought 6.6% above the low (median); 24h excess by year: 2023:7/+2.9 2024:7/-0.7 2025:7/+7.3 2026:3/+3.8
+   B  V recovered 50% in 24h    n  30 | 1h: net +0.27 exc +0.46 t +1.0 up  50% | 4h: net +1.36 exc +1.53 t +2.2 up  57% | 24h: net +2.60 exc +2.64 t +2.0 up  63% | 72h: net +4.20 exc +4.16 t +2.3 up  73%
+      share of fall episodes 91%, bought 7.0% above the low (median); 24h excess by year: 2023:9/+1.9 2024:10/-0.5 2025:7/+7.3 2026:4/+3.9
+   B  V recovered 100% in 4h    n 3
+   B  V recovered 100% in 24h   n   8 | 1h: net +0.24 exc +0.44 t +0.6 up  62% | 4h: net +1.50 exc +1.69 t +2.1 up  75% | 24h: net +2.18 exc +2.32 t +2.3 up  75% | 72h: net +0.70 exc +0.92 t +0.4 up  62%
+      share of fall episodes 24%, bought 17.3% above the low (median); 24h excess by year: 2023:2/+0.9 2024:2/+0.6 2025:3/+2.6 2026:1/+7.6
+
+===== TAOUSDT: 2.6 years of 1-minute data =====
+-- anchor 4% / 60m: RISE episodes 183 (69.1/yr), FALL episodes 173 (65.3/yr)
+   A  buy the rise at market    n 183 | 1h: net -0.22 exc -0.02 t -0.1 up  40% | 4h: net -0.10 exc +0.11 t +0.5 up  44% | 24h: net -0.73 exc -0.42 t -0.9 up  43% | 72h: net -0.26 exc +0.29 t +0.4 up  50%
+      24h excess by year (n/mean): 2024:66/-0.2 2025:68/-1.1 2026:49/+0.3
+   A  pullback bid 0.25x under : n 135 mean -0.07 med -0.59 up  44% p5  -9.4 worst  -14.8
+   A  spike ask    0.25x above : n 131 mean +0.62 med +0.90 up  55% p5  -8.6 worst  -17.2   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n  89 mean +0.50 med +0.31 up  54% p5  -9.6 worst  -19.7
+   A  spike ask    0.50x above : n  88 mean +1.75 med +2.61 up  58% p5  -7.6 worst  -16.5   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  60 mean +2.13 med +0.93 up  58% p5  -9.8 worst  -18.6
+   A  spike ask    0.75x above : n  56 mean +1.60 med +0.97 up  57% p5  -6.9 worst  -15.7   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n 173 | 1h: net +0.23 exc +0.43 t +2.7 up  62% | 4h: net +0.29 exc +0.50 t +2.4 up  56% | 24h: net +0.33 exc +0.60 t +1.4 up  54% | 72h: net +0.66 exc +1.15 t +1.5 up  49%
+   B0 deep bid 0.75x (today)   : n  43 mean +0.82 med +0.53 up  56% p5  -6.4 worst  -17.9
+   B  V recovered 50% in 4h     n 129 | 1h: net -0.15 exc +0.05 t +0.4 up  43% | 4h: net -0.21 exc -0.01 t -0.0 up  43% | 24h: net -0.20 exc +0.02 t +0.0 up  47% | 72h: net +0.04 exc +0.45 t +0.5 up  45%
+      share of fall episodes 75%, bought 2.9% above the low (median); 24h excess by year: 2024:46/-0.7 2025:50/+0.7 2026:33/+0.0
+   B  V recovered 50% in 24h    n 157 | 1h: net -0.12 exc +0.08 t +0.7 up  44% | 4h: net -0.19 exc +0.02 t +0.1 up  43% | 24h: net -0.17 exc +0.05 t +0.1 up  48% | 72h: net +0.67 exc +1.08 t +1.3 up  47%
+      share of fall episodes 91%, bought 3.1% above the low (median); 24h excess by year: 2024:54/-1.0 2025:60/+0.9 2026:43/+0.2
+   B  V recovered 100% in 4h    n  30 | 1h: net -0.69 exc -0.49 t -1.6 up  37% | 4h: net -0.28 exc -0.08 t -0.2 up  40% | 24h: net -1.00 exc -0.81 t -0.7 up  47% | 72h: net +0.10 exc +0.60 t +0.3 up  43%
+      share of fall episodes 17%, bought 5.4% above the low (median); 24h excess by year: 2024:7/-2.5 2025:15/-0.1 2026:8/-0.6
+   B  V recovered 100% in 24h   n  89 | 1h: net -0.38 exc -0.18 t -0.9 up  34% | 4h: net -0.47 exc -0.28 t -0.9 up  39% | 24h: net -0.42 exc -0.28 t -0.5 up  46% | 72h: net -0.14 exc +0.18 t +0.2 up  46%
+      share of fall episodes 51%, bought 6.0% above the low (median); 24h excess by year: 2024:29/-0.9 2025:39/-0.5 2026:21/+1.0
+-- anchor 6% / 60m: RISE episodes 78 (29.4/yr), FALL episodes 54 (20.4/yr)
+   A  buy the rise at market    n  78 | 1h: net +0.17 exc +0.37 t +1.1 up  47% | 4h: net +0.52 exc +0.69 t +1.7 up  58% | 24h: net +0.81 exc +0.81 t +0.9 up  53% | 72h: net -0.19 exc -0.19 t -0.1 up  45%
+      24h excess by year (n/mean): 2024:32/+1.9 2025:29/+0.4 2026:17/-0.6
+   A  pullback bid 0.25x under : n  47 mean +0.23 med -1.31 up  47% p5  -9.8 worst  -14.1
+   A  spike ask    0.25x above : n  58 mean -0.19 med -0.64 up  45% p5 -13.4 worst  -25.8   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n  24 mean +0.31 med -0.84 up  42% p5  -8.9 worst   -9.1
+   A  spike ask    0.50x above : n  39 mean +0.09 med -0.27 up  49% p5 -13.7 worst  -25.5   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n  11 mean +0.56 med +0.37 up  64% p5  -7.4 worst   -7.5
+   A  spike ask    0.75x above : n  19 mean -0.49 med -1.32 up  47% p5 -14.8 worst  -24.6   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n  54 | 1h: net +0.68 exc +0.88 t +2.1 up  63% | 4h: net +0.60 exc +0.79 t +1.5 up  56% | 24h: net +0.82 exc +0.98 t +0.9 up  50% | 72h: net +0.94 exc +1.14 t +0.9 up  48%
+   B0 deep bid 0.75x (today)   : n  14 mean +6.49 med +4.90 up  79% p5  -5.9 worst  -14.6
+   B  V recovered 50% in 4h     n  39 | 1h: net -0.59 exc -0.39 t -0.7 up  41% | 4h: net -0.16 exc +0.01 t +0.0 up  51% | 24h: net -0.44 exc -0.40 t -0.3 up  36% | 72h: net -0.90 exc -0.89 t -0.8 up  41%
+      share of fall episodes 72%, bought 4.6% above the low (median); 24h excess by year: 2024:13/-0.9 2025:13/+0.9 2026:13/-1.2
+   B  V recovered 50% in 24h    n  49 | 1h: net -0.54 exc -0.34 t -0.7 up  39% | 4h: net -0.39 exc -0.21 t -0.3 up  45% | 24h: net -0.33 exc -0.29 t -0.3 up  39% | 72h: net -0.10 exc -0.10 t -0.1 up  45%
+      share of fall episodes 91%, bought 4.7% above the low (median); 24h excess by year: 2024:18/-0.8 2025:16/+1.2 2026:15/-1.3
+   B  V recovered 100% in 4h    n   5 | 1h: net -0.00 exc +0.19 t +0.6 up  60% | 4h: net -0.85 exc -0.67 t -0.7 up  40% | 24h: net +3.27 exc +3.18 t +0.7 up  60% | 72h: net -6.45 exc -6.37 t -2.5 up  20%
+      share of fall episodes 9%, bought 8.8% above the low (median); 24h excess by year: 2024:2/+8.5 2025:3/-0.4
+   B  V recovered 100% in 24h   n  23 | 1h: net -0.54 exc -0.35 t -0.8 up  43% | 4h: net -1.02 exc -0.86 t -1.1 up  43% | 24h: net +0.41 exc +0.29 t +0.2 up  43% | 72h: net -1.66 exc -1.93 t -1.3 up  43%
+      share of fall episodes 43%, bought 9.6% above the low (median); 24h excess by year: 2024:10/+0.1 2025:8/+1.9 2026:5/-1.8
+-- anchor 8% / 60m: RISE episodes 26 (9.8/yr), FALL episodes 17 (6.4/yr)
+   A  buy the rise at market    n  26 | 1h: net +0.45 exc +0.65 t +1.3 up  62% | 4h: net +0.64 exc +0.82 t +0.8 up  54% | 24h: net +4.02 exc +4.03 t +1.8 up  50% | 72h: net +2.97 exc +3.10 t +1.0 up  50%
+      24h excess by year (n/mean): 2024:10/+4.2 2025:12/+4.1 2026:4/+3.3
+   A  pullback bid 0.25x under : n  15 mean +2.51 med +1.45 up  67% p5  -7.3 worst   -7.8
+   A  spike ask    0.25x above : n  19 mean -3.53 med -1.45 up  47% p5 -25.6 worst  -26.2   (>0 = selling beat holding 24h)
+   A  pullback bid 0.50x under : n   7 mean +1.85 med +1.30 up  71% p5  -1.2 worst   -1.2
+   A  spike ask    0.50x above : n   7 mean -11.56 med -12.24 up  29% p5 -23.8 worst  -24.4   (>0 = selling beat holding 24h)
+   A  pullback bid 0.75x under : n   4
+   A  spike ask    0.75x above : n   5 mean -13.59 med -19.41 up  20% p5 -22.1 worst  -22.7   (>0 = selling beat holding 24h)
+   B0 buy the fall at market    n  17 | 1h: net +0.31 exc +0.49 t +0.3 up  59% | 4h: net +1.81 exc +1.97 t +1.2 up  65% | 24h: net +5.06 exc +5.00 t +1.6 up  71% | 72h: net +4.61 exc +4.19 t +1.4 up  65%
+   B0 deep bid 0.75x (today)   : n   7 mean +10.02 med +3.98 up  71% p5  -9.5 worst  -10.0
+   B  V recovered 50% in 4h     n  13 | 1h: net +1.53 exc +1.72 t +1.7 up  62% | 4h: net +2.90 exc +3.05 t +2.3 up  69% | 24h: net +5.52 exc +5.32 t +1.7 up  62% | 72h: net +5.54 exc +4.89 t +1.0 up  62%
+      share of fall episodes 76%, bought 8.8% above the low (median); 24h excess by year: 2024:7/+4.6 2025:2/+21.5 2026:4/-1.4
+   B  V recovered 50% in 24h    n  15 | 1h: net +1.46 exc +1.64 t +1.9 up  67% | 4h: net +2.12 exc +2.27 t +1.8 up  60% | 24h: net +6.14 exc +5.95 t +1.8 up  60% | 72h: net +6.62 exc +5.96 t +1.3 up  60%
+      share of fall episodes 88%, bought 8.8% above the low (median); 24h excess by year: 2024:8/+7.6 2025:2/+21.5 2026:5/-2.9
+   B  V recovered 100% in 4h    n 2
+   B  V recovered 100% in 24h   n   8 | 1h: net -0.14 exc +0.04 t +0.1 up  62% | 4h: net -1.35 exc -1.21 t -1.4 up  25% | 24h: net +4.74 exc +4.50 t +1.5 up  75% | 72h: net +2.56 exc +1.77 t +0.4 up  50%
+      share of fall episodes 47%, bought 17.6% above the low (median); 24h excess by year: 2024:5/+6.4 2025:1/+7.6 2026:2/-1.8

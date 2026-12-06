@@ -89,8 +89,8 @@ CANONICAL_KEY_ORDER: tuple[str, ...] = (
     "mt.price_reference",
     "mt.buy_budget",
     "mt.max_budget",
-    "fallbuyer.budget_usd",
-    "fallbuyer.fall_pct",
+    "vexecutor.budget_usd",
+    "vexecutor.fall_pct",
 )
 CANONICAL_KEY_WIDTH: int = max(len(k) for k in CANONICAL_KEY_ORDER)
 REQUIRED_BASE_KEYS: frozenset[str] = frozenset(
@@ -125,8 +125,8 @@ _NUMERIC_STRICT_KEYS: frozenset[str] = frozenset(
         "mt.max_budget",
         "mt.buy_qty",
         "mt.buy_price_offset",
-        "fallbuyer.budget_usd",
-        "fallbuyer.fall_pct",
+        "vexecutor.budget_usd",
+        "vexecutor.fall_pct",
     }
 )
 _DEFAULT_USD_QUOTES = DEFAULT_USD_QUOTES
@@ -351,17 +351,17 @@ def _load_registry_cached(path=None) -> tuple[tuple[str, int, int], dict]:
             if not 0 < spec.number("trailing.pct") < 100:
                 raise ValueError(f"instruments.conf [{name}]: trailing.pct must be in (0, 100)")
             spec.rebuy_mode()
-        has_fb_budget = "fallbuyer.budget_usd" in params
-        has_fb_pct = "fallbuyer.fall_pct" in params
-        if has_fb_budget != has_fb_pct:
+        has_vx_budget = "vexecutor.budget_usd" in params
+        has_vx_pct = "vexecutor.fall_pct" in params
+        if has_vx_budget != has_vx_pct:
             raise ValueError(
-                f"instruments.conf [{name}]: fallbuyer.budget_usd and fallbuyer.fall_pct must be set together"
+                f"instruments.conf [{name}]: vexecutor.budget_usd and vexecutor.fall_pct must be set together"
             )
-        if has_fb_budget:
-            if spec.number("fallbuyer.budget_usd") <= 0:
-                raise ValueError(f"instruments.conf [{name}]: fallbuyer.budget_usd must be > 0")
-            if not 0 < spec.number("fallbuyer.fall_pct") < 100:
-                raise ValueError(f"instruments.conf [{name}]: fallbuyer.fall_pct must be in (0, 100)")
+        if has_vx_budget:
+            if spec.number("vexecutor.budget_usd") <= 0:
+                raise ValueError(f"instruments.conf [{name}]: vexecutor.budget_usd must be > 0")
+            if not 0 < spec.number("vexecutor.fall_pct") < 100:
+                raise ValueError(f"instruments.conf [{name}]: vexecutor.fall_pct must be in (0, 100)")
         result[name] = spec
     lru_dict_put(_REGISTRY_CACHE, cache_key, result, 16)
     return cache_key, result

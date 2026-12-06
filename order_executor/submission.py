@@ -1,6 +1,6 @@
 """Pure Layer-4 submission adapter translating canonical ``OrderIntent`` into placement kwargs.
 
-Keeps producer bots (``tradeall``, ``fallbuyer``, and subsequent adopters) decoupled from
+Keeps producer bots (``tradeall``, ``vexecutor``, and subsequent adopters) decoupled from
 ad-hoc placement flag combinations while preserving a strictly acyclic package DAG:
 this module depends only on ``botcore`` and sibling ``order_executor`` domain modules.
 """

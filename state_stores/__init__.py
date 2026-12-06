@@ -6,7 +6,7 @@ from .auto_order_intents_state import AutoOrderIntentsStateStore
 from .base import StateFileSpec, StateStoreBase
 from .cache_T_trend import CacheTTrendStore
 from .cache_fee_schedule import CacheFeeScheduleStore
-from .fallbuyer_state import FallbuyerStateStore
+from .vexecutor_state import VexecutorStateStore
 from .llm_quota_status import LlmQuotaStatusStore
 from .llm_topic_threads import LlmTopicThreadsStore
 from .macro_lexicon_collect import MacroLexiconCollectStore
@@ -46,7 +46,7 @@ __all__ = [
     "CRITICAL_STATE_SPECS",
     "CacheFeeScheduleStore",
     "CacheTTrendStore",
-    "FallbuyerStateStore",
+    "VexecutorStateStore",
     "INTERNAL_BALANCE_SCRATCH_KEYS",
     "LlmQuotaStatusStore",
     "LlmTopicThreadsStore",

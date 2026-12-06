@@ -60,6 +60,14 @@ triggers and the later, deeper ones dominate.
    for a 1% bounce before buying is no better than buying at the trigger.
 6. **The tail is heavy.** The worst twentieth of the 24-hour trades lose 6-12%, the worst single ones 14-43%. In the
    2022 bear market the rebound after big falls was zero on BTC and ETH.
+7. **The mirror patterns do not pay, except a sharp rise on small caps** (`vsignal_study.py`,
+   `results/vsignal_study.txt`; per episode, net of 0.20%, against a same-year, same-volatility baseline).
+   Selling into a sharp rise with a resting ask loses against holding on every symbol over 24 h (BTC -0.3 to
+   -1.3%, ETH -0.4 to -2.0%, SOL -0.9 to -1.7%, ARB -0.9 to -4.6%). Buying a V once half or all of the fall is
+   recovered has no edge, and after a full recovery it is negative on BTC (-1.3% after 24 h at a 3% fall, 78
+   episodes) and ETH. Buying a sharp rise at market gives nothing on BTC (3% per hour: -0.20% after 24 h, 202
+   episodes) and little on ETH and SOL, but paid on ARB from 6% per hour (+2.4% after 24 h, t 2.6, 68 episodes,
+   positive in each of four years) and weakly on TAO from 8% (+4.0%, t 1.8, 26 episodes).
 
 Agrees with `offline/research/v_reversal/`: no timing edge at seconds to minutes; the size of the fall and the depth of
 the bid are the lever.

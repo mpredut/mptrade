@@ -209,7 +209,7 @@ PROCS.CONF
     ├── priceAnalysis             (priceAnalysis.py)
     ├── tradeall                  (tradeall.py)
     ├── monitortrades             (monitortrades.py)
-    ├── fallbuyer                 (fallbuyer.py)
+    ├── vexecutor                 (vexecutor.py; patterns from the pure vsignal.py)
     ├── monitororder              (monitororder.py)
     ├── rtrade                    (rtrade.py)
     ├── pricewatcher             (market_monitor/pricewatcher.py)

@@ -1,10 +1,11 @@
-"""FallBuyer: pure trigger math, episode gating and the tracked bid lifecycle."""
+"""VExecutor: the bid plan of a fall leg, episode gating, the tracked bid lifecycle and observe-only patterns."""
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-import fallbuyer as fb
+import vexecutor as vx
+import vsignal
 import order_guard
 from instrument import Instrument
 from order_lifecycle import TrackedOrderLifecycle
@@ -23,54 +24,55 @@ def _series(points):
 
 
 def test_window_thresholds_derive_from_the_anchor_by_sqrt_time():
-    assert fb.window_trigger_pct(ANCHOR_PCT, fb.FALL_ANCHOR_WINDOW_MIN) == pytest.approx(ANCHOR_PCT)
-    assert fb.window_trigger_pct(ANCHOR_PCT, fb.FALL_ANCHOR_WINDOW_MIN * 4) == pytest.approx(ANCHOR_PCT * 2)
+    anchor_min = vx.ANCHOR_WINDOW_MIN
+    assert vsignal.window_trigger_pct(ANCHOR_PCT, anchor_min, anchor_min) == pytest.approx(ANCHOR_PCT)
+    assert vsignal.window_trigger_pct(ANCHOR_PCT, anchor_min * 4, anchor_min) == pytest.approx(ANCHOR_PCT * 2)
 
 
 def test_no_trigger_on_a_small_fall_or_a_stale_series():
-    assert fb.evaluate_fall(*_series([(300, 100.0), (60, 100.0), (0, 97.0)]), NOW, ANCHOR_PCT) is None
+    assert vx.evaluate_fall(*_series([(300, 100.0), (60, 100.0), (0, 97.0)]), NOW, ANCHOR_PCT) is None
     ts, px = _series([(300, 100.0), (60, 100.0), (0, 90.0)])
-    assert fb.evaluate_fall(ts, px, NOW + 3600.0, ANCHOR_PCT) is None
-    assert fb.evaluate_fall(np.array([]), np.array([]), NOW, ANCHOR_PCT) is None
+    assert vx.evaluate_fall(ts, px, NOW + 3600.0, ANCHOR_PCT) is None
+    assert vx.evaluate_fall(np.array([]), np.array([]), NOW, ANCHOR_PCT) is None
 
 
 def test_the_trigger_is_calibrated_per_instrument():
     series = _series([(300, 100.0), (60, 100.0), (0, 96.8)])
-    assert fb.evaluate_fall(*series, NOW, 4.0) is None
-    assert fb.evaluate_fall(*series, NOW, 3.0)["fall_pct"] == pytest.approx(3.2)
+    assert vx.evaluate_fall(*series, NOW, 4.0) is None
+    assert vx.evaluate_fall(*series, NOW, 3.0)["fall_pct"] == pytest.approx(3.2)
 
 
 def test_bid_depth_scales_with_the_observed_fall():
-    fall = fb.evaluate_fall(*_series([(61, 100.0), (30, 99.0), (0, 95.0)]), NOW, ANCHOR_PCT)
+    fall = vx.evaluate_fall(*_series([(61, 100.0), (30, 99.0), (0, 95.0)]), NOW, ANCHOR_PCT)
     assert fall["window_min"] == 60 and fall["fall_pct"] == pytest.approx(5.0)
-    assert fall["bid_price"] == pytest.approx(95.0 * (1 - fb.BID_DEPTH_RATIO * 0.05))
-    assert fall["validity_sec"] == pytest.approx(fb.BID_VALIDITY_WINDOWS * 3600.0)
+    assert fall["bid_price"] == pytest.approx(95.0 * (1 - vx.BID_DEPTH_RATIO * 0.05))
+    assert fall["validity_sec"] == pytest.approx(vx.BID_VALIDITY_WINDOWS * 3600.0)
 
 
 def test_a_gap_at_the_window_start_or_a_bad_price_never_triggers():
     # No sample near the start of either window: an old price must not stand in for it.
-    assert fb.evaluate_fall(*_series([(300, 100.0), (0, 90.0)]), NOW, ANCHOR_PCT) is None
+    assert vx.evaluate_fall(*_series([(300, 100.0), (0, 90.0)]), NOW, ANCHOR_PCT) is None
     # Non-finite and non-positive prices are dropped, so the last good sample is the reference.
-    fall = fb.evaluate_fall(*_series([(61, 100.0), (60.5, float("nan")), (60.2, 0.0), (0, 95.0)]), NOW, ANCHOR_PCT)
-    assert fall["fall_pct"] == pytest.approx(5.0) and fall["bid_price"] == pytest.approx(95.0 * (1 - fb.BID_DEPTH_RATIO * 0.05))
+    fall = vx.evaluate_fall(*_series([(61, 100.0), (60.5, float("nan")), (60.2, 0.0), (0, 95.0)]), NOW, ANCHOR_PCT)
+    assert fall["fall_pct"] == pytest.approx(5.0) and fall["bid_price"] == pytest.approx(95.0 * (1 - vx.BID_DEPTH_RATIO * 0.05))
 
 
 def test_widest_triggered_window_wins():
-    fall = fb.evaluate_fall(*_series([(241, 100.0), (61, 95.0), (0, 90.0)]), NOW, ANCHOR_PCT)
+    fall = vx.evaluate_fall(*_series([(241, 100.0), (61, 95.0), (0, 90.0)]), NOW, ANCHOR_PCT)
     assert fall["window_min"] == 240 and fall["fall_pct"] == pytest.approx(10.0)
 
 
 def test_episode_clock_restarts_only_after_a_full_cooldown_without_triggers():
-    first = fb._mark_trigger({}, NOW)
+    first = vx._mark_trigger({}, NOW)
     assert first == {"last_trigger_ts": NOW, "episode_ts": NOW}
-    later = fb._mark_trigger(first, NOW + fb.EPISODE_COOLDOWN_SECONDS - 60.0)
-    assert later["episode_ts"] == NOW and later["last_trigger_ts"] == NOW + fb.EPISODE_COOLDOWN_SECONDS - 60.0
+    later = vx._mark_trigger(first, NOW + vx.EPISODE_COOLDOWN_SECONDS - 60.0)
+    assert later["episode_ts"] == NOW and later["last_trigger_ts"] == NOW + vx.EPISODE_COOLDOWN_SECONDS - 60.0
     # Every trigger refreshes the clock, so a slide that keeps triggering stays one episode.
-    assert fb._mark_trigger(later, later["last_trigger_ts"] + fb.EPISODE_COOLDOWN_SECONDS - 60.0)["episode_ts"] == NOW
-    fresh_ts = later["last_trigger_ts"] + fb.EPISODE_COOLDOWN_SECONDS + 60.0
-    assert fb._mark_trigger(later, fresh_ts)["episode_ts"] == fresh_ts
+    assert vx._mark_trigger(later, later["last_trigger_ts"] + vx.EPISODE_COOLDOWN_SECONDS - 60.0)["episode_ts"] == NOW
+    fresh_ts = later["last_trigger_ts"] + vx.EPISODE_COOLDOWN_SECONDS + 60.0
+    assert vx._mark_trigger(later, fresh_ts)["episode_ts"] == fresh_ts
     # State written before episodes were tracked joins the running episode.
-    assert fb._mark_trigger({"last_trigger_ts": NOW - 60.0}, NOW)["episode_ts"] == NOW
+    assert vx._mark_trigger({"last_trigger_ts": NOW - 60.0}, NOW)["episode_ts"] == NOW
 
 
 class _Venue:
@@ -115,24 +117,24 @@ class _Venue:
 
     def step(self, root, seconds=60.0):
         self.now += seconds
-        fb.evaluate_symbol("BTCUSDC", 500.0, ANCHOR_PCT, ["BTCUSDC"], root, STATE, self.now)
+        vx.evaluate_symbol("BTCUSDC", 500.0, ANCHOR_PCT, ["BTCUSDC"], root, STATE, self.now)
 
 
 @pytest.fixture
 def venue(monkeypatch):
     v = _Venue()
     monkeypatch.setattr(
-        fb, "_lifecycle",
+        vx, "_lifecycle",
         lambda symbol, validity_sec: TrackedOrderLifecycle(
-            v, provider_name="binance", missing_confirmations=fb.ORDER_MISSING_CONFIRMATIONS,
+            v, provider_name="binance", missing_confirmations=vx.ORDER_MISSING_CONFIRMATIONS,
             retry_on_lookup_error=False, max_age_seconds=validity_sec, clock=lambda: v.now,
         ),
     )
-    monkeypatch.setattr(fb.FallbuyerStateStore, "save_state", lambda root, path: None)
-    monkeypatch.setattr(fb, "_read_series", lambda symbol, symbols, now_ts: v.series())
-    monkeypatch.setattr(fb.mkt, "place", v.place)
-    monkeypatch.setattr(fb.mkt, "provider_name_for", lambda symbol: "binance")
-    monkeypatch.setattr(fb.mkt, "provider_by_name", lambda name: SimpleNamespace(free_balance=lambda asset: 200.0))
+    monkeypatch.setattr(vx.VexecutorStateStore, "save_state", lambda root, path: None)
+    monkeypatch.setattr(vx, "_read_series", lambda symbol, symbols, now_ts: v.series())
+    monkeypatch.setattr(vx.mkt, "place", v.place)
+    monkeypatch.setattr(vx.mkt, "provider_name_for", lambda symbol: "binance")
+    monkeypatch.setattr(vx.mkt, "provider_by_name", lambda name: SimpleNamespace(free_balance=lambda asset: 200.0))
     return v
 
 
@@ -141,14 +143,14 @@ def test_one_bid_per_episode_capped_by_budget_and_free_cash(venue):
     venue.step(root)
     (order,) = venue.places
     cid = order["client_order_id"]
-    assert order["side"] == "BUY" and order["module"] == fb.MODULE
-    assert order["bypass_guards"] == fb.BYPASS_GUARDS == {"G_QLIMIT1", "GI_WHALE", "GLLM1", "GI_OBOOK"}
+    assert order["side"] == "BUY" and order["module"] == vx.MODULE
+    assert order["bypass_guards"] == vx.BYPASS_GUARDS == {"G_QLIMIT1", "GI_WHALE", "GLLM1", "GI_OBOOK"}
     # The short-trend gate is left to Instrument.place(), which exempts a resting bid by one shared rule.
     assert order["wait_for_trend"] is True
     # Free cash is 200: the bid takes the reserve share of it, since the 500 budget is larger.
-    assert order["qty"] * order["price"] == pytest.approx(200.0 * fb.MAX_FREE_CASH_RATIO)
-    assert order["price"] == pytest.approx(95.0 * (1 - fb.BID_DEPTH_RATIO * 0.05))
-    assert cid.startswith("FB_") and order_id_context.resolve_order_owner(cid) == "fallbuyer"
+    assert order["qty"] * order["price"] == pytest.approx(200.0 * vx.MAX_FREE_CASH_RATIO)
+    assert order["price"] == pytest.approx(95.0 * (1 - vx.BID_DEPTH_RATIO * 0.05))
+    assert cid.startswith("VX_") and order_id_context.resolve_order_owner(cid) == "vexecutor"
     assert not order_id_context.is_order_repriceable_by_monitororder(cid)
     assert order_id_context.bot_priority_rank(cid) == 0
     assert root["BTCUSDC"]["pending"]["order_id"] == "777"
@@ -164,7 +166,7 @@ def test_one_bid_per_episode_capped_by_budget_and_free_cash(venue):
 
 def test_the_budget_caps_the_bid_when_free_cash_is_plentiful(venue):
     venue.now += 60.0
-    fb.evaluate_symbol("BTCUSDC", 40.0, ANCHOR_PCT, ["BTCUSDC"], {}, STATE, venue.now)
+    vx.evaluate_symbol("BTCUSDC", 40.0, ANCHOR_PCT, ["BTCUSDC"], {}, STATE, venue.now)
     (order,) = venue.places
     assert order["qty"] * order["price"] == pytest.approx(40.0)
 
@@ -206,16 +208,37 @@ def test_a_submit_the_venue_never_saw_reopens_the_episode_only_after_clean_misse
     assert root["BTCUSDC"]["bid_episode_ts"] == root["BTCUSDC"]["episode_ts"]
     # A failed lookup proves nothing: the bid stays tracked and is not submitted again.
     venue.lookup_error = True
-    for _ in range(fb.ORDER_MISSING_CONFIRMATIONS + 2):
+    for _ in range(vx.ORDER_MISSING_CONFIRMATIONS + 2):
         venue.step(root)
     assert "pending" in root["BTCUSDC"] and len(venue.places) == 1
     # Clean "not found" answers, one per cycle, confirm the venue never held it.
     venue.lookup_error = False
-    for _ in range(fb.ORDER_MISSING_CONFIRMATIONS - 1):
+    for _ in range(vx.ORDER_MISSING_CONFIRMATIONS - 1):
         venue.step(root)
     assert "pending" in root["BTCUSDC"]
     venue.step(root)
     assert "pending" not in root["BTCUSDC"] and "bid_episode_ts" not in root["BTCUSDC"]
+
+
+def test_a_rise_and_a_v_are_logged_once_and_place_no_order(venue, monkeypatch, capsys):
+    monkeypatch.setattr(vx, "_OBSERVED_AT", {})
+    root = {}
+    # A 5% rise in the last hour, then (same cycle clock) a 5% fall an hour ago that has been fully recovered.
+    for series in (
+        ([61, 0], [100.0, 105.0]),
+        ([181, 120, 0], [100.0, 95.0, 100.0]),
+    ):
+        minutes, prices = series
+        monkeypatch.setattr(
+            vx, "_read_series",
+            lambda symbol, symbols, now_ts, m=minutes, p=prices: (np.array([now_ts - x * 60.0 for x in m]), np.array(p)),
+        )
+        venue.step(root)
+        venue.step(root)
+    out = capsys.readouterr().out
+    assert out.count("VSIGNAL RISE 5.00% in 60m") == 1 and out.count("VSIGNAL V 5.00% in 60m") == 1
+    assert "100% retraced from 95" in out and "observed, no order" in out
+    assert venue.places == [] and root == {}
 
 
 def test_the_resting_bid_rule_is_the_one_the_instrument_probe_uses():
@@ -229,10 +252,10 @@ def test_the_resting_bid_rule_is_the_one_the_instrument_probe_uses():
 
 
 def test_only_opted_in_instruments_are_traded():
-    assert fb._instruments() == {"BTCUSDC": (5000.0, 3.0), "HYPEUSDC": (2500.0, 4.5)}
+    assert vx._instruments() == {"BTCUSDC": (5000.0, 3.0), "HYPEUSDC": (2500.0, 4.5)}
 
 
-def test_registry_validates_fallbuyer_paired_keys_and_bounds(tmp_path):
+def test_registry_validates_vexecutor_paired_keys_and_bounds(tmp_path):
     import instrument_registry as ir
 
     base = (
@@ -257,25 +280,25 @@ def test_registry_validates_fallbuyer_paired_keys_and_bounds(tmp_path):
     )
     for idx, extra in enumerate(
         (
-            "fallbuyer.budget_usd = 4000\n",
-            "fallbuyer.fall_pct = 3.0\n",
-            "fallbuyer.budget_usd = 0\nfallbuyer.fall_pct = 3.0\n",
-            "fallbuyer.budget_usd = 4000\nfallbuyer.fall_pct = 100.0\n",
+            "vexecutor.budget_usd = 4000\n",
+            "vexecutor.fall_pct = 3.0\n",
+            "vexecutor.budget_usd = 0\nvexecutor.fall_pct = 3.0\n",
+            "vexecutor.budget_usd = 4000\nvexecutor.fall_pct = 100.0\n",
         )
     ):
         cfg = tmp_path / f"bad_{idx}.conf"
         cfg.write_text(base + extra, encoding="utf-8")
-        with pytest.raises(ValueError, match="fallbuyer"):
+        with pytest.raises(ValueError, match="vexecutor"):
             ir.load_registry(cfg)
     ok_cfg = tmp_path / "ok.conf"
-    ok_cfg.write_text(base + "fallbuyer.budget_usd = 4000\nfallbuyer.fall_pct = 3.0\n", encoding="utf-8")
+    ok_cfg.write_text(base + "vexecutor.budget_usd = 4000\nvexecutor.fall_pct = 3.0\n", encoding="utf-8")
     specs = ir.load_registry(ok_cfg)
-    assert specs["btcusdc"].number(fb.BUDGET_KEY) == 4000.0
-    assert specs["btcusdc"].number(fb.FALL_PCT_KEY) == 3.0
+    assert specs["btcusdc"].number(vx.BUDGET_KEY) == 4000.0
+    assert specs["btcusdc"].number(vx.FALL_PCT_KEY) == 3.0
 
 
 def test_profit_guard_mode_resolves_for_the_module():
-    assert order_guard.get_profit_guard_mode_cfg("binance", "BUY", module=fb.MODULE) == order_guard.get_profit_guard_mode_cfg("binance", "BUY")
+    assert order_guard.get_profit_guard_mode_cfg("binance", "BUY", module=vx.MODULE) == order_guard.get_profit_guard_mode_cfg("binance", "BUY")
 
 
 def test_quantity_budget_bypass_on_buy_is_limited_to_self_capped_bots():
@@ -292,6 +315,6 @@ def test_quantity_budget_bypass_on_buy_is_limited_to_self_capped_bots():
         assert err is None
         return ctx.bypass_quantity_policy
 
-    assert order_id_context.QUANTITY_POLICY_EXEMPT_BUY_BOTS == {"assetguardian", "fallbuyer"}
-    assert gate("fallbuyer") is True and gate("assetguardian") is True
+    assert order_id_context.QUANTITY_POLICY_EXEMPT_BUY_BOTS == {"assetguardian", "vexecutor"}
+    assert gate("vexecutor") is True and gate("assetguardian") is True
     assert gate("tradeall") is False and gate("rtrade") is False and gate(None) is False

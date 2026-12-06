@@ -105,7 +105,7 @@ def test_policy_registry_matches_repriceable_and_qty_exempt_ssot() -> None:
         pol = resolve_execution_policy(bot)
         assert pol.quantity_policy_exempt_buy is True
 
-    for non_repriceable in ("fallbuyer", "assetguardian", "rtrade", "trailing_stop", "ai_executor", "monitortrades"):
+    for non_repriceable in ("vexecutor", "assetguardian", "rtrade", "trailing_stop", "ai_executor", "monitortrades"):
         pol = resolve_execution_policy(non_repriceable)
         assert pol.reprice_mode == RepriceMode.NONE
 
@@ -138,7 +138,7 @@ def test_resolve_execution_policy_lanes_and_passive_isolation() -> None:
     assert p_ta.market_escalation_max_drift_pct == pytest.approx(1.5)
 
     # Passive owners and deep-passive AI limits NEVER enable market escalation even if requested
-    for owner, deep in (("fallbuyer", False), ("venue_fee_maintenance", False), ("ai_executor", True)):
+    for owner, deep in (("vexecutor", False), ("venue_fee_maintenance", False), ("ai_executor", True)):
         p_passive = resolve_execution_policy(
             owner,
             is_deep_passive=deep,
@@ -286,7 +286,7 @@ def test_should_escalate_to_market_guardrails() -> None:
     )
     assert (ok, reason) == (False, "no_remaining_qty")
 
-    passive_pol = resolve_execution_policy("fallbuyer")
+    passive_pol = resolve_execution_policy("vexecutor")
     ok, reason = should_escalate_to_market(
         passive_pol, side="BUY", age_sec=500.0, initial_price=100.0, current_price=100.1, remaining_qty=1.0
     )
