@@ -291,3 +291,25 @@ def test_should_escalate_to_market_guardrails() -> None:
         passive_pol, side="BUY", age_sec=500.0, initial_price=100.0, current_price=100.1, remaining_qty=1.0
     )
     assert (ok, reason) == (False, "escalation_disabled")
+
+
+def test_defer_wait_propagates_from_order_guard_to_order_retry(monkeypatch) -> None:
+    import order_guard
+    import order_retry
+    from types import SimpleNamespace
+
+    prov = SimpleNamespace(name="binance")
+    monkeypatch.setattr(order_guard, "check_math_profit_reference", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        order_guard,
+        "check_intelligence_guards",
+        lambda *_a, **_kw: (False, "DEFER_WAIT:severe_taker_selling_dominated", 0.0),
+    )
+    verdict = order_guard.evaluate_profit_guard(
+        prov, "HYPEUSDC", "BUY", 62.5, 0.01, qty=2.0, evaluate_intelligence=True
+    )
+    assert verdict.allowed is False
+    assert verdict.reason == "defer_wait"
+    assert order_retry.is_non_failure_deferral(verdict.reason) is True
+    assert classify_refusal_disposition(verdict.reason) == RefusalDisposition.DEFERRED
+

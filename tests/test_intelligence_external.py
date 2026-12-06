@@ -855,15 +855,16 @@ class TestOrderGuardPillar2Integration(TempDirTestCase):
             dec = mt.ExitDecision(
                 action=mt.ExitAction.SELL,
                 should_exit=True,
-                reason="hard_disaster_floor_breached",
-                forced=True,
-                metadata={"priority": 1},
+                reason="stop_loss_deferred_check",
+                forced=False,
+                metadata={"priority": 2},
             )
             inst = MagicMock()
             inst.symbol = sym
             inst.isolation = "shared"
             inst.free.return_value = 2.0
-            with patch.object(mt, "_is_trend_gate_deferred", return_value=True), \
+            with patch.object(mt.order_guard, "gt_s_enforce_sell_enabled", return_value=True), \
+                 patch.object(mt, "_is_trend_gate_deferred", return_value=True), \
                  patch.object(mt, "_save_mt_state"):
                 placed = mt._execute_stop_loss(
                     inst, snap, dec, 3600.0, 0.001, 0.05,

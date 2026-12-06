@@ -1516,7 +1516,14 @@ def test_order_retry_worker_preserves_wait_for_trend_false_for_kind_stop_enforce
     mkt_tp = FakeMkt()
     worker.process_once(mkt_tp, now=1500.0)
     assert len(mkt_tp.calls) == 1
-    assert mkt_tp.calls[0]["kw"]["wait_for_trend"] is True
+    assert mkt_tp.calls[0]["kw"]["wait_for_trend"] is False
+
+    oq.rewrite([])
+    oq.enqueue("TAOUSDC", "BUY", 1.0, {}, requested_price=100.0, kind="TP", now=1000.0)
+    mkt_default = FakeMkt()
+    worker.process_once(mkt_default, now=1500.0)
+    assert len(mkt_default.calls) == 1
+    assert mkt_default.calls[0]["kw"]["wait_for_trend"] is True
 
 def test__persistentquarantineset___contains___syncs_from_disk_across_restart_maintains_iter20_s2(tmp_path, monkeypatch):
     """[ITER20 #2] _PersistentQuarantineSet.__contains__ syncs from disk across restart & maintains .previous."""
@@ -2055,6 +2062,19 @@ def test_order_retry_worker_priority_lanes_and_refusal_dispositions(tmp_path, mo
     assert rec_def is not None
     assert rec_def["attempts"] == 0
     assert rec_def["last_failure_reason"] == "DEFER_WAIT: whale_imbalance"
+
+    # Explicit wait_for_trend=False from caller (e.g. tradeall) MUST be preserved on retry (never clobbered back to True)
+    oq.rewrite([])
+    oq.enqueue(
+        "HYPEUSDC", "BUY", 2.0,
+        {"client_order_id": "TA_HYPE_1", "module": "tradeall", "wait_for_trend": False},
+        requested_price=62.5, kind="trend_signal", now=t0,
+    )
+    mkt_wft = FakeMkt(price=62.5, succeed=True)
+    res_wft = worker.process_once(mkt_wft, now=t0 + 400.0)
+    assert res_wft["succeeded"] == 1
+    assert mkt_wft.calls[0]["kw"]["wait_for_trend"] is False
+
 
 
 

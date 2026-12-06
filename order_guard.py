@@ -1515,8 +1515,13 @@ def evaluate_profit_guard(
     )
     if not intel_ok:
         print(f"[GUARD] {order_type} {symbol}: blocked by intelligence guard ({intel_reason})")
+        verdict_reason = (
+            "defer_wait"
+            if isinstance(intel_reason, str) and intel_reason.upper().startswith("DEFER_WAIT:")
+            else "intelligence_guard"
+        )
         return ProfitGuardVerdict(
-            False, reason="intelligence_guard", suggested_scale=0.0, profit_depth=profit_depth, intel_reason=intel_reason
+            False, reason=verdict_reason, suggested_scale=0.0, profit_depth=profit_depth, intel_reason=intel_reason
         )
 
     s_scale = clean_scale(suggested_scale, default=1.0)

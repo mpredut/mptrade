@@ -286,9 +286,11 @@ def _reprice_clears_profit_reference(
     symbol: str, order_type: str, new_price: float, provider_name: str, owner: str
 ) -> bool:
     # The replace path bypasses G_PROF downstream so a post-cancel fallback submit cannot strand
-    # the position; re-apply the profit reference here, before any cancel, symmetrically for both
-    # sides. Deterministic bots are profit-only: a reprice that no longer clears the reference
-    # (a SELL chased down, a BUY chased up) is skipped so the order rests until TTL cancels it.
+    # the position; re-apply the profit reference here, before any cancel.
+    # Manual BUY orders intentionally reflect operator entry price (bypass G_PROF), while
+    # manual SELL orders and deterministic bots preserve the profit reference guard.
+    if (clean_scalar_str(owner) or "").lower() == "manual" and normalize_side(order_type) == "BUY":
+        return True
     provider = _resolve_provider(symbol, provider_name)
     if provider is None:
         return True
@@ -1120,10 +1122,21 @@ def monitor_open_orders_by_type(
         original_quantity = extract_order_qty(order, default=None)
         quantity = extract_remaining_qty(order, default=original_quantity)
         init_px_f = _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
+        # Manual orders use half the bot chase band (~1.0% + tick scaling) so near-market manual
+        # entries are chased while deeper manual dip-buys / target limits stay resting untouched.
+        is_manual_owner = (clean_scalar_str(owner) or "").lower() == "manual"
+        order_max_proc = eff_max_proc * 0.5 if is_manual_owner else eff_max_proc
 
         escalate_to_market = False
         new_price = None
-        if MONITOR_MARKET_ESCALATION_ENABLED and order_ts > 0 and age_sec >= MONITOR_MARKET_ESCALATION_SEC and original_quantity and quantity:
+        if (
+            MONITOR_MARKET_ESCALATION_ENABLED
+            and order_ts > 0
+            and age_sec >= MONITOR_MARKET_ESCALATION_SEC
+            and original_quantity
+            and quantity
+            and are_close(current_price, price, order_max_proc)
+        ):
             exec_policy = resolve_execution_policy(
                 owner,
                 market_escalation_sec=MONITOR_MARKET_ESCALATION_SEC,
@@ -1168,7 +1181,7 @@ def monitor_open_orders_by_type(
                 price=price,
                 price_f=price_f,
                 current_price=current_price,
-                eff_max_proc=eff_max_proc,
+                eff_max_proc=order_max_proc,
                 eff_initial_max_proc=eff_initial_max_proc,
                 eff_reprice_offset=eff_reprice_offset,
                 use_crossing=use_crossing,

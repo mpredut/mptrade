@@ -172,7 +172,12 @@ def check_external_order_guards(
                                 f"{d_reason} (profit_release)",
                             )
                             return None
-                        return False, d_reason, 0.0
+                        tagged_reason = (
+                            f"DEFER_WAIT:{d_reason}"
+                            if d_brake == BrakeAction.DEFER_WAIT and "defer_wait" not in str(d_reason).lower()
+                            else d_reason
+                        )
+                        return False, tagged_reason, 0.0
                     effective_scale, active_reason = merge_guard_scale(effective_scale, active_reason, d_scale, d_reason)
             return None
         except Exception:

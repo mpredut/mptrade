@@ -252,11 +252,7 @@ def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: f
     if is_replace or fixed_limit:
         kwargs["wait_for_trend"] = _parse_bool_flag(kwargs.get("wait_for_trend"), not fixed_limit)
     else:
-        is_stop_expired_timer = (
-            eff_kind.upper() == "STOP"
-            and not _parse_bool_flag(kwargs.get("wait_for_trend"), True)
-        )
-        kwargs["wait_for_trend"] = not is_stop_expired_timer
+        kwargs["wait_for_trend"] = _parse_bool_flag(kwargs.get("wait_for_trend"), True)
         cur_pm_f = safe_float(kwargs.get("profit_margin"), default=None)
         if age_progress >= 0.50:
             retry_stage = "salvage" if age_progress >= 0.75 else "breakeven"
