@@ -193,18 +193,42 @@ _TRAILING_NON_NEW_EVENTS: frozenset[str] = frozenset({
 })
 
 
+_LOCAL_PRESUBMIT_EXACT_REASONS: frozenset[str] = frozenset({
+    "market_closed",
+    "invalid_side",
+    "invalid_price",
+    "invalid_qty",
+    "invalid_price_or_qty",
+    "zero_qty",
+})
 _LOCAL_PRESUBMIT_REFUSAL_TOKENS: tuple[str, ...] = (
+    "defer_wait",
     "trend_deferred",
+    "daily_limit",
     "profit_guard",
+    "hard_veto",
+    "kalman_gate_",
+    "downscaled_to_zero",
+    "downscaled_below_min_",
     "insufficient_funds",
+    "balance_unavailable",
+    "policy_unavailable",
+    "market_price_unavailable",
+    "history_unavailable",
+    "retry_price_unfavorable",
     "qty_zero",
     "aborted_by_caller",
-    "pre_submit_refused",
+    "pre_submit_",
+    "producer_claim_lost",
+    "durable_qty_sync_failed",
+    "replace_not_attempted",
+    "replace_cancel_only",
     "cooldown",
     "wait_for_trend",
     "circuit_breaker",
     "trading_disabled",
     "execution_disabled",
+    "execution_gate_unavailable",
     "guard",
     "shadow",
     "deferred",
@@ -214,12 +238,17 @@ _LOCAL_PRESUBMIT_REFUSAL_TOKENS: tuple[str, ...] = (
     "recent_transaction",
     "filter_lot_size",
     "filter_refused",
+    "filter_unavailable",
+    "symbol_rules_unavailable",
 )
 
 
 def _is_local_presubmit_refusal(reason: object) -> bool:
     txt = (clean_scalar_str(reason) or "").lower()
-    return bool(txt) and any(tok in txt for tok in _LOCAL_PRESUBMIT_REFUSAL_TOKENS)
+    return bool(txt) and (
+        txt in _LOCAL_PRESUBMIT_EXACT_REASONS
+        or any(tok in txt for tok in _LOCAL_PRESUBMIT_REFUSAL_TOKENS)
+    )
 
 
 def closed_order_tokens(
@@ -704,13 +733,18 @@ def apply_order_event(
         else:
             archived.pop("vst", None)
         # Only archive real orders that crossed the venue boundary; pre-submit guard blocks,
-        # local outbox guard deferrals (trend_deferred/profit_guard), and unsubmitted intents
-        # stay traceable in order_events_YYYY-MM-DD.jsonl only.
+        # local outbox guard deferrals (defer_wait/trend_deferred/daily_limit/profit_guard),
+        # and unsubmitted intents stay traceable in order_events_YYYY-MM-DD.jsonl only.
         crossed_submit = bool(archived.get("submitted") or archived.get("vid"))
         is_local_refusal = (
-            ev == OrderEventType.SUBMIT_REFUSED.value
-            and not archived.get("vid")
-            and _is_local_presubmit_refusal(archived.get("reason"))
+            not archived.get("vid")
+            and (
+                ev == OrderEventType.GUARD_BLOCKED.value
+                or (
+                    ev == OrderEventType.SUBMIT_REFUSED.value
+                    and _is_local_presubmit_refusal(archived.get("reason"))
+                )
+            )
         )
         if closed_out is not None and crossed_submit and not is_local_refusal:
             closed_out.append(make_closed_summary(key, archived, closed_ts=ts))

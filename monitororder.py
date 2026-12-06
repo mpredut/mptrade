@@ -204,6 +204,7 @@ _STRUCTURAL_REFUSAL_TOKENS = (
     "circuit_breaker",
 )
 _MARKET_GUARD_REFUSAL_TOKENS = (
+    "defer_wait",
     "profit_guard",
     "trend_deferred",
     "medium_trend_deferred",

@@ -2283,6 +2283,100 @@ def test_pass30_backfill_rejects_future_audit_rows_normalizes_ms_and_reads_venue
     assert written_rows[0]["fq"] == pytest.approx(2.0)
 
 
+def test_local_presubmit_defer_wait_and_deferrals_never_archive_as_exchange_rejected(tmp_path):
+    """Local pre-submit deferrals (including defer_wait) stay in order_events only, never orders_closed."""
+    import monitororder
+    import order_retry
+    from order_executor.policy import DEFERRAL_REASONS
+    from providers.order_ledger import _is_local_presubmit_refusal, apply_order_event
+
+    # 1. Contract parity: every canonical local deferral / consolidated deferral reason is classified local.
+    for reason in sorted(DEFERRAL_REASONS | order_retry._CONSOLIDATED_DEFERRAL_REASONS):
+        assert _is_local_presubmit_refusal(reason), f"missing local presubmit token for {reason!r}"
+    assert _is_local_presubmit_refusal("DEFER_WAIT:whale_short_squeeze")
+    assert _is_local_presubmit_refusal("pre_submit_persist_failed")
+
+    # 2. Genuine exchange rejections must NEVER be misclassified as local pre-submit refusals.
+    venue_rejections = (
+        "T212 HTTP 400: insufficient buying power",
+        "place_order(NVDA_US_EQ): T212 HTTP 400: {'code': 'market_closed'}",
+        "place_order(HYPEUSDC) rejected: Order must have minimum value of $10.",
+        "place_order HYPEUSD buy: EOrder:Insufficient funds",
+        "venue_status:REJECTED",
+        "Binance APIError(code=-2010): Account has insufficient balance for requested action.",
+    )
+    for reason in venue_rejections:
+        assert not _is_local_presubmit_refusal(reason), f"venue rejection misclassified as local: {reason!r}"
+
+    # 3. End-to-end reconciler pass: local defer_wait/daily_limit/balance_unavailable stay out of orders_closed
+    #    and out of recently_closed, while a real venue rejection IS archived.
+    cdb = str(tmp_path / "cachedb")
+    os.makedirs(os.path.join(cdb, "orders"), exist_ok=True)
+    writer = OrderLedgerWriter(cachedb_dir=cdb)
+    reconciler = OrderLedgerReconciler(cachedb_dir=cdb, reconcile_grace_sec=30.0, intent_stale_sec=600.0)
+    t0 = 1_796_580_000.0
+
+    local_cases = (
+        ("binance", "HYPEUSDC", "tradeall", "outbox-defer-hype", "TA_OR_hype_1", "defer_wait"),
+        ("binance", "TAOUSDC", "assetguardian", "outbox-defer-tao", "AG_OR_tao_1", "DEFER_WAIT:whale_bid_wall"),
+        ("binance", "BTCUSDC", "tradeall", "outbox-daily-1", "TA_OR_dl_1", "daily_limit"),
+        ("binance", "ETHUSDC", "tradeall", "outbox-bal-1", "TA_OR_bal_1", "balance_unavailable"),
+        ("binance", "SOLUSDC", "tradeall", "outbox-px-1", "TA_OR_px_1", "retry_price_unfavorable"),
+        ("t212", "NVDA_US_EQ", "t212_bot", "outbox-rth-1", "T2_OR_rth_1", "market_closed"),
+    )
+    for idx, (venue, sym, owner, iid, cid, reason) in enumerate(local_cases):
+        ts = t0 + idx * 2.0
+        writer.record_event(
+            OrderEventType.SUBMITTED, venue=venue, symbol=sym, ts=ts,
+            owner=owner, side="SELL", qty=1.0, px=100.0, iid=iid, cid=cid,
+        )
+        writer.record_event(
+            OrderEventType.SUBMIT_REFUSED, venue=venue, symbol=sym, ts=ts + 0.1,
+            owner=owner, side="SELL", qty=1.0, px=100.0, iid=iid, cid=cid, reason=reason,
+        )
+
+    writer.record_event(
+        OrderEventType.SUBMITTED, venue="t212", symbol="NVDA_US_EQ", ts=t0 + 20.0,
+        owner="t212_bot", side="BUY", qty=1.0, px=165.0, iid="t212-real-rej",
+    )
+    writer.record_event(
+        OrderEventType.SUBMIT_REFUSED, venue="t212", symbol="NVDA_US_EQ", ts=t0 + 20.1,
+        owner="t212_bot", side="BUY", qty=1.0, px=165.0, iid="t212-real-rej",
+        reason="place_order(NVDA_US_EQ): T212 HTTP 400: {'code': 'market_closed'}",
+    )
+
+    stats = reconciler.reconcile_once(now_ts=t0 + 25.0)
+    assert stats["reconciled_closed"] == 1
+    reader = OrderLedgerReader(cachedb_dir=cdb)
+    snap = reader.read_active_snapshot()
+    for _venue, _sym, _owner, iid, cid, _reason in local_cases:
+        tr = reader.trace_order(iid)
+        assert tr["closed_orders"] == []
+        assert len(tr["events"]) == 2
+        assert all(iid not in rc_k and cid.lower() not in rc_k for rc_k in snap["recently_closed"])
+    assert len(reader.trace_order("t212-real-rej")["closed_orders"]) == 1
+
+    # 4. GUARD_BLOCKED(deferred=False) on an unacked SUBMIT_UNKNOWN record (vid=None) never archives as REJECTED.
+    orders_mem: dict[str, dict] = {}
+    closed_mem: list[dict] = []
+    apply_order_event(
+        orders_mem,
+        {"ev": "SUBMIT_UNKNOWN", "v": "binance", "sym": "HYPEUSDC", "iid": "unk-1", "ts": t0 + 30.0},
+        closed_out=closed_mem,
+    )
+    apply_order_event(
+        orders_mem,
+        {"ev": "GUARD_BLOCKED", "v": "binance", "sym": "HYPEUSDC", "iid": "unk-1", "ts": t0 + 31.0, "reason": "defer_wait", "deferred": False},
+        closed_out=closed_mem,
+    )
+    assert orders_mem == {}
+    assert closed_mem == []
+
+    # 5. monitororder classifies defer_wait into the market_guard (120s) cooldown tier.
+    assert monitororder.classify_reprice_refusal_cooldown("defer_wait") == (120.0, "market_guard")
+
+
+
 
 
 
