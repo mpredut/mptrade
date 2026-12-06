@@ -230,9 +230,11 @@ def _build_pricewatcher_heartbeat_state(
         dead_threads.append("price_checker")
         core_dead = True
     if cache_price_all is not None:
-        sync_thread = getattr(cache_price_all, "sync_thread", None)
-        if sync_thread is None:
-            sync_thread = getattr(cache_price_all, "_sync_thread", None)
+        sync_thread = (
+            getattr(cache_price_all, "sync_thread", None)
+            or getattr(cache_price_all, "_sync_thread", None)
+            or getattr(cache_price_all, "thread", None)
+        )
         if sync_thread is not None and not bool(getattr(sync_thread, "is_alive", lambda: False)()):
             dead_threads.append("price_sync")
             core_dead = True

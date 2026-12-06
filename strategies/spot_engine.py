@@ -354,7 +354,7 @@ def _new_state() -> dict:
         "post_sell_peak": None, "post_sell_trough": None, "last_sell_ts": None,
         "trail_peak": None, "trail_stop": None, "tp_sold_levels": [],
         "trend_mode": False, "trend_peak": None, "trend_confirm_count": 0,
-        "orders": [], "pending_intent": None, "pending_exit": None,
+        "orders": [], "pending_intent": None, "pending_exit": None, "intent_seq": 0,
         "placement_backoffs": {}, "ledger_reconcile_required": False,
         "surge_active": False, "surge_peak": None,
         "slow_grind_active": False, "slow_grind_peak": None, "entry_ts": None,
@@ -437,7 +437,7 @@ class Strategy(BaseSpotMixin):
             _new_state,
             nonneg_float_keys=("qty", "cost", "spent", "cycle_fees", "fees_total"),
             signed_float_keys=("realized_gross", "realized_net"),
-            nonneg_int_keys=("dca_buys", "trend_confirm_count"),
+            nonneg_int_keys=("dca_buys", "trend_confirm_count", "intent_seq"),
             pos_float_keys=(
                 "entry_price", "last_buy_price", "last_sell_price", "sl_low",
                 "post_sell_peak", "post_sell_trough", "last_sell_ts", "trail_peak",
@@ -618,9 +618,11 @@ class Strategy(BaseSpotMixin):
             preflight = getattr(type(self.client), "preflight_order", None)
             if callable(preflight):
                 preflight(self.client, self.pair, side, vol, None if market else price, market=market, kind=kind)
+            seq = (safe_nonneg_int(self.s.get("intent_seq"), default=0) or 0) + 1
+            self.s["intent_seq"] = seq
             intent_id = (
                 f"spot-dca:{self.venue_label}:{self.pair}:cycle-{self.s.get('cycle', 1)}:"
-                f"{kind}:{side}:{vol:.{self.vol_dec}f}:{price:.{self.price_dec}f}"
+                f"{kind}:{side}:{vol:.{self.vol_dec}f}:{price:.{self.price_dec}f}:seq-{seq}"
             )
             client_order_id = intent_client_order_id(self.venue_label, intent_id)
             if not client_order_id:
@@ -1018,7 +1020,7 @@ class Strategy(BaseSpotMixin):
                 price,
             )
         self._reset_cycle_state(
-            ("realized_gross", "realized_net", "fees_total", "adopted", "ipo_matured", "ipo_peak", "ipo_trough")
+            ("realized_gross", "realized_net", "fees_total", "adopted", "ipo_matured", "ipo_peak", "ipo_trough", "intent_seq")
         )
         exit_ts = self._shadow_prices[-1][0] if self._shadow_prices else self._now()
         self._seed_post_exit_anchors(price, o.get("kind"), exit_ts)

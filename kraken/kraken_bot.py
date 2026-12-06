@@ -46,6 +46,7 @@ from kraken.common import build_kraken_client, notify
 from kraken.kraken_client import KrakenClient, KrakenError
 from kraken.market_data import check_pair_listing, get_price
 from strategies.spot_engine import Strategy, StratParams
+from strategies.state_store import resolve_bot_state_dir
 
 # Provider-agnostic path B requires the StrategyExecutor contract. Wrap the _BOT client
 # in KrakenProvider so Strategy shares its connection/nonce. Balance/find/price CLI
@@ -122,8 +123,15 @@ def main() -> int:
             log(
                 f"[TEST] strategy for {test_pair}  "
                 f"{'OBSERVE ONLY' if observe_only else ('PAPER' if strat_dry else '\u26a0 REAL')}")
-            Strategy(AuditedStrategyExecutor(KrakenProvider(client=client), venue="Kraken"), test_pair, StratParams.from_env(),
-                     dry_run=strat_dry, desktop=args.desktop, observe_only=observe_only).run()
+            Strategy(
+                AuditedStrategyExecutor(KrakenProvider(client=client), venue="Kraken"),
+                test_pair,
+                StratParams.from_env(),
+                dry_run=strat_dry,
+                desktop=args.desktop,
+                state_dir=resolve_bot_state_dir("kraken", dry_run=strat_dry),
+                observe_only=observe_only,
+            ).run()
         return 0 if args.test_strategy else 1
 
     log("=== Kraken bot ===")
@@ -141,8 +149,15 @@ def main() -> int:
 
     # --- start the strategy ---
     try:
-        Strategy(AuditedStrategyExecutor(KrakenProvider(client=client), venue="Kraken"), pair, StratParams.from_env(), dry_run=strat_dry,
-                 desktop=args.desktop, observe_only=observe_only).run()
+        Strategy(
+            AuditedStrategyExecutor(KrakenProvider(client=client), venue="Kraken"),
+            pair,
+            StratParams.from_env(),
+            dry_run=strat_dry,
+            desktop=args.desktop,
+            state_dir=resolve_bot_state_dir("kraken", dry_run=strat_dry),
+            observe_only=observe_only,
+        ).run()
         return 0
     except KeyboardInterrupt:
         log("Stopped manually.")

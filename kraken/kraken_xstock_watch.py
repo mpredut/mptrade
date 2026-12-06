@@ -62,6 +62,7 @@ from cachepaths import CACHE_365_PRICE_PREFIX, cache_path, canonical_base_asset
 from cacheprice import Cache365PriceManager
 from providers.ohlc_utils import extract_yahoo_chart_latest_price
 from strategies.spot_engine import state_path_for
+from strategies.state_store import resolve_bot_state_dir
 from kraken.common import build_kraken_client, notify
 from kraken.kraken_client import KrakenClient, KrakenError
 from kraken.market_data import is_pair_status_tradable
@@ -326,12 +327,15 @@ def resolve_ledger_alloc_price(client: KrakenClient, asset: str, fallback_qty: f
         return None
     tok_qty = 0.0
     ref_ts = time.time()
+    target_refids: set[str] = set()
     for row in alloc_rows:
         if canonical_base_asset(row.get("asset")) == base_target:
             amt_f = safe_pos_float(row.get("amount"), None)
             if amt_f is not None:
                 tok_qty += amt_f
                 ref_ts = safe_pos_float(row.get("time"), ref_ts) or ref_ts
+                if (t_ref := clean_scalar_str(row.get("refid"))) is not None:
+                    target_refids.add(t_ref)
     eff_qty = tok_qty if tok_qty > 0.0 else (safe_pos_float(fallback_qty, 0.0) or 0.0)
     if eff_qty <= 0.0:
         return None
@@ -351,12 +355,23 @@ def resolve_ledger_alloc_price(client: KrakenClient, asset: str, fallback_qty: f
             max_reserved = amt
         rk = clean_scalar_str(row.get("refid")) or f"_idx_{idx}"
         by_ref.setdefault(rk, []).append(row)
-    for rows in by_ref.values():
+
+    def _ref_sort_key(item: tuple[str, list[dict]]) -> tuple[int, float]:
+        rk, r_list = item
+        in_target = 0 if (target_refids and rk in target_refids) else 1
+        min_dt = min(
+            abs((safe_pos_float(r.get("time"), ref_ts) or ref_ts) - ref_ts)
+            for r in r_list
+        )
+        return (in_target, min_dt)
+
+    ordered_groups = [rows for _rk, rows in sorted(by_ref.items(), key=_ref_sort_key)]
+    for rows in ordered_groups:
         if len(rows) == 1:
             amt = safe_float(rows[0].get("amount"), 0.0) or 0.0
             if amt < -0.01:
                 return round(abs(amt) / eff_qty, 4)
-    for rows in by_ref.values():
+    for rows in ordered_groups:
         if len(rows) == 2:
             neg = next((r for r in rows if (safe_float(r.get("amount"), 0.0) or 0.0) < -0.01), None)
             if neg is not None:
@@ -789,8 +804,8 @@ def run_trial(client: KrakenClient, desktop: bool) -> int:
                     _bot_alive(clean_pid)                            # reap the zombie process
                 except (OSError, TypeError, ValueError):
                     pass
-            if trial_pair:                                           # remove the bot's paper state
-                sp = state_path_for(trial_pair)
+            if trial_pair:                                           # remove only the bot's isolated paper state
+                sp = state_path_for(trial_pair, state_dir=resolve_bot_state_dir("kraken", dry_run=True))
                 if os.path.exists(sp):
                     os.remove(sp)
             if os.path.exists(_state_file()):

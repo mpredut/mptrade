@@ -462,6 +462,30 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
                 except Exception:
                     pass
             except Exception as _e:
+                err_low = str(_e).lower()
+                already_gone = any(
+                    tok in err_low
+                    for tok in (
+                        "-2011",
+                        "unknown order",
+                        "order not found",
+                        "order does not exist",
+                        "order already",
+                        "filled",
+                        "canceled",
+                        "cancelled",
+                        "already closed",
+                        "order is closed",
+                        "order closed",
+                    )
+                )
+                if already_gone:
+                    try:
+                        order_retry.resolve_accepted_order(symbol, order_id)
+                    except Exception:
+                        pass
+                else:
+                    failed_cancels.append(order_id)
                 print(f"[TRADEALL] cancel existing order {order_id} (or filled): {_e}")
         order_ids.clear()
         order_ids.extend(failed_cancels)

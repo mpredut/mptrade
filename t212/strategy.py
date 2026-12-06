@@ -75,8 +75,8 @@ def log(msg: str) -> None:
     _log(msg if name == "MainThread" else f"[{name}] {msg}")
 
 
-def state_path_for(ticker: str) -> str:
-    return _shared_state_path_for(ticker, venue="t212")
+def state_path_for(ticker: str, state_dir: str | None = None) -> str:
+    return _shared_state_path_for(ticker, state_dir, venue="t212")
 
 
 @dataclass
@@ -190,6 +190,7 @@ class Strategy(T212BrokerLifecycleMixin):
                  trend_slope_provider: Callable[[str], float | None] | None = None,
                  execution_audit: ExecutionAudit | None = None,
                  replay_mode: bool = False,
+                 state_dir: str | None = None,
                  observe_only: bool = False):
         self.client = client
         self.ticker = ticker
@@ -208,7 +209,7 @@ class Strategy(T212BrokerLifecycleMixin):
         )
         self._init_common_spot_runtime_state(
             params,
-            state_file=state_path_for(ticker),
+            state_file=state_path_for(ticker) if state_dir is None else state_path_for(ticker, state_dir),
             initial_state=initial_state,
             dry_run=dry_run_b,
             desktop=desktop,

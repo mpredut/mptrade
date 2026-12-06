@@ -1236,3 +1236,160 @@ def test_wave_f_zone3_caches_state_funding_quota_cli_and_scorecard_regressions(t
     sc_pos = gw._load_tradable_positions_for_scorecard()
     assert sc_pos is not None and any(p["symbol"] == "BTCUSDC" and p["venue"] == "binance" for p in sc_pos)
 
+
+def test_wave_g_paper_isolation_spot_engine_watchdog_tradeall_cancel_xstock_and_opnote(tmp_path, monkeypatch):
+    """[WAVE-G] Regressions for paper state isolation (Kraken/T212/xStock), spot_engine monotonic intent_seq,
+    pricewatcher dead .thread detection, tradeall transient cancel retention, xStock ledger refid priority, and operator note cap."""
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    import kraken.kraken_xstock_watch as kxw
+    import market_monitor.pricewatcher as pw
+    import strategies.spot_engine as se
+    import strategies.state_store as ss
+    import t212.strategy as t212_strat
+    import tradeall
+    from intelligence.sentiment.evaluators.long_horizon_evaluator import parse_operator_regime_note_text
+    from test_kraken_strategy_provider_live import FakeExecutor, _strategy
+
+    # 1. G1: resolve_bot_state_dir isolates paper state from live state across venues, and T212 Strategy honors state_dir
+    def _fake_venue_dir(venue: str) -> str:
+        d = tmp_path / "statedb" / "bots" / str(venue).lower()
+        d.mkdir(parents=True, exist_ok=True)
+        return str(d)
+
+    monkeypatch.setattr(ss, "resolve_venue_runtime_dir", _fake_venue_dir)
+    monkeypatch.setattr(kxw, "resolve_bot_state_dir", ss.resolve_bot_state_dir)
+    krk_live = ss.resolve_bot_state_dir("kraken", dry_run=False)
+    krk_paper = ss.resolve_bot_state_dir("kraken", dry_run=True)
+    assert krk_paper == os.path.join(krk_live, ".paper_state")
+    assert os.path.isdir(krk_paper)
+
+    t212_live = ss.resolve_bot_state_dir("t212", dry_run=False)
+    t212_paper = ss.resolve_bot_state_dir("t212", dry_run=True)
+    assert t212_paper == os.path.join(t212_live, ".paper_state")
+
+    live_t212_file = t212_strat.state_path_for("SPCX_US_EQ", state_dir=t212_live)
+    paper_t212_file = t212_strat.state_path_for("SPCX_US_EQ", state_dir=t212_paper)
+    Path(live_t212_file).write_text(json.dumps({"cycle": 7, "qty": 12.5}), encoding="utf-8")
+
+    t212_client = MagicMock()
+    t212_inst = t212_strat.Strategy(
+        t212_client,
+        "SPCX_US_EQ",
+        t212_strat.StratParams(
+            currency="USD",
+            entry_amount=100.0,
+            entry_discount_pct=0.2,
+            dca_amount=50.0,
+            dca_drop_pct=2.0,
+            check_minutes=2.0,
+            takeprofit_pct=2.0,
+            max_budget=500.0,
+            max_dca_buys=5,
+            validity="DAY",
+            enable_takeprofit=True,
+            order_ttl_min=15.0,
+            stop_loss_pct=0.0,
+        ),
+        dry_run=True,
+        fx_to_usd=1.0,
+        state_dir=t212_paper,
+    )
+    assert t212_inst.state_file == paper_t212_file
+    t212_inst.s["qty"] = 3.0
+    t212_inst._save()
+    assert os.path.exists(paper_t212_file)
+    assert json.loads((tmp_path / "statedb" / "bots" / "t212" / os.path.basename(live_t212_file)).read_text(encoding="utf-8")) == {
+        "cycle": 7,
+        "qty": 12.5,
+    }
+
+    # xStock --trial cleanup targets only .paper_state, never live Kraken state
+    live_krk_file = se.state_path_for("SPCXUSD", state_dir=krk_live)
+    paper_krk_file = se.state_path_for("SPCXUSD", state_dir=krk_paper)
+    assert paper_krk_file == se.state_path_for("SPCXUSD", state_dir=kxw.resolve_bot_state_dir("kraken", dry_run=True))
+    assert paper_krk_file != live_krk_file
+
+    # 2. G2: spot_engine._place increments monotonic intent_seq -> distinct client_order_ids for identical retries in same cycle
+    monkeypatch.setattr(se, "notify", lambda **kwargs: None)
+    ex = FakeExecutor()
+    eng = _strategy(ex)
+    assert eng._place("buy", 1.0, 60.0, kind="ENTRY") is True
+    assert eng._place("buy", 1.0, 60.0, kind="ENTRY") is True
+    sub_calls = [c for c in ex.calls if c[0] == "submit_order"]
+    assert len(sub_calls) == 2
+    assert sub_calls[0][-1] != sub_calls[1][-1]  # distinct client_order_ids (:seq-1 vs :seq-2)
+    assert eng.s["intent_seq"] == 2
+    eng._reset_cycle_state(
+        ("realized_gross", "realized_net", "fees_total", "adopted", "ipo_matured", "ipo_peak", "ipo_trough", "intent_seq")
+    )
+    assert eng.s["intent_seq"] == 2
+
+    # 3. G4: pricewatcher heartbeat detects dead cache_price_all.thread (actual CacheManagerInterface.periodic_sync attr)
+    hb, core_dead = pw._build_pricewatcher_heartbeat_state(
+        price_checker=SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True)),
+        cache_price_all=SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: False)),
+    )
+    assert hb["status"] == "error"
+    assert core_dead is True
+    assert "price_sync" in hb["dead_threads"]
+
+    # 5. G5: tradeall retains order_id on transient cancel errors (timeout / connection closed) and drops only terminal already-gone
+    resolved_ids: list[str] = []
+    monkeypatch.setattr(tradeall, "_fire_order", MagicMock(return_value=None))
+    monkeypatch.setattr(tradeall.order_retry, "get_accepted_order_ids_for_owner", MagicMock(return_value=[]))
+    monkeypatch.setattr(tradeall.order_retry, "resolve_accepted_order", lambda _s, oid: resolved_ids.append(str(oid)))
+    monkeypatch.setattr(tradeall.api, "cancel_expired_orders", MagicMock(return_value=None))
+    monkeypatch.setattr(tradeall, "_provider_kw", lambda _s: {})
+
+    def _cancel_stub(_sym: str, oid: str, **_kw):
+        if oid == "OID_TIMEOUT":
+            raise RuntimeError("HTTPSConnectionPool: Read timed out")
+        if oid == "OID_CONN_CLOSED":
+            raise RuntimeError("Remote end closed connection without response")
+        if oid == "OID_GONE":
+            raise RuntimeError("APIError(code=-2011): Unknown order sent.")
+        if oid == "OID_FILLED":
+            raise RuntimeError("filled")
+        return True
+
+    monkeypatch.setattr(tradeall.mkt, "cancel_order", _cancel_stub)
+    tracked_oids = ["OID_TIMEOUT", "OID_CONN_CLOSED", "OID_GONE", "OID_FILLED"]
+    tradeall.track_and_place_order("BUY", "BTCUSDC", 1, 50000.0, 50100.0, order_ids=tracked_oids)
+    assert tracked_oids == ["OID_TIMEOUT", "OID_CONN_CLOSED"]
+    assert resolved_ids == ["OID_GONE", "OID_FILLED"]
+
+    # 6. G7: kraken_xstock_watch.resolve_ledger_alloc_price prioritizes target asset refid over earlier unrelated allocation
+    class _FakeKrakenClient:
+        def _private(self, method: str, params=None):
+            assert method == "Ledgers"
+            return {
+                "ledger": {
+                    "L1": {"subtype": "allocation", "asset": "ZUSD", "amount": "-500.0", "time": 1_700_000_100.0, "refid": "R_OTHER"},
+                    "L2": {"subtype": "allocation", "asset": "NVDAX", "amount": "5.0", "time": 1_700_000_100.0, "refid": "R_OTHER"},
+                    "L3": {"subtype": "allocation", "asset": "ZUSD", "amount": "-200.0", "time": 1_700_000_500.0, "refid": "R_TARGET"},
+                    "L4": {"subtype": "allocation", "asset": "SPCXX", "amount": "2.0", "time": 1_700_000_500.0, "refid": "R_TARGET"},
+                }
+            }
+
+    assert kxw.resolve_ledger_alloc_price(_FakeKrakenClient(), "SPCXX", 2.0) == pytest.approx(100.0)
+
+    # 7. G8: parse_operator_regime_note_text default max_chars preserves multi-line notes >480 chars without mid-word truncation
+    long_note = (
+        "[CRYPTO]\n"
+        + "Horizon: multi-day swing; actively deploy idle cash into constructive dips.\n"
+        + "HYPEUSDC: hold multi-day through mild underwater pullbacks; exit only on 4h/1d breakdown.\n"
+        + ("Macro context detail sentence with specific timing guidance. " * 7)
+    )
+    assert 520 < len(long_note) < 1100
+    parsed_full = parse_operator_regime_note_text(long_note, mtime_ts=1_700_000_000.0, now_ts=1_700_000_010.0)
+    assert parsed_full is not None
+    assert not parsed_full["text"].endswith("...")
+    assert "specific timing guidance." in parsed_full["text"]
+    parsed_capped = parse_operator_regime_note_text(long_note, mtime_ts=1_700_000_000.0, now_ts=1_700_000_010.0, max_chars=80)
+    assert parsed_capped is not None and parsed_capped["text"].endswith("...")
+
+

@@ -58,6 +58,7 @@ from common import (  # noqa: E402
 from listing_watcher import verify_instrument_isin, wait_for_launch  # noqa: E402
 from providers.order_ohlc_utils import format_strategy_execution_mode  # noqa: E402
 from strategy import StratParams, Strategy  # noqa: E402
+from strategies.state_store import resolve_bot_state_dir  # noqa: E402
 from t212_client import T212Client  # noqa: E402
 
 STOP = threading.Event()
@@ -126,7 +127,14 @@ def run_asset(name: str, cfg: dict, client: T212Client, force_paper: bool, skip_
                     return
             # Block in the strategy's self-healing loop. It returns only after an
             # unexpected stop, at which point verification and startup are retried.
-            Strategy(client, ticker, StratParams.from_env(cfg), dry_run=strat_dry, observe_only=observe_only).run(stop=STOP)
+            Strategy(
+                client,
+                ticker,
+                StratParams.from_env(cfg),
+                dry_run=strat_dry,
+                state_dir=resolve_bot_state_dir("t212", dry_run=strat_dry),
+                observe_only=observe_only,
+            ).run(stop=STOP)
             return
         except Exception as e:  # noqa: BLE001 -- resilience: one asset cannot terminate the process
             log(f"  ! [{label}] cycle error ({e.__class__.__name__}: {e}) \u2014 retrying in 60s")

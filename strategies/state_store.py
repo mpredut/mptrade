@@ -170,6 +170,15 @@ def state_path_for(
     return os.path.join(directory, cycle_state_filename(safe, preserve_case=True))
 
 
+def resolve_bot_state_dir(venue: str, *, dry_run: bool = False) -> str:
+    """Return the venue bot runtime state directory, isolated under ``.paper_state`` when ``dry_run`` is True."""
+    base_dir = resolve_venue_runtime_dir(venue)
+    target = os.path.join(base_dir, ".paper_state") if _parse_bool_flag(dry_run, False) else base_dir
+    if target:
+        os.makedirs(target, exist_ok=True)
+    return target
+
+
 class StatePersistenceError(RuntimeError):
     """Financial state cannot be read or persisted safely."""
 

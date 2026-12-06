@@ -856,7 +856,7 @@ def parse_operator_regime_note_text(
     mtime_ts: float,
     now_ts: Optional[float] = None,
     default_ttl_days: Optional[float] = None,
-    max_chars: int = 480,
+    max_chars: int = 1200,
     asset_scope: str = "all",
 ) -> Optional[Dict[str, Any]]:
     """Parse optional statedb/operator_regime_note.txt with auto-expiry and optional [GLOBAL]/[CRYPTO]/[EQUITIES] sections."""
