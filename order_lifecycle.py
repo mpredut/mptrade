@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, Optional
 
 from botcore import (
     _parse_bool_flag,
+    are_close,
     check_cooldown_gate,
     clean_order_id,
     clean_scalar_str,
@@ -1222,5 +1223,92 @@ def resolve_dynamic_reprice_bounds(
     eff_initial_max_proc = _scale_proc(eff_base_init)
     eff_mid_proc = (eff_min_proc + eff_max_proc) / 2.0
     return eff_min_proc, eff_mid_proc, eff_max_proc, eff_initial_max_proc
+
+
+NEAR_MARKET_ATR_15M_MULT = 1.0
+NEAR_MARKET_BAND_FLOOR_PCT = 0.35
+NEAR_MARKET_BAND_CAP_PCT = 1.25
+NEAR_MARKET_FALLBACK_BAND_PCT = 1.0
+
+
+def resolve_near_market_band_pct(
+    symbol: str,
+    current_price: float,
+    *,
+    vol_1h_pct: float | None = None,
+    tick_size: float | None = None,
+    min_proc: float = MONITOR_MIN_PROC,
+    tick_cushion: float = MONITOR_TICK_CUSHION,
+    atr_mult: float = NEAR_MARKET_ATR_15M_MULT,
+    floor_pct: float = NEAR_MARKET_BAND_FLOOR_PCT,
+    cap_pct: float = NEAR_MARKET_BAND_CAP_PCT,
+    fallback_pct: float = NEAR_MARKET_FALLBACK_BAND_PCT,
+    market_api: Any = None,
+    tick_cache: dict[str, float] | None = None,
+    skip_live_tick_lookup: bool = False,
+) -> float:
+    """Resolve the unified volatility-adaptive near-market band (%) for ``symbol``.
+
+    Derives the base chase band from realized 1h volatility via the repo-wide
+    ``atr_15m_proxy = vol_1h_pct * 0.5`` convention (matching Delta Gate, impulse
+    detection, and ``tradeall``), clamped to ``[floor_pct, cap_pct]`` and scaled by
+    venue tick cushion through ``resolve_dynamic_reprice_bounds``. Replaces fixed
+    per-owner percentages (0.5% manual vs 2.0% bot) with one adaptive band.
+    """
+    eff_floor = safe_pos_float(floor_pct, default=NEAR_MARKET_BAND_FLOOR_PCT) or NEAR_MARKET_BAND_FLOOR_PCT
+    eff_cap = max(eff_floor, safe_pos_float(cap_pct, default=NEAR_MARKET_BAND_CAP_PCT) or NEAR_MARKET_BAND_CAP_PCT)
+    eff_mult = safe_pos_float(atr_mult, default=NEAR_MARKET_ATR_15M_MULT) or NEAR_MARKET_ATR_15M_MULT
+    vol_f = safe_pos_float(vol_1h_pct, default=None)
+    if vol_f is not None:
+        base_band = max(eff_floor, min(eff_cap, (vol_f * 0.5) * eff_mult))
+    else:
+        fb = safe_pos_float(fallback_pct, default=NEAR_MARKET_FALLBACK_BAND_PCT) or NEAR_MARKET_FALLBACK_BAND_PCT
+        base_band = max(eff_floor, min(eff_cap, fb))
+    _, _, eff_band_proc, _ = resolve_dynamic_reprice_bounds(
+        symbol,
+        current_price,
+        tick_size=tick_size,
+        min_proc=min_proc,
+        tick_cushion=tick_cushion,
+        max_proc=base_band,
+        market_api=market_api,
+        tick_cache=tick_cache,
+        skip_live_tick_lookup=skip_live_tick_lookup,
+    )
+    return eff_band_proc
+
+
+def is_close_to_market(
+    current_price: float,
+    order_price: float,
+    *,
+    symbol: str = "",
+    band_pct: float | None = None,
+    vol_1h_pct: float | None = None,
+    tick_size: float | None = None,
+    market_api: Any = None,
+    tick_cache: dict[str, float] | None = None,
+    skip_live_tick_lookup: bool = False,
+    close_fn: Callable[[float, float, float], bool] | None = None,
+) -> bool:
+    """Return whether ``order_price`` is within the unified volatility-adaptive near-market band.
+
+    Delegates numeric proximity evaluation to ``botcore.are_close`` (or ``close_fn``) using
+    either a pre-resolved ``band_pct`` or ``resolve_near_market_band_pct(...)``.
+    """
+    tol = safe_pos_float(band_pct, default=None)
+    if tol is None:
+        tol = resolve_near_market_band_pct(
+            symbol,
+            current_price,
+            vol_1h_pct=vol_1h_pct,
+            tick_size=tick_size,
+            market_api=market_api,
+            tick_cache=tick_cache,
+            skip_live_tick_lookup=skip_live_tick_lookup,
+        )
+    fn = close_fn if callable(close_fn) else are_close
+    return bool(fn(current_price, order_price, tol))
+
 
 

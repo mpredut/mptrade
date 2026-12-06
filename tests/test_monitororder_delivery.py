@@ -1204,8 +1204,8 @@ def test_configurable_market_escalation_after_timeout_and_guardrails(monkeypatch
     monitororder.reset_monitororder_state_for_test()
 
 
-def test_manual_orders_use_symmetric_half_percent_band_and_bypass_g_prof(monkeypatch):
-    """Manual BUY & SELL within 0.25x chase band (~0.5%) bypass G_PROF symmetrically; deeper manual orders stay passive; bot SELL keeps G_PROF."""
+def test_manual_orders_use_unified_adaptive_band_and_bypass_g_prof(monkeypatch):
+    """Manual BUY & SELL within the unified volatility-adaptive band bypass G_PROF symmetrically; deeper orders stay resting; bot SELL keeps G_PROF."""
     now_s = 1_796_560_000.0
     old_ts_ms = int((now_s - 200.0) * 1000)
     monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_ENABLED", True)

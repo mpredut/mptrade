@@ -4,6 +4,7 @@ import time
 
 # Project imports.
 from notify_engine import ntfyapi as alert
+from intelligence import resolve_cached_volatility_1h_pct
 import instrument_registry as sym
 from providers import order_id_context as rc
 from providers.order_ohlc_utils import extract_remaining_qty
@@ -176,7 +177,6 @@ _notified_expired_order_ids = OrderedIdSet()
 _derived_replacement_order_ids = OrderedIdSet()
 _reprice_refusal_cooldowns: OrderedDict[str, tuple[float, str, str]] = OrderedDict()
 _near_market_since: OrderedDict[str, float] = OrderedDict()
-_passive_target_order_ids = OrderedIdSet()
 _seen_outside_band_order_ids = OrderedIdSet()
 _SYMBOL_TICK_SIZE_CACHE: dict[str, float] = {}
 _warmup_pending_pairs: set[tuple[str, str]] = set()
@@ -307,15 +307,14 @@ def load_monitororder_state(path: str | None = None, *, now_ts: float | None = N
             tier_s = clean_scalar_str(raw_entry[2]) or "transient"
             if until_f is not None and until_f > eff_now:
                 lru_dict_put(_reprice_refusal_cooldowns, k_clean, (until_f, reason_s, tier_s), MAX_TRACKED_ORDER_IDS)
-    for key_name, target_set in (
-        ("passive_target_order_ids", _passive_target_order_ids),
-        ("seen_outside_band_order_ids", _seen_outside_band_order_ids),
-    ):
+    for key_name in ("passive_target_order_ids", "seen_outside_band_order_ids"):
+        # Legacy passive_target_order_ids migrate into seen_outside_band_order_ids so
+        # resting orders are picked up smoothly with a fresh dwell clock once price enters band.
         raw_ids = data.get(key_name)
         if isinstance(raw_ids, list):
             for raw_id in raw_ids[-MAX_TRACKED_ORDER_IDS:]:
                 if (clean_id := clean_order_id_str(raw_id)):
-                    target_set.add(clean_id)
+                    _seen_outside_band_order_ids.add(clean_id)
     _monitororder_state_dirty = False
     return True
 
@@ -357,7 +356,6 @@ def save_monitororder_state(
             for k, v in _near_market_since.items()
             if (ts := safe_pos_float(v, default=None)) is not None
         },
-        "passive_target_order_ids": list(_passive_target_order_ids),
         "seen_outside_band_order_ids": list(_seen_outside_band_order_ids),
     }
     try:
@@ -378,7 +376,6 @@ def reset_monitororder_state_for_test():
     _derived_replacement_order_ids.clear()
     _reprice_refusal_cooldowns.clear()
     _near_market_since.clear()
-    _passive_target_order_ids.clear()
     _seen_outside_band_order_ids.clear()
     _SYMBOL_TICK_SIZE_CACHE.clear()
     _warmup_pending_pairs.clear()
@@ -629,6 +626,12 @@ def _seed_initial_order_price(
     return price_f
 
 
+def _is_manual_order(owner: object, cid: str = "") -> bool:
+    """Return True for explicit manual orders and external venue UI orders without a clientOrderId."""
+    owner_lc = (clean_scalar_str(owner) or "").lower()
+    return owner_lc == "manual" or (not cid and owner_lc in {"", "unspecified", "unknown", "external"})
+
+
 def _evaluate_near_market_state(
     *,
     oid_str: str,
@@ -637,51 +640,39 @@ def _evaluate_near_market_state(
     order_ts: float,
     age_sec: float,
     now_ts: float,
-) -> tuple[bool, float]:
-    """Classify passive manual targets and track continuous near-market dwell age.
+) -> float:
+    """Track continuous near-market dwell age uniformly for manual and bot orders.
 
-    Returns ``(is_passive_target_skip, near_market_age_sec)``:
-    - Manual orders first observed outside the tight chase band (or already older than the
-      escalation timeout on cold start without being a derived replacement) are tagged as
-      persistent passive targets (TP / pullback bids) and never chased or escalated to MARKET.
-    - Active near-market orders measure escalation dwell time from continuous near-market
-      entry rather than total resting lifetime since creation.
+    - While outside the adaptive near-market band (``is_close_now=False``), any prior dwell
+      clock is cleared and the order is marked in ``_seen_outside_band_order_ids``.
+    - As soon as price enters the adaptive near-market band (``is_close_now=True``), the
+      order is picked up immediately for monotonic LIMIT chasing. Its market-escalation dwell
+      clock starts fresh at ``now_ts`` whenever it previously rested outside the band (or on
+      cold start for an already-aged manual order) so resting orders entering the band are
+      never dumped immediately at MARKET on tick 0.
     """
-    if is_manual_owner:
-        if oid_str in _passive_target_order_ids:
-            return True, 0.0
-        if not is_close_now:
-            if oid_str not in _near_market_since:
-                _passive_target_order_ids.add(oid_str)
-                _mark_state_dirty()
-                return True, 0.0
-            return False, 0.0
-        if oid_str not in _near_market_since:
-            if (
-                oid_str not in _derived_replacement_order_ids
-                and order_ts > 0
-                and age_sec > MONITOR_MARKET_ESCALATION_SEC
-            ):
-                _passive_target_order_ids.add(oid_str)
-                _mark_state_dirty()
-                return True, 0.0
-            start_ts = order_ts if order_ts > 0 else now_ts
-            lru_dict_put(_near_market_since, oid_str, start_ts, MAX_TRACKED_ORDER_IDS)
-            _mark_state_dirty()
-        return False, max(0.0, now_ts - _near_market_since[oid_str])
-
     if not is_close_now:
         if _near_market_since.pop(oid_str, None) is not None:
             _mark_state_dirty()
         if oid_str not in _seen_outside_band_order_ids:
             _seen_outside_band_order_ids.add(oid_str)
             _mark_state_dirty()
-        return False, 0.0
+        return 0.0
+
     if oid_str not in _near_market_since:
-        start_ts = now_ts if (oid_str in _seen_outside_band_order_ids or order_ts <= 0) else order_ts
+        cold_start_old_manual = (
+            is_manual_owner
+            and oid_str not in _derived_replacement_order_ids
+            and order_ts > 0
+            and age_sec > MONITOR_MARKET_ESCALATION_SEC
+        )
+        if oid_str in _seen_outside_band_order_ids or cold_start_old_manual or order_ts <= 0:
+            start_ts = now_ts
+        else:
+            start_ts = order_ts
         lru_dict_put(_near_market_since, oid_str, start_ts, MAX_TRACKED_ORDER_IDS)
         _mark_state_dirty()
-    return False, max(0.0, now_ts - _near_market_since[oid_str])
+    return max(0.0, now_ts - _near_market_since[oid_str])
 
 
 def _build_replace_place_kwargs(
@@ -800,9 +791,11 @@ def _compute_reprice_target_price(
     _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
 
     difference_percent = diff_percent(current_price, price)
-    print(f"{order_type.capitalize()} price {price}, current price {current_price} difference: {difference_percent:.2f}%, Order ID {order_id}")
+    print(f"{order_type.capitalize()} price {price}, current price {current_price} difference: {difference_percent:.2f}% (band: {eff_max_proc:.2f}%), Order ID {order_id}")
 
-    if not are_close(current_price, price, eff_max_proc):
+    if not order_lifecycle.is_close_to_market(
+        current_price, price, band_pct=eff_max_proc, close_fn=are_close
+    ):
         return None
 
     print(f"Current price {current_price} and {order_type} price {price} are close!")
@@ -1277,13 +1270,23 @@ def monitor_open_orders_by_type(
         return
 
     print(f"The current price : {format_price_log(current_price)}")
-    eff_min_proc, _eff_mid_proc, eff_max_proc, eff_initial_max_proc = order_lifecycle.resolve_dynamic_reprice_bounds(
+    eff_min_proc, _eff_mid_proc, _eff_max_proc, eff_initial_max_proc = order_lifecycle.resolve_dynamic_reprice_bounds(
         symbol,
         current_price,
         min_proc=MIN_PROC,
         tick_cushion=TICK_CUSHION,
         max_proc=MAX_PROC,
         initial_max_proc=INITIAL_MAX_PROC,
+        market_api=mkt,
+        tick_cache=_SYMBOL_TICK_SIZE_CACHE,
+    )
+    vol_1h_pct = resolve_cached_volatility_1h_pct(symbol)
+    near_market_band_pct = order_lifecycle.resolve_near_market_band_pct(
+        symbol,
+        current_price,
+        vol_1h_pct=vol_1h_pct,
+        min_proc=MIN_PROC,
+        tick_cushion=TICK_CUSHION,
         market_api=mkt,
         tick_cache=_SYMBOL_TICK_SIZE_CACHE,
     )
@@ -1374,18 +1377,13 @@ def monitor_open_orders_by_type(
         original_quantity = extract_order_qty(order, default=None)
         quantity = extract_remaining_qty(order, default=original_quantity)
         init_px_f = _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
-        # Manual orders (including external venue UI orders without a clientOrderId, such as
-        # Hyperliquid web/app orders without cloid) use a tight 0.25x chase band (~0.5% + tick
-        # scaling) symmetrically on BUY and SELL so near-market manual orders execute promptly
-        # while deeper manual dip-buys and target limits stay resting untouched on the book.
-        owner_lc = (clean_scalar_str(owner) or "").lower()
-        is_manual_owner = owner_lc == "manual" or (
-            not cid and owner_lc in {"", "unspecified", "unknown", "external"}
+        is_manual_owner = _is_manual_order(owner, cid)
+        effective_profit_owner = "manual" if is_manual_owner else owner
+        is_close_now = order_lifecycle.is_close_to_market(
+            current_price, price, band_pct=near_market_band_pct, close_fn=are_close
         )
-        order_max_proc = eff_max_proc * 0.25 if is_manual_owner else eff_max_proc
-        is_close_now = are_close(current_price, price, order_max_proc)
         now_eval_ts = time.time()
-        passive_target_skip, near_market_age_sec = _evaluate_near_market_state(
+        near_market_age_sec = _evaluate_near_market_state(
             oid_str=oid_str,
             is_manual_owner=is_manual_owner,
             is_close_now=is_close_now,
@@ -1393,13 +1391,6 @@ def monitor_open_orders_by_type(
             age_sec=age_sec,
             now_ts=now_eval_ts,
         )
-        if passive_target_skip:
-            diff_pct = diff_percent(current_price, price)
-            print(
-                f"{order_type.capitalize()} price {price}, current price {current_price} "
-                f"difference: {diff_pct:.2f}%, Order ID {order_id} (passive manual target; resting)"
-            )
-            continue
 
         escalate_to_market = False
         new_price = None
@@ -1417,7 +1408,7 @@ def monitor_open_orders_by_type(
                 market_escalation_max_drift_pct=MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT,
             )
             pg_ok = (
-                _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, owner)
+                _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, effective_profit_owner)
                 if order_type == "SELL"
                 else True
             )
@@ -1456,7 +1447,7 @@ def monitor_open_orders_by_type(
                 price=price,
                 price_f=price_f,
                 current_price=current_price,
-                eff_max_proc=order_max_proc,
+                eff_max_proc=near_market_band_pct,
                 eff_initial_max_proc=eff_initial_max_proc,
                 eff_reprice_offset=eff_reprice_offset,
                 use_crossing=use_crossing,
@@ -1472,7 +1463,7 @@ def monitor_open_orders_by_type(
                 )
                 continue
 
-            if not _reprice_clears_profit_reference(symbol, order_type, new_price, provider_name, owner):
+            if not _reprice_clears_profit_reference(symbol, order_type, new_price, provider_name, effective_profit_owner):
                 spot_improves_fill = (
                     (current_price < price_f - 1e-12)
                     if order_type == "SELL"
@@ -1481,7 +1472,7 @@ def monitor_open_orders_by_type(
                 if (
                     use_crossing
                     and spot_improves_fill
-                    and _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, owner)
+                    and _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, effective_profit_owner)
                 ):
                     new_price = current_price
                 else:
@@ -1543,7 +1534,6 @@ def monitor_open_orders_by_type(
         _notified_placed_order_ids,
         _notified_expired_order_ids,
         _derived_replacement_order_ids,
-        _passive_target_order_ids,
         _seen_outside_band_order_ids,
     ):
         if len(tracked_set) > MAX_TRACKED_ORDER_IDS:
@@ -1559,9 +1549,6 @@ def _clear_initial_order_price(initial_prices: dict, order_id: object, oid_str: 
     if _near_market_since.pop(oid_str, None) is not None:
         removed = True
     if _reprice_refusal_cooldowns.pop(oid_str, None) is not None:
-        removed = True
-    if oid_str in _passive_target_order_ids:
-        _passive_target_order_ids.discard(oid_str)
         removed = True
     if oid_str in _seen_outside_band_order_ids:
         _seen_outside_band_order_ids.discard(oid_str)

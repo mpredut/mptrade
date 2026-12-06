@@ -71,8 +71,8 @@ def _mock_monitor_place_env(monkeypatch, open_orders_fn, price_fn):
     return placed, canceled
 
 
-def test_bug_live_1_manual_passive_tp_protected_on_approach_and_across_restart(tmp_path, monkeypatch) -> None:
-    """Exact live replay of manual TP 735097003 / 735123082: passive manual TP must never dump at MARKET when spot approaches."""
+def test_bug_live_1_manual_order_picked_up_on_band_entry_with_fresh_dwell_clock(tmp_path, monkeypatch) -> None:
+    """Resting manual order stays untouched outside the adaptive band, then is picked up via LIMIT chase (fresh 0s dwell, never instant MARKET) once spot enters the band."""
     _isolated_queue(tmp_path, monkeypatch)
     monitororder.reset_monitororder_state_for_test()
     state_file = str(tmp_path / "monitororder_state.json")
@@ -81,8 +81,10 @@ def test_bug_live_1_manual_passive_tp_protected_on_approach_and_across_restart(t
     now_box = [1_796_560_000.0]
     spot_box = [153.70]
     monkeypatch.setattr(monitororder.time, "time", lambda: now_box[0])
+    # TAO live vol_1h_pct ~ 1.55% -> atr_15m ~ 0.775% adaptive band
+    monkeypatch.setattr(monitororder, "resolve_cached_volatility_1h_pct", lambda _sym: 1.55)
 
-    # Manual TP SELL 12.9617 TAO @ 155.30 placed 10 minutes earlier while spot is 153.70 (1.04% > 0.5%)
+    # Manual SELL 12.9617 TAO @ 155.30 placed 10 minutes earlier while spot is 153.70 (1.04% > 0.78% band)
     open_tp = {
         "735123082": {
             "orderId": "735123082",
@@ -99,28 +101,28 @@ def test_bug_live_1_manual_passive_tp_protected_on_approach_and_across_restart(t
         lambda _sym: spot_box[0],
     )
 
-    # Tick 1 at spot 153.70 (1.04% away) -> tagged as passive target and persisted
+    # Tick 1 at spot 153.70 (1.04% away > 0.78% band) -> rests untouched and recorded as seen outside band
     monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
     assert placed == []
     assert canceled == []
-    assert "735123082" in monitororder._passive_target_order_ids
+    assert "735123082" in monitororder._seen_outside_band_order_ids
 
-    # Tick 2: spot climbs to 154.55 (0.48% away, inside 0.5% band!) -> STILL 100% protected!
+    # Simulate daemon restart while spot climbs to 154.55 (0.48% away <= 0.78% band!)
+    # Order MUST be picked up immediately via LIMIT chase with fresh 0s dwell (NOT instant MARKET dump!)
     now_box[0] += 300.0
     spot_box[0] = 154.55
-    monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
-    assert placed == []
-    assert canceled == []
-
-    # Simulate full daemon restart while spot is STILL at 154.55 (inside 0.5% band!)
     monitororder.reset_monitororder_state_for_test()
     assert monitororder.load_monitororder_state(state_file, now_ts=now_box[0]) is True
-    assert "735123082" in monitororder._passive_target_order_ids
+    assert "735123082" in monitororder._seen_outside_band_order_ids
     monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
-    assert placed == []
-    assert canceled == []
+    assert len(placed) == 1
+    assert placed[0][4]["kind"] == "monitor_order_replace"
+    assert "force" not in placed[0][4]
+    assert placed[0][2] < 154.55
+    assert "991" in monitororder._near_market_since
 
-    # Cold-start old non-derived manual order (already 3173s > 180s) seen first time at 0.5% -> ALSO protected!
+    # Cold-start old non-derived manual order (already 3173s > 180s) first seen inside band ->
+    # picked up via LIMIT chase with fresh 0s dwell clock (NOT instant MARKET dump on tick 0!)
     monitororder.reset_monitororder_state_for_test()
     cold_tp = {
         "735097003": {
@@ -132,15 +134,15 @@ def test_bug_live_1_manual_passive_tp_protected_on_approach_and_across_restart(t
             "time": int((now_box[0] - 3173.0) * 1000),
         }
     }
-    placed2, canceled2 = _mock_monitor_place_env(
+    placed2, _ = _mock_monitor_place_env(
         monkeypatch,
         lambda side, _sym: dict(cold_tp) if side == "SELL" else {},
         lambda _sym: 154.05,
     )
     monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
-    assert placed2 == []
-    assert canceled2 == []
-    assert "735097003" in monitororder._passive_target_order_ids
+    assert len(placed2) == 1
+    assert placed2[0][4]["kind"] == "monitor_order_replace"
+    assert "force" not in placed2[0][4]
     monitororder.reset_monitororder_state_for_test()
 
 
@@ -151,8 +153,9 @@ def test_bug_live_1_near_market_dwell_clock_for_fresh_manual_and_bot_orders(tmp_
     now_box = [1_796_560_000.0]
     spot_box = [100.0]
     monkeypatch.setattr(monitororder.time, "time", lambda: now_box[0])
+    monkeypatch.setattr(monitororder, "resolve_cached_volatility_1h_pct", lambda _sym: 1.60)  # band ~ 0.80%
 
-    # Bot order created at t-500s at price 95.0 (5% below spot 100.0 -> outside 2% band)
+    # Bot order created at t-500s at price 95.0 (5% below spot 100.0 -> outside 0.80% adaptive band)
     bot_order = {
         "8001": {
             "orderId": "8001",
@@ -174,10 +177,10 @@ def test_bug_live_1_near_market_dwell_clock_for_fresh_manual_and_bot_orders(tmp_
     assert placed == []
     assert "8001" in monitororder._seen_outside_band_order_ids
 
-    # Tick 2: spot drops to 96.0 (1.05% away -> enters band!). Even though total age is 510s >= 180s,
+    # Tick 2: spot drops to 95.6 (0.63% away <= 0.80% -> enters band!). Even though total age is 510s >= 180s,
     # near-market dwell age is 0s -> MUST do LIMIT chase (NOT instant MARKET escalation!)
     now_box[0] += 10.0
-    spot_box[0] = 96.0
+    spot_box[0] = 95.6
     monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
     assert len(placed) == 1
     assert placed[0][4]["kind"] == "monitor_order_replace"
@@ -191,12 +194,12 @@ def test_bug_live_1_near_market_dwell_clock_for_fresh_manual_and_bot_orders(tmp_
     bot_order["991"] = {
         "orderId": "991",
         "clientOrderId": "MO_TA_OR_991_0",
-        "price": 96.05,
+        "price": 95.65,
         "origQty": 1.0,
         "quantity": 1.0,
         "time": int((now_box[0] - 185.0) * 1000),
     }
-    spot_box[0] = 96.20
+    spot_box[0] = 95.80
     monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
     assert len(placed) == 2
     assert placed[1][4]["kind"] == "monitor_order_replace_market"
@@ -300,7 +303,7 @@ def test_bug_live_3_reliable_not_found_clears_unknown_submission_state_on_price_
 
 
 def test_monitororder_state_store_persists_all_anti_churn_and_drift_maps(tmp_path) -> None:
-    """MonitororderStateStore round-trips initial prices, active cooldowns, near-market clocks, and passive targets."""
+    """MonitororderStateStore round-trips initial prices, cooldowns, near-market clocks, and migrates legacy passive_target_order_ids."""
     monitororder.reset_monitororder_state_for_test()
     state_path = str(tmp_path / "monitororder_state.json")
     now_ts = 1_796_560_000.0
@@ -311,7 +314,6 @@ def test_monitororder_state_store_persists_all_anti_churn_and_drift_maps(tmp_pat
     monitororder._record_reprice_refusal_cooldown("103", "profit_guard", now_ts=now_ts)
     monitororder._record_reprice_refusal_cooldown("104", "transient_err", now_ts=now_ts - 500.0)  # already expired
     monitororder._near_market_since["105"] = now_ts - 45.0
-    monitororder._passive_target_order_ids.add("101")
     monitororder._seen_outside_band_order_ids.add("106")
     monitororder._mark_state_dirty()
 
@@ -319,6 +321,11 @@ def test_monitororder_state_store_persists_all_anti_churn_and_drift_maps(tmp_pat
     raw_saved = MonitororderStateStore.load_state(state_path)
     assert raw_saved["initial_sell_prices"]["101"] == pytest.approx(155.3)
     assert "104" not in raw_saved["reprice_refusal_cooldowns"]
+    assert "passive_target_order_ids" not in raw_saved
+
+    # Verify legacy passive_target_order_ids on disk migrates cleanly into seen_outside_band_order_ids
+    raw_saved["passive_target_order_ids"] = ["627257311539"]
+    MonitororderStateStore.save_state(raw_saved, state_path)
 
     monitororder.reset_monitororder_state_for_test()
     assert monitororder.load_monitororder_state(state_path, now_ts=now_ts) is True
@@ -327,8 +334,8 @@ def test_monitororder_state_store_persists_all_anti_churn_and_drift_maps(tmp_pat
     assert "103" in monitororder._reprice_refusal_cooldowns
     assert "104" not in monitororder._reprice_refusal_cooldowns
     assert monitororder._near_market_since["105"] == pytest.approx(now_ts - 45.0)
-    assert "101" in monitororder._passive_target_order_ids
     assert "106" in monitororder._seen_outside_band_order_ids
+    assert "627257311539" in monitororder._seen_outside_band_order_ids
     monitororder.reset_monitororder_state_for_test()
 
 
@@ -443,40 +450,66 @@ def test_step_5b1_hl_top_level_error_logging_and_cancel_cooldown(capsys, monkeyp
     monitororder.reset_monitororder_state_for_test()
 
 
-def test_step_5b1_hl_ui_manual_order_without_cloid_uses_half_percent_band(tmp_path, monkeypatch) -> None:
-    """External UI orders without clientOrderId (Hyperliquid web/app) use the 0.5% manual band and passive TP protection."""
+def test_step_5b1_hl_ui_manual_order_picked_up_when_entering_volatility_adaptive_band(tmp_path, monkeypatch) -> None:
+    """External HL UI order without cloid rests outside volatility-adaptive band, then is picked up via LIMIT chase (bypassing G_PROF) once spot enters band."""
+    import order_lifecycle
+
+    # 0. Direct SSOT unit checks for resolve_near_market_band_pct & is_close_to_market
+    # Calm asset (vol_1h=0.40% -> atr_15m=0.20%) clamps to floor 0.35%
+    assert order_lifecycle.resolve_near_market_band_pct("SPCXxUSD", 100.0, vol_1h_pct=0.40, tick_size=0.0) == pytest.approx(0.35)
+    # Mid-vol HYPE (vol_1h=0.95% -> atr_15m=0.475%)
+    hype_band = order_lifecycle.resolve_near_market_band_pct("HYPEUSDC", 61.5, vol_1h_pct=0.95, tick_size=0.0)
+    assert hype_band == pytest.approx(0.475)
+    assert order_lifecycle.is_close_to_market(61.443, 61.928, band_pct=hype_band) is False  # 0.79% > 0.475%
+    assert order_lifecycle.is_close_to_market(61.6685, 61.928, band_pct=hype_band) is True  # 0.42% <= 0.475%
+    # Extreme vol (vol_1h=4.0% -> atr_15m=2.0%) clamps to cap 1.25%
+    assert order_lifecycle.resolve_near_market_band_pct("ARBUSDC", 0.12, vol_1h_pct=4.0, tick_size=0.0) == pytest.approx(1.25)
+    # Missing vol cache falls back cleanly to 1.0% (matching botcore.are_close default)
+    assert order_lifecycle.resolve_near_market_band_pct("BTCUSDC", 50000.0, vol_1h_pct=None, tick_size=0.0) == pytest.approx(1.0)
+
     _isolated_queue(tmp_path, monkeypatch)
     monitororder.reset_monitororder_state_for_test()
     now_box = [1_796_570_000.0]
-    spot_box = [62.0]
+    spot_box = [61.443]
     monkeypatch.setattr(monitororder.time, "time", lambda: now_box[0])
+    monkeypatch.setattr(monitororder, "resolve_cached_volatility_1h_pct", lambda _sym: 0.9484)  # HYPE live vol -> ~0.474%
 
-    # 1. External HL UI order without clientOrderId at 1.2% away (> 0.5%, < 2.0%) -> treated as passive manual target!
-    hl_ui_tp = {
-        "627300001": {
-            "orderId": "627300001",
-            "price": 62.75,
-            "origQty": 5.0,
-            "quantity": 5.0,
+    # 1. Exact replay of live HL UI SELL 627257311539 @ 61.928 placed at spot 61.443 (0.79% > 0.47% band)
+    orig_reprice_clears_profit = monitororder._reprice_clears_profit_reference
+    hl_ui_sell = {
+        "627257311539": {
+            "orderId": "627257311539",
+            "price": 61.928,
+            "origQty": 0.44,
+            "quantity": 0.44,
             "time": int((now_box[0] - 20.0) * 1000),
         }
     }
     placed, canceled = _mock_monitor_place_env(
         monkeypatch,
-        lambda side, _sym: dict(hl_ui_tp) if side == "SELL" else {},
+        lambda side, _sym: dict(hl_ui_sell) if side == "SELL" else {},
         lambda _sym: spot_box[0],
     )
-    monitororder.monitor_open_orders_by_type("HYPEUSDC", "SELL")
-    assert placed == [] and canceled == []
-    assert "627300001" in monitororder._passive_target_order_ids
+    # Verify real _reprice_clears_profit_reference ALSO bypasses G_PROF for external HL UI manual orders
+    monkeypatch.setattr(monitororder, "_reprice_clears_profit_reference", orig_reprice_clears_profit)
+    monkeypatch.setattr(monitororder.order_guard, "get_margin_cfg", lambda *_a, **_kw: 0.0115)
+    with patch.object(monitororder.order_guard, "check_math_profit_reference", return_value=False):
+        monitororder.monitor_open_orders_by_type("HYPEUSDC", "SELL")
+        assert placed == [] and canceled == []
+        assert "627257311539" in monitororder._seen_outside_band_order_ids
 
-    # Even if spot later approaches to 0.4% (62.50 vs 62.75), it stays resting untouched
-    spot_box[0] = 62.50
-    now_box[0] += 300.0
-    monitororder.monitor_open_orders_by_type("HYPEUSDC", "SELL")
-    assert placed == [] and canceled == []
+        # Spot rises to 61.6685 (0.42% <= 0.47% band) 300s later -> MUST be picked up immediately via LIMIT chase!
+        spot_box[0] = 61.6685
+        now_box[0] += 300.0
+        monitororder.monitor_open_orders_by_type("HYPEUSDC", "SELL")
+        assert len(placed) == 1
+        assert placed[0][1] == "SELL"
+        assert placed[0][4]["kind"] == "monitor_order_replace"
+        assert "force" not in placed[0][4]
+        assert placed[0][4]["post_only"] is False
+        assert placed[0][2] < 61.6685
 
-    # 2. Fresh external HL UI order without clientOrderId at 0.24% (<= 0.5%) -> chased immediately!
+    # 2. Fresh external HL UI BUY without clientOrderId at 0.24% (<= 0.47%) -> chased immediately!
     monitororder.reset_monitororder_state_for_test()
     hl_ui_near = {
         "627300002": {
