@@ -22,6 +22,11 @@ from instrument_registry import (
     tracked_price_instruments,
 )
 import order_lifecycle
+from order_executor import (
+    OrderIntent,
+    build_intent_place_kwargs,
+    resolve_execution_policy,
+)
 from cachepaths import clean_symbol_key, split_symbol_assets
 from providers.market_api import (
     api as mkt,  # Single guarded proxy (Instrument.place).
@@ -51,7 +56,8 @@ from pricewindow import (  # noqa: F401 (re-export: test compat)
 # botcore.load_dotenv does not overwrite variables already set by the real
 # environment (for example, a systemd EnvironmentFile); it only fills gaps.
 from botcore import (PRICE_FRESHNESS_MAX_AGE_MS, PRICE_STREAM_POLL_INTERVAL_SEC,
-                     _parse_bool_flag, bind_attr_call, check_cooldown_gate, exact_nonneg_int, exact_pos_int, extract_order_id,
+                     _parse_bool_flag, bind_attr_call, check_cooldown_gate, clean_order_id, clean_scalar_str,
+                     exact_nonneg_int, exact_pos_int, extract_order_id,
                      format_price_log, load_dotenv, normalize_epoch_sec, normalize_side,
                      required_bool_env, required_float_env, required_int_env, resolve_health_label, resolve_now_ts,
                      safe_float, safe_nonneg_float, safe_pos_float, sanitize_pipe_field,
@@ -318,17 +324,43 @@ def _fire_order(symbol, action, price, reason, **kwargs):
         except Exception as _e:  # noqa: BLE001
             print(f"[KALMAN-GATE] journal error ({_e}) \u2014 block remains")
         return None
-    place_kwargs = {**_provider_kw(symbol), **kwargs}
-    use_crossing = allows_near_market_crossing(_resolve_provider_name(symbol), symbol)
-    place_kwargs.setdefault("smart", False)
-    place_kwargs.setdefault("post_only", not use_crossing)
-    place_kwargs.setdefault("wait_for_trend", False)
+    prov_name = _resolve_provider_name(symbol)
+    use_crossing = allows_near_market_crossing(prov_name, symbol)
+    is_forced = _parse_bool_flag(kwargs.get("force"), False) or _parse_bool_flag(kwargs.get("market"), False)
+    eff_ttl = safe_pos_float(kwargs.get("ttl_sec"), default=None)
+    policy = resolve_execution_policy(
+        "tradeall",
+        kind=kwargs.get("kind") or reason,
+        is_forced=is_forced,
+        ttl_sec=eff_ttl,
+    )
+    intent = OrderIntent(
+        intent_id=clean_order_id(kwargs.get("intent_id")) or f"tradeall:{symbol}:{action}",
+        owner="tradeall",
+        venue=prov_name or "default",
+        symbol=symbol,
+        side=action,
+        order_type="MARKET" if is_forced else "LIMIT",
+        policy=policy,
+        limit_price=None if is_forced else price,
+        reference_price=price,
+        client_order_id=kwargs.get("client_order_id"),
+        kind=clean_scalar_str(kwargs.get("kind")) or "",
+        motivation=clean_scalar_str(reason) or "",
+        ttl_sec=eff_ttl,
+    )
+    intent_kwargs = build_intent_place_kwargs(
+        intent,
+        crossing_allowed=use_crossing,
+        wait_for_trend=False,
+    )
+    place_kwargs = {**intent_kwargs, **_provider_kw(symbol), **kwargs}
+    place_kwargs.setdefault("motivation", reason)
     return mkt.place(
         symbol,
         action,
         price,
         None,
-        motivation=reason,
         **place_kwargs,
     )
 

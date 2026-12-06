@@ -147,6 +147,7 @@ _AUDIT_EVENT_TO_LEDGER_EVENT: dict[str, str] = {
     "submit_refused": OrderEventType.SUBMIT_REFUSED.value,
     "submit_rejected": OrderEventType.SUBMIT_REFUSED.value,
     "submit_unknown": OrderEventType.SUBMIT_UNKNOWN.value,
+    "submit_ambiguous": OrderEventType.SUBMIT_UNKNOWN.value,
     "submit_scaled": OrderEventType.SCALED.value,
     "cancel_requested": OrderEventType.CANCEL_REQ.value,
     "cancel_accepted": OrderEventType.CANCEL_ACK.value,

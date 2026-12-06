@@ -46,6 +46,7 @@ from order_executor.policy import (
     AMBIGUOUS_SUBMIT_REASONS,
     DEFERRAL_REASONS,
     classify_refusal_disposition,
+    resolve_execution_policy,
 )
 from providers import order_id_context as rc
 from providers.base import MarketDataProvider
@@ -422,6 +423,7 @@ def enqueue(
     failure_reason=None, *, provider_name=None, intent_id=None, kind=None,
     lifecycle="submit_pending", replaces_order_id=None,
     replaces_original_qty=None, _producer_lease_sec=None, ttl_sec=None,
+    submission_state=None,
 ):
     """Persist a submission or a pre-cancel replacement under the queue lock."""
     if not RETRY_ENABLED:
@@ -451,6 +453,7 @@ def enqueue(
         for x in (
             symbol, side, qty, now, created_ts, attempts,
             last_attempt_ts, intent_id, provider_name, kind, failure_reason,
+            submission_state,
         )
     ):
         return None
@@ -473,6 +476,7 @@ def enqueue(
     kind_clean = clean_scalar_str(kind)
     iid_clean = clean_order_id(intent_id)
     fail_clean = clean_scalar_str(failure_reason)
+    sub_state_clean = (clean_scalar_str(submission_state) or "").lower() or None
     base_placement = _sanitize_place_kwargs(place_kwargs)
     placement = dict(base_placement)
     owner_clean = clean_scalar_str(placement.get("owner"))
@@ -533,6 +537,8 @@ def enqueue(
         rec["submission_state"] = "producer_claimed"
         rec["producer_pid"] = producer_pid
         rec["producer_process_start_id"] = producer_process_start_id
+    elif sub_state_clean:
+        rec["submission_state"] = sub_state_clean
     provider_key = normalize_venue_name(prov_clean)
     with _locked_queue() as existing:
         if lifecycle == "awaiting_cancel":
@@ -544,6 +550,37 @@ def enqueue(
                     and normalize_side(item.get("side")) == side_u
                     and extract_order_id(item.get("replaces_order_id")) == clean_rep_oid
                 ):
+                    claim_until = safe_float(item.get("claim_until"), default=0.0) or 0.0
+                    item_sub_state = (clean_scalar_str(item.get("submission_state")) or "").lower()
+                    if claim_until <= now and item_sub_state not in {"producer_claimed", "unknown"}:
+                        existing_cid = record_client_order_id(item)
+                        updated_place = dict(base_placement)
+                        if existing_cid:
+                            updated_place["client_order_id"] = existing_cid
+                        else:
+                            updated_place.setdefault(
+                                "client_order_id",
+                                _client_order_id(
+                                    item.get("id", record_id),
+                                    safe_nonneg_int(item.get("revision"), default=0),
+                                    prefix=item.get("prefix") or prefix,
+                                ),
+                            )
+                        item["place_kwargs"] = updated_place
+                        if requested_price is not None:
+                            item["requested_price"] = requested_price
+                        if ref_price is not None:
+                            item["ref_price"] = ref_price
+                        _set_record_qty(item, qty)
+                        item["replaces_original_qty"] = replaces_original_qty
+                        if kind_clean:
+                            item["kind"] = kind_clean
+                        if fail_clean is not None:
+                            item["last_failure_reason"] = fail_clean
+                        if custom_ttl is not None:
+                            item["ttl_sec"] = custom_ttl
+                            item["expires_at_ts"] = cts + custom_ttl
+                        _write_nolock(existing)
                     return item.get("id")
         if (
             lifecycle == "submit_pending"
@@ -615,6 +652,8 @@ def enqueue(
                         e.pop("ttl_sec", None)
                         e.pop("expires_at_ts", None)
                     e.pop("order_id", None)
+                    if sub_state_clean:
+                        e["submission_state"] = sub_state_clean
                     _set_safe_to_discard(
                         e,
                         is_non_failure_deferral(e.get("last_failure_reason"))
@@ -1408,11 +1447,16 @@ def advance_claimed_status(claimed: dict, status: OrderStatus, now=None) -> Outb
 
     current_qty = safe_pos_float(getattr(status, "orig_qty", None), default=None) or safe_nonneg_float(claimed.get("qty"), default=0.0)
     remaining_qty = max(0.0, current_qty - status.filled_qty)
-    # DAY-validity venues (T212) expire unfilled orders at the session close: that is final, not a
-    # retryable rejection (a resubmit would resurrect a stale price next session with its guard bypasses).
+    # DAY-validity venues (T212) expire unfilled orders at the session close, and caller-owned
+    # short-horizon / passive policies (ai_executor, fallbuyer, venue_fee_maintenance) disable
+    # terminal resubmission so expired/rejected orders are never resurrected up to RETRY_TTL_SEC.
+    rec_owner = infer_concrete_record_owner(claimed)
+    rec_policy = resolve_execution_policy(rec_owner, kind=claimed.get("kind"))
     if (
-        str(status.venue_status or "").upper() in {"REJECTED", "EXPIRED"} or status.status == "expired"
-    ) and not MarketDataProvider.uses_day_order_validity(claimed.get("provider_name")):
+        (str(status.venue_status or "").upper() in {"REJECTED", "EXPIRED"} or status.status == "expired")
+        and rec_policy.allow_terminal_resubmit
+        and not MarketDataProvider.uses_day_order_validity(claimed.get("provider_name"))
+    ):
         complete_claim(claimed, "retry_terminal", now, status=status)
         return OutboxStatusTransition("retry_terminal", status_changed=True, remaining_qty=remaining_qty)
 
@@ -1673,7 +1717,7 @@ def price_gate_ok(rec, current_price, tol=None):
 
 
 def discard_refused_intent_records(intent_id: str) -> list[str]:
-    """Atomically discard queued ``submit_pending`` records matching ``intent_id`` whose ``submission_state`` is ``refused``."""
+    """Atomically discard queued ``submit_pending`` records matching ``intent_id`` that were refused pre-submit."""
     iid_str = clean_order_id(intent_id)
     if not iid_str:
         return []
@@ -1683,7 +1727,13 @@ def discard_refused_intent_records(intent_id: str) -> list[str]:
             and clean_order_id(rec.get("id")) is not None
             and clean_order_id(rec.get("intent_id")) == iid_str
             and _record_lifecycle(rec) == "submit_pending"
-            and (clean_scalar_str(rec.get("submission_state")) or "").lower() == "refused"
+            and (
+                (clean_scalar_str(rec.get("submission_state")) or "").lower() == "refused"
+                or (
+                    not clean_scalar_str(rec.get("submission_state"))
+                    and not submission_requires_reconciliation(rec)
+                )
+            )
         )
     )
     return [rid for rec in removed if (rid := clean_order_id(rec.get("id")))]
@@ -1698,11 +1748,19 @@ def discard_superseded_symbol_records(
     include_bot_orders: bool = False,
     any_side: bool = False,
     cancel_fn_is_mock: bool = False,
+    provider_name: Optional[str] = None,
 ) -> list[str]:
     """Atomically discard superseded ``submit_pending`` / ``awaiting_cancel`` retry records for ``symbol``."""
     sym_str = _canonical_queue_symbol(symbol)
     if not sym_str:
         return []
+    if isinstance(provider_name, bool):
+        return []
+    want_prov = (
+        normalize_venue_name(clean_scalar_str(provider_name), default="")
+        if provider_name is not None
+        else ""
+    )
     any_side_b = _parse_bool_flag(any_side, False)
     want_side_u = normalize_side(want_side)
     if not any_side_b and want_side_u not in {"BUY", "SELL"}:
@@ -1721,6 +1779,10 @@ def discard_superseded_symbol_records(
             return False
         if not clean_order_id(rec.get("id")):
             return False
+        if want_prov:
+            rec_prov = normalize_venue_name(clean_scalar_str(rec.get("provider_name")), default="")
+            if rec_prov and rec_prov != want_prov:
+                return False
         rec_oid = clean_order_id(rec.get("order_id")) or ""
         if rec_oid and rec_oid in canceled_set:
             return True

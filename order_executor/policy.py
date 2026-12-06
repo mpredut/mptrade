@@ -276,6 +276,7 @@ POLICY_PROFILES: dict[str, ExecutionPolicy] = {
         retry_mode=RetryMode.CALLER_OWNED,
         quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("ai_executor"),
         allow_salvage_loss_bypass=False,
+        allow_terminal_resubmit=False,
         market_escalation_respect_profit_guard=False,
     ),
     "fallbuyer": ExecutionPolicy(
@@ -287,6 +288,7 @@ POLICY_PROFILES: dict[str, ExecutionPolicy] = {
         retry_mode=RetryMode.CALLER_OWNED,
         quantity_policy_exempt_buy=_qty_exempt_buy_for_owner("fallbuyer"),
         allow_salvage_loss_bypass=False,
+        allow_terminal_resubmit=False,
         market_escalation_enabled=False,
         market_escalation_respect_profit_guard=True,
     ),
@@ -299,6 +301,7 @@ POLICY_PROFILES: dict[str, ExecutionPolicy] = {
         retry_mode=RetryMode.NONE,
         quantity_policy_exempt_buy=True,
         allow_salvage_loss_bypass=False,
+        allow_terminal_resubmit=False,
         market_escalation_enabled=False,
         market_escalation_respect_profit_guard=True,
     ),
@@ -350,6 +353,7 @@ def resolve_execution_policy(
     crossing_mode = base.crossing_mode
     reprice_mode = base.reprice_mode
     respect_pg = base.market_escalation_respect_profit_guard
+    allow_term_resub = base.allow_terminal_resubmit
 
     if forced or kind_u in _PROTECTIVE_KINDS:
         priority_lane = PriorityLane.P0_PROTECTIVE
@@ -361,6 +365,7 @@ def resolve_execution_policy(
         priority_lane = PriorityLane.P2_PASSIVE
         crossing_mode = CrossingMode.PASSIVE_ONLY
         reprice_mode = RepriceMode.NONE
+        allow_term_resub = False
 
     eff_ttl = safe_pos_float(ttl_sec, default=None)
     if eff_ttl is None:
@@ -381,6 +386,7 @@ def resolve_execution_policy(
         priority_lane=priority_lane,
         crossing_mode=crossing_mode,
         reprice_mode=reprice_mode,
+        allow_terminal_resubmit=allow_term_resub,
         default_ttl_sec=eff_ttl,
         market_escalation_enabled=can_enable_escalation,
         market_escalation_timeout_sec=esc_sec if can_enable_escalation else None,

@@ -352,6 +352,12 @@ def execute_enforce_intent_order(
                 place_kwargs["smart"] = False
                 if intent.get("post_only") is False:
                     place_kwargs["post_only"] = False
+                elif intent.get("post_only") is True or (
+                    (prov_obj := getattr(inst, "_provider", None)) is not None
+                    and callable(getattr(prov_obj, "supports_post_only", None))
+                    and _parse_bool_flag(prov_obj.supports_post_only(), False)
+                ):
+                    place_kwargs["post_only"] = True
                 if (ttl_s := safe_pos_float(intent.get("order_ttl_sec"), default=None)) is not None:
                     place_kwargs["ttl_sec"] = ttl_s
             else:
@@ -771,6 +777,8 @@ def cancel_existing_ai_open_orders(
             if targeted is not None:
                 for cid_done in canceled_ids:
                     MarketDataProvider.resolve_accepted_retry_order(sym_str, cid_done)
+            raw_prov = getattr(inst, "provider_name", None)
+            prov_arg = None if hasattr(raw_prov, "_mock_name") else clean_scalar_str(raw_prov)
             if targeted is None or (include_bots and any(t.lower() not in matched_targets_lc for t in targeted)):
                 to_discard = MarketDataProvider.discard_superseded_symbol_retry_records(
                     sym_str,
@@ -783,6 +791,7 @@ def cancel_existing_ai_open_orders(
                     ),
                     any_side=eff_any_side,
                     cancel_fn_is_mock=hasattr(cancel_fn, "_mock_name"),
+                    provider_name=prov_arg,
                 )
                 if to_discard and log:
                     log.info(

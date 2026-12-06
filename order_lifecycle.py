@@ -785,6 +785,7 @@ def extract_order_restore_params(order: dict) -> dict[str, Any]:
     prod = qty * price if qty > 0.0 and price > 0.0 else 0.0
     amount = safe_pos_float(order.get("amount"), default=safe_pos_float(prod, default=0.0))
     client_order_id = rc.extract_client_order_id(order, default=None)
+    ttl_sec = safe_pos_float(order.get("ttl_sec") or order.get("order_ttl_sec"), default=None)
     return {
         "side": side,
         "qty": qty,
@@ -794,6 +795,7 @@ def extract_order_restore_params(order: dict) -> dict[str, Any]:
         "level": level,
         "amount": amount,
         "client_order_id": client_order_id,
+        "ttl_sec": ttl_sec,
         "raw": order,
     }
 
@@ -871,6 +873,8 @@ def restore_cancelled_instrument_orders(
         }
         if pfx:
             place_kw["client_order_id"] = rc.create_client_order_id(process_name=pfx)
+        if (ttl_val := safe_pos_float(params.get("ttl_sec"), default=None)) is not None:
+            place_kw["ttl_sec"] = ttl_val
         res = None
         for attempt in range(4):
             outcome_ctx.clear()

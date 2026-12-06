@@ -33,6 +33,11 @@ from .policy import (
     resolve_execution_policy,
     should_escalate_to_market,
 )
+from .submission import (
+    build_intent_place_kwargs,
+    classify_submission_outcome,
+    submit_order_intent,
+)
 
 __all__ = [
     "ACTIVE_EXECUTION_STATES",
@@ -53,7 +58,9 @@ __all__ = [
     "RepriceMode",
     "RetryMode",
     "TERMINAL_EXECUTION_STATES",
+    "build_intent_place_kwargs",
     "classify_refusal_disposition",
+    "classify_submission_outcome",
     "execution_state_to_ledger_state",
     "is_active_execution_state",
     "is_deferred_execution_state",
@@ -61,4 +68,5 @@ __all__ = [
     "normalize_policy_owner",
     "resolve_execution_policy",
     "should_escalate_to_market",
+    "submit_order_intent",
 ]

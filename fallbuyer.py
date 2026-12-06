@@ -35,6 +35,11 @@ from cacheprice import (
     stop_price_ws_streams,
 )
 from instrument_registry import casefold_get, select_instruments
+from order_executor import (
+    OrderIntent,
+    build_intent_place_kwargs,
+    resolve_execution_policy,
+)
 from order_lifecycle import propagate_submission_refusal
 from providers.execution_audit import ExecutionAudit
 from providers.market_api import api as mkt   # Single guarded proxy (Instrument.place).
@@ -163,12 +168,36 @@ def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, r
         requested_price=bid_price, kind="FALLBUYER_DEEP_BID", metadata={"fall": fall},
     )
     _LAST_SUBMIT_OUTCOME.clear()
+    policy = resolve_execution_policy(MODULE, ttl_sec=fall["validity_sec"])
+    exec_intent = OrderIntent(
+        intent_id=cid,
+        owner=MODULE,
+        venue=pname or "default",
+        symbol=symbol,
+        side="BUY",
+        order_type="LIMIT",
+        policy=policy,
+        qty=qty,
+        limit_price=bid_price,
+        client_order_id=cid,
+        kind="FALLBUYER_DEEP_BID",
+        motivation="fallbuyer_deep_bid",
+        ttl_sec=fall["validity_sec"],
+        created_ts=episode_ts,
+        bypass_guards=frozenset(BYPASS_GUARDS),
+    )
+    place_kwargs = build_intent_place_kwargs(
+        exec_intent,
+        crossing_allowed=False,
+        wait_for_trend=True,
+        force=False,
+    )
 
     def _submit():
         resp = mkt.place(
-            symbol, "BUY", bid_price, qty, force=False, smart=False, caller_owns_retry=True,
-            bypass_guards=set(BYPASS_GUARDS), module=MODULE, wait_for_trend=True, client_order_id=cid,
-            motivation="fallbuyer_deep_bid", _outcome_context=_LAST_SUBMIT_OUTCOME,
+            symbol, "BUY", bid_price, qty,
+            _outcome_context=_LAST_SUBMIT_OUTCOME,
+            **place_kwargs,
         )
         return propagate_submission_refusal(resp, _LAST_SUBMIT_OUTCOME)
 

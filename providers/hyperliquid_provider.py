@@ -178,11 +178,13 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
     _DEFAULT_FILLED_ORDERS_CACHE_FILENAME = CACHE_HYPERLIQUID_ORDER_FILLED_FILENAME
     _FILLS_CACHE_MAX_STALE_S = 60.0
     _OHLC_MARKET_DATA_SPEC = (_HL_DIR, "market_data", "fetch_ohlc_candles")
+    _HL_NOT_FOUND_RELIABLE_FOR_SECONDS = 86400.0
     _RECONCILIATION_CAPABILITIES = OrderReconciliationCapabilities(
         lookup_by_client_order_id=True,
         status_by_order_id=True,
         cancel_by_order_id=True,
         list_open_orders=True,
+        not_found_reliable_for_seconds=_HL_NOT_FOUND_RELIABLE_FOR_SECONDS,
         replace_by_order_id=True,
     )
 

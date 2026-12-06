@@ -1,0 +1,572 @@
+"""Unit and regression tests for Step 5: order_executor.submission and Turn-1 fragmentation fixes."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+import fallbuyer as fb
+import order_lifecycle
+import order_retry as oq
+import tradeall as ta
+from instrument import Instrument
+from order_executor import (
+    ExecutionState,
+    OrderIntent,
+    build_intent_place_kwargs,
+    classify_submission_outcome,
+    resolve_execution_policy,
+    submit_order_intent,
+)
+from providers.hyperliquid_provider import HyperliquidProvider
+from providers.intent_execution import execute_enforce_intent_order
+from providers.order_ledger import OrderEventType, _AUDIT_EVENT_TO_LEDGER_EVENT
+from providers.strategy_executor import OrderStatus
+
+
+def _isolated_queue(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(tmp_path / "order_retry_queue.jsonl"))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "order_retry_queue.lock"))
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+    oq.rewrite([])
+
+
+def test_build_intent_place_kwargs_crossing_modes_and_retry_modes() -> None:
+    pol_ta = resolve_execution_policy("tradeall")
+    intent_ta = OrderIntent(
+        intent_id="ta_1",
+        owner="tradeall",
+        venue="binance",
+        symbol="TAOUSDC",
+        side="BUY",
+        order_type="LIMIT",
+        policy=pol_ta,
+        limit_price=154.0,
+        motivation="upward_trend",
+    )
+    kw_cross = build_intent_place_kwargs(intent_ta, crossing_allowed=True, wait_for_trend=False)
+    assert kw_cross["smart"] is False
+    assert kw_cross["post_only"] is False
+    assert kw_cross["wait_for_trend"] is False
+    assert kw_cross["module"] == "tradeall"
+    assert kw_cross["motivation"] == "upward_trend"
+    assert "caller_owns_retry" not in kw_cross
+    assert "intent_id" not in kw_cross
+
+    kw_maker = build_intent_place_kwargs(intent_ta, crossing_allowed=False, wait_for_trend=False)
+    assert kw_maker["post_only"] is True
+
+    # PASSIVE_ONLY policy forces post_only=True even if crossing_allowed=True
+    pol_fb = resolve_execution_policy("fallbuyer", ttl_sec=57600.0)
+    intent_fb = OrderIntent(
+        intent_id="FB_abc123",
+        owner="fallbuyer",
+        venue="binance",
+        symbol="BTCUSDC",
+        side="BUY",
+        order_type="LIMIT",
+        policy=pol_fb,
+        qty=0.05,
+        limit_price=60000.0,
+        client_order_id="FB_abc123",
+        kind="FALLBUYER_DEEP_BID",
+        motivation="fallbuyer_deep_bid",
+        ttl_sec=57600.0,
+        bypass_guards=frozenset({"G_QLIMIT1", "GI_WHALE"}),
+    )
+    kw_fb = build_intent_place_kwargs(intent_fb, crossing_allowed=True, wait_for_trend=True, force=False)
+    assert kw_fb["smart"] is False
+    assert kw_fb["force"] is False
+    assert kw_fb["post_only"] is True
+    assert kw_fb["caller_owns_retry"] is True
+    assert kw_fb["wait_for_trend"] is True
+    assert kw_fb["module"] == "fallbuyer"
+    assert kw_fb["client_order_id"] == "FB_abc123"
+    assert kw_fb["kind"] == "FALLBUYER_DEEP_BID"
+    assert kw_fb["ttl_sec"] == pytest.approx(57600.0)
+    assert kw_fb["bypass_guards"] == {"G_QLIMIT1", "GI_WHALE"}
+    assert "intent_id" not in kw_fb
+
+    # MARKET forced intent emits force=True, post_only=False, and optional intent_id
+    pol_mkt = resolve_execution_policy("monitortrades", kind="STOP", is_forced=True)
+    intent_mkt = OrderIntent(
+        intent_id="mt_stop_1",
+        owner="monitortrades",
+        venue="binance",
+        symbol="TAOUSDC",
+        side="SELL",
+        order_type="MARKET",
+        policy=pol_mkt,
+        qty=1.0,
+        reference_price=150.0,
+    )
+    kw_mkt = build_intent_place_kwargs(intent_mkt, crossing_allowed=False, include_intent_id=True)
+    assert kw_mkt["force"] is True
+    assert kw_mkt["post_only"] is False
+    assert kw_mkt["intent_id"] == "mt_stop_1"
+    assert "smart" not in kw_mkt
+
+
+def test_classify_submission_outcome_and_submit_order_intent() -> None:
+    assert classify_submission_outcome({"orderId": "10", "status": "FILLED"}) == (ExecutionState.FILLED, None)
+    assert classify_submission_outcome({"orderId": "11", "status": "NEW"}) == (ExecutionState.OPEN, None)
+    assert classify_submission_outcome(
+        None, {"state": "refused", "reason": "defer_wait"}
+    ) == (ExecutionState.DEFERRED, "defer_wait")
+    assert classify_submission_outcome(
+        None, {"category": "refused_pre_submit", "reason": "below_min_notional"}
+    ) == (ExecutionState.REJECTED_PERMANENT, "below_min_notional")
+    assert classify_submission_outcome(
+        None, {"state": "refused", "reason": "profit_guard"}
+    ) == (ExecutionState.FAILED, "profit_guard")
+    assert classify_submission_outcome(
+        None, {"state": "unknown", "reason": "submit_ambiguous"}
+    ) == (ExecutionState.SUBMIT_AMBIGUOUS, "submit_ambiguous")
+    assert classify_submission_outcome(None, {}) == (ExecutionState.SUBMIT_AMBIGUOUS, None)
+
+    pol = resolve_execution_policy("tradeall")
+    intent = OrderIntent(
+        intent_id="ta_submit_1",
+        owner="tradeall",
+        venue="binance",
+        symbol="TAOUSDC",
+        side="BUY",
+        order_type="LIMIT",
+        policy=pol,
+        limit_price=155.0,
+        motivation="breakout",
+    )
+    seen = {}
+
+    def _fake_place(symbol, side, price, qty, **kw):
+        seen.update(symbol=symbol, side=side, price=price, qty=qty, kw=dict(kw))
+        kw["_outcome_context"].update(state="refused", reason="trend_deferred")
+        return None
+
+    res, state, reason = submit_order_intent(
+        _fake_place,
+        intent,
+        crossing_allowed=True,
+        wait_for_trend=False,
+        extra_kwargs={"provider_name": "binance"},
+    )
+    assert res is None
+    assert state == ExecutionState.DEFERRED
+    assert reason == "trend_deferred"
+    assert seen["symbol"] == "TAOUSDC"
+    assert seen["side"] == "BUY"
+    assert seen["price"] == pytest.approx(155.0)
+    assert seen["qty"] is None
+    assert seen["kw"]["post_only"] is False
+    assert seen["kw"]["provider_name"] == "binance"
+
+
+def test_tradeall_and_fallbuyer_emit_canonical_policy_kwargs(monkeypatch) -> None:
+    with (
+        patch.object(ta, "_kalman_gate_blocks", return_value=(False, "off", None)),
+        patch.object(ta, "TRADEALL_FIRE_SYMBOLS", {"TAOUSDC"}),
+        patch.object(ta, "_resolve_provider_name", return_value="binance"),
+        patch.object(ta, "allows_near_market_crossing", return_value=True),
+        patch.object(ta.mkt, "place", return_value={"orderId": "ta-1"}) as mock_place,
+    ):
+        assert ta._fire_order("TAOUSDC", "BUY", 155.0, "upward_trend") == {"orderId": "ta-1"}
+        kw = mock_place.call_args.kwargs
+        assert kw["module"] == "tradeall"
+        assert kw["smart"] is False
+        assert kw["post_only"] is False
+        assert kw["wait_for_trend"] is False
+        assert kw["motivation"] == "upward_trend"
+        assert "caller_owns_retry" not in kw
+
+    captured: list[dict] = []
+
+    def _fake_fb_place(symbol, side, price, qty, **kw):
+        captured.append({"symbol": symbol, "side": side, "price": price, "qty": qty, **kw})
+        return {"orderId": "fb-1", "status": "NEW"}
+
+    monkeypatch.setattr(fb.mkt, "place", _fake_fb_place)
+    monkeypatch.setattr(fb.mkt, "provider_name_for", lambda _s: "binance")
+    monkeypatch.setattr(fb.mkt, "provider_by_name", lambda _n: SimpleNamespace(free_balance=lambda _a: 500.0))
+    monkeypatch.setattr(fb.FallbuyerStateStore, "save_state", lambda _r, _p: None)
+    fake_lc = SimpleNamespace(
+        new_intent=lambda **kw: dict(kw),
+        submit=lambda intent, persist, submit: (
+            submit(),
+            SimpleNamespace(outcome="accepted", intent=intent),
+        )[1],
+    )
+    monkeypatch.setattr(fb, "_lifecycle", lambda _sym, _val: fake_lc)
+    fall = {"fall_pct": 4.0, "window_min": 60.0, "bid_price": 60000.0, "validity_sec": 57600.0}
+    assert fb._submit_bid("BTCUSDC", 200.0, fall, 1796560000.0, {}, "state.json") is True
+    assert len(captured) == 1
+    assert captured[0]["post_only"] is True
+    assert captured[0]["smart"] is False
+    assert captured[0]["force"] is False
+    assert captured[0]["caller_owns_retry"] is True
+    assert captured[0]["module"] == "fallbuyer"
+    assert captured[0]["ttl_sec"] == pytest.approx(57600.0)
+    assert captured[0]["kind"] == "FALLBUYER_DEEP_BID"
+
+
+def test_bug1a_pre_stage4_refusal_tags_submission_state_and_discards_cleanly(tmp_path, monkeypatch) -> None:
+    _isolated_queue(tmp_path, monkeypatch)
+    rec_refused = oq.enqueue(
+        "TAOUSDC",
+        "BUY",
+        1.0,
+        {"client_order_id": "AI_ref_1"},
+        requested_price=150.0,
+        now=1000.0,
+        failure_reason="account_cache_not_fresh",
+        provider_name="binance",
+        intent_id="AI_intent_1",
+        submission_state="refused",
+    )
+    assert rec_refused is not None
+    assert oq.get(rec_refused)["submission_state"] == "refused"
+
+    # Legacy pre-Stage-4 record without submission_state (non-ambiguous refusal) is also discardable
+    rec_legacy = oq.enqueue(
+        "TAOUSDC",
+        "BUY",
+        1.0,
+        {"client_order_id": "AI_leg_1"},
+        requested_price=150.0,
+        now=1001.0,
+        failure_reason="account_cache_not_fresh",
+        provider_name="binance",
+        intent_id="AI_intent_legacy",
+    )
+    assert rec_legacy is not None
+
+    # Ambiguous record (even without submission_state) MUST remain protected
+    rec_ambig = oq.enqueue(
+        "TAOUSDC",
+        "BUY",
+        1.0,
+        {"client_order_id": "AI_amb_1"},
+        requested_price=150.0,
+        now=1002.0,
+        failure_reason="submit_ambiguous",
+        provider_name="binance",
+        intent_id="AI_intent_ambig",
+    )
+    assert rec_ambig is not None
+
+    assert oq.discard_refused_intent_records("AI_intent_1") == [rec_refused]
+    assert oq.discard_refused_intent_records("AI_intent_legacy") == [rec_legacy]
+    assert oq.discard_refused_intent_records("AI_intent_ambig") == []
+    assert [r["id"] for r in oq.load_all()] == [rec_ambig]
+
+    # Instrument.place pre-Stage-4 refusal passes submission_state="refused" into order_retry.enqueue
+    prov = SimpleNamespace(
+        name="Binance",
+        execution_enabled=True,
+        validate_symbol=lambda _s: None,
+        requires_cache_permit=lambda: False,
+        defers_smart_cancellation=lambda: False,
+        supports_business_minimum=lambda: True,
+        supports_post_only=lambda: False,
+        supports_order_validity=lambda: False,
+        guards_internally=lambda: False,
+        get_current_price=lambda _s: 150.0,
+    )
+    inst = Instrument("TAOUSDC", "TAOUSDC", "Binance", api=SimpleNamespace(provider_by_name=lambda _n: prov))
+    enq_calls: list[dict] = []
+    monkeypatch.setattr(oq, "enqueue", lambda *a, **kw: (enq_calls.append(dict(kw)), "rec-enq-1")[1])
+    import instrument as inst_mod
+    ctx = inst_mod._PlaceContext(
+        side_u="BUY",
+        price=150.0,
+        qty=1.0,
+        orig_price=150.0,
+        orig_qty=1.0,
+        kwargs={"intent_id": "AI_pre4_test"},
+        caller_owns_retry=False,
+        caller_module="ai_executor",
+        order_kind="LIMIT",
+        quantity_price=150.0,
+        submit_attempted=False,
+        reason="account_cache_snapshot_changed",
+    )
+    monkeypatch.setattr(inst, "_apply_outbox_lineage_prefix", lambda *_a, **_kw: None)
+    monkeypatch.setattr(order_lifecycle, "log_order_outcome", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        inst_mod,
+        "get_default_ledger_writer",
+        lambda: SimpleNamespace(record_event=lambda *_a, **_kw: None),
+    )
+    inst._finalize_place_outcome(ctx, caller="ai_executor")
+    assert len(enq_calls) == 1
+    assert enq_calls[0]["submission_state"] == "refused"
+
+
+def test_bug1b_advance_claimed_status_blocks_ai_and_passive_84h_resurrection(tmp_path, monkeypatch) -> None:
+    _isolated_queue(tmp_path, monkeypatch)
+
+    # 1. AI executor order (including Hyperliquid 0x cloid with intent_id="intent_...") must NOT retry_terminal
+    ai_rec = oq.enqueue(
+        "HYPEUSDC",
+        "BUY",
+        2.0,
+        {"client_order_id": "0x1234567890abcdef1234567890abcdef"},
+        requested_price=60.0,
+        now=1000.0,
+        provider_name="hyperliquid",
+        intent_id="intent_ai_short_horizon",
+    )
+    assert oq.complete_claim(
+        oq.claim([ai_rec], now=1001.0)[0],
+        "accepted",
+        order={"orderId": "5001", "status": "NEW"},
+        now=1001.0,
+    )
+    claimed_ai = oq.claim([ai_rec], now=2000.0)[0]
+    trans_ai = oq.advance_claimed_status(
+        claimed_ai,
+        OrderStatus("expired", 0.0, 0.0, 0.0, venue_status="EXPIRED"),
+        now=2000.0,
+    )
+    assert trans_ai.action == "terminal"
+    assert oq.get(ai_rec) is None
+
+    # 2. Fallbuyer passive order must NOT retry_terminal either
+    fb_rec = oq.enqueue(
+        "BTCUSDC",
+        "BUY",
+        0.05,
+        {"client_order_id": "FB_deep_1", "module": "fallbuyer"},
+        requested_price=58000.0,
+        now=1000.0,
+        provider_name="binance",
+        kind="FALLBUYER_DEEP_BID",
+    )
+    assert oq.complete_claim(
+        oq.claim([fb_rec], now=1001.0)[0],
+        "accepted",
+        order={"orderId": "5002", "status": "NEW"},
+        now=1001.0,
+    )
+    claimed_fb = oq.claim([fb_rec], now=2000.0)[0]
+    trans_fb = oq.advance_claimed_status(
+        claimed_fb,
+        OrderStatus("canceled", 0.0, 0.0, 0.0, venue_status="REJECTED"),
+        now=2000.0,
+    )
+    assert trans_fb.action == "terminal"
+    assert oq.get(fb_rec) is None
+
+    # 3. Active tradeall order STILL transitions to retry_terminal for remaining quantity
+    ta_rec = oq.enqueue(
+        "TAOUSDC",
+        "BUY",
+        2.0,
+        {"client_order_id": "TA_OR_1", "module": "tradeall"},
+        requested_price=150.0,
+        now=1000.0,
+        provider_name="binance",
+        kind="trend_signal",
+    )
+    assert oq.complete_claim(
+        oq.claim([ta_rec], now=1001.0)[0],
+        "accepted",
+        order={"orderId": "5003", "status": "NEW"},
+        now=1001.0,
+    )
+    claimed_ta = oq.claim([ta_rec], now=2000.0)[0]
+    trans_ta = oq.advance_claimed_status(
+        claimed_ta,
+        OrderStatus("expired", 0.5, 75.0, 0.05, venue_status="EXPIRED"),
+        now=2000.0,
+    )
+    assert trans_ta.action == "retry_terminal"
+    assert trans_ta.remaining_qty == pytest.approx(1.5)
+
+
+def test_bug2a_awaiting_cancel_reuse_refreshes_price_qty_and_kwargs_preserving_cid(tmp_path, monkeypatch) -> None:
+    _isolated_queue(tmp_path, monkeypatch)
+    rec_id_1 = oq.enqueue(
+        "TAOUSDC",
+        "BUY",
+        1.0,
+        {"post_only": False, "force": False},
+        requested_price=150.0,
+        ref_price=150.0,
+        now=1000.0,
+        provider_name="binance",
+        kind="monitor_order_replace",
+        lifecycle="awaiting_cancel",
+        replaces_order_id="777001",
+        replaces_original_qty=1.0,
+        ttl_sec=1200.0,
+    )
+    assert rec_id_1 is not None
+    orig_rec = oq.get(rec_id_1)
+    orig_cid = orig_rec["place_kwargs"]["client_order_id"]
+
+    # Second enqueue for same replaces_order_id refreshes price, qty, kind, force=True, ttl_sec while keeping CID
+    rec_id_2 = oq.enqueue(
+        "TAOUSDC",
+        "BUY",
+        0.8,
+        {"post_only": False, "force": True, "market": True},
+        requested_price=152.5,
+        ref_price=152.5,
+        now=1050.0,
+        provider_name="binance",
+        kind="monitor_order_replace_market",
+        lifecycle="awaiting_cancel",
+        replaces_order_id="777001",
+        replaces_original_qty=1.0,
+        ttl_sec=600.0,
+    )
+    assert rec_id_2 == rec_id_1
+    refreshed = oq.get(rec_id_1)
+    assert refreshed["place_kwargs"]["client_order_id"] == orig_cid
+    assert refreshed["place_kwargs"]["force"] is True
+    assert refreshed["place_kwargs"]["market"] is True
+    assert refreshed["requested_price"] == pytest.approx(152.5)
+    assert refreshed["ref_price"] == pytest.approx(152.5)
+    assert refreshed["qty"] == pytest.approx(0.8)
+    assert refreshed["kind"] == "monitor_order_replace_market"
+    assert refreshed["ttl_sec"] == pytest.approx(600.0)
+
+    # Once claimed by worker, an overlapping enqueue MUST NOT mutate the actively claimed record
+    claimed = oq.claim([rec_id_1], now=1060.0)
+    assert len(claimed) == 1
+    rec_id_3 = oq.enqueue(
+        "TAOUSDC",
+        "BUY",
+        0.5,
+        {"force": False},
+        requested_price=160.0,
+        now=1065.0,
+        provider_name="binance",
+        kind="monitor_order_replace",
+        lifecycle="awaiting_cancel",
+        replaces_order_id="777001",
+        replaces_original_qty=1.0,
+    )
+    assert rec_id_3 == rec_id_1
+    still_claimed = oq.get(rec_id_1)
+    assert still_claimed["requested_price"] == pytest.approx(152.5)
+    assert still_claimed["qty"] == pytest.approx(0.8)
+
+
+def test_bug2c_restore_cancelled_instrument_orders_preserves_ttl_sec() -> None:
+    params_1 = order_lifecycle.extract_order_restore_params(
+        {"side": "SELL", "price": "160.0", "origQty": "1.5", "ttl_sec": 7200.0}
+    )
+    params_2 = order_lifecycle.extract_order_restore_params(
+        {"side": "BUY", "price": "150.0", "origQty": "2.0", "order_ttl_sec": 3600.0}
+    )
+    assert params_1["ttl_sec"] == pytest.approx(7200.0)
+    assert params_2["ttl_sec"] == pytest.approx(3600.0)
+
+    placed: list[dict] = []
+    inst = SimpleNamespace(place=lambda **kw: (placed.append(dict(kw)), {"orderId": "restored-1"})[1])
+    restored = order_lifecycle.restore_cancelled_instrument_orders(
+        inst,
+        [
+            {"side": "SELL", "price": "160.0", "origQty": "1.5", "clientOrderId": "TA_orig_1", "ttl_sec": 7200.0},
+            {"side": "BUY", "price": "150.0", "origQty": "2.0", "clientOrderId": "AI_orig_2", "order_ttl_sec": 1800.0},
+        ],
+        log_fn=lambda _msg: None,
+        reason="test_rollback",
+    )
+    assert restored == 2
+    assert placed[0]["ttl_sec"] == pytest.approx(7200.0)
+    assert placed[1]["ttl_sec"] == pytest.approx(1800.0)
+
+
+def test_bug4a_and_4b_hyperliquid_post_only_and_not_found_horizon() -> None:
+    caps = HyperliquidProvider(live_enabled=False).reconciliation_capabilities()
+    assert caps.not_found_reliable_for_seconds == pytest.approx(86400.0)
+
+    # Passive AI limit on a post_only-capable venue (Hyperliquid) passes post_only=True explicitly
+    hl_place = MagicMock(return_value={"orderId": "hl-ord-1"})
+    hl_inst = SimpleNamespace(
+        symbol="HYPEUSDC",
+        provider_name="hyperliquid",
+        _provider=SimpleNamespace(supports_post_only=lambda: True),
+        place=hl_place,
+    )
+    intent_passive = {"order_ttl_sec": 7200.0}
+    execute_enforce_intent_order(
+        hl_inst,
+        intent_passive,
+        intent_id="intent_hl_passive",
+        decision="BUY",
+        target_qty=2.0,
+        price=55.0,
+        effective_usd=110.0,
+        guard_allowed=True,
+        guard_reason="",
+        thesis="deep_support",
+        trade_tag="hl",
+        now_ts=1796560000.0,
+        bypass_guards=set(),
+        is_limit=True,
+    )
+    assert hl_place.call_args.kwargs["post_only"] is True
+
+    # Crossing AI limit (intent["post_only"] = False) still passes post_only=False
+    hl_place.reset_mock()
+    intent_cross = {"post_only": False, "order_ttl_sec": 3600.0}
+    execute_enforce_intent_order(
+        hl_inst,
+        intent_cross,
+        intent_id="intent_hl_cross",
+        decision="BUY",
+        target_qty=2.0,
+        price=60.05,
+        effective_usd=120.1,
+        guard_allowed=True,
+        guard_reason="",
+        thesis="momentum",
+        trade_tag="hl",
+        now_ts=1796560000.0,
+        bypass_guards=set(),
+        is_limit=True,
+    )
+    assert hl_place.call_args.kwargs["post_only"] is False
+
+
+def test_bug4c_order_ledger_submit_ambiguous_and_venue_scoped_superseded_discard(tmp_path, monkeypatch) -> None:
+    assert _AUDIT_EVENT_TO_LEDGER_EVENT["submit_ambiguous"] == OrderEventType.SUBMIT_UNKNOWN.value
+
+    _isolated_queue(tmp_path, monkeypatch)
+    rec_bn = oq.enqueue(
+        "BTCUSDC",
+        "BUY",
+        0.01,
+        {"client_order_id": "TA_bn_1"},
+        requested_price=60000.0,
+        now=1000.0,
+        failure_reason="trend_deferred",
+        provider_name="binance",
+        submission_state="refused",
+    )
+    rec_kr = oq.enqueue(
+        "BTCUSDC",
+        "BUY",
+        0.01,
+        {"client_order_id": "TA_kr_1"},
+        requested_price=60000.0,
+        now=1001.0,
+        failure_reason="trend_deferred",
+        provider_name="kraken",
+        submission_state="refused",
+    )
+    assert rec_bn is not None and rec_kr is not None
+
+    discarded = oq.discard_superseded_symbol_records(
+        "BTCUSDC",
+        "BUY",
+        include_bot_orders=True,
+        provider_name="binance",
+    )
+    assert discarded == [rec_bn]
+    assert [r["id"] for r in oq.load_all()] == [rec_kr]
+    assert oq.discard_superseded_symbol_records("BTCUSDC", "BUY", provider_name=True) == []

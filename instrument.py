@@ -728,6 +728,7 @@ class Instrument:
                                 intent_id=ctx.kwargs.get("intent_id"),
                                 kind=ctx.order_kind,
                                 ttl_sec=ctx.kwargs.get("ttl_sec"),
+                                submission_state="unknown" if ctx.submit_attempted else "refused",
                             )
                             if enqueued_res:
                                 ctx.retry_enqueued = True

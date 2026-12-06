@@ -172,6 +172,7 @@ class ExecutionPolicy:
     retry_mode: RetryMode
     quantity_policy_exempt_buy: bool = False
     allow_salvage_loss_bypass: bool = False
+    allow_terminal_resubmit: bool = True
     market_escalation_enabled: bool = False
     market_escalation_timeout_sec: Optional[float] = None
     market_escalation_max_drift_pct: Optional[float] = None
@@ -232,6 +233,7 @@ class ExecutionPolicy:
             "retry_mode": self.retry_mode.value,
             "quantity_policy_exempt_buy": self.quantity_policy_exempt_buy,
             "allow_salvage_loss_bypass": self.allow_salvage_loss_bypass,
+            "allow_terminal_resubmit": self.allow_terminal_resubmit,
             "market_escalation_enabled": self.market_escalation_enabled,
             "market_escalation_timeout_sec": self.market_escalation_timeout_sec,
             "market_escalation_max_drift_pct": self.market_escalation_max_drift_pct,
@@ -252,6 +254,7 @@ class ExecutionPolicy:
             retry_mode=RetryMode((clean_scalar_str(payload.get("retry_mode")) or "").lower()),
             quantity_policy_exempt_buy=_parse_bool_flag(payload.get("quantity_policy_exempt_buy"), False),
             allow_salvage_loss_bypass=_parse_bool_flag(payload.get("allow_salvage_loss_bypass"), False),
+            allow_terminal_resubmit=_parse_bool_flag(payload.get("allow_terminal_resubmit"), True),
             market_escalation_enabled=_parse_bool_flag(payload.get("market_escalation_enabled"), False),
             market_escalation_timeout_sec=safe_pos_float(payload.get("market_escalation_timeout_sec"), default=None),
             market_escalation_max_drift_pct=safe_pos_float(payload.get("market_escalation_max_drift_pct"), default=None),
