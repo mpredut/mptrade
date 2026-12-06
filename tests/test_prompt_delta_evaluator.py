@@ -849,6 +849,56 @@ def test_trigger_promotion_inline_rr_partial_fill_and_warm_source_age() -> None:
     assert bad_rem != txt
     assert any(v.code == "PROMPT_OPEN_ORDER_REM_MATH" for v in audit_rendered_prompt_text(bad_rem))
 
+    # Normalized partially-filled open orders store remaining qty in `qty` and original size in `orig_qty`:
+    # both >50% filled and <50% filled orders must render orig_qty and exact remaining qty without PROMPT_OPEN_ORDER_REM_MATH.
+    sensors_pf = _make_rich_sensors(t0)
+    sensors_pf.portfolio_summary["open_limit_orders"] = [
+        {
+            "venue": "binance",
+            "symbol": "BTCUSDC",
+            "side": "SELL",
+            "price": 100500.0,
+            "qty": 0.02,
+            "orig_qty": 0.1,
+            "filled_qty": 0.08,
+            "remaining_qty": 0.02,
+            "status": "PARTIALLY_FILLED",
+            "order_id": "norm-gt50",
+            "actor": "AI",
+            "age": "12m",
+            "dist_from_spot_pct": 0.5,
+            "fill_prob_1h_pct": 65.0,
+        },
+        {
+            "venue": "hyperliquid",
+            "symbol": "HYPEUSDC",
+            "side": "BUY",
+            "price": 59.5,
+            "qty": 6.0,
+            "orig_qty": 10.0,
+            "filled_qty": 4.0,
+            "remaining_qty": 6.0,
+            "status": "PARTIALLY_FILLED",
+            "order_id": "norm-lt50",
+            "actor": "AI",
+            "age": "8m",
+            "dist_from_spot_pct": -0.8,
+            "fill_prob_1h_pct": 70.0,
+        },
+    ]
+    sensors_pf.portfolio_summary["active_ai_trade_plans"] = []
+    pf_txt = build_supervisor_prompt(
+        sensors_pf,
+        logs,
+        compact_rules=False,
+        wake_reason="open_order_partial_fill",
+    )
+    assert "BTCUSDC partial_fill 0.08/0.1(rem=0.02)" in pf_txt
+    assert "HYPEUSDC partial_fill 4.0/10.0(rem=6)" in pf_txt
+    assert "| 0.1 | 0.08(rem=0.02) |" in pf_txt
+    assert "| 10.0 | 4.0(rem=6) |" in pf_txt
+    assert not any(v.code == "PROMPT_OPEN_ORDER_REM_MATH" for v in audit_rendered_prompt_text(pf_txt))
+
     # Sibling trigger promotion (HYPEUSD -> HYPEUSDC card promoted ahead of BTCUSDC) + new_fill extraction + unlinked FILLED plan R:R
     sensors_sib = _make_rich_sensors(t0)
     sensors_sib.prices_and_trends["HYPEUSD"] = {"price": 41.25, "chg_24h_pct": 1.8}

@@ -1639,6 +1639,7 @@ esac
         "HOME": str(fake_home),
         "RCLONE": str(fake_rclone),
         "STORJ_STATE_REMOTE": str(fake_remote) + "/",
+        "STORJ_BACKUP_ENABLED": "true",
         "BACKUP_KEEP": "2",
     }
     base_env.pop("STATEDB_BACKUP_PASSPHRASE", None)
@@ -2004,6 +2005,7 @@ def test_pass28_manage_backups_and_gitautodeploy_fail_closed_on_errors(tmp_path)
         "HOME": str(fake_home),
         "RCLONE": str(failing_rclone),
         "RCLONE_REMOTE": str(tmp_path / "remote") + "/",
+        "STORJ_BACKUP_ENABLED": "true",
     }
     res_pull = subprocess.run(
         ["bash", backup_script, "pull-prices"],
@@ -2046,6 +2048,28 @@ def test_pass28_manage_backups_and_gitautodeploy_fail_closed_on_errors(tmp_path)
     assert res_rem.returncode != 0
     assert "OK remote price upload" not in res_rem.stdout
     assert kept_dated.exists()
+
+    # 2b. When STORJ_BACKUP_ENABLED=false, remote completes local DR backup and skips Storj uploads cleanly (rc=0, no rclone call).
+    res_rem_off = subprocess.run(
+        ["bash", backup_script, "remote"],
+        env={**bk_env, "RCLONE": str(failing_rclone), "STORJ_BACKUP_ENABLED": "false"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res_rem_off.returncode == 0, res_rem_off.stderr
+    assert "SKIP Storj remote uploads" in res_rem_off.stdout
+    assert (fake_home / f"{fake_root.name}-secrets-backup.tar.gz").is_file()
+
+    res_state_off = subprocess.run(
+        ["bash", backup_script, "backup-state"],
+        env={**bk_env, "RCLONE": str(failing_rclone), "STORJ_BACKUP_ENABLED": "false"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert res_state_off.returncode == 0, res_state_off.stderr
+    assert "SKIP Storj encrypted statedb upload" in res_state_off.stdout
 
     # 3. manage_gitautodeploy.sh must NOT record last_deploy or send success alert when systemctl restart fails.
     ad_repo = tmp_path / "ad_repo"
@@ -2096,7 +2120,7 @@ def test_pass28_manage_backups_and_gitautodeploy_fail_closed_on_errors(tmp_path)
     assert "autodeploy FAILED" in curl_out
     assert "restarted the fleet" not in curl_out
 
-    # When systemctl restart succeeds, last_deploy IS recorded and success alert is emitted.
+    # When systemctl restart succeeds, last_deploy IS recorded and routine ntfy-server alert is NOT emitted.
     curl_log.unlink()
     _write_bash_stub(fake_bin, "systemctl", "exit 0")
     res_ad_ok = subprocess.run(
@@ -2108,7 +2132,8 @@ def test_pass28_manage_backups_and_gitautodeploy_fail_closed_on_errors(tmp_path)
     )
     assert res_ad_ok.returncode == 0
     assert (ad_repo / "logs" / ".git_autodeploy" / "last_deploy").is_file()
-    assert "restarted the fleet" in curl_log.read_text(encoding="utf-8")
+    assert "OK deployed" in res_ad_ok.stdout
+    assert not curl_log.exists() or not curl_log.read_text(encoding="utf-8").strip()
 
 
 def test_pass31_run_dev_regression_fail_closed_and_future_ts_age(tmp_path):

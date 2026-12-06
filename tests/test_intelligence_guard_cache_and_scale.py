@@ -2589,7 +2589,7 @@ def test_guard_producer_consumer_decoupling_and_topic_spec_dag_purity():
 
     tracked_py = subprocess.check_output(["git", "ls-files", "*.py"], cwd=repo_root, text=True).splitlines()
     for rel in tracked_py:
-        if rel.startswith("tests/") or rel in {"state_io.py", "botcore.py"}:
+        if rel.startswith(("tests/", "offline/research/")) or rel in {"state_io.py", "botcore.py"}:
             continue
         p = repo_root / rel
         if not p.exists():

@@ -1649,8 +1649,20 @@ def apply_code_patch_safely(
         if res.returncode == 0:
             if log:
                 log.info("Self-healing patch verified with 100%% green tests. Committing to git.")
-            for git_cmd in (["git", "add", real_target], ["git", "commit", "-m", f"[AI-SUPERVISOR] Autonomous self-heal: {rationale}"], ["git", "push", "origin", "main"]):
-                subprocess.run(git_cmd, cwd=workspace_dir, check=False)
+            for git_cmd in (
+                ["git", "add", real_target],
+                ["git", "commit", "-m", f"[AI-SUPERVISOR] Autonomous self-heal: {rationale}"],
+                ["git", "push", "origin", "main"],
+            ):
+                git_res = subprocess.run(git_cmd, cwd=workspace_dir, capture_output=True, text=True, check=False)
+                if getattr(git_res, "returncode", 0) != 0 and log:
+                    err_txt = (getattr(git_res, "stderr", "") or getattr(git_res, "stdout", "") or "").strip()[:300]
+                    log.warning(
+                        "Self-healing git step '%s' failed (rc=%s): %s",
+                        " ".join(git_cmd[:2]),
+                        git_res.returncode,
+                        err_txt or "no output",
+                    )
             return True
         if log:
             log.warning("Self-healing patch broke tests (exit code %d). Performing immediate rollback.", res.returncode)

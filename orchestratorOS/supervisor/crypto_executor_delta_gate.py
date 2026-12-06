@@ -368,6 +368,15 @@ def _collect_delta_gate_prices(
     return eval_prices
 
 
+def _extract_open_order_orig_qty(oo: Mapping[str, Any]) -> Any:
+    """Extract original order quantity preferring explicit orig fields over remaining ``qty``."""
+    for key in ("orig_qty", "origQty", "origSz"):
+        val = oo.get(key)
+        if safe_pos_float(val, default=None) is not None:
+            return val
+    return oo.get("qty")
+
+
 def _extract_open_order_filled_qty(oo: Mapping[str, Any]) -> float:
     """Extract explicit filled/executed quantity across venue shapes without falling back to orig qty."""
     for key in ("filled_qty", "executedQty", "executed_qty", "filledQuantity", "filledQty", "vol_exec", "cumQty"):

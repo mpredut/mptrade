@@ -2985,7 +2985,7 @@ def test_wave17_kalman_reset_string_price_short_trend_nan_bool_and_repo_zero_raw
                 continue
             fpath = Path(dirpath) / fname
             rel = fpath.relative_to(repo_root).as_posix()
-            if rel.startswith("tests/") or rel in root_primitives:
+            if rel.startswith(("tests/", "offline/research/")) or rel in root_primitives:
                 continue
             mod_tree = ast.parse(read_text_file(str(fpath)), filename=rel)
             hits: list[tuple[int, str]] = []

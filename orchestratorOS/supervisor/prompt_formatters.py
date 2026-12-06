@@ -40,7 +40,10 @@ from orchestratorOS.lib.technical_repair_ssot import (
     AUDITED_CONFIG_FILES,
     DIAGNOSED_SEVERITIES,
 )
-from orchestratorOS.supervisor.crypto_executor_delta_gate import _extract_open_order_filled_qty
+from orchestratorOS.supervisor.crypto_executor_delta_gate import (
+    _extract_open_order_filled_qty,
+    _extract_open_order_orig_qty,
+)
 from orchestratorOS.supervisor.prompt_sections import (
     _extract_active_portfolio_symbols,
     _fmt_plain_float,
@@ -411,11 +414,7 @@ def _build_section0_trigger_context(
             sym = str(oo.get("symbol") or "").strip()
             if not sym:
                 continue
-            raw_qty_v = (
-                oo.get("qty")
-                if oo.get("qty") is not None
-                else (oo.get("origQty") if oo.get("origQty") is not None else oo.get("origSz"))
-            )
+            raw_qty_v = _extract_open_order_orig_qty(oo)
             qty_v = safe_pos_float(raw_qty_v, default=None)
             filled_v = _extract_open_order_filled_qty(oo)
             st_u = str(oo.get("status") or "").strip().upper()

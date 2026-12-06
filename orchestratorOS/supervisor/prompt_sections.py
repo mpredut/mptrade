@@ -116,7 +116,10 @@ from providers.intent_telemetry import (
     evaluate_trade_plan_status,
     match_open_order_resting_plan,
 )
-from orchestratorOS.supervisor.crypto_executor_delta_gate import _extract_open_order_filled_qty
+from orchestratorOS.supervisor.crypto_executor_delta_gate import (
+    _extract_open_order_filled_qty,
+    _extract_open_order_orig_qty,
+)
 from providers.order_id_context import format_actor_tag
 
 
@@ -2461,11 +2464,7 @@ def _format_open_limit_orders_table(
         sym = str(o.get("symbol") or "-")
         side = str(o.get("side") or "-")
         px = _fmt_plain_float(o.get("price")) if o.get("price") is not None else "-"
-        raw_qty = (
-            o.get("qty")
-            if o.get("qty") is not None
-            else (o.get("origQty") if o.get("origQty") is not None else o.get("origSz"))
-        )
+        raw_qty = _extract_open_order_orig_qty(o)
         qty_v = safe_pos_float(raw_qty, default=None)
         qty = _fmt_plain_float(raw_qty) if raw_qty is not None else "-"
         filled_v = _extract_open_order_filled_qty(o)

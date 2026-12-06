@@ -3,7 +3,7 @@
 # Runs from the ROOT crontab (systemd/crontab.root.prod.txt); executes git as the repo owner via runuser.
 # Modes (in autodeploy.local.conf):
 #   off    -- do nothing
-#   shadow -- (DEFAULT) detect a moved origin, log + alert what it would do; apply NOTHING
+#   shadow -- (DEFAULT) detect a moved origin, log what it would do; apply NOTHING
 #   on     -- pull the fast-forward and `systemctl restart python_orchestrator.service`
 set -u
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
@@ -44,15 +44,13 @@ g() {
         git -C "$ROOT" "$@"
     fi
 }
-alert() { send_os_ntfy "$1" "$2" "${3:-default}" "${4:-$(ntfy_server_topic)}" || true; }
+alert() { send_os_ntfy "$1" "$2" "${3:-high}" "${4:-$(ntfy_error_topic)}" || true; }
 
 shadow_report_and_exit() {  # $1=action_desc
     log "SHADOW: origin/$BRANCH=$remote_sha (HEAD=$local_sha) -- WOULD $1. Not applied."
     local seen=""; [ -f "$SHADOW_MARK" ] && seen="$(cat "$SHADOW_MARK" 2>/dev/null)"
     if [ "$seen" != "$remote_sha" ]; then
         echo "$remote_sha" > "$SHADOW_MARK"
-        alert "autodeploy SHADOW ($(hostname))" \
-            "origin/$BRANCH -> ${remote_sha:0:9} is ready. Set AUTODEPLOY_MODE=on in autodeploy.local.conf to apply ($1)."
     fi
     exit 0
 }
@@ -110,8 +108,7 @@ fi
 log "deployed $remote_sha; restarting python_orchestrator.service (role=fleet reloads; role=bot reload on next supervise)"
 if systemctl restart python_orchestrator.service >/dev/null 2>&1; then
     printf '%s %s\n' "$remote_sha" "$(date +%s)" > "$LAST_MARK"
-    alert "autodeploy ($(hostname))" \
-        "Deployed $BRANCH -> ${remote_sha:0:9} and restarted the fleet (python_orchestrator.service). PIA untouched, no reboot."
+    log "OK deployed $BRANCH -> ${remote_sha:0:9} and restarted python_orchestrator.service"
 else
     log "ERROR: systemctl restart python_orchestrator.service failed after pulling $remote_sha"
     alert "autodeploy FAILED ($(hostname))" \

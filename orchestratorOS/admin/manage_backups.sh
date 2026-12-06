@@ -32,6 +32,15 @@ resolve_agy_bot_home() {
     echo "${raw:-$HOME/agy_bot_home}"
 }
 
+is_storj_backup_enabled() {
+    local raw
+    raw="${STORJ_BACKUP_ENABLED:-$(env_get STORJ_BACKUP_ENABLED true)}"
+    case "${raw,,}" in
+        0|false|no|off) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
 backup_local() {
     local OUT="${1:-$HOME/$(basename "$ROOT")-secrets-backup}"
     case "$OUT" in "$ROOT"|"$ROOT"/*) echo "❌ destination cannot be inside repo: $OUT"; exit 1;; esac
@@ -152,6 +161,10 @@ backup_state_data_encrypted() {
 }
 
 upload_state_data_encrypted() {
+    if ! is_storj_backup_enabled; then
+        echo "$(date '+%F %T') SKIP Storj encrypted statedb upload (STORJ_BACKUP_ENABLED=false)."
+        return 0
+    fi
     ensure_rclone_storj_config
     local REMOTE="${STORJ_STATE_REMOTE:-${RCLONE_REMOTE:-storj:${STORJ_BUCKET_RESOLVED:-mptrade-price-data}/}}"
     local STATE_NAME="${STATE_BACKUP_NAME:-mptrade-statedb}"
@@ -196,9 +209,17 @@ pull_remote_state_data() {
 }
 
 backup_remote() {
+    local LOCAL_BACKUP_NAME="${BACKUP_NAME:-$(basename "$ROOT")-secrets-backup}"
+
+    if ! is_storj_backup_enabled; then
+        echo "$(date '+%F %T') === backup_remote (local full DR only; Storj uploads disabled via STORJ_BACKUP_ENABLED=false) ==="
+        backup_local "$HOME/$LOCAL_BACKUP_NAME" || return 1
+        echo "$(date '+%F %T') SKIP Storj remote uploads (STORJ_BACKUP_ENABLED=false); local DR backup completed."
+        return 0
+    fi
+
     ensure_rclone_storj_config
     local REMOTE="${RCLONE_REMOTE:-storj:${STORJ_BUCKET_RESOLVED:-mptrade-price-data}/}"
-    local LOCAL_BACKUP_NAME="${BACKUP_NAME:-$(basename "$ROOT")-secrets-backup}"
     local PRICE_NAME="${PRICE_BACKUP_NAME:-mptrade-price-data}"
     local PRICE_TAR="$HOME/${PRICE_NAME}.tar.gz"
     local DATED_NAME="${PRICE_NAME}-$(date +%Y%m%d).tar.gz"
