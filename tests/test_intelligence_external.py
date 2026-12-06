@@ -427,6 +427,7 @@ class TestOrderGuardPillar2Integration(TempDirTestCase):
             self.assertEqual(scale_shadow, 1.0)
 
             # Test ENFORCE mode
+            order_guard._MARGINS["intelligence_guards_mode"] = "enforce"
             order_guard._MARGINS["orderbook_wall_guard_mode"] = "enforce"
             allowed_enforce, reason_enforce, scale_enforce = order_guard.check_intelligence_guards(
                 None, "BTCUSDT", "BUY", 85000.0
@@ -477,6 +478,7 @@ class TestOrderGuardPillar2Integration(TempDirTestCase):
             self.assertEqual(scale_shadow, 1.0)
 
             # Test ENFORCE mode: allows but downscales to 0.50
+            order_guard._MARGINS["intelligence_guards_mode"] = "enforce"
             order_guard._MARGINS["funding_guard_mode"] = "enforce"
             allowed_enforce, reason_enforce, scale_enforce = order_guard.check_intelligence_guards(
                 None, "BTCUSDT", "BUY", 85000.0

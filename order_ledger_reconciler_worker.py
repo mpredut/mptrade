@@ -482,13 +482,11 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                                 )
                                 stats["reconciled_open"] += 1
                         else:
-                            # Skip re-adopting stale open-cache entries that already completed or just closed.
-                            # When a live open order carries a venue order ID (oid), only suppress if that vid
-                            # itself closed (or a prior FILLED closed the cid), never from an older failed/retried cid.
-                            vid_rc_toks = closed_order_tokens(venue_key, symbol=sym_norm, vid=oid)
-                            all_rc_toks = closed_order_tokens(venue_key, symbol=sym_norm, vid=oid, cid=cid)
-                            if any(tok in recently_closed for tok in vid_rc_toks) or any(
-                                f"filled:{tok}" in recently_closed for tok in all_rc_toks
+                            # Skip re-adopting stale open-cache entries that already completed or just closed (vid or cid/cloid).
+                            # Note: update_recently_closed never indexes iid/cid for retryable or un-acked REJECTED/FAILED rows.
+                            if any(
+                                tok in recently_closed
+                                for tok in closed_order_tokens(venue_key, symbol=sym_norm, vid=oid, cid=cid)
                             ):
                                 continue
                             prior_fill = self._find_matching_fill(

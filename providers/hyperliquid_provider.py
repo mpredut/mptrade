@@ -912,8 +912,6 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                 res["executedQty"] = fq
             if px_part and (apx := safe_pos_float(px_part.strip(), default=None)) is not None:
                 res["avgPrice"] = apx
-        elif msg_lc in {"resting", "modified"}:
-            res["status"] = "NEW"
         return res
 
     @staticmethod

@@ -1969,6 +1969,6 @@ def test_wave_b_hl_spot_order_preserves_avg_px_and_status(monkeypatch):
     assert filled_payload["avgPrice"] == pytest.approx(24.75)
 
     resting_payload = HyperliquidProvider._build_order_result(557, True, "resting")
-    assert resting_payload["status"] == "NEW"
+    assert resting_payload == {"orderId": 557, "ok": True, "msg": "resting"}
 
 
