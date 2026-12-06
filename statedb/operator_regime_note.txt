@@ -19,8 +19,7 @@
 
 TTL: 5d
 [CRYPTO]
-Operator strategic context (factual anchors, not trade directives):
-BTC: post-flush demand zone ~$40,000-$42,000; former $48,000 support is now overhead resistance.
-HYPE: major support $48-$56 (held ~$54.6 on Dec 5 flush); operator horizon = multi-day swing (10-20%+ legs).
-SPCXxUSD: Kraken SELL-only tokenized xStock; heavy manual rebuy fee; long-term hold.
-Operator risk appetite: normal drawdown tolerable; scale into verified demand zones after flush stabilization rather than chasing bounces.
+Operator preferences (temporary context, no fixed price targets):
+Horizon: multi-day swing; comfortable actively deploying idle cash into constructive dips and setups rather than staying parked in cash.
+HYPEUSDC (Hyperliquid): prefer holding multi-day through underwater drawdowns rather than cutting at a loss; only exit HYPE at a loss on a severe, confirmed breakdown.
+SPCXxUSD: Kraken SELL-only xStock with high manual rebuy cost; long-term hold.
