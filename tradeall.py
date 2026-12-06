@@ -26,6 +26,11 @@ from cachepaths import clean_symbol_key, split_symbol_assets
 from providers.market_api import (
     api as mkt,  # Single guarded proxy (Instrument.place).
     resolve_runtime_market_regime_snapshot,
+    resolve_symbol_provider_name,
+)
+from providers.venue_fee_maintenance import (
+    allows_near_market_crossing,
+    compute_near_market_limit_price,
 )
 api = mkt
 from cachetrend import KalmanStateTracker
@@ -230,6 +235,13 @@ def _provider_kw(symbol) -> dict:
     return {}
 
 
+def _resolve_provider_name(symbol) -> str:
+    explicit = _provider_kw(symbol).get("provider_name")
+    return resolve_symbol_provider_name(
+        symbol, market_api=mkt, explicit_venue=explicit, lowercase=True
+    ) or ""
+
+
 def _resolve_tradeall_symbol(symbol, allowed_set=TRADEALL_FIRE_SYMBOLS, *, preserve_raw=False):
     sym_u = str(symbol or "").strip().upper()
     sym_clean = clean_symbol_key(sym_u)
@@ -307,6 +319,9 @@ def _fire_order(symbol, action, price, reason, **kwargs):
             print(f"[KALMAN-GATE] journal error ({_e}) \u2014 block remains")
         return None
     place_kwargs = {**_provider_kw(symbol), **kwargs}
+    use_crossing = allows_near_market_crossing(_resolve_provider_name(symbol), symbol)
+    place_kwargs.setdefault("smart", False)
+    place_kwargs.setdefault("post_only", not use_crossing)
     place_kwargs.setdefault("wait_for_trend", False)
     return mkt.place(
         symbol,
@@ -370,15 +385,20 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
         skip_live_tick_lookup=hasattr(_fire_order, "_mock_name"),
     )
     num_orders, price_step = 1, eff_min_proc
-    if prop_f is None or curr_f is None:
+    if prop_f is None or curr_f is None or action not in ("BUY", "SELL"):
         base_price = math.nan
     else:
         entry_offset = eff_min_proc / 100.0
-        base_price = (
-            min(prop_f, curr_f * (1.0 - entry_offset))
-            if action == "BUY"
-            else max(prop_f, curr_f * (1.0 + entry_offset))
-        )
+        if allows_near_market_crossing(_resolve_provider_name(symbol), symbol):
+            base_price = compute_near_market_limit_price(
+                action, curr_f, entry_offset, crossing=True
+            )
+        else:
+            base_price = (
+                min(prop_f, curr_f * (1.0 - entry_offset))
+                if action == "BUY"
+                else max(prop_f, curr_f * (1.0 + entry_offset))
+            )
 
     # Pre-submit gate check: if _fire_order will deterministically refuse this
     # signal (invalid parameters, not in TRADEALL_FIRE_SYMBOLS, or blocked by

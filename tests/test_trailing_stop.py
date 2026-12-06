@@ -43,6 +43,7 @@ class FakePo:
         order = {"side": side, "symbol": symbol, "price": price,
                             "qty": qty, "force": force,
                             "kind": kw.get("kind"),
+                            "post_only": kw.get("post_only"),
                             "client_order_id": kw.get("client_order_id"),
                             "bypass_guards": bypasses}
         self.orders.append(order)
@@ -691,10 +692,13 @@ class TestMinProfit(_BinanceTrailingBase):
             ts.check_once()
             self.assertEqual(len(self.po.orders), 2)
             self.assertEqual(self.po.orders[1]["side"], "BUY")
+            self.assertIs(self.po.orders[1]["post_only"], False)
+            expected_rebuy_px = 142.0 * (1.0 + binance_ts_mod.MONITOR_MIN_PROC / 100.0)
+            self.assertAlmostEqual(self.po.orders[1]["price"], expected_rebuy_px)
 
-            ts.check_once()  # Reconcile REBUY terminal -> resets peak to 142.0
+            ts.check_once()  # Reconcile REBUY terminal -> resets peak to filled crossing price
             st = json.load(open(self.sf))["TAOUSDC"]
-            self.assertEqual(st["peak"], 142.0)
+            self.assertAlmostEqual(st["peak"], expected_rebuy_px)
 
             # Next tick at 142.0 must NOT trigger a false crash sell from the old 200.0 peak!
             ts.check_once()

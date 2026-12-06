@@ -59,6 +59,7 @@ from .order_ohlc_utils import (
 from .order_status_ssot import is_active_or_filled_status
 from .quantity import _floor_qty_decimals, round_provider_qty
 from .strategy_executor import OrderNotFound
+from .venue_fee_maintenance import allows_near_market_crossing
 
 # Protective IOC slippage ceiling (50 bps) for high-conviction AI MARKET orders on venues with IOC-based market orders.
 AI_MARKET_MAX_SLIPPAGE_RATIO: float = 0.005
@@ -943,17 +944,11 @@ def resolve_intent_execution_price(
         (clean_upper_scalar(intent.get("urgency")) or "") == "HIGH"
         or _parse_bool_flag(intent.get("cancel_bot_open_orders"), False)
     )
-    maker_bps = safe_nonneg_float(fee_spec.get("maker_fee_bps"), default=None) if isinstance(fee_spec, Mapping) else None
-    taker_bps = safe_nonneg_float(fee_spec.get("taker_fee_bps"), default=None) if isinstance(fee_spec, Mapping) else None
-    if (maker_bps is None or taker_bps is None) and eff_venue and MarketDataProvider.uses_day_order_validity(eff_venue):
-        # Flat-fee DAY-validity venues (e.g. T212 15/15bps FX) do not depend on tiered maker/taker schedules.
-        _, def_maker_bps, def_taker_bps, _ = MarketDataProvider.resolve_venue_default_fee_spec(eff_venue)
-        if maker_bps is None:
-            maker_bps = safe_nonneg_float(def_maker_bps, default=None)
-        if taker_bps is None:
-            taker_bps = safe_nonneg_float(def_taker_bps, default=None)
-    taker_not_costlier = bool(
-        maker_bps is not None and taker_bps is not None and taker_bps <= maker_bps + 1e-9
+    can_cross = allows_near_market_crossing(
+        eff_venue,
+        symbol,
+        fee_spec=fee_spec,
+        now_ts=now_ts,
     )
     allow_crossing = False
     price = live_px
@@ -975,8 +970,8 @@ def resolve_intent_execution_price(
                     "fallback_limit_price": price,
                     "live_price": live_px,
                 })
-            elif taker_not_costlier:
-                # Fee-inverted venue (taker <= maker, e.g. Binance USDC): urgent limit_price=null uses bounded crossing LIMIT.
+            elif can_cross:
+                # Fee-eligible venue: urgent limit_price=null uses bounded crossing LIMIT.
                 cross_mult = 1.0008 if dec_norm == "BUY" else 0.9992
                 price = round(live_px * cross_mult, 8)
                 allow_crossing = True
@@ -984,12 +979,16 @@ def resolve_intent_execution_price(
             is_crossing_req = (dec_norm == "BUY" and limit_px > live_px) or (dec_norm == "SELL" and limit_px < live_px)
             if not is_crossing_req:
                 price = limit_px
-            elif taker_not_costlier:
-                # Honor explicit crossing LIMIT within a tight 0.25% slippage cap when taker <= maker fee.
+                # Near-spot AI limits (<= 0.15% from live) intend prompt execution rather than deep passive resting:
+                # disable post_only on fee-eligible venues so slight BBO tick drift does not trigger step-back loops.
+                if can_cross and (abs(limit_px - live_px) / live_px) <= 0.0015 + 1e-12:
+                    allow_crossing = True
+            elif can_cross:
+                # Honor explicit crossing LIMIT within a tight 0.25% slippage cap when taker premium <= policy ceiling.
                 cap_px = round(live_px * (1.0025 if dec_norm == "BUY" else 0.9975), 8)
                 price = min(limit_px, cap_px) if dec_norm == "BUY" else max(limit_px, cap_px)
                 allow_crossing = True
-    elif taker_not_costlier:
+    elif can_cross:
         cross_mult = 1.0008 if dec_norm == "BUY" else 0.9992
         price = round(live_px * cross_mult, 8)
         allow_crossing = True

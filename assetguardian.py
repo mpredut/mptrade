@@ -25,7 +25,12 @@ from order_lifecycle import (
     has_preemptible_open_orders,
     preempt_lower_priority_open_orders,
     propagate_submission_refusal,
+    resolve_dynamic_reprice_bounds,
     restore_cancelled_instrument_orders,
+)
+from providers.venue_fee_maintenance import (
+    allows_near_market_crossing,
+    compute_near_market_limit_price,
 )
 from order_retry import get_accepted_order_owner_map, resolve_accepted_order
 from providers.quantity import resolve_assets
@@ -1060,10 +1065,23 @@ def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold):
     qty_to_sell = min(requested_qty, free_qty)
     if qty_to_sell <= 0:
         return _refuse_submit("zero_qty", None, f"[{symbol}] SELL tier has no reconciled free quantity.")
+    use_crossing = allows_near_market_crossing(pname, symbol)
+    submit_price = price
+    if use_crossing:
+        eff_min_proc, _, _, _ = resolve_dynamic_reprice_bounds(
+            symbol,
+            price,
+            market_api=mkt,
+            skip_live_tick_lookup=(
+                hasattr(mkt.place, "_mock_name")
+                or not callable(getattr(provider, "price_tick_size", None))
+            ),
+        )
+        submit_price = compute_near_market_limit_price("SELL", price, eff_min_proc / 100.0, crossing=True)
     try:
         order = mkt.place(
-            symbol, "SELL", price, qty_to_sell,
-            force=False, smart=False, caller_owns_retry=True,
+            symbol, "SELL", submit_price, qty_to_sell,
+            force=False, smart=False, post_only=not use_crossing, caller_owns_retry=True,
             bypass_guards={"G_QLIMIT1"}, module="assetguardian",
             wait_for_trend=_og.gt_s_enforce_sell_enabled(), client_order_id=client_order_id,
             motivation=f"assetguardian_growth_exit_tier_{tier_threshold:g}",
@@ -1117,7 +1135,20 @@ def buy_with_all_cash(
     if requested_cash is None:
         return _refuse_submit("invalid_requested_cash", False, " Invalid requested cash amount for buy.")
     cash_to_use = min(requested_cash, free_cash * BUY_USE_CASH_RATIO)
-    qty = cash_to_use / current_price
+    use_crossing = allows_near_market_crossing(pname, buy_symbol)
+    submit_price = current_price
+    if use_crossing:
+        eff_min_proc, _, _, _ = resolve_dynamic_reprice_bounds(
+            buy_symbol,
+            current_price,
+            market_api=mkt,
+            skip_live_tick_lookup=(
+                hasattr(mkt.place, "_mock_name")
+                or not callable(getattr(provider, "price_tick_size", None))
+            ),
+        )
+        submit_price = compute_near_market_limit_price("BUY", current_price, eff_min_proc / 100.0, crossing=True)
+    qty = cash_to_use / submit_price
     if qty <= 0:
         return _refuse_submit("zero_qty", False, " Computed qty <= 0. Skip buy.")
 
@@ -1132,8 +1163,8 @@ def buy_with_all_cash(
             else {"G_PROF", "G_QLIMIT1", "G_QLIMIT2", "GI_OBOOK", "GI_WHALE", "GI_FUNDING", "GLLM1", "GLLM2", "GLLM3"}
         )
         order = mkt.place(
-            buy_symbol, "BUY", current_price, qty,
-            force=False, smart=False, caller_owns_retry=True,
+            buy_symbol, "BUY", submit_price, qty,
+            force=False, smart=False, post_only=not use_crossing, caller_owns_retry=True,
             bypass_guards=bypass_guards, module="assetguardian",
             wait_for_trend=bool(wait_for_trend), client_order_id=client_order_id,
             motivation="assetguardian_drawdown_buy",

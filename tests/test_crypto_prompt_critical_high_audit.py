@@ -248,7 +248,7 @@ def test_fix4_fee_inverted_binance_crossing_limit_and_post_only_routing() -> Non
     assert px_urg == pytest.approx(100.08)
     assert intent_urg["post_only"] is False
 
-    # Maker-advantaged venue (Hyperliquid 4/7 bps): crossing BUY is clamped back to live/maker (post_only omitted -> maker)
+    # Hyperliquid (4/7 bps, +3 bps <= 5 bps policy ceiling): crossing BUY up to +0.25% honored with post_only=False
     intent_hl = {"order_type": "LIMIT", "limit_price": 100.15, "urgency": "NORMAL"}
     ok_hl, px_hl, is_lim_hl = resolve_intent_execution_price(
         intent_hl,
@@ -260,8 +260,71 @@ def test_fix4_fee_inverted_binance_crossing_limit_and_post_only_routing() -> Non
         fee_spec={"maker_fee_bps": 4.0, "taker_fee_bps": 7.0},
     )
     assert ok_hl is True and is_lim_hl is True
-    assert px_hl <= 100.0
-    assert intent_hl.get("post_only") is not False
+    assert px_hl == pytest.approx(100.15)
+    assert intent_hl["post_only"] is False
+
+    # High taker-premium venue (Kraken crypto 16/26 bps, +10 bps > 5 bps ceiling): clamped back to passive maker
+    intent_krk = {"order_type": "LIMIT", "limit_price": 100.15, "urgency": "NORMAL"}
+    ok_krk, px_krk, is_lim_krk = resolve_intent_execution_price(
+        intent_krk,
+        intent_id="i_krk",
+        decision="BUY",
+        symbol="HYPEUSD",
+        live_price=100.0,
+        now_ts=now_s,
+        venue="kraken",
+        fee_spec={"maker_fee_bps": 16.0, "taker_fee_bps": 26.0},
+    )
+    assert ok_krk is True and is_lim_krk is True
+    assert px_krk <= 100.0
+    assert intent_krk.get("post_only") is not False
+
+    # Near-spot non-crossing AI LIMIT (<= 0.15%) on fee-eligible venue disables post_only; deep passive keeps it omitted
+    intent_near = {"order_type": "LIMIT", "limit_price": 99.90, "urgency": "NORMAL"}
+    ok_near, px_near, is_lim_near = resolve_intent_execution_price(
+        intent_near,
+        intent_id="i_near",
+        decision="BUY",
+        symbol="TAOUSDC",
+        live_price=100.0,
+        now_ts=now_s,
+        venue="binance",
+        fee_spec={},  # empty/stale cache falls back to SSOT effective venue schedule
+    )
+    assert ok_near is True and is_lim_near is True
+    assert px_near == pytest.approx(99.90)
+    assert intent_near["post_only"] is False
+
+    intent_deep = {"order_type": "LIMIT", "limit_price": 98.0, "urgency": "NORMAL"}
+    ok_deep, px_deep, is_lim_deep = resolve_intent_execution_price(
+        intent_deep,
+        intent_id="i_deep",
+        decision="BUY",
+        symbol="TAOUSDC",
+        live_price=100.0,
+        now_ts=now_s,
+        venue="binance",
+        fee_spec={},
+    )
+    assert ok_deep is True and is_lim_deep is True
+    assert px_deep == pytest.approx(98.0)
+    assert "post_only" not in intent_deep
+
+    # Kraken 0-fee xStock (NVDAxUSD) resolves via static symbol override even with empty fee_spec
+    intent_xstk = {"order_type": "LIMIT", "limit_price": 100.12, "urgency": "NORMAL"}
+    ok_xs, px_xs, is_lim_xs = resolve_intent_execution_price(
+        intent_xstk,
+        intent_id="i_xstk",
+        decision="BUY",
+        symbol="NVDAxUSD",
+        live_price=100.0,
+        now_ts=now_s,
+        venue="kraken",
+        fee_spec={},
+    )
+    assert ok_xs is True and is_lim_xs is True
+    assert px_xs == pytest.approx(100.12)
+    assert intent_xstk["post_only"] is False
 
     # Binance order_candidate_price skips min/max(requested_price, cp) clamping when post_only=False
     assert order_candidate_price("BUY", 100.15, 100.0, post_only=True) == pytest.approx(100.0)

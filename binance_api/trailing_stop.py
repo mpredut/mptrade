@@ -46,10 +46,15 @@ if _ROOT not in sys.path:
 import instrument_registry as sym
 from instrument_registry import select_instruments
 from order_lifecycle import (
+    MONITOR_MIN_PROC,
     TrackedOrderLifecycle,
     propagate_submission_refusal,
 )
 from providers.market_api import api as po   # single guarded .place() proxy; formerly bapi_placeorder
+from providers.venue_fee_maintenance import (
+    allows_near_market_crossing,
+    compute_near_market_limit_price,
+)
 
 from trailing_core import (  # noqa: E402
     COST_BASIS_LOOKBACK_S,
@@ -328,12 +333,25 @@ class TrailingStop(TrailingAdapterBase):
         outcome_context = {}
         if bypass_guards is None:
             bypass_guards = {"all"} if side == "SELL" else {"math_reference"}
+        is_market = _parse_bool_flag(market, False)
+        use_crossing = (not is_market) and allows_near_market_crossing("binance", pair)
+        price_f = safe_pos_float(price, None)
+        submit_price = price
+        if use_crossing and price_f is not None:
+            cand = compute_near_market_limit_price(side, price_f, MONITOR_MIN_PROC / 100.0, crossing=True)
+            sell_anchor = safe_pos_float(
+                intent.get("sell_price") if isinstance(intent, dict) else None, default=None
+            )
+            if side == "BUY" and sell_anchor is not None and price_f < sell_anchor <= cand:
+                cand = price_f
+            submit_price = cand
 
         def submit_once():
             response = self.po.place(
-                pair, side, price, qty, force=_parse_bool_flag(market, False),
+                pair, side, submit_price, qty, force=is_market,
                 kind=kind,
                 bypass_guards=bypass_guards, smart=False,
+                post_only=(False if is_market else (not use_crossing)),
                 caller_owns_retry=True, wait_for_trend=(side != "SELL"),
                 client_order_id=intent["client_order_id"],
                 _outcome_context=outcome_context)

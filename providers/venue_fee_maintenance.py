@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 import importlib
 import math
 import os
-from typing import Any, Callable, Dict, List, Optional, Type
+from typing import Any, Callable, Dict, List, Mapping, Optional, Type
 
 import botcore
 from botcore import (
@@ -1055,21 +1055,39 @@ def allows_near_market_crossing(
     venue: str,
     symbol: str = "",
     *,
+    fee_spec: Optional[Mapping[str, Any]] = None,
     max_fee_premium_bps: Optional[float] = None,
     cache_dir: Optional[str | os.PathLike[str]] = None,
     now_ts: Optional[float] = None,
 ) -> bool:
     """Return True when near-market LIMIT orders should cross (``post_only=False``) for ``(venue, symbol)``."""
-    threshold = (
-        safe_nonneg_float(max_fee_premium_bps, default=None)
-        if max_fee_premium_bps is not None
-        else safe_nonneg_float(required_float_env("NEAR_MARKET_CROSS_MAX_FEE_PREMIUM_BPS"), default=None)
-    )
+    if max_fee_premium_bps is not None:
+        threshold = safe_nonneg_float(max_fee_premium_bps, default=None)
+    else:
+        try:
+            raw_threshold = required_float_env("NEAR_MARKET_CROSS_MAX_FEE_PREMIUM_BPS")
+        except ValueError:
+            load_env_stack()
+            raw_threshold = required_float_env("NEAR_MARKET_CROSS_MAX_FEE_PREMIUM_BPS")
+        threshold = safe_nonneg_float(raw_threshold, default=None)
     if threshold is None:
         raise ValueError("NEAR_MARKET_CROSS_MAX_FEE_PREMIUM_BPS must be a non-negative finite number")
-    spec = resolve_effective_venue_fee_spec(venue, symbol, cache_dir=cache_dir, now_ts=now_ts)
-    maker_bps = safe_nonneg_float(spec.get("maker_fee_bps"), default=None)
-    taker_bps = safe_nonneg_float(spec.get("taker_fee_bps"), default=None)
+    maker_bps = (
+        safe_nonneg_float(fee_spec.get("maker_fee_bps"), default=None)
+        if isinstance(fee_spec, Mapping)
+        else None
+    )
+    taker_bps = (
+        safe_nonneg_float(fee_spec.get("taker_fee_bps"), default=None)
+        if isinstance(fee_spec, Mapping)
+        else None
+    )
+    if (maker_bps is None or taker_bps is None) and normalize_venue_name(venue):
+        spec = resolve_effective_venue_fee_spec(venue, symbol, cache_dir=cache_dir, now_ts=now_ts)
+        if maker_bps is None:
+            maker_bps = safe_nonneg_float(spec.get("maker_fee_bps"), default=None)
+        if taker_bps is None:
+            taker_bps = safe_nonneg_float(spec.get("taker_fee_bps"), default=None)
     if maker_bps is None or taker_bps is None:
         return False
     return (taker_bps - maker_bps) <= threshold + 1e-9

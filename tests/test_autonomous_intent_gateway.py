@@ -223,7 +223,7 @@ def test_process_intent_shadow_mode_observation(temp_workspace):
     assert processed["history"][-1]["notional_usd"] == 2000.0
     mock_notify.assert_called_once()
     assert "BTCUSDC" in mock_notify.call_args[1]["symbol"]
-    assert mock_notify.call_args[1]["title"] == "SHADOW BUY BTC@80000.00 ~2000 $~ [binance:auto_cryptotrade_executor]"
+    assert mock_notify.call_args[1]["title"] == "SHADOW BUY BTC@80064.00 ~2000 $~ [binance:auto_cryptotrade_executor]"
 
 
 @pytest.mark.parametrize("side", ["BUY", "SELL"])
@@ -261,9 +261,11 @@ def test_process_intent_symmetric_buy_and_sell_bypass_all_profit_guards(temp_wor
     assert kwargs["side"] == side
     assert kwargs["market"] is False
     assert kwargs["smart"] is False
-    assert kwargs["price"] == pytest.approx(79500.0)
+    expected_px = round(79500.0 * (1.0008 if side == "BUY" else 0.9992), 8)
+    assert kwargs["price"] == pytest.approx(expected_px)
+    assert kwargs["post_only"] is False
     assert processed["order_type"] == "LIMIT"
-    assert processed["limit_price"] == pytest.approx(79500.0)
+    assert processed["limit_price"] == pytest.approx(expected_px)
     assert "force" not in kwargs
     assert "is_market" not in kwargs
     assert kwargs["enforce_business_minimum"] is False
@@ -273,7 +275,7 @@ def test_process_intent_symmetric_buy_and_sell_bypass_all_profit_guards(temp_wor
     assert kwargs["client_order_id"] == f"AI_intent_sym_{side.lower()}"
     assert kwargs["bypass_guards"] == AUTONOMOUS_BYPASS_GUARDS
     assert {"all", "daily_limit", "profit_guard", "trend", "qlimit", "intelligence", "llm"} <= set(kwargs["bypass_guards"])
-    assert mock_notify.call_args[1]["title"] == f"FILLED {side} BTC@79500.00 ~1200 $~ [binance:auto_cryptotrade_executor]"
+    assert mock_notify.call_args[1]["title"] == f"FILLED {side} BTC@{expected_px:.2f} ~1200 $~ [binance:auto_cryptotrade_executor]"
 
 
 def test_process_intent_clamps_to_available_wallet_balance_and_blocks_zero_balance(temp_workspace):
@@ -305,7 +307,7 @@ def test_process_intent_clamps_to_available_wallet_balance_and_blocks_zero_balan
 
     assert res_sell["status"] == "EXECUTED"
     assert mock_arb.place.call_args.kwargs["qty"] == pytest.approx(600.0)
-    assert res_sell["history"][-1]["notional_usd"] == pytest.approx(120.0)
+    assert res_sell["history"][-1]["notional_usd"] == pytest.approx(600.0 * round(0.20 * 0.9992, 8))
 
     # 2. BUY on Kraken HYPEUSD when free USD balance is $0.00 -> blocked cleanly before placement
     mock_krk = _make_mock_inst(
@@ -790,7 +792,7 @@ def test_notional_confidence_t212_floor_and_account_cache_retry_hardening(temp_w
         res_retry = gw.process_intent(intent_retry, instruments_map={"ARBUSDC": bin_inst})
     assert res_retry["status"] == "EXECUTED"
     assert call_n["n"] == 2
-    assert res_retry["clamped_notional_usd"] == pytest.approx(100.0)
+    assert res_retry["clamped_notional_usd"] == pytest.approx(500.0 * round(0.20 * 0.9992, 8))
     assert res_retry["confidence"] == pytest.approx(0.92)
 
     # 5. reconcile_intents records submit_accepted without fabricating fill, then computes fallback cummulativeQuoteQty on order_terminal
@@ -884,7 +886,8 @@ def test_passive_limit_orders_order_replacement_and_contrarian_dip_prompt(temp_w
     assert place_kwargs["price"] == pytest.approx(79850.0)
     assert place_kwargs["qty"] == pytest.approx(400.0 / 79850.0, rel=1e-4)
 
-    # 3. Crossing limit price (BUY limit_price > live_price) clamps safely to live_price
+    # 3. Crossing limit price (BUY limit_price > live_price) caps cleanly at +0.25% on fee-eligible
+    #    venues (Binance) with post_only=False, while clamping to live_price on maker-advantaged Kraken crypto
     with patch.object(gw, "_dispatch_notify", return_value=True):
         rec_clamp = gw.submit({
             "decision": "BUY",
@@ -896,7 +899,8 @@ def test_passive_limit_orders_order_replacement_and_contrarian_dip_prompt(temp_w
             "suggested_notional_usd": 250.0,
         }, source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"BTCUSDC": btc_inst})
     assert rec_clamp["status"] == "EXECUTED"
-    assert rec_clamp["limit_price"] == pytest.approx(80500.0)
+    assert rec_clamp["limit_price"] == pytest.approx(80500.0 * 1.0025)
+    assert rec_clamp["post_only"] is False
 
     # 4. Out-of-bounds or missing limit_price (< 0.5x, > 2.0x, or None when order_type="LIMIT")
     #    falls back to a safe passive price (0.995 * live_price for BUY, 1.005 * live_price for SELL)
@@ -995,6 +999,27 @@ def test_passive_limit_orders_order_replacement_and_contrarian_dip_prompt(temp_w
     assert '"ttl_min": null' in prompt
     assert '"decision": "BUY" | "SELL" | "CANCEL" | "HOLD"' in prompt
     assert "BUY LIMIT" in prompt and "limit_px=79850.0" in prompt
+
+    # 5b. Maker-advantaged venue (Kraken crypto 16/26 bps) still clamps crossing BUY back to live_price
+    krk_inst = MagicMock(symbol="HYPEUSD", base="HYPE", quote="USD", provider_name="kraken")
+    krk_inst._provider.name = "kraken"
+    krk_inst._provider.get_current_price.return_value = 25.0
+    krk_inst._provider.free_balance.return_value = 5000.0
+    krk_inst.open_orders.return_value = []
+    krk_inst.place.return_value = {"orderId": "krk_clamp_1", "status": "NEW"}
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        rec_krk_clamp = gw.submit({
+            "decision": "BUY",
+            "symbol": "HYPEUSD",
+            "venue": "kraken",
+            "order_type": "LIMIT",
+            "limit_price": 25.5,
+            "confidence": 0.90,
+            "suggested_notional_usd": 250.0,
+        }, source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"HYPEUSD": krk_inst})
+    assert rec_krk_clamp["status"] == "EXECUTED"
+    assert rec_krk_clamp["limit_price"] == pytest.approx(25.0)
+    assert rec_krk_clamp.get("post_only") is not False
 
     # 6. When a bot's open order locks wallet liquidity so free_balance is 0, replace_open_orders=True
     #    automatically cancels the locking bot order and re-clamps wallet balance so the AI can repair/reverse the trade
@@ -2167,7 +2192,7 @@ def test_process_intent_replace_open_orders_unlocks_bot_order_when_free_remainde
     assert out["status"] == "EXECUTED"
     assert out.get("canceled_bot_open_orders") == ["bot_tp_1"]
     assert len(executed_calls) == 1
-    assert executed_calls[0]["effective_usd"] == pytest.approx(124.0)
+    assert executed_calls[0]["effective_usd"] == pytest.approx(1.24 * round(100.0 * 0.9992, 8))
 
 
 def test_harvest_tradable_positions_preserves_trailing_peak_for_100pct_locked_sell_and_updates_bcache(tmp_path):

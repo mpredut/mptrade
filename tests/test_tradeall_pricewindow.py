@@ -1092,7 +1092,7 @@ class TestTrackAndPlaceOrder(unittest.TestCase):
             order_ids = ta.track_and_place_order("BUY", "BTCUSDT", 1, 100.0, 100.0)
             mock_exp.assert_called_once_with("BUY", "BTCUSDT", ta.EXP_TIME_BUY_ORDER, allowed_owners={"tradeall"})
             mock_fire.assert_called_once_with(
-                "BTCUSDT", "BUY", 100.0 * (1.0 - ta.order_lifecycle.MONITOR_MIN_PROC / 100.0), "trend_signal"
+                "BTCUSDT", "BUY", 100.0 * (1.0 + ta.order_lifecycle.MONITOR_MIN_PROC / 100.0), "trend_signal"
             )
             # Placement alerts are centralized in monitororder, not emitted from tradeall
             mock_notify.assert_not_called()
@@ -1106,7 +1106,7 @@ class TestTrackAndPlaceOrder(unittest.TestCase):
             order_ids = ta.track_and_place_order("SELL", "BTCUSDT", 1, 100.0, 100.0)
             mock_exp.assert_called_once_with("SELL", "BTCUSDT", ta.EXP_TIME_SELL_ORDER, allowed_owners={"tradeall"})
             mock_fire.assert_called_once_with(
-                "BTCUSDT", "SELL", 100.0 * (1.0 + ta.order_lifecycle.MONITOR_MIN_PROC / 100.0), "trend_signal"
+                "BTCUSDT", "SELL", 100.0 * (1.0 - ta.order_lifecycle.MONITOR_MIN_PROC / 100.0), "trend_signal"
             )
             # Placement alerts are centralized in monitororder, not emitted from tradeall
             mock_notify.assert_not_called()
@@ -1120,8 +1120,30 @@ class TestTrackAndPlaceOrder(unittest.TestCase):
             ta.track_and_place_order("BUY", "TAOUSDC", 1, 200.0, 200.0)
             eff_min, _, _, _ = ta.order_lifecycle.resolve_dynamic_reprice_bounds("TAOUSDC", 200.0, tick_size=0.10)
             mock_fire.assert_called_once_with(
-                "TAOUSDC", "BUY", 200.0 * (1.0 - eff_min / 100.0), "trend_signal"
+                "TAOUSDC", "BUY", 200.0 * (1.0 + eff_min / 100.0), "trend_signal"
             )
+
+    def test_kraken_crypto_stays_passive_and_fire_order_sets_smart_false_and_fee_aware_post_only(self):
+        with patch.object(ta.api, "cancel_expired_orders"), \
+             patch.dict(ta.PROVIDER_BY_SYMBOL, {"HYPEUSD": "kraken"}, clear=False), \
+             patch.object(ta, "_fire_order", return_value={"orderId": 3003}) as mock_fire:
+            ta.track_and_place_order("BUY", "HYPEUSD", 1, 100.0, 100.0)
+            mock_fire.assert_called_once_with(
+                "HYPEUSD", "BUY", 100.0 * (1.0 - ta.order_lifecycle.MONITOR_MIN_PROC / 100.0), "trend_signal"
+            )
+
+        with patch.object(ta, "TRADEALL_FIRE_SYMBOLS", {"TAOUSDC", "HYPEUSD"}), \
+             patch.dict(ta.PROVIDER_BY_SYMBOL, {"TAOUSDC": "binance", "HYPEUSD": "kraken"}, clear=False), \
+             patch.object(ta, "_kalman_gate_blocks", return_value=(False, "off", None)), \
+             patch.object(ta.mkt, "place", return_value={"orderId": 4004}) as mock_place:
+            ta._fire_order("TAOUSDC", "BUY", 100.08, "trend_signal")
+            self.assertIs(mock_place.call_args.kwargs["smart"], False)
+            self.assertIs(mock_place.call_args.kwargs["post_only"], False)
+            self.assertIs(mock_place.call_args.kwargs["wait_for_trend"], False)
+
+            ta._fire_order("HYPEUSD", "BUY", 99.92, "trend_signal")
+            self.assertIs(mock_place.call_args.kwargs["smart"], False)
+            self.assertIs(mock_place.call_args.kwargs["post_only"], True)
 
     def test_order_skipped_or_refused_does_not_alert(self):
         with patch.object(ta.api, "cancel_expired_orders"), \

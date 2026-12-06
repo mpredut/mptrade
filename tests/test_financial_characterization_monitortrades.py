@@ -253,9 +253,11 @@ class MonitorTradesFinancialCharacterization(TempDirTestCase):
             self.run_tick(inst, trend_up=False, gain=0.10)
             self.assertEqual(len(inst.placed), 1)
             order = inst.placed[0]
-            self.assertEqual((order["side"], order["price"], order["qty"]),
-                             ("SELL", 112.0, 7.25))
+            self.assertEqual((order["side"], order["qty"]), ("SELL", 7.25))
+            self.assertAlmostEqual(order["price"], 112.0 * (1.0 - mt.MONITOR_MIN_PROC / 100.0))
             self.assertFalse(order["kwargs"]["force"])
+            self.assertIs(order["kwargs"]["smart"], False)
+            self.assertIs(order["kwargs"]["post_only"], False)
             self.assertNotIn("caller_owns_retry", order["kwargs"])
 
         with self.subTest(msg="uptrend_blocks_normal_take_profit"):
@@ -1001,7 +1003,9 @@ class MonitorTradesFinancialCharacterization(TempDirTestCase):
         self.run_tick(inst, trend_up=False, now=NOW + 10)
         self.assertEqual(len(inst.placed), 1, "Take-Profit must trigger immediately on the recovery tick without a 1-tick delay")
         self.assertEqual(inst.placed[0]["side"], "SELL")
-        self.assertEqual(inst.placed[0]["price"], 110.0)
+        self.assertAlmostEqual(inst.placed[0]["price"], 110.0 * (1.0 - mt.MONITOR_MIN_PROC / 100.0))
+        self.assertIs(inst.placed[0]["kwargs"]["smart"], False)
+        self.assertIs(inst.placed[0]["kwargs"]["post_only"], False)
         self.assertEqual(mt._LAST_EXIT_KIND.get(sym), "TP")
         self.assertNotIn(sym, mt._SL_BOUNCE_STATE)
 

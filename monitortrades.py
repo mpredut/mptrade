@@ -46,6 +46,7 @@ from intelligence.internal.state.volatility import resolve_cached_volatility_1h 
 import intelligence.sentiment.guards.high_stake_guard as _high_stake_guard
 import intelligence.sentiment.guards.post_stop_reentry_guard as _post_stop_guard
 import order_guard
+from order_lifecycle import MONITOR_MIN_PROC
 import order_retry
 import pricewindow as pw
 from providers.base import MarketDataProvider
@@ -59,6 +60,10 @@ from providers.order_status_ssot import (
 from providers.market_api import api as mkt, resolve_symbol_provider_name
 apitrades = mkt
 from providers.quantity import check_order_filter_refusal, resolve_assets
+from providers.venue_fee_maintenance import (
+    allows_near_market_crossing,
+    compute_near_market_limit_price,
+)
 from state_io import canonical_json_key, discard_generation_file
 from state_stores.mt_state import MtStateStore
 from strategies.mt_position_accounting import (
@@ -873,9 +878,23 @@ def _execute_take_profit(
     tp_intent_id = (pending_tp or {}).get("intent_id") or f"mt_tp_{symbol}_{math.trunc(current_time_s)}"
     tp_cid = (pending_tp or {}).get("client_order_id")
     tp_outcome_ctx = {}
+    is_forced_tp = bool(tp_decision.forced)
+    prov_name = resolve_symbol_provider_name(
+        symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
+    ) or ""
+    use_crossing = (not is_forced_tp) and allows_near_market_crossing(prov_name, symbol)
+    tp_price = (
+        compute_near_market_limit_price("SELL", current_price, MONITOR_MIN_PROC / 100.0, crossing=True)
+        if use_crossing
+        else current_price
+    )
+    if tp_price < snapshot.avg_buy_price and current_price >= snapshot.avg_buy_price and not bypass_pg:
+        tp_price = current_price
     place_kw = {
         "safeback_seconds": sbs,
-        "force": bool(tp_decision.forced),
+        "force": is_forced_tp,
+        "smart": False,
+        "post_only": False if is_forced_tp else (not use_crossing),
         "cancelorders": True,
         "hours": MT_SELL_SAFEBACK_HOURS,
         "bypass_guards": {"profit_guard"} if bypass_pg else None,
@@ -886,14 +905,14 @@ def _execute_take_profit(
     }
     if tp_cid:
         place_kw["client_order_id"] = tp_cid
-    placed = _place_guarded(inst, "SELL", current_price, sell_qty, min_qty, **place_kw)
+    placed = _place_guarded(inst, "SELL", tp_price, sell_qty, min_qty, **place_kw)
     if placed:
         return _resolve_exit(symbol, inst, kind="TP")
     if tp_outcome_ctx.get("state") == "unknown":
         _TP_RIDE_STATE.pop(symbol, None)
         print(f"[{symbol}] Take-Profit submit outcome unknown/in-flight ({tp_outcome_ctx.get('reason')}) \u2014 deferring duplicate submission")
         _record_pending_exit(
-            symbol, inst, "TP", current_time_s, sell_qty, current_price,
+            symbol, inst, "TP", current_time_s, sell_qty, tp_price,
             tp_outcome_ctx, default_intent_id=tp_intent_id, client_order_id=tp_cid,
             prev_tp_state=prev_tp_state,
         )
@@ -1222,9 +1241,14 @@ def _execute_reentry_buy(
     applied_scale_f = safe_float(applied_scale, 1.0)
     if applied_scale_f is not None and 0.0 < applied_scale_f < 1.0 and not _is_simulated_env_or_inst(inst):
         extra_kwargs["applied_scale"] = applied_scale_f
+    prov_name = resolve_symbol_provider_name(
+        symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
+    ) or ""
+    use_crossing = allows_near_market_crossing(prov_name, symbol)
     placed = _place_guarded(
         inst, "BUY", order_price, buy_qty, min_qty,
-        safeback_seconds=sbs, cancelorders=True,
+        safeback_seconds=sbs, smart=False, post_only=not use_crossing,
+        cancelorders=True,
         hours=MT_BUY_SAFEBACK_HOURS,
         bypass_guards=reentry_bypass,
         _outcome_context=reentry_outcome_ctx,

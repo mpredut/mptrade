@@ -427,6 +427,10 @@ class AssetGuardianTest(unittest.TestCase):
             self.assertEqual(place.call_args.kwargs["motivation"],
                              "assetguardian_drawdown_buy")
             self.assertEqual(place.call_args.args[0], "TAOUSDC")
+            self.assertIs(place.call_args.kwargs["post_only"], False)
+            expected_buy_px = 100.0 * (1.0 + ag.resolve_dynamic_reprice_bounds("TAOUSDC", 100.0, skip_live_tick_lookup=True)[0] / 100.0)
+            self.assertAlmostEqual(place.call_args.args[2], expected_buy_px)
+            self.assertAlmostEqual(place.call_args.args[2] * place.call_args.args[3], 500.0)
             with patch.object(ag.mkt, "provider_by_name", return_value=provider), \
                  patch.object(ag.api, "get_current_price", return_value=100.0), \
                  patch.object(ag.mkt, "place", return_value={"orderId": 8}) as place_guarded:
@@ -645,7 +649,11 @@ class AssetGuardianTest(unittest.TestCase):
             self.assertEqual(place.call_args.kwargs["motivation"],
                              "assetguardian_growth_exit_tier_15")
             self.assertEqual(place.call_args.kwargs["client_order_id"], "AGS_test")
-            self.assertEqual(place.call_args.args[:4], ("TAOUSDC", "SELL", 250.0, 0.2))
+            self.assertIs(place.call_args.kwargs["post_only"], False)
+            expected_sell_px = 250.0 * (1.0 - ag.resolve_dynamic_reprice_bounds("TAOUSDC", 250.0, skip_live_tick_lookup=True)[0] / 100.0)
+            self.assertEqual(place.call_args.args[:2], ("TAOUSDC", "SELL"))
+            self.assertAlmostEqual(place.call_args.args[2], expected_sell_px)
+            self.assertAlmostEqual(place.call_args.args[3], 0.2)
 
         with self.subTest(msg="test_sell_campaign_freezes_trough_and_initial_quantity"):
             state = MemoryState()
