@@ -747,7 +747,7 @@ def ensure_local_module_priority(directory: str, *module_names: str) -> None:
 
 
 _AMBIGUOUS_LOCAL_MODULES = (
-    "strategy", "market_data", "replay", "common", "hl_client", "t212_client", "ipo_common",
+    "strategy", "market_data", "replay", "common", "hl_client", "t212_client",
     "notify", "ipo_notify", "signals",
 )
 

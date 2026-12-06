@@ -1316,9 +1316,9 @@ def test_glob_escape_bracket_paths_and_export_env_parsing(tmp_path):
     assert (bracket_dir / "cache_current_price.json.100.archive").exists()
 
     # 3. active_intents.build_active_intent_index discovers files inside bracketed root directories
-    kr_dir = bracket_dir / "kraken"
-    kr_dir.mkdir(parents=True, exist_ok=True)
-    (kr_dir / ".state_BTCUSD.json").write_text(
+    kr_state_dir = bracket_dir / "statedb" / "bots" / "kraken"
+    kr_state_dir.mkdir(parents=True, exist_ok=True)
+    (kr_state_dir / ".state_BTCUSD.json").write_text(
         json.dumps({"orders": [{"txid": "TX-42", "side": "buy", "px": 100.0, "vol": 1.0}]}),
         encoding="utf-8",
     )
@@ -1334,6 +1334,8 @@ def test_glob_escape_bracket_paths_and_export_env_parsing(tmp_path):
     eqs = discover_t212_equities(str(bracket_dir))
     assert ("T212_NVDA", "NVDA_US_EQ", "NVDA_US_EQ", "USD") in eqs
 
+    kr_dir = bracket_dir / "kraken"
+    kr_dir.mkdir(parents=True, exist_ok=True)
     (kr_dir / "kraken_bot.conf").write_text('export KRAKEN_CACHE_PAIRS="SOLUSD,ATOMUSD"\n', encoding="utf-8")
     kr_pairs = discover_kraken_cache_pairs(str(bracket_dir))
     assert ("SOLUSD", "SOL", "USD") in kr_pairs

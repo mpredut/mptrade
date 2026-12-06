@@ -149,7 +149,7 @@ from kraken import (
     shadow_live as kraken_shadow,
 )
 from kraken.kraken_client import KrakenClient
-from kraken.kraken_common import load_isolated_kraken_cfg
+from kraken.common import load_isolated_kraken_cfg
 from kraken.trailing_stop import KrakenTrailing
 import llm_order_guard
 from market_monitor.newcoinsdiscovery import CoinGeckoSource, DexScreenerSource, NewCoinsFactory
@@ -1241,8 +1241,8 @@ def test_embedded_json_ssot_fetch_public_bytes_and_hl_client_border_cases(monkey
     assert seen_windows[-1][2] == 0 and seen_windows[-1][3] > 0
 
     # 4. iter_venue_cycle_state_files prioritizes _LONG/_SHORT state files across all venues
-    kr_dir = tmp_path / "kraken"
-    kr_dir.mkdir()
+    kr_dir = tmp_path / "statedb" / "bots" / "kraken"
+    kr_dir.mkdir(parents=True, exist_ok=True)
     (kr_dir / ".state_HYPEUSD.json").write_text("{}", encoding="utf-8")
     (kr_dir / ".state_HYPEUSD_LONG.json").write_text("{}", encoding="utf-8")
     (kr_dir / ".state_ADAUSD_SHORT.json").write_text("{}", encoding="utf-8")

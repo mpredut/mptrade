@@ -43,7 +43,7 @@ from botcore import (
 from instrument_registry import resolve_kraken_tokenized_pair
 from providers.market_api import api as mkt
 from strategies import spot_replay as rp
-from kraken.kraken_common import load_isolated_kraken_cfg
+from kraken.common import load_isolated_kraken_cfg
 from kraken.market_data import load_archive_ohlc_candles
 
 

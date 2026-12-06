@@ -515,7 +515,6 @@ _VENUE_ISOLATED_MODULES = (
     "common",
     "notify",
     "hl_client",
-    "ipo_common",
     "ipo_notify",
     "t212_broker_lifecycle",
     "t212_client",

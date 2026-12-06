@@ -348,7 +348,8 @@ class SpotModuleBoundaryTest(TempDirTestCase):
             )
 
     def test_default_state_path_stays_in_legacy_kraken_directory(self):
-        expected = os.path.join(ROOT, "kraken", ".state_HYPEUSD.json")
+        from cachepaths import resolve_venue_runtime_dir
+        expected = os.path.join(resolve_venue_runtime_dir("kraken"), ".state_HYPEUSD.json")
         self.assertEqual(spot_engine.state_path_for("HYPE/USD"), expected)
 
     def test_state_directory_is_injectable_for_another_runtime(self):

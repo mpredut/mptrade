@@ -5327,8 +5327,8 @@ def test_tokenized_equity_longterm_sell_survival_guard_and_gateway(tmp_path):
     )
     assert ok_btc is True
 
-    # 7. End-to-end AutonomousIntentGateway blocks premature SPCXxUSD SELL using kraken/.state_SPCXxUSD.json
-    krk_dir = tmp_path / "kraken"
+    # 7. End-to-end AutonomousIntentGateway blocks premature SPCXxUSD SELL using statedb/bots/kraken/.state_SPCXxUSD.json
+    krk_dir = tmp_path / "statedb" / "bots" / "kraken"
     krk_dir.mkdir(parents=True, exist_ok=True)
     (krk_dir / ".state_SPCXxUSD.json").write_text(
         json.dumps({"qty": 24.47, "cost": 3300.0, "entry_price": 134.844}),
@@ -5400,8 +5400,8 @@ def test_tokenized_equity_longterm_sell_survival_guard_and_gateway(tmp_path):
 
     # 9. With all xstock_sell_* thresholds disabled (=0, live config), normal SPCXxUSD SELL executes without hold gating
     ws_norm = tmp_path / "ws_norm"
-    (ws_norm / "kraken").mkdir(parents=True, exist_ok=True)
-    (ws_norm / "kraken" / ".state_SPCXxUSD.json").write_text(
+    (ws_norm / "statedb" / "bots" / "kraken").mkdir(parents=True, exist_ok=True)
+    (ws_norm / "statedb" / "bots" / "kraken" / ".state_SPCXxUSD.json").write_text(
         json.dumps({"qty": 24.47, "cost": 3300.0, "entry_price": 134.844}),
         encoding="utf-8",
     )
@@ -6649,6 +6649,8 @@ def test_pass33_gateway_partial_fill_cancel_guard_and_xstock_cost_basis_future_f
     cdb.mkdir(parents=True)
     kdir = ws / "kraken"
     kdir.mkdir(parents=True)
+    kstate_dir = ws / "statedb" / "bots" / "kraken"
+    kstate_dir.mkdir(parents=True)
 
     gw = AutonomousIntentGateway(workspace_dir=str(ws), cache_dir="cachedb")
 
@@ -6710,7 +6712,7 @@ def test_pass33_gateway_partial_fill_cancel_guard_and_xstock_cost_basis_future_f
     assert gw._resolve_tokenized_equity_cost_basis("kraken", "SPCXxUSD", now_ts=now_s) == pytest.approx(130.0)
 
     # Pure invariant: cycle state cost_usd=0 must NOT shadow positive cost
-    (kdir / cycle_state_filename("NVDAxUSD", preserve_case=True)).write_text(
+    (kstate_dir / cycle_state_filename("NVDAxUSD", preserve_case=True)).write_text(
         json.dumps({"qty": 2.0, "cost_usd": 0, "cost": 360.0}),
         encoding="utf-8",
     )

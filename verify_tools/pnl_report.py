@@ -17,6 +17,7 @@ from botcore import (
     safe_float,
     safe_pos_float,
 )
+from cachepaths import resolve_venue_runtime_dir
 from order_retry import get_accepted_order_owner_map
 from providers.market_api import api as mkt
 from providers.order_id_context import resolve_order_owner, resolve_priority_bot_owner
@@ -182,7 +183,7 @@ def main():
             print(f"{label:<24} ERROR: {e}")
 
     # Optional archived Hyperliquid delta-neutral funding record (retired Aug 2026)
-    dn_path = os.path.join(ROOT, "hyperliquid/.state_dn_HYPE.json")
+    dn_path = os.path.join(resolve_venue_runtime_dir("hyperliquid", workspace_dir=ROOT), ".state_dn_HYPE.json")
     if os.path.exists(dn_path):
         try:
             h = read_json_dict(dn_path, default=None, recover_previous=True)

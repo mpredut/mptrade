@@ -19,7 +19,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from botcore import ET, ensure_local_module_priority, is_us_market_holiday, log, safe_float, safe_nonneg_float
-ensure_local_module_priority(_HERE, "ipo_common", "market_data")
+ensure_local_module_priority(_HERE, "common", "market_data")
 from cachepaths import same_canonical_base_asset as _t212_tickers_match  # noqa: E402
 from market_data import check_market  # noqa: E402
 

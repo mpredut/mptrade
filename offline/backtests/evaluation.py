@@ -18,7 +18,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any
 
-from cachepaths import normalize_venue_name
+from cachepaths import VENUE_CAPABILITIES, normalize_venue_name
 from offline.backtests.datasets import (
     dataset_metadata,
     load_dataset,
@@ -339,8 +339,9 @@ def extract_cfg_int(cfg: Any, key: str, default: int) -> int:
 
 
 VENUE_REPLAY_DIRS: dict[str, str] = {
-    "hyperliquid": "hyperliquid",
-    "t212": "t212",
+    venue: caps.code_dir
+    for venue, caps in VENUE_CAPABILITIES.items()
+    if venue in ("hyperliquid", "t212") and caps.code_dir
 }
 
 

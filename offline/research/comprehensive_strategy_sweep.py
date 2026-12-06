@@ -39,7 +39,7 @@ from offline.backtests.execution import ExecutionModel
 # Load live configuration into an isolated dict without polluting os.environ
 KRAKEN_DIR = ROOT / "kraken"
 load_isolated_kraken_cfg = load_local_module(
-    str(KRAKEN_DIR), "kraken_common", module_key="kraken_common"
+    str(KRAKEN_DIR), "common", module_key="kraken_common"
 ).load_isolated_kraken_cfg
 _KRAKEN_CFG = load_isolated_kraken_cfg(KRAKEN_DIR)
 LIVE_PARAMS = StratParams.from_env(_KRAKEN_CFG)

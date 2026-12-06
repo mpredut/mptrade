@@ -43,7 +43,7 @@ from cachepaths import (  # noqa: E402
 )
 from credentials import kraken_credentials  # noqa: E402
 from kraken_client import KrakenClient  # noqa: E402
-from kraken_common import build_kraken_client, notify  # noqa: E402
+from kraken.common import build_kraken_client, notify  # noqa: E402
 from providers.kraken_provider import (  # noqa: E402
     KrakenProvider,
     _kraken_balance_asset_candidates,

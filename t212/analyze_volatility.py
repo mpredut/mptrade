@@ -31,9 +31,9 @@ from botcore import (
     safe_nonneg_float,
     safe_pos_float,
 )
-ensure_local_module_priority(_HERE, "ipo_common", "market_data")
+ensure_local_module_priority(_HERE, "common", "market_data")
 from cachepaths import has_equity_suffix, strip_equity_suffix
-from ipo_common import load_isolated_t212_cfg as _load_isolated_t212_cfg  # noqa: E402
+from common import load_isolated_t212_cfg as _load_isolated_t212_cfg  # noqa: E402
 from market_data import parse_interval_minutes  # noqa: E402
 from providers.ohlc_utils import (
     drop_incomplete_last_bar,

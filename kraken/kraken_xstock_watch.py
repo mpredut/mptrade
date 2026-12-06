@@ -62,7 +62,7 @@ from cachepaths import CACHE_365_PRICE_PREFIX, cache_path, canonical_base_asset
 from cacheprice import Cache365PriceManager
 from providers.ohlc_utils import extract_yahoo_chart_latest_price
 from strategies.spot_engine import state_path_for
-from kraken.kraken_common import build_kraken_client, notify
+from kraken.common import build_kraken_client, notify
 from kraken.kraken_client import KrakenClient, KrakenError
 from kraken.market_data import is_pair_status_tradable
 from state_io import (

@@ -36,7 +36,7 @@ from strategies.state_store import (
 from tests.conftest import load_venue_modules, make_fake_chronos_pipeline
 
 ROOT = Path(__file__).resolve().parents[1]
-_KRAKEN_BT, _KRAKEN_COMMON = load_venue_modules("kraken", "backtest", "kraken_common")
+_KRAKEN_BT, _KRAKEN_COMMON = load_venue_modules("kraken", "backtest", "common")
 _T212_BT = load_venue_modules("t212", "backtest")
 _T212_REPLAY = load_venue_replay_module("t212", "test_w8_t212_replay")
 

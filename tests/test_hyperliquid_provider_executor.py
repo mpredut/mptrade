@@ -638,19 +638,22 @@ class HLLauncherTest(TempDirTestCase):
 
     def setUp(self):
         super().setUp()
-        self.original_here = self.module._HERE
-        self.module._HERE = self.tmp
+        self.original_statedb = os.environ.get("MPTRADE_STATEDB_DIR")
+        os.environ["MPTRADE_STATEDB_DIR"] = self.tmp
 
     def tearDown(self):
-        self.module._HERE = self.original_here
+        if self.original_statedb is None:
+            os.environ.pop("MPTRADE_STATEDB_DIR", None)
+        else:
+            os.environ["MPTRADE_STATEDB_DIR"] = self.original_statedb
         super().tearDown()
 
     def test_live_state_is_hyperliquid_scoped(self):
-        self.assertEqual(self.module.state_dir_for(False), self.tmp)
+        self.assertEqual(self.module.state_dir_for(False), os.path.join(self.tmp, "bots", "hyperliquid"))
 
     def test_paper_state_is_created_and_separate_from_live(self):
         paper_dir = self.module.state_dir_for(True)
-        self.assertEqual(paper_dir, os.path.join(self.tmp, ".paper_state"))
+        self.assertEqual(paper_dir, os.path.join(self.tmp, "bots", "hyperliquid", ".paper_state"))
         self.assertTrue(os.path.isdir(paper_dir))
         self.assertNotEqual(paper_dir, self.module.state_dir_for(False))
 

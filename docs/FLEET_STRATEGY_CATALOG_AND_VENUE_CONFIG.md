@@ -41,8 +41,8 @@ A fundamental architectural question:
    ├───────────────────────────┤                 ├───────────────────────────┤
    │ Config: kraken/           │                 │ Config: hyperliquid/      │
    │         kraken_bot.conf   │                 │         hl_bot.conf       │
-   │ State:  kraken/.state_*.  │                 │ State:  hyperliquid/      │
-   │         json              │                 │         .state_HYPE.json  │
+   │ State:  statedb/bots/     │                 │ State:  statedb/bots/     │
+   │         kraken/.state_*   │                 │         hyperliquid/      │
    └───────────────────────────┘                 └───────────────────────────┘
 ```
 

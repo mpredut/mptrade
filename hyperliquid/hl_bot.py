@@ -36,6 +36,7 @@ from botcore import (  # noqa: E402
 )
 
 _common_mod = load_local_module(_HERE, "common")
+from cachepaths import resolve_venue_runtime_dir
 from strategies.spot_engine import Strategy, StratParams
 from providers.order_ohlc_utils import format_strategy_execution_mode
 from providers.execution_audit import AuditedStrategyExecutor
@@ -43,10 +44,10 @@ from providers.hyperliquid_provider import HyperliquidProvider
 
 
 def state_dir_for(dry_run: bool) -> str:
-    """Isolate HL state from Kraken and separate PAPER from LIVE."""
-    state_dir = os.path.join(_HERE, ".paper_state") if dry_run else _HERE
-    if dry_run:
-        os.makedirs(state_dir, exist_ok=True)
+    """Isolate HL state under statedb/bots/hyperliquid and separate PAPER from LIVE."""
+    base_dir = resolve_venue_runtime_dir("hyperliquid")
+    state_dir = os.path.join(base_dir, ".paper_state") if dry_run else base_dir
+    os.makedirs(state_dir, exist_ok=True)
     return state_dir
 
 

@@ -2134,7 +2134,7 @@ def _write_intent_file(path, payload, *, lines=False):
 
 def test_normalizes_multiple_owners_without_writing(tmp_path):
     outbox = tmp_path / "cachedb/order_retry_queue.jsonl"
-    t212 = tmp_path / "t212/.state_NVDA_US_EQ.json"
+    t212 = tmp_path / "statedb/bots/t212/.state_NVDA_US_EQ.json"
     rtrade = tmp_path / "cachedb/rtrade_pairs_state.json"
     _write_intent_file(outbox, [{
         "intent_id": "out-1", "provider_name": "Binance", "symbol": "TAOUSDC",
@@ -2186,7 +2186,7 @@ def test_summary_calculates_pending_notional_and_net_exposures(tmp_path):
         {"intent_id": "sell-1", "symbol": "ETHUSDC", "side": "SELL", "qty": 2.0, "executed_qty": 0.5, "requested_price": 3000.0, "lifecycle": "pending"},
     ], lines=True)
 
-    kraken = tmp_path / "kraken/.state_BTCUSDC.json"
+    kraken = tmp_path / "statedb/bots/kraken/.state_BTCUSDC.json"
     _write_intent_file(kraken, {
         "qty": 1.5, "cost": 90000.0, "entry_price": 60000.0, "entry_ts": 1700000000.0,
     })
@@ -2214,10 +2214,10 @@ def test_summary_calculates_pending_notional_and_net_exposures(tmp_path):
 
 
 def test_filters_backup_files_and_recognizes_id_fallback(tmp_path):
-    bak = tmp_path / "hyperliquid/.state_HYPE.pre_fee_reconcile.json"
+    bak = tmp_path / "statedb/bots/hyperliquid/.state_HYPE.pre_fee_reconcile.json"
     _write_intent_file(bak, {"qty": 999.0, "cost": 999.0})
 
-    t212 = tmp_path / "t212/.state_TEST_US_EQ.json"
+    t212 = tmp_path / "statedb/bots/t212/.state_TEST_US_EQ.json"
     _write_intent_file(t212, {
         "qty": 10.0,
         "cost_usd": 500.0,
@@ -2234,8 +2234,8 @@ def test_filters_backup_files_and_recognizes_id_fallback(tmp_path):
 
 
 def test_normalizes_kraken_vol_t212_limit_price_and_nested_outbox_client_order_id(tmp_path):
-    kraken = tmp_path / "kraken/.state_BTCUSDC.json"
-    t212_one_shot = tmp_path / "t212/.t212_order.NVDA_US_EQ.json"
+    kraken = tmp_path / "statedb/bots/kraken/.state_BTCUSDC.json"
+    t212_one_shot = tmp_path / "statedb/bots/t212/.t212_order.NVDA_US_EQ.json"
     outbox = tmp_path / "cachedb/order_retry_queue.jsonl"
     _write_intent_file(kraken, {
         "orders": [{
@@ -2295,7 +2295,7 @@ def test_excludes_inactive_tickets_in_rtrade_pairs(tmp_path):
 
 
 def test_normalizes_px_sz_filled_sz_side_and_venue_aliases(tmp_path):
-    hl_state = tmp_path / "hyperliquid/.state_HYPE.json"
+    hl_state = tmp_path / "statedb/bots/hyperliquid/.state_HYPE.json"
     _write_intent_file(hl_state, {
         "venue": "HL",
         "orders": [{
@@ -2787,7 +2787,7 @@ def test_active_intents_excludes_shadow_paper_state_files_and_orders(tmp_path):
     # Paper/replay state filenames and PAPER-* payload states (e.g. hyperliquid/.state_HYPE_long.json) must never
     # inflate live open positions or pending notional in active_intents.py.
     _write_intent_file(
-        tmp_path / "hyperliquid/.state_HYPE_long.json",
+        tmp_path / "statedb/bots/hyperliquid/.state_HYPE_long.json",
         {
             "cycle": 1,
             "qty": 0.85,
@@ -2796,7 +2796,7 @@ def test_active_intents_excludes_shadow_paper_state_files_and_orders(tmp_path):
         },
     )
     _write_intent_file(
-        tmp_path / "kraken/.state_REPLAY.json",
+        tmp_path / "statedb/bots/kraken/.state_REPLAY.json",
         {
             "cycle": 1,
             "qty": 4.0,
@@ -2805,7 +2805,7 @@ def test_active_intents_excludes_shadow_paper_state_files_and_orders(tmp_path):
         },
     )
     _write_intent_file(
-        tmp_path / "t212/.state_SPCX_US_EQ.json",
+        tmp_path / "statedb/bots/t212/.state_SPCX_US_EQ.json",
         {
             "cycle": 3,
             "qty": 4.44,
@@ -3062,11 +3062,11 @@ def test_active_intents_surfaces_portfolio_cache_holdings_and_skips_dust_and_dup
         },
     )
     _write_intent_file(
-        tmp_path / "hyperliquid/.state_HYPE.json",
+        tmp_path / "statedb/bots/hyperliquid/.state_HYPE.json",
         {"qty": 18.7348674, "cost": 1199.31, "entry_price": 64.01},
     )
     _write_intent_file(
-        tmp_path / "t212/.state_RGNT_US_EQ.json",
+        tmp_path / "statedb/bots/t212/.state_RGNT_US_EQ.json",
         {"qty": 0.0, "cost_usd": 0.0},
     )
 

@@ -205,7 +205,7 @@ kill -15 $(pgrep -f "kraken_bot.py")
 ```
 
 ### 5.2 State Integrity & Health Invariants
-1. State files (`kraken/.state_*.json` and `hyperliquid/.state_*.json`) persist:
+1. State files (`statedb/bots/<venue>/.state_*.json`) persist:
    - Cycle sequence numbers
    - Total acquired position quantities & exact weighted average cost basis
    - Trailing peak prices and active trailing floor states

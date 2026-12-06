@@ -3718,7 +3718,7 @@ def test_sentiment_advisor_subdomain_cache_dir_pretrade_walls_fills_and_tracebac
     # - collect_pretrade_telemetry populates '7d Price Range & Swing Structure' from cache_watcher_all_price.json when 24h series is absent
     ws_36 = tmp_path / "ws_36"
     cdir_36 = ws_36 / "cachedb"
-    kr_36 = ws_36 / "kraken"
+    kr_36 = ws_36 / "statedb" / "bots" / "kraken"
     cdir_36.mkdir(parents=True, exist_ok=True)
     kr_36.mkdir(parents=True, exist_ok=True)
     (cdir_36 / "cache_trade_kraken.json").write_text(
@@ -10287,7 +10287,7 @@ def test_kinematic_velocity_acceleration_and_impulse_wakeup(tmp_path, monkeypatc
 def test_short_venue_cycle_pnl_symmetry_and_shared_fallback_recent_fills(tmp_path):
     """Verify SHORT cycle signed PnL, REDUCE classification, prompt formatting, and SSOT cycle-fallback synthesis."""
     ws_dir = tmp_path / "ws_short"
-    hl_dir = ws_dir / "hyperliquid"
+    hl_dir = ws_dir / "statedb" / "bots" / "hyperliquid"
     c_dir = ws_dir / "cachedb"
     hl_dir.mkdir(parents=True, exist_ok=True)
     c_dir.mkdir(parents=True, exist_ok=True)
@@ -10883,7 +10883,7 @@ def test_prompt_audit_15_full_telemetry_and_clarity_fixes(tmp_path, monkeypatch)
 
     # 9, 10, 11, 12. BY DESIGN: Preserve prior-cycle SL across cycle boundary (last_sell_ts < entry_ts), upgrade in-cycle sell SL -> TP,
     # preserve both zero-sell and active-subcycle cumulative PnL, ignore PAPER-* state, and keep crypto scope US_EQ bellwethers compact
-    hl_dir = tmp_path / "hyperliquid"
+    hl_dir = tmp_path / "statedb" / "bots" / "hyperliquid"
     hl_dir.mkdir(parents=True, exist_ok=True)
     (hl_dir / ".state_HYPE_long.json").write_text(
         json.dumps({"qty": 0.85, "cost": 50.19, "orders": [{"oid": "PAPER-2", "side": "sell", "px": 60.0, "sz": 0.85}]}),
@@ -11851,23 +11851,23 @@ def test_item_3_6_scoped_risk_engine_xstock_beta_and_shadow_state_exclusion(tmp_
     assert is_shadow_or_paper_state_filename(".state_SPCXxUSD.json") is False
     assert is_shadow_or_paper_state_filename(".state_NVDA_US_EQ.json") is False
 
-    for sub in ("kraken", "hyperliquid", "t212", "cachedb"):
+    for sub in ("statedb/bots/kraken", "statedb/bots/hyperliquid", "statedb/bots/t212", "cachedb"):
         (tmp_path / sub).mkdir(parents=True, exist_ok=True)
     # Filename-level shadow/replay states (even with non-empty qty and empty orders) must be skipped
-    atomic_write_json(str(tmp_path / "hyperliquid" / ".state_REPLAY.json"), {"qty": 10.0, "cost": 700.0, "orders": []})
-    atomic_write_json(str(tmp_path / "t212" / ".state_PAPER_NVDA_US_EQ.json"), {"qty": 5.0, "cost_usd": 750.0, "orders": []})
+    atomic_write_json(str(tmp_path / "statedb" / "bots" / "hyperliquid" / ".state_REPLAY.json"), {"qty": 10.0, "cost": 700.0, "orders": []})
+    atomic_write_json(str(tmp_path / "statedb" / "bots" / "t212" / ".state_PAPER_NVDA_US_EQ.json"), {"qty": 5.0, "cost_usd": 750.0, "orders": []})
     # Payload-level paper/shadow states (orders=[] after paper fill, or mode="paper" / last_hist_fill_id="PAPER-9") must be skipped
     atomic_write_json(
-        str(tmp_path / "hyperliquid" / ".state_HYPE_long.json"),
+        str(tmp_path / "statedb" / "bots" / "hyperliquid" / ".state_HYPE_long.json"),
         {"qty": 0.85, "cost": 50.19, "orders": [], "last_hist_fill_id": "PAPER-9"},
     )
     atomic_write_json(
-        str(tmp_path / "kraken" / ".state_SOLUSD.json"),
+        str(tmp_path / "statedb" / "bots" / "kraken" / ".state_SOLUSD.json"),
         {"qty": 12.0, "cost": 1800.0, "mode": "paper", "orders": []},
     )
     # Real live state must be preserved
     atomic_write_json(
-        str(tmp_path / "hyperliquid" / ".state_HYPE.json"),
+        str(tmp_path / "statedb" / "bots" / "hyperliquid" / ".state_HYPE.json"),
         {"qty": 15.91, "cost": 1357.91, "entry_price": 92.696, "orders": []},
     )
     krk_c, hl_c, t212_c = VenueCyclesCollector().collect(str(tmp_path / "cachedb"), workspace_dir=str(tmp_path))

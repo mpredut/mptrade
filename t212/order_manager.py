@@ -36,10 +36,14 @@ from botcore import (  # noqa: E402
     safe_pos_float,
     sanitize_identifier,
 )
-ensure_local_module_priority(_HERE, "ipo_common", "market_data", "t212_broker_lifecycle", "t212_client")
+ensure_local_module_priority(_HERE, "common", "market_data", "t212_broker_lifecycle", "t212_client")
 
-from cachepaths import canonical_base_asset, same_canonical_base_asset as _t212_tickers_match  # noqa: E402
-from ipo_common import notify  # noqa: E402
+from cachepaths import (  # noqa: E402
+    canonical_base_asset,
+    resolve_venue_runtime_dir,
+    same_canonical_base_asset as _t212_tickers_match,
+)
+from common import notify  # noqa: E402
 from notify_engine.ntfyapi import emit_trade_notification  # noqa: E402
 from providers.order_ledger import OrderEventType, get_default_ledger_writer  # noqa: E402
 from market_data import get_price_usd, get_usd_ron  # noqa: E402
@@ -90,7 +94,7 @@ def _marker_path(ticker: str, *, test: bool = False) -> str:
     symbol = sanitize_identifier(raw_ticker, sep="_", allow_dots_hyphens=True, strip_chars="._")
     suffix = ".test" if test else ""
     return os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
+        resolve_venue_runtime_dir("t212"),
         f".t212_order.{profile}.{symbol}{suffix}.json",
     )
 

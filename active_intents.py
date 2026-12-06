@@ -36,6 +36,7 @@ from cachepaths import (
     ORDER_RETRY_QUEUE_FILENAME,
     RTRADE_PAIRS_STATE_FILENAME,
     VENUE_BALANCES_STATE_FILENAME,
+    VENUE_CAPABILITIES,
     cache_relpath,
     canonical_base_asset,
     is_cachedb_relpath,
@@ -109,10 +110,10 @@ DEFAULT_SOURCES = (
     StateSource("assetguardian", cache_relpath(ASSETGUARDIAN_STATE_FILENAME)),
     StateSource("rtrade", cache_relpath(RTRADE_PAIRS_STATE_FILENAME)),
     StateSource("trailing", "statedb/bots/trailing_state_*.json"),
-    StateSource("kraken", "kraken/.state_*.json"),
-    StateSource("t212", "t212/.state_*.json"),
-    StateSource("t212_one_shot", "t212/.t212_order.*.json"),
-    StateSource("hyperliquid", "hyperliquid/.state_*.json"),
+    StateSource("kraken", f"{VENUE_CAPABILITIES['kraken'].runtime_state_dir}/.state_*.json"),
+    StateSource("t212", f"{VENUE_CAPABILITIES['t212'].runtime_state_dir}/.state_*.json"),
+    StateSource("t212_one_shot", f"{VENUE_CAPABILITIES['t212'].runtime_state_dir}/.t212_order.*.json"),
+    StateSource("hyperliquid", f"{VENUE_CAPABILITIES['hyperliquid'].runtime_state_dir}/.state_*.json"),
 )
 
 

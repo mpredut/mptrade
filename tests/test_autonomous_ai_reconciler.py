@@ -961,7 +961,7 @@ def test_multi_coin_trading_decisions_and_full_telemetry_prompt_context(temp_env
             },
             f,
         )
-    krk_dir = os.path.join(workspace, "kraken")
+    krk_dir = os.path.join(workspace, "statedb", "bots", "kraken")
     os.makedirs(krk_dir, exist_ok=True)
     with open(os.path.join(krk_dir, ".state_HYPEUSD.json"), "w", encoding="utf-8") as f:
         json.dump(
@@ -1394,7 +1394,7 @@ def test_harvest_and_synthesize_enriches_hyperliquid_and_t212_cycles(temp_env):
     with open(os.path.join(workspace, "instruments.conf"), "w", encoding="utf-8") as f:
         f.write("")
 
-    hl_dir = os.path.join(workspace, "hyperliquid")
+    hl_dir = os.path.join(workspace, "statedb", "bots", "hyperliquid")
     os.makedirs(hl_dir, exist_ok=True)
     with open(os.path.join(hl_dir, ".state_HYPE.json"), "w", encoding="utf-8") as f:
         json.dump({
@@ -1412,7 +1412,7 @@ def test_harvest_and_synthesize_enriches_hyperliquid_and_t212_cycles(temp_env):
     with open(os.path.join(hl_dir, ".state_HYPE_long.json"), "w", encoding="utf-8") as f:
         json.dump({"qty": 0.0, "cost": 0.0}, f)
 
-    t212_dir = os.path.join(workspace, "t212")
+    t212_dir = os.path.join(workspace, "statedb", "bots", "t212")
     os.makedirs(t212_dir, exist_ok=True)
     with open(os.path.join(t212_dir, ".state_SPCX_US_EQ.json"), "w", encoding="utf-8") as f:
         json.dump({
@@ -1859,7 +1859,7 @@ def test_xbt_alias_7d_archive_with_24h_present_and_cross_venue_inheritance(tmp_p
         json.dumps({"imbalance_ratio": 0.42, "bid_depth_usd": 500000, "ask_depth_usd": 250000}),
         encoding="utf-8",
     )
-    kraken_dir = tmp_path / "kraken"
+    kraken_dir = tmp_path / "statedb" / "bots" / "kraken"
     kraken_dir.mkdir(parents=True, exist_ok=True)
     (kraken_dir / ".state_XBTUSD.json").write_text(
         json.dumps({"qty": 0.01, "cost": 800.0, "entry_price": 80000.0}),
@@ -1920,7 +1920,9 @@ def test_kraken_tradable_pairs_xstocks_and_hyperliquid_long_state_symmetry(tmp_p
     kraken_dir.mkdir(parents=True, exist_ok=True)
     hl_dir = tmp_path / "hyperliquid"
     hl_dir.mkdir(parents=True, exist_ok=True)
-    t212_dir = tmp_path / "t212"
+    hl_state_dir = tmp_path / "statedb" / "bots" / "hyperliquid"
+    hl_state_dir.mkdir(parents=True, exist_ok=True)
+    t212_dir = tmp_path / "statedb" / "bots" / "t212"
     t212_dir.mkdir(parents=True, exist_ok=True)
 
     (kraken_dir / "kraken_bot.conf").write_text(
@@ -1943,7 +1945,7 @@ def test_kraken_tradable_pairs_xstocks_and_hyperliquid_long_state_symmetry(tmp_p
         }),
         encoding="utf-8",
     )
-    (hl_dir / ".state_HYPE_long.json").write_text(
+    (hl_state_dir / ".state_HYPE_long.json").write_text(
         json.dumps({
             "qty": 1.66,
             "cost": 98.027928,
@@ -1960,7 +1962,7 @@ def test_kraken_tradable_pairs_xstocks_and_hyperliquid_long_state_symmetry(tmp_p
         json.dumps({"regime": "BULLISH_FLOW", "score": 0.78}),
         encoding="utf-8",
     )
-    (hl_dir / ".state_dn_HYPE.json").write_text(
+    (hl_state_dir / ".state_dn_HYPE.json").write_text(
         json.dumps({"qty": 999.0, "cost": 99999.0}),
         encoding="utf-8",
     )
@@ -2383,8 +2385,8 @@ def test_venue_alias_decision_dedup_kraken_pair_matching_and_cross_venue_fills(t
     cache_dir = tmp_path / "cachedb"
     cache_dir.mkdir(exist_ok=True)
     (tmp_path / "instruments.conf").write_text("", encoding="utf-8")
-    hl_dir = tmp_path / "hyperliquid"
-    hl_dir.mkdir(exist_ok=True)
+    hl_dir = tmp_path / "statedb" / "bots" / "hyperliquid"
+    hl_dir.mkdir(parents=True, exist_ok=True)
     (hl_dir / ".state_HYPE.json").write_text(
         json.dumps({"qty": 10.0, "cost": 380.0, "entry_price": 38.0, "last_buy_price": 38.0}),
         encoding="utf-8",
@@ -2697,8 +2699,8 @@ def test_prompt_telemetry_accuracy_and_cross_venue_isolation(tmp_path, monkeypat
         json.dumps({"HYPE": {"peak": 82.23}, "TAO": {"peak": 290.75}}),
         encoding="utf-8",
     )
-    hl_dir = tmp_path / "hyperliquid"
-    hl_dir.mkdir(exist_ok=True)
+    hl_dir = tmp_path / "statedb" / "bots" / "hyperliquid"
+    hl_dir.mkdir(parents=True, exist_ok=True)
     (hl_dir / ".state_TAO_LONG.json").write_text(
         json.dumps({
             "qty": 1.0,
@@ -2781,8 +2783,8 @@ def test_prompt_telemetry_accuracy_and_cross_venue_isolation(tmp_path, monkeypat
 
     # 3. T212 Yahoo Finance 5d/5m chart fallback runs even when T212Provider has inherited ohlc_series,
     #    and rate-limited free_balance=None falls back to .state_NVDA_US_EQ.json qty
-    t212_dir = tmp_path / "t212"
-    t212_dir.mkdir(exist_ok=True)
+    t212_dir = tmp_path / "statedb" / "bots" / "t212"
+    t212_dir.mkdir(parents=True, exist_ok=True)
     (t212_dir / ".state_NVDA_US_EQ.json").write_text(
         json.dumps({"qty": 0.21, "cost_usd": 42.34, "entry_price": 201.62, "last_buy_price": 201.62, "dca_buys": 0}),
         encoding="utf-8",
@@ -7571,7 +7573,7 @@ def test_cross_market_telemetry_sparse_7d_t212_audit_submit_ts_and_no_qty_format
     cache_dir = tmp_path / "cachedb"
     prices_dir = cache_dir / "prices"
     state_dir = cache_dir / "state"
-    t212_dir = tmp_path / "t212"
+    t212_dir = tmp_path / "statedb" / "bots" / "t212"
     audit_dir = tmp_path / "logger" / "execution_audit"
     for d in (prices_dir, state_dir, t212_dir, audit_dir):
         d.mkdir(parents=True, exist_ok=True)

@@ -67,7 +67,7 @@ from providers.ohlc_utils import validate_ohlc_candle_bar  # noqa: E402
 from strategies import spot_engine as strat, spot_replay as rp
 from strategies.replay_metrics import ohlc_records_to_timed_tuples  # noqa: E402
 prepare_shadow_runtime(ROOT, HERE)
-from kraken.kraken_common import load_isolated_kraken_cfg  # noqa: E402
+from kraken.common import load_isolated_kraken_cfg  # noqa: E402
 
 
 def fetch_ohlc_candles(

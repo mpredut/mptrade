@@ -1416,21 +1416,21 @@ VENUE_CAPABILITIES: dict[str, VenueCapabilities] = {
         shared_account_ref_for_trailing=True,
     ),
     "kraken": VenueCapabilities(
-        runtime_state_dir="kraken",
+        runtime_state_dir="statedb/bots/kraken",
         code_dir="kraken",
         provider_config_filename="kraken.conf",
         bot_config_filename="kraken_bot.conf",
         trailing_config_filename="trailing_stop.conf",
     ),
     "hyperliquid": VenueCapabilities(
-        runtime_state_dir="hyperliquid",
+        runtime_state_dir="statedb/bots/hyperliquid",
         code_dir="hyperliquid",
         provider_config_filename="hyperliquid.conf",
         bot_config_filename="hl_bot.conf",
         trailing_config_filename="trailing_stop.conf",
     ),
     "t212": VenueCapabilities(
-        runtime_state_dir="t212",
+        runtime_state_dir="statedb/bots/t212",
         code_dir="t212",
         provider_config_filename="t212.conf",
         bot_config_filename="t212_bot.conf",
@@ -2171,6 +2171,13 @@ def resolve_venue_runtime_dir(
         if ws_dir:
             return os.path.join(ws_dir, "cachedb")
         return get_cachedb_dir()
+    if rel_dir.startswith("statedb/"):
+        sub_parts = rel_dir[len("statedb/"):].split("/")
+        if ws_dir:
+            return os.path.join(ws_dir, "statedb", *sub_parts)
+        if c_dir:
+            return os.path.join(resolve_statedb_dir_from_cachedb(c_dir), *sub_parts)
+        return os.path.join(get_statedb_dir(), *sub_parts)
     base_ws = ws_dir or _ROOT
     return os.path.join(base_ws, rel_dir)
 

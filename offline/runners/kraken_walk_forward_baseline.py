@@ -45,7 +45,7 @@ from offline.backtests.evaluation import (  # noqa: E402
 from offline.backtests.execution import ExecutionModel  # noqa: E402
 
 load_isolated_kraken_cfg = load_local_module(
-    str(KRAKEN_DIR), "kraken_common", module_key="kraken_common"
+    str(KRAKEN_DIR), "common", module_key="kraken_common"
 ).load_isolated_kraken_cfg
 
 

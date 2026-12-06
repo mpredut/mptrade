@@ -5890,7 +5890,7 @@ def test_iter90_cross_cycle_dca_buys_multi_fill_oversold_pnl_taker_horizon_claus
 
     ws_t212 = tmp_path / "ws_t212"
     cdir_t212 = ws_t212 / "cachedb"
-    t212_dir = ws_t212 / "t212"
+    t212_dir = ws_t212 / "statedb" / "bots" / "t212"
     cdir_t212.mkdir(parents=True, exist_ok=True)
     t212_dir.mkdir(parents=True, exist_ok=True)
     (t212_dir / ".state_RGNT_US_EQ.json").write_text(
@@ -7370,7 +7370,7 @@ def test_iter100_portfolio_collector_audit_origins_hl_active_cycle_best_fills_an
 
     ws_dir = tmp_path / "ws"
     cdir = ws_dir / "cachedb"
-    hl_dir = ws_dir / "hyperliquid"
+    hl_dir = ws_dir / "statedb" / "bots" / "hyperliquid"
     cdir.mkdir(parents=True, exist_ok=True)
     hl_dir.mkdir(parents=True, exist_ok=True)
 
@@ -8428,7 +8428,7 @@ def test_iter23_cycle_realized_pnl_sync_legacy_whale_refresh_and_post_rth_zero_v
 def test_iter108_portfolio_collector_and_scope_filter_equity_crypto_isolation(tmp_path):
 
     # 1. harvest_venue_cycles and harvest_tradable_positions_and_orders isolate bare t212 COIN from crypto COINUSDC
-    t212_dir = tmp_path / "t212"
+    t212_dir = tmp_path / "statedb" / "bots" / "t212"
     t212_dir.mkdir(parents=True, exist_ok=True)
     (t212_dir / ".state_COIN_US_EQ.json").write_text(
         json.dumps({"qty": 2.0, "cost_usd": 480.0, "avg_cost": 240.0, "entry_price": 240.0}),

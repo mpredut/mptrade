@@ -25,8 +25,8 @@ from botcore import (  # noqa: E402
     required_float_env,
     safe_float,
 )
-ensure_local_module_priority(_HERE, "ipo_common", "t212_client")
-from ipo_common import load_t212_environment  # noqa: E402
+ensure_local_module_priority(_HERE, "common", "t212_client")
+from common import load_t212_environment  # noqa: E402
 from t212_client import T212Client  # noqa: E402
 from credentials import t212_credentials  # noqa: E402
 from providers.broker_history import (

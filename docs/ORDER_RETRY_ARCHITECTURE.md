@@ -116,12 +116,12 @@ The files are relative to the repository root, unless a path is set through conf
 | Binance trailing | `statedb/bots/trailing_state_binance.json` |
 | Kraken trailing | `statedb/bots/trailing_state_kraken.json` |
 | Hyperliquid trailing | `statedb/bots/trailing_state_hyperliquid.json` |
-| Kraken spot-DCA | `kraken/.state_<PAIR>.json` |
-| Hyperliquid spot-DCA live | `hyperliquid/.state_<TOKEN>.json` |
-| Hyperliquid spot-DCA paper | `hyperliquid/.paper_state/.state_<TOKEN>.json` |
-| Hyperliquid legacy directional | `hyperliquid/.state_<COIN>_<direction>.json` |
-| Hyperliquid delta-neutral | `hyperliquid/.state_dn_<COIN>.json` |
-| Trading212 per ticker | `t212/.state_<TICKER>.json` |
+| Kraken spot-DCA | `statedb/bots/kraken/.state_<PAIR>.json` |
+| Hyperliquid spot-DCA live | `statedb/bots/hyperliquid/.state_<TOKEN>.json` |
+| Hyperliquid spot-DCA paper | `statedb/bots/hyperliquid/.paper_state/.state_<TOKEN>.json` |
+| Hyperliquid legacy directional | `statedb/bots/hyperliquid/.state_<COIN>_<direction>.json` |
+| Hyperliquid delta-neutral | `statedb/bots/hyperliquid/.state_dn_<COIN>.json` |
+| Trading212 per ticker | `statedb/bots/t212/.state_<TICKER>.json` |
 
 For rtrade, the JSON has `pairs[pair_id]`. Each round holds the identity, the quantity, the
 phase, `intents`, the `state` checkpoint, the timings and the `terminal` marker.

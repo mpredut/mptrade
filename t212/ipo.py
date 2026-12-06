@@ -53,13 +53,13 @@ from botcore import (  # noqa: E402
 )
 ensure_local_module_priority(
     _HERE,
-    "ipo_common", "listing_watcher", "market_data",
+    "common", "listing_watcher", "market_data",
     "t212_client", "order_manager", "strategy",
 )
 
 from cachepaths import canonical_base_asset  # noqa: E402
 from credentials import t212_credentials  # noqa: E402
-from ipo_common import (  # noqa: E402
+from common import (  # noqa: E402
     build_t212_client_from_env,
     discover_t212_profiles,
     load_t212_environment,

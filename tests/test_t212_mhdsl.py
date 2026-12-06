@@ -17,8 +17,8 @@ from tests.conftest import TempDirTestCase, load_venue_modules, make_t212_test_e
 ROOT = Path(__file__).resolve().parents[1]
 T212_DIR = ROOT / "t212"
 
-ipo_common, strategy, market_data, t212_bot, listing_watcher = load_venue_modules(
-    "t212", "ipo_common", "strategy", "market_data", "t212_bot", "listing_watcher"
+t212_common, strategy, market_data, t212_bot, listing_watcher = load_venue_modules(
+    "t212", "common", "strategy", "market_data", "t212_bot", "listing_watcher"
 )
 
 
@@ -49,9 +49,9 @@ def _params(**overrides):
 def test_t212_environment_uses_one_documented_layer_order(monkeypatch, tmp_path):
     calls = []
     sec_calls = []
-    monkeypatch.setattr(ipo_common, "load_dotenv", calls.append)
+    monkeypatch.setattr(t212_common, "load_dotenv", calls.append)
     monkeypatch.setattr(
-        ipo_common,
+        t212_common,
         "load_ini_section_env",
         lambda path, section, **_kw: sec_calls.append((path, section)),
     )
@@ -59,7 +59,7 @@ def test_t212_environment_uses_one_documented_layer_order(monkeypatch, tmp_path)
     conf_file = tmp_path / "t212_bot.conf"
     prov_file = tmp_path / "t212.conf"
 
-    ipo_common.load_t212_environment(
+    t212_common.load_t212_environment(
         str(env_file), profile="nvda", config_file=str(conf_file), provider_file=str(prov_file)
     )
 
@@ -98,11 +98,11 @@ def test_t212_environment_precedence_is_effective(monkeypatch, tmp_path):
     )
 
     with monkeypatch.context() as context:
-        context.setattr(ipo_common, "__file__", str(t212 / "ipo_common.py"))
+        context.setattr(t212_common, "__file__", str(t212 / "common.py"))
         context.setenv("LAYER", "process")
         for key in ("SHARED_ONLY", "T212_ONLY", "PROFILE_ONLY", "DEFAULT_ONLY", "RUNTIME_ONLY"):
             context.delenv(key, raising=False)
-        ipo_common.load_t212_environment(str(secrets), profile="asset", config_file=str(conf), provider_file=str(prov))
+        t212_common.load_t212_environment(str(secrets), profile="asset", config_file=str(conf), provider_file=str(prov))
         assert os.environ["LAYER"] == "process"
         assert os.environ["T212_ONLY"] == "yes"
         assert os.environ["SHARED_ONLY"] == "yes"

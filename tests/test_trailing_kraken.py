@@ -913,7 +913,9 @@ class TestAdoption(_XStockBase):
         self.assertTrue(s.s["adopted"])
 
     def test_it_does_not_adopt_over_a_cycle_in_progress(self):
-        with open(_xstock_strategy.state_path_for(self.PAIR), "w") as f:
+        sp = _xstock_strategy.state_path_for(self.PAIR)
+        os.makedirs(os.path.dirname(sp), exist_ok=True)
+        with open(sp, "w") as f:
             json.dump({"cycle": 3, "qty": 2.46, "cost": 150.0, "spent": 150.0,
                        "dca_buys": 1, "orders": []}, f)
         s = self._strategy(FakeKrakenXStock(bal={"TSTX": "99"}))

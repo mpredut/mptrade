@@ -1333,13 +1333,13 @@ def test_unified_external_macro_collectors_four_pillar_guards_and_venue_runtime_
 
     # Area 3: Parameterized Runtime State Path Resolution in cachepaths.py
     ws_dir = os.path.join(temp_cache_dir, "ws")
-    for v_name, sub_dir in (("kraken", "kraken"), ("hyperliquid", "hyperliquid"), ("t212", "t212")):
-        os.makedirs(os.path.join(ws_dir, sub_dir), exist_ok=True)
+    for v_name in ("kraken", "hyperliquid", "t212"):
+        os.makedirs(os.path.join(ws_dir, "statedb", "bots", v_name), exist_ok=True)
     assert resolve_venue_runtime_dir("binance", cache_dir="cachedb") == "cachedb"
     assert resolve_venue_runtime_dir("binance", cache_dir=temp_cache_dir) == temp_cache_dir
-    assert resolve_venue_runtime_dir("kraken", workspace_dir=ws_dir) == os.path.join(ws_dir, "kraken")
-    assert resolve_venue_runtime_dir("hyperliquid", workspace_dir=ws_dir) == os.path.join(ws_dir, "hyperliquid")
-    assert resolve_venue_runtime_dir("t212", workspace_dir=ws_dir) == os.path.join(ws_dir, "t212")
+    assert resolve_venue_runtime_dir("kraken", workspace_dir=ws_dir) == os.path.join(ws_dir, "statedb", "bots", "kraken")
+    assert resolve_venue_runtime_dir("hyperliquid", workspace_dir=ws_dir) == os.path.join(ws_dir, "statedb", "bots", "hyperliquid")
+    assert resolve_venue_runtime_dir("t212", workspace_dir=ws_dir) == os.path.join(ws_dir, "statedb", "bots", "t212")
 
     assert resolve_venue_trailing_state_path("binance", cache_dir="cachedb").endswith(
         os.path.join("statedb", "bots", "trailing_state_binance.json")
@@ -1365,13 +1365,13 @@ def test_unified_external_macro_collectors_four_pillar_guards_and_venue_runtime_
     assert tm_str_flag.read_only is False
     assert tm_str_flag.data_sync_mode == "producer"
 
-    krk_st = os.path.join(ws_dir, "kraken", ".state_TAOUSD.json")
-    hl_st = os.path.join(ws_dir, "hyperliquid", ".state_HYPE_LONG.json")
+    krk_st = os.path.join(ws_dir, "statedb", "bots", "kraken", ".state_TAOUSD.json")
+    hl_st = os.path.join(ws_dir, "statedb", "bots", "hyperliquid", ".state_HYPE_LONG.json")
 
     for st_p in (
         krk_st,
         hl_st,
-        os.path.join(ws_dir, "hyperliquid", ".state_HYPE.json"),
+        os.path.join(ws_dir, "statedb", "bots", "hyperliquid", ".state_HYPE.json"),
     ):
         with open(st_p, "w", encoding="utf-8") as fh:
             fh.write("{}")
@@ -2560,7 +2560,7 @@ def test_xstock_canonical_case_coalescing_adopted_ipo_pnl_and_ob_mid_rounding(tm
         },
     )
     atomic_write_json(
-        str(ws_dir / "kraken" / ".state_SPCXxUSD.json"),
+        str(ws_dir / "statedb" / "bots" / "kraken" / ".state_SPCXxUSD.json"),
         {
             "cycle": 1,
             "qty": 10.22512,

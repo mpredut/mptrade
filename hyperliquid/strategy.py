@@ -68,7 +68,7 @@ HL_FEE_PCT = required_float_env("HL_FEE_PCT", _hl_default_env())
 def state_path_for(coin: str, direction: str) -> str:
     safe = safe_state_token(coin, "unknown")
     dir_safe = safe_state_token(direction, "long", lower=True)
-    return _shared_state_path_for(f"{safe}_{dir_safe}", _HERE, venue="hyperliquid")
+    return _shared_state_path_for(f"{safe}_{dir_safe}", venue="hyperliquid")
 
 
 @dataclass

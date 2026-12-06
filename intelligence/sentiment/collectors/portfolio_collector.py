@@ -52,6 +52,7 @@ from cachepaths import (
     normalize_venue_name,
     parse_cycle_state_symbol,
     resolve_cachedb_filepath,
+    resolve_venue_runtime_dir,
     resolve_workspace_dir_from_cachedb,
     split_symbol_assets,
     symbol_quote_asset,
@@ -1620,17 +1621,23 @@ class KrakenXstocksCollector(PortfolioCacheCollectorBase):
                     active_cycle_cost_px = first_pos_float(
                         cyc_entry.get("avg_cost_px"), cyc_entry.get("entry_price"), cyc_entry.get("last_buy_price")
                     )
-            if active_cycle_cost_px is None and eff_k_dir:
-                st_pair_path = os.path.join(eff_k_dir, cycle_state_filename(primary_xpair))
-                if os.path.exists(st_pair_path) and isinstance(st_pair_d := _rj(st_pair_path), dict):
-                    st_q = safe_nonneg_float(st_pair_d.get("qty"), default=0.0) or 0.0
-                    st_c = first_pos_float(st_pair_d.get("cost_usd"), st_pair_d.get("cost"), default=0.0) or 0.0
-                    if st_q > 1e-4:
-                        active_cycle_cost_px = first_pos_float(
-                            (st_c / st_q) if st_c > 0.0 else None,
-                            st_pair_d.get("entry_price"),
-                            st_pair_d.get("last_buy_price"),
-                        )
+            if active_cycle_cost_px is None:
+                cand_st_dirs = [resolve_venue_runtime_dir("kraken", cache_dir=eff_cachedb)]
+                if eff_k_dir and eff_k_dir not in cand_st_dirs:
+                    cand_st_dirs.append(eff_k_dir)
+                for st_d in cand_st_dirs:
+                    st_pair_path = os.path.join(st_d, cycle_state_filename(primary_xpair))
+                    if os.path.exists(st_pair_path) and isinstance(st_pair_d := _rj(st_pair_path), dict):
+                        st_q = safe_nonneg_float(st_pair_d.get("qty"), default=0.0) or 0.0
+                        st_c = first_pos_float(st_pair_d.get("cost_usd"), st_pair_d.get("cost"), default=0.0) or 0.0
+                        if st_q > 1e-4:
+                            active_cycle_cost_px = first_pos_float(
+                                (st_c / st_q) if st_c > 0.0 else None,
+                                st_pair_d.get("entry_price"),
+                                st_pair_d.get("last_buy_price"),
+                            )
+                            if active_cycle_cost_px is not None:
+                                break
         alloc_px = active_cycle_cost_px or static_alloc_px
         xpair_px = (
             resolve_symbol_price(primary_xpair, eff_pt)

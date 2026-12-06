@@ -63,12 +63,13 @@ from cachepaths import (
     AUTO_ORDER_INTENTS_STATE_FILENAME,
     CACHE_CURRENT_PRICE_FILENAME,
     CACHE_LONG_HORIZON_FILENAME,
-    VENUE_RUNTIME_DIR_MAP,
     clean_symbol_key,
     cycle_state_filename,
     is_equity_venue_or_suffix,
     normalize_venue_name,
     resolve_cachedb_filepath,
+    resolve_venue_runtime_dir,
+    venue_capabilities,
 )
 from instrument import (
     load_tradable_instruments,
@@ -731,10 +732,10 @@ class AutonomousIntentGateway:
     ) -> Optional[float]:
         """Resolve active unit cost basis for a tokenized equity from trade-cache fills, falling back to venue cycle state or config."""
         ven = normalize_venue_name(venue) or ""
-        rel_dir = VENUE_RUNTIME_DIR_MAP.get(ven, ven)
-        if not rel_dir:
+        caps = venue_capabilities(ven)
+        if not ven or not caps.runtime_state_dir:
             return None
-        venue_dir = os.path.join(self.workspace_dir, rel_dir)
+        state_dir = resolve_venue_runtime_dir(ven, workspace_dir=self.workspace_dir, cache_dir=self.cache_dir)
         ident = resolve_symbol_identity(symbol, venue=ven)
         wire_sym = ident.wire_symbol or ident.display_symbol or str(symbol or "").strip()
         cand_syms = tuple(dict.fromkeys((wire_sym, str(symbol or "").strip(), wire_sym.upper())))
@@ -752,7 +753,7 @@ class AutonomousIntentGateway:
         for cand_sym in cand_syms:
             if not cand_sym:
                 continue
-            st_path = os.path.join(venue_dir, cycle_state_filename(cand_sym, preserve_case=True))
+            st_path = os.path.join(state_dir, cycle_state_filename(cand_sym, preserve_case=True))
             if cachedb_exists(st_path, include_previous=True):
                 st_data = read_json_dict(st_path, default={}, recover_previous=True)
                 qty_f = safe_nonneg_float(st_data.get("qty"), default=0.0) or 0.0
@@ -765,7 +766,8 @@ class AutonomousIntentGateway:
                     )
                     if px_v is not None:
                         return px_v
-        cfg_map = load_key_value_conf(venue_dir, root_dir=venue_dir)
+        cfg_dir = os.path.join(self.workspace_dir, caps.code_dir) if (self.workspace_dir and caps.code_dir) else state_dir
+        cfg_map = load_key_value_conf(cfg_dir, root_dir=cfg_dir)
         for raw_spec in split_csv(cfg_map.get("xstock_active_pairs") or ""):
             raw_p, _, raw_c = raw_spec.partition(":")
             norm_p = resolve_kraken_tokenized_pair(raw_p.strip())[0] if raw_p.strip() else ""
@@ -808,13 +810,12 @@ class AutonomousIntentGateway:
 
         cost_px: Optional[float] = None
         ven = normalize_venue_name(venue) or ""
-        rel_dir = VENUE_RUNTIME_DIR_MAP.get(ven, ven)
-        if rel_dir and self.workspace_dir:
-            venue_dir = os.path.join(self.workspace_dir, rel_dir)
+        if ven and self.workspace_dir:
+            state_dir = resolve_venue_runtime_dir(ven, workspace_dir=self.workspace_dir, cache_dir=self.cache_dir)
             for cand in dict.fromkeys((sym_raw, sym_u)):
                 if not cand:
                     continue
-                st_path = os.path.join(venue_dir, cycle_state_filename(cand, preserve_case=True))
+                st_path = os.path.join(state_dir, cycle_state_filename(cand, preserve_case=True))
                 if cachedb_exists(st_path, include_previous=True):
                     st_data = read_json_dict(st_path, default={}, recover_previous=True)
                     qty_f = safe_nonneg_float(st_data.get("qty"), default=0.0) or 0.0

@@ -51,8 +51,8 @@ _replay_mod = load_local_module(T212_DIR, "replay", module_key="t212_backtest_re
 run_replay = _replay_mod.run_replay
 StratParams = _replay_mod._strat.StratParams
 _md_mod = _replay_mod._md
-_ipo_common_mod = load_local_module(T212_DIR, "ipo_common", module_key="t212_ipo_common")
-_load_isolated_t212_cfg = _ipo_common_mod.load_isolated_t212_cfg
+_common_mod = load_local_module(T212_DIR, "common", module_key="t212_common")
+_load_isolated_t212_cfg = _common_mod.load_isolated_t212_cfg
 
 
 def fetch_yahoo_candles(

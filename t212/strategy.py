@@ -36,12 +36,12 @@ from botcore import (  # noqa: E402
     safe_nonneg_float,
     safe_pos_float,
 )
-ensure_local_module_priority(_HERE, "ipo_common", "market_data", "t212_broker_lifecycle", "t212_client")
+ensure_local_module_priority(_HERE, "common", "market_data", "t212_broker_lifecycle", "t212_client")
 
 from typing import Any  # noqa: E402
 from cachepaths import canonical_base_asset  # noqa: E402
 from pricewindow import vol_pct_to_ratio  # noqa: E402
-from ipo_common import notify  # noqa: E402
+from common import notify  # noqa: E402
 from market_data import get_eur_usd, get_usd_ron, get_price_usd, trend_slope_pct  # noqa: E402
 from t212_broker_lifecycle import (  # noqa: E402,F401
     T212BrokerLifecycleMixin,
@@ -76,7 +76,7 @@ def log(msg: str) -> None:
 
 
 def state_path_for(ticker: str) -> str:
-    return _shared_state_path_for(ticker, _HERE, venue="t212")
+    return _shared_state_path_for(ticker, venue="t212")
 
 
 @dataclass

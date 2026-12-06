@@ -43,11 +43,11 @@ from botcore import (  # noqa: E402
     single_instance,
     touch_module_heartbeat,
 )
-ensure_local_module_priority(_HERE, "ipo_common", "listing_watcher", "strategy", "t212_client")
+ensure_local_module_priority(_HERE, "common", "listing_watcher", "strategy", "t212_client")
 from cachepaths import clean_symbol_key  # noqa: E402
 from credentials import t212_credentials  # noqa: E402
 from instrument_registry import disabled_registry_symbols  # noqa: E402
-from ipo_common import (  # noqa: E402
+from common import (  # noqa: E402
     build_t212_client_from_env,
     discover_t212_profiles,
     load_t212_environment,

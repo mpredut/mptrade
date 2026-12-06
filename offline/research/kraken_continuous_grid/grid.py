@@ -42,7 +42,7 @@ from offline.backtests.datasets import load_ohlc_tuples_csv  # noqa: E402
 from offline.research.kraken_continuous_grid.report import _matches_known_spec  # noqa: E402
 
 load_isolated_kraken_cfg = load_local_module(
-    os.path.join(ROOT, "kraken"), "kraken_common", module_key="kraken_common"
+    os.path.join(ROOT, "kraken"), "common", module_key="kraken_common"
 ).load_isolated_kraken_cfg
 _KRAKEN_CFG = load_isolated_kraken_cfg(os.path.join(ROOT, "kraken"))
 

@@ -58,6 +58,7 @@ from cachepaths import (
     price_cache_filename_variants,
     resolve_cache_dir_path,
     resolve_cachedb_filepath,
+    resolve_venue_runtime_dir,
 )
 Cache24PriceManager: Any = None
 Cache365PriceManager: Any = None
@@ -1041,7 +1042,7 @@ def load_fleet_microstructure_snapshots(
 
 
 def _iter_t212_state_files(workspace_dir: str) -> List[Tuple[str, str]]:
-    if not os.path.isdir(t212_dir := os.path.join(workspace_dir, "t212")):
+    if not os.path.isdir(t212_dir := resolve_venue_runtime_dir("t212", workspace_dir=workspace_dir)):
         return []
     out: List[Tuple[str, str]] = []
     for st_path in sorted(_glob.glob(os.path.join(t212_dir, ".state_*.json"))):

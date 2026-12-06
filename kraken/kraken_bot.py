@@ -42,7 +42,7 @@ from botcore import (
 )
 from cachepaths import is_kraken_tokenized_asset
 from instrument_registry import resolve_registered_symbol_case
-from kraken.kraken_common import build_kraken_client, notify
+from kraken.common import build_kraken_client, notify
 from kraken.kraken_client import KrakenClient, KrakenError
 from kraken.market_data import check_pair_listing, get_price
 from strategies.spot_engine import Strategy, StratParams
