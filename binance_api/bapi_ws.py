@@ -408,27 +408,30 @@ class BinanceAccountStream(AsyncReconnectStreamBase):
 
             await ws.send(encode_json_payload({"id": "sub", "method": "userDataStream.subscribe"}))
             self._mark_event()
-            last_keepalive = last_ping = time.time()
+            last_keepalive = last_ping = time.monotonic()
 
             while not self._stop_event.is_set():
-                now = time.time()
-                if now < last_keepalive:
-                    last_keepalive = now
-                if now < last_ping:
-                    last_ping = now
-                if now - last_keepalive >= self.keepalive_sec:
+                now_mono = time.monotonic()
+                with self._health_lock:
+                    last_ev_mono = self._last_event_mono
+                if last_ev_mono > 0.0 and (now_mono - last_ev_mono) > self.loss_timeout_sec:
+                    self._mark_unhealthy()
+                    raise RuntimeError(
+                        f"account stream silent for {now_mono - last_ev_mono:.1f}s (> {self.loss_timeout_sec:.1f}s)"
+                    )
+                if now_mono - last_keepalive >= self.keepalive_sec:
                     # Query session.status rather than re-sending session.logon, which replaces
                     # the authenticated session and triggers eventStreamTerminated on Binance WS-API v3.
                     await ws.send(encode_json_payload({"id": "keepalive", "method": "session.status"}))
-                    last_keepalive = now
+                    last_keepalive = now_mono
                 ping_interval = max(1.0, self.loss_timeout_sec / 2.0)
-                if now - last_ping >= ping_interval:
+                if now_mono - last_ping >= ping_interval:
                     await ws.send(encode_json_payload({"id": "ping", "method": "ping"}))
-                    last_ping = now
+                    last_ping = now_mono
 
                 recv_timeout = min(
                     safe_pos_float(WS_USERDATA_RECV_TIMEOUT, 0.0) or 0.0,
-                    max(1.0, ping_interval - max(0.0, time.time() - last_ping)),
+                    max(1.0, ping_interval - max(0.0, time.monotonic() - last_ping)),
                 )
                 try:
                     raw = await asyncio.wait_for(ws.recv(), timeout=recv_timeout)
@@ -447,7 +450,10 @@ class BinanceAccountStream(AsyncReconnectStreamBase):
                 logger.debug("[WS RAW] %s", str(raw)[:200])
                 kind, payload = self._classify(event)
                 if kind == "ping":
-                    self._mark_event()
+                    if event.get("status") in (None, 200):
+                        self._mark_event()
+                    else:
+                        logger.warning("[WS] Non-200 ping response on account stream: %s", event)
                     continue
                 if kind == "response":
                     if event.get("status") not in (None, 200):

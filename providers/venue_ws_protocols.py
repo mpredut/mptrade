@@ -20,6 +20,7 @@ from botcore import (
     clean_order_id,
     clean_scalar_str,
     clean_upper_scalar,
+    exact_nonneg_int,
     exact_pos_int,
     extract_order_id,
     extract_order_price,
@@ -332,14 +333,14 @@ class KrakenWsLedgerMixin(VenueWsProtocolInterface):
                 leg
                 for leg in legs
                 if (q_asset := clean_upper_scalar(leg.get("asset"))) is not None
-                and q_asset in cls._KRAKEN_QUOTE_ASSETS
+                and _strip_kraken_asset_suffixes(q_asset) in cls._KRAKEN_QUOTE_ASSETS
             ]
             base_legs = [
                 leg
                 for leg in legs
                 if leg not in quote_legs
                 and (b_asset := clean_upper_scalar(leg.get("asset"))) is not None
-                and b_asset not in cls._KRAKEN_QUOTE_ASSETS
+                and _strip_kraken_asset_suffixes(b_asset) not in cls._KRAKEN_QUOTE_ASSETS
             ]
             if len(quote_legs) != 1 or len(base_legs) != 1:
                 continue
@@ -352,7 +353,7 @@ class KrakenWsLedgerMixin(VenueWsProtocolInterface):
             if ba is None or qa is None or ba == 0.0 or qa == 0.0:
                 continue
             raw_asset = str(base["asset"]).strip()
-            quote_ccy = cls._KRAKEN_QUOTE_ASSETS[str(quote["asset"]).strip().upper()]
+            quote_ccy = cls._KRAKEN_QUOTE_ASSETS[_strip_kraken_asset_suffixes(str(quote["asset"]).strip().upper())]
             if is_readonly_xstock_symbol(raw_asset):
                 raw_base = ensure_xstock_asset(raw_asset) or raw_asset
                 raw_symbol = ensure_xstock_pair(raw_base, quote=quote_ccy)
@@ -407,8 +408,27 @@ class KrakenWsLedgerMixin(VenueWsProtocolInterface):
             return {}
         now_s = time.time()
         start_s = max(0, math.trunc(now_s - min(lb_sec, now_s)))
-        res = client._private("Ledgers", {"start": start_s}, fresh=True)
-        fills = cls.ledger_to_fills((res or {}).get("ledger", {}) or {})
+        merged_ledger: dict[str, Any] = {}
+        ofs = 0
+        for _ in range(20):
+            params: dict[str, Any] = {"start": start_s}
+            if ofs > 0:
+                params["ofs"] = ofs
+            res = client._private("Ledgers", params, fresh=True)
+            if not isinstance(res, dict):
+                break
+            page = res.get("ledger")
+            if not isinstance(page, dict) or not page:
+                break
+            prev_len = len(merged_ledger)
+            merged_ledger.update(page)
+            total_count = exact_nonneg_int(res.get("count"), default=None)
+            if len(page) < 50 or len(merged_ledger) == prev_len:
+                break
+            if total_count is not None and len(merged_ledger) >= total_count:
+                break
+            ofs += len(page)
+        fills = cls.ledger_to_fills(merged_ledger)
         by_sym: dict[str, list[dict]] = {s: [] for s in (norm_pairs or ()) if s != "*"}
         for f in fills:
             matched_sym = cls.match_configured_pair(f.get("symbol"), pairs=norm_pairs)

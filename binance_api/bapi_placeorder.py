@@ -2,6 +2,7 @@ import os
 import time
 import threading
 from dataclasses import dataclass
+from decimal import ROUND_DOWN, ROUND_UP
 
 # Binance
 from binance.exceptions import BinanceAPIException
@@ -37,6 +38,7 @@ from .bapi import _normalize_side
 from .bapi_client import client
 from providers.order_ohlc_utils import (
     compute_post_only_maker_price,
+    is_definitive_venue_refusal,
     is_post_only_cross_refusal,
     resolve_market_flag,
 )
@@ -48,6 +50,7 @@ from providers.quantity import (
     decimal_places,
     fee_cap_quantity,
     format_fixed_decimal,
+    quantize_price_to_tick,
 )
 from providers.strategy_executor import SubmissionRefused
 import account_cache_health
@@ -307,6 +310,31 @@ def _consume_account_cache_submit_permit(
             raise SubmissionRefused("account_cache_not_fresh")
 
 
+_DEFINITIVE_BINANCE_API_REFUSAL_CODES = frozenset({
+    -1013,  # INVALID_MESSAGE / FILTER_FAILURE
+    -1014,  # UNKNOWN_ORDER_COMPOSITION
+    -1015,  # TOO_MANY_ORDERS
+    -1100,  # ILLEGAL_CHARS
+    -1102,  # MANDATORY_PARAM_EMPTY_OR_MALFORMED
+    -1111,  # BAD_PRECISION
+    -1116,  # INVALID_ORDER_TYPE
+    -1117,  # INVALID_SIDE
+    -1121,  # BAD_SYMBOL
+    -2010,  # NEW_ORDER_REJECTED
+    -2014,  # BAD_API_KEY_FMT
+    -2015,  # REJECTED_MBX_KEY
+    -2026,  # ORDER_ARCHIVED
+})
+
+
+def _is_definitive_binance_api_refusal(exc: object) -> bool:
+    """Return True when a ``BinanceAPIException`` proves the order was rejected without resting."""
+    code = getattr(exc, "code", None)
+    if isinstance(code, int) and not isinstance(code, bool) and code in _DEFINITIVE_BINANCE_API_REFUSAL_CODES:
+        return True
+    return is_definitive_venue_refusal(exc)
+
+
 def _step_binance_post_only_price(side: str, price_f: float, symbol: str, target_client, cache_permit=None) -> float:
     """Step ``price_f`` onto the passive Maker side after a ``LIMIT_MAKER`` crossing rejection."""
     tick_size = 0.0
@@ -328,13 +356,19 @@ def _step_binance_post_only_price(side: str, price_f: float, symbol: str, target
                 )
         except Exception:
             tick_size = 0.0
-    dec = min(decimal_places(tick_size), 18) if tick_size > 0.0 else 8
+    side_u = _normalize_side(side)
+    rounding = ROUND_DOWN if side_u == "BUY" else ROUND_UP
+    round_fn = (
+        (lambda p: safe_pos_float(quantize_price_to_tick(p, tick_size, rounding=rounding), default=0.0) or 0.0)
+        if tick_size > 0.0
+        else (lambda p: round(p, 8))
+    )
     return compute_post_only_maker_price(
         side,
         price_f,
         current_price=ProviderSsotBridgeMixin.read_passive_ssot_current_price(symbol),
         tick_size=tick_size,
-        round_price_fn=lambda p: round(p, dec),
+        round_price_fn=round_fn,
     )
 
 
@@ -399,8 +433,10 @@ def _submit_binance_order(order_type, symbol, qty, *, price=None, market=False,
         if not post_only_flag and getattr(target_client, "_post_only_limit_installed", False):
             submit_kwargs["post_only"] = False
     if cache_permit is None:
-        if side not in {"BUY", "SELL"} or not cfg.is_trade_enabled():
+        if side not in {"BUY", "SELL"}:
             return None
+        if not cfg.is_trade_enabled():
+            raise SubmissionRefused("trading_disabled")
         if side == "SELL":
             try:
                 require_account_cache_for_submit()
@@ -449,6 +485,8 @@ def _submit_binance_order(order_type, symbol, qty, *, price=None, market=False,
             if getattr(exc, "code", None) == -2021:
                 raise SubmissionRefused("replace_cancel_only") from exc
             print(f"Binance {side} cancelReplace failed: {exc}")
+            if _is_definitive_binance_api_refusal(exc):
+                raise SubmissionRefused(f"binance_api_rejected:{getattr(exc, 'code', '')}:{exc}") from exc
             return None
         fields = _extract_cancel_replace_fields(raw_cr)
         cancel_res = clean_upper_scalar(fields.get("cancelResult"))
@@ -478,6 +516,8 @@ def _submit_binance_order(order_type, symbol, qty, *, price=None, market=False,
         )
         if not (retry_px > 0.0 and retry_px != price_f):
             print(f"Binance {side} submission failed: {exc}")
+            if _is_definitive_binance_api_refusal(exc):
+                raise SubmissionRefused(f"binance_api_rejected:{getattr(exc, 'code', '')}:{exc}") from exc
             return None
         print(
             f"[Binance] Post-only LIMIT_MAKER crossed book ({exc}); "
@@ -488,6 +528,8 @@ def _submit_binance_order(order_type, symbol, qty, *, price=None, market=False,
             order = method(**submit_kwargs, newClientOrderId=client_order_id)
         except BinanceAPIException as retry_exc:
             print(f"Binance {side} submission failed after post-only step-back: {retry_exc}")
+            if _is_definitive_binance_api_refusal(retry_exc):
+                raise SubmissionRefused(f"binance_api_rejected:{getattr(retry_exc, 'code', '')}:{retry_exc}") from retry_exc
             return None
     if order:
         oid_label = extract_order_id(order, default=None) or (
@@ -558,7 +600,8 @@ def adjust_price_and_cancel_opposite(order_type, symbol, price, cancel_opposite=
     try:
         info = api.client.get_symbol_info(sym_str)
         rules = BinanceOrderRules.from_symbol_info(info)
-        return round(price, min(decimal_places(rules.tick_size), 18))
+        rounding = ROUND_DOWN if order_type == "BUY" else ROUND_UP
+        return safe_pos_float(quantize_price_to_tick(price, rules.tick_size, rounding=rounding), default=round(price, 8)) or round(price, 8)
     except Exception:
         return round(price, 8)
 
@@ -658,4 +701,6 @@ def place_order_mechanics(order_type, symbol, price, qty, force=False,
         return None
     except BinanceAPIException as e:
         print(f"Error placing {order_type} order (mechanics): {e}")
+        if _is_definitive_binance_api_refusal(e):
+            raise SubmissionRefused(f"binance_api_rejected:{getattr(e, 'code', '')}:{e}") from e
         return None

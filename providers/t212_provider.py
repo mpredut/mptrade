@@ -594,11 +594,19 @@ class T212Provider(MarketDataProvider):
             except Exception as e:  # noqa: BLE001
                 print(f"[T212] all_balances open_orders check: {e}")
         for t_u in all_tickers:
-            tot_q = held_qty.get(t_u, 0.0)
+            matched_hk = (
+                t_u
+                if t_u in held_qty
+                else next((hk for hk in held_qty if _t212_tickers_match(hk, t_u)), None)
+            )
+            tot_q = held_qty.get(matched_hk, 0.0) if matched_hk is not None else 0.0
             if tot_q <= 0.0:
                 out[t_u] = (0.0, 0.0)
                 continue
-            sell_q = open_sell_by_ticker.get(t_u, 0.0)
+            sell_q = open_sell_by_ticker.get(
+                t_u,
+                open_sell_by_ticker.get(matched_hk, 0.0) if matched_hk is not None else 0.0,
+            )
             out[t_u] = (
                 max(0.0, round(tot_q - sell_q, 6)),
                 (sell_q if open_orders_ok else None),
@@ -660,20 +668,20 @@ class T212Provider(MarketDataProvider):
     def _signed_qty(side: str, qty: float) -> float:
         side_u = normalize_side(side, require_str=True)
         if not side_u:
-            raise ProviderError(f"invalid T212 side: {side!r}")
+            raise SubmissionRefused(f"invalid T212 side: {side!r}")
         raw_f = safe_pos_float(qty, default=None)
         if raw_f is None:
-            raise ProviderError(f"invalid T212 quantity: {qty!r}")
+            raise SubmissionRefused(f"invalid T212 quantity: {qty!r}")
         qty_f = round(raw_f, _VOLUME_DECIMALS)
         if safe_pos_float(qty_f, default=0.0) < _ORDER_MIN:
-            raise ProviderError(f"invalid T212 quantity: {qty!r}")
+            raise SubmissionRefused(f"invalid T212 quantity: {qty!r}")
         return qty_f if side_u == "BUY" else -qty_f
 
     def _send_order(self, symbol: str, side: str, qty: float,
                     price: Optional[float], *, market: bool,
                     order_validity: Optional[str] = None) -> tuple[int, dict]:
         if (sym_clean := clean_scalar_str(symbol)) is None:
-            raise ProviderError(f"invalid T212 symbol: {symbol!r}")
+            raise SubmissionRefused(f"invalid T212 symbol: {symbol!r}")
         symbol = sym_clean
         signed = self._signed_qty(side, qty)
         if _parse_bool_flag(market, False):
@@ -694,10 +702,10 @@ class T212Provider(MarketDataProvider):
                     return self._client().place_market_order(symbol, retry_qty, extended_hours=False)
             return status, data
         if price is None:
-            raise ProviderError("a T212 LIMIT order requires a price")
+            raise SubmissionRefused("a T212 LIMIT order requires a price")
         price_f = safe_pos_float(price, default=None)
         if price_f is None:
-            raise ProviderError(f"invalid T212 price: {price!r}")
+            raise SubmissionRefused(f"invalid T212 price: {price!r}")
         configured = (
             order_validity
             if order_validity is not None
@@ -713,9 +721,9 @@ class T212Provider(MarketDataProvider):
             )
         )
         if (validity := clean_upper_scalar(configured)) is None:
-            raise ProviderError("T212_ORDER_VALIDITY is mandatory for limit orders")
+            raise SubmissionRefused("T212_ORDER_VALIDITY is mandatory for limit orders")
         if validity not in {"DAY", "GOOD_TILL_CANCEL"}:
-            raise ProviderError(f"T212_ORDER_VALIDITY invalid: {validity!r}")
+            raise SubmissionRefused(f"T212_ORDER_VALIDITY invalid: {validity!r}")
         return self._client().place_limit_order(symbol, signed, price_f, validity=validity)
 
     def _execute_t212_order(
@@ -738,6 +746,8 @@ class T212Provider(MarketDataProvider):
             status, data = self._send_order(symbol, side, rounded_qty, price, **send_kw)
         except ProviderError:
             raise
+        except ValueError as e:
+            raise SubmissionRefused(f"{caller}({symbol}): {e}") from e
         except Exception as e:  # noqa: BLE001
             raise ProviderError(f"{caller}({symbol}): {e}") from e
         if status not in (200, 201):
@@ -784,8 +794,7 @@ class T212Provider(MarketDataProvider):
                      client_order_id: Optional[str] = None) -> str:
         """Place strictly for the generic engine without bypassing the live gate."""
         del kind, client_order_id
-        if not self.execution_enabled():
-            raise ProviderError("T212_LIVE_ORDERS is not true; the real order is blocked")
+        self._require_execution_enabled("T212_LIVE_ORDERS is not true; the real order is blocked")
         data, order_id = self._execute_t212_order(
             symbol,
             side,

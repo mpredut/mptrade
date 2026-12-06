@@ -2051,4 +2051,54 @@ def test_audit_hl_partial_fill_preserves_orig_qty_and_replace_post_only_refusal(
     prov._invalidate_fills_cache("HYPEUSDC")  # must swallow best-effort cache error without raising
 
 
+def test_wave_e_hl_injected_client_address_and_presubmit_refusals(monkeypatch):
+    """Wave E: HL balance/reconcile/status reads honor injected client.address and pre-wire checks raise SubmissionRefused."""
+    from providers.strategy_executor import SubmissionRefused
+
+    seen_addrs: list[tuple[str, str]] = []
+    fake_info = SimpleNamespace(
+        spot_user_state=lambda addr: (
+            seen_addrs.append(("spot_user_state", addr))
+            or {"balances": [{"coin": "USDC", "total": "100.0", "hold": "10.0"}]}
+        ),
+        query_order_by_cloid=lambda addr, _cloid: (
+            seen_addrs.append(("query_order_by_cloid", addr)) or {"status": "unknownOid"}
+        ),
+        query_order_by_oid=lambda addr, _oid: (
+            seen_addrs.append(("query_order_by_oid", addr))
+            or {"status": "order", "order": {"status": "open", "order": {"sz": "1.0", "origSz": "1.0", "limitPx": "20.0"}}}
+        ),
+        user_fills=lambda addr: [],
+    )
+    injected_cli = SimpleNamespace(address="0x1111111111111111111111111111111111111111", info=fake_info)
+    hp = HyperliquidProvider(token="HYPE", client=injected_cli, live_enabled=False)
+    monkeypatch.setattr(hp, "_hl_env_map", lambda: {})
+    monkeypatch.setattr(hp, "_pair", lambda: "@107")
+
+    assert hp.free_and_locked_balance("USDC") == pytest.approx((90.0, 10.0))
+    all_b = hp.all_free_and_locked_balances(["USDC"])
+    assert all_b is not None and all_b["USDC"] == pytest.approx((90.0, 10.0))
+    assert hp.order_by_client_id("HYPEUSDC", "CID_1") is None
+    st = hp.order_status("HYPEUSDC", "12345")
+    assert st.status == "open"
+    assert [op for op, _ in seen_addrs] == [
+        "spot_user_state",
+        "spot_user_state",
+        "query_order_by_cloid",
+        "query_order_by_oid",
+    ]
+    assert all(a == "0x1111111111111111111111111111111111111111" for _, a in seen_addrs)
+
+    # Pre-wire refusals raise SubmissionRefused (subclass of ProviderError)
+    with pytest.raises(SubmissionRefused, match="HL_LIVE_ORDERS=false"):
+        hp.submit_order("HYPEUSDC", "BUY", 1.0, price=20.0)
+    with pytest.raises(SubmissionRefused, match="insufficient USDC balance"):
+        hp.preflight_order("HYPEUSDC", "BUY", 10.0, price=20.0)
+    hp_live = HyperliquidProvider(token="HYPE", client=injected_cli, live_enabled=True)
+    monkeypatch.setattr(hp_live, "_hl_env_map", lambda: {})
+    with pytest.raises(SubmissionRefused, match="HL_SECRET_KEY missing"):
+        hp_live._signer()
+
+
+
 

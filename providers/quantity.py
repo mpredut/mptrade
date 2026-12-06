@@ -6,7 +6,7 @@ Disk trade-cache lookups live in ``providers/portfolio_state_store.py``.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
 import logging
 import math
 import time
@@ -930,6 +930,18 @@ def _decimal(value, *, name: str, allow_zero: bool = True) -> Decimal:
     return parsed
 
 
+def quantize_price_to_tick(
+    price: Decimal | str | int | float,
+    tick_size: Decimal | str | int | float,
+    *,
+    rounding: str = ROUND_DOWN,
+) -> Decimal:
+    """Quantize ``price`` onto an exact multiple of positive ``tick_size``."""
+    tick = _decimal(tick_size, name="tickSize", allow_zero=False)
+    px = _decimal(price, name="price", allow_zero=False)
+    return (px / tick).to_integral_value(rounding=rounding) * tick
+
+
 @dataclass(frozen=True)
 class BinanceOrderRules:
     tick_size: Decimal
@@ -1031,9 +1043,7 @@ class BinanceOrderRules:
         if not market:
             if self.tick_size <= 0:
                 raise BinanceFilterError("filter step must be positive")
-            normalized_price = (
-                _decimal(price, name="price", allow_zero=False) / self.tick_size
-            ).to_integral_value(rounding=ROUND_DOWN) * self.tick_size
+            normalized_price = quantize_price_to_tick(price, self.tick_size, rounding=ROUND_DOWN)
             if normalized_price <= 0 or normalized_price < self.min_price or (self.max_price > 0 and normalized_price > self.max_price):
                 raise BinanceFilterError(
                     f"price {normalized_price} violates [{self.min_price}, {self.max_price or 'unbounded'}]"

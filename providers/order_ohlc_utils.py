@@ -105,11 +105,63 @@ POST_ONLY_CROSS_TOKENS: tuple[str, ...] = (
     "badalopx",
 )
 
+INTERNAL_NON_REFUSAL_ERROR_TOKENS: tuple[str, ...] = (
+    "invalid order_id",
+    "invalid order id",
+    "invalid order payload",
+    "invalid order status",
+    "invalid order sizes",
+    "invalid order cache",
+    "invalid order row",
+    "invalid order_min",
+    "invalid order side",
+    "failed to fetch tick size",
+    "insufficient completed",
+    "not enough data",
+    "not enough history",
+    "not enough bars",
+    "not enough candles",
+)
+
+DEFINITIVE_REFUSAL_TOKENS: tuple[str, ...] = (
+    "insufficient",
+    "not enough",
+    "minimum value",
+    "min value",
+    "order minimum",
+    "order has zero size",
+    "volume minimum",
+    "cost minimum",
+    "invalid price",
+    "invalid size",
+    "eorder:invalid order",
+    "invalid order:",
+    "invalid order type",
+    "invalid order size",
+    "invalid order price",
+    "invalid arguments",
+    "permission denied",
+    "positions limit exceeded",
+    "tick size",
+    "could not immediately match",
+    "price must be",
+    "too far from",
+    *POST_ONLY_CROSS_TOKENS,
+)
+
 
 def is_post_only_cross_refusal(error: object) -> bool:
     """Return True when a venue error indicates a post-only order would cross the book."""
     text = str(error or "").lower()
     return any(token in text for token in POST_ONLY_CROSS_TOKENS)
+
+
+def is_definitive_venue_refusal(error: object) -> bool:
+    """Return True when a venue error message indicates a permanent order rejection."""
+    text = str(error or "").lower()
+    if any(token in text for token in INTERNAL_NON_REFUSAL_ERROR_TOKENS):
+        return False
+    return any(token in text for token in DEFINITIVE_REFUSAL_TOKENS)
 
 
 def compute_post_only_maker_price(

@@ -7559,7 +7559,7 @@ def test_wave42_scalar_ssot_replay_metrics_spot_replay_ohlc_binance_and_t212_bor
         "_get_placeorder",
         lambda: SimpleNamespace(place_order_mechanics=lambda *a, **kw: (captured_po_kw.update(kw) or {"orderId": 11})),
     )
-    bp.place_order("BTCUSDC", "BUY", 100.0, 1.0, cache_permit="p1", kind="null", motivation="reentry_buy")
+    bp.place_order("BTCUSDC", "BUY", 100.0, 1.0, cache_permit="p1", kind="null", motivation="reentry_buy", live_enabled=True)
     assert captured_po_kw["kind"] == "reentry_buy"
 
     seen_timeouts: list[float] = []

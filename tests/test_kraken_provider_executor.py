@@ -1890,3 +1890,82 @@ def test_wave_b_kraken_buy_slippage_fee_buffer():
     assert kp.fee_cap_quantity("HYPEUSD", "BUY", 25.0, 4.0) == pytest.approx(4.0 * 0.995)
     assert kp.fee_cap_quantity("HYPEUSD", "SELL", 25.0, 4.0) == pytest.approx(4.0)
 
+
+def test_wave_e_kraken_replace_classification_suffixed_balances_and_ledger_pagination():
+    """Wave E: replace_order classifies timeout/post-only/permission-denied cleanly, all_free_and_locked_balances aggregates unrequested .F balances, and Ledgers supports ZUSD.F quote legs + ofs pagination."""
+    from providers.venue_ws_protocols import KrakenWsLedgerMixin
+
+    # 1. replace_order: timeout -> None (no fallback), post-only -> SubmissionRefused(kraken_replace_rejected), permission denied -> fallback
+    fb_calls: list[str] = []
+    fb_cli = SimpleNamespace(amend_order=lambda txid, px, sym, post_only=True: (fb_calls.append(txid) or {"amend_id": "OA-FB-1"}))
+
+    class _AmendCli:
+        def __init__(self, exc=None):
+            self._exc = exc
+
+        def amend_order(self, txid, px, sym, post_only=True):
+            if self._exc is not None:
+                raise self._exc
+            return {"amend_id": "OA-1"}
+
+    kp_to = KrakenProvider(client=_AmendCli(TimeoutError("read timed out")), live_enabled=True)
+    kp_to._bot_fallback_cli = fb_cli
+    assert kp_to.replace_order("HYPEUSD", "O-1", "SELL", 25.5, 2.0, replaces_qty=2.0) is None
+    assert fb_calls == []
+
+    kp_po = KrakenProvider(client=_AmendCli(KrakenError(["EOrder:Post only order"])), live_enabled=True)
+    kp_po._bot_fallback_cli = fb_cli
+    with pytest.raises(SubmissionRefused, match="kraken_replace_rejected"):
+        kp_po.replace_order("HYPEUSD", "O-1", "SELL", 25.5, 2.0, replaces_qty=2.0)
+    assert fb_calls == []
+
+    kp_perm = KrakenProvider(client=_AmendCli(KrakenError(["EGeneral:Permission denied"])), live_enabled=True)
+    kp_perm._auto_cli = kp_perm._cli
+    kp_perm._bot_fallback_cli = fb_cli
+    out_fb = kp_perm.replace_order("HYPEUSD", "O-1", "SELL", 25.5, 2.0, replaces_qty=2.0)
+    assert out_fb and out_fb["amend_id"] == "OA-FB-1"
+    assert fb_calls == ["O-1"]
+
+    # 2. all_free_and_locked_balances aggregates HYPE + HYPE.F even when HYPE is NOT in assets
+    bal_cli = SimpleNamespace(
+        balance_ex=lambda: {
+            "XXBT": {"balance": "0.1", "hold_trade": "0.0"},
+            "HYPE": {"balance": "3.0", "hold_trade": "1.0"},
+            "HYPE.F": {"balance": "2.0", "hold_trade": "0.0"},
+        }
+    )
+    kp_bal = KrakenProvider(client=bal_cli, live_enabled=False)
+    all_b = kp_bal.all_free_and_locked_balances(assets=["BTC"])
+    assert all_b is not None
+    assert all_b["HYPE"] == pytest.approx((4.0, 1.0))
+
+    # 3. preflight_order raises SubmissionRefused (subclass of ProviderError) on insufficient SELL balance
+    kp_pf = KrakenProvider(client=bal_cli, live_enabled=True)
+    kp_pf.pair_precision = lambda _s: SimpleNamespace(base_asset="HYPE", volume_decimals=4, price_decimals=2, order_min=0.01)  # type: ignore[method-assign]
+    with pytest.raises(SubmissionRefused, match="insufficient funds SELL"):
+        kp_pf.preflight_order("HYPEUSD", "SELL", 10.0)
+
+    # 4. KrakenWsLedgerMixin handles ZUSD.F quote legs & ofs pagination
+    page1 = {
+        f"L{i}": {"refid": f"R{i // 2}", "asset": "HYPE.F" if i % 2 == 0 else "ZUSD.F", "amount": "1.0" if i % 2 == 0 else "-25.0", "fee": "0.0", "type": "trade", "time": 1700000000.0 + i}
+        for i in range(50)
+    }
+    page2 = {
+        "L50": {"refid": "R25", "asset": "HYPE", "amount": "2.0", "fee": "0.0", "type": "trade", "time": 1700000100.0},
+        "L51": {"refid": "R25", "asset": "ZUSD.F", "amount": "-52.0", "fee": "0.0", "type": "trade", "time": 1700000100.0},
+    }
+    seen_ofs: list[int] = []
+
+    def _ledger_priv(ep, data=None, fresh=False):
+        ofs_v = (data or {}).get("ofs", 0)
+        seen_ofs.append(ofs_v)
+        return {"ledger": page1 if ofs_v == 0 else page2, "count": 52}
+
+    by_sym = KrakenWsLedgerMixin.fetch_ledger_fills_by_symbol(
+        SimpleNamespace(_private=_ledger_priv), pairs=["HYPEUSD"], lookback_sec=86400.0
+    )
+    assert seen_ofs == [0, 50]
+    assert len(by_sym["HYPEUSD"]) == 26
+    assert any(f["orderId"] == "R25" and f["price"] == pytest.approx(26.0) for f in by_sym["HYPEUSD"])
+
+

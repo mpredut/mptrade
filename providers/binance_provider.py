@@ -476,6 +476,12 @@ class BinanceProvider(MarketDataProvider):
         enforce_business_minimum: bool = True,
         **kwargs,
     ):
+        if not self._resolve_live_order_flag(kwargs):
+            print(
+                f"[Binance][DRY] would place {side} {symbol} qty={qty} @ {price} "
+                "(real orders disabled)"
+            )
+            return None
         _po = _get_placeorder()
 
         is_market = resolve_market_flag(force=force, **kwargs)
@@ -518,7 +524,7 @@ class BinanceProvider(MarketDataProvider):
         qty: float,
         **kwargs,
     ):
-        if resolve_market_flag(**kwargs):
+        if not self.execution_enabled() or resolve_market_flag(**kwargs):
             raise SubmissionRefused("replace_not_attempted")
         return self.place_order(
             symbol,
@@ -941,6 +947,7 @@ class BinanceProvider(MarketDataProvider):
         order_type = normalize_side(side)
         if not order_type:
             raise SubmissionRefused(f"invalid_side:{side!r}")
+        self._require_execution_enabled("trading_disabled")
         is_market = _parse_bool_flag(market, False)
         permit_requested_price = price
         try:
@@ -961,34 +968,19 @@ class BinanceProvider(MarketDataProvider):
             price = None if normalized_price is None else (safe_pos_float(normalized_price, default=0.0) or 0.0)
             _po = _get_placeorder()
 
-            if is_market or price is None:
-                res = _po._submit_binance_order(
-                    order_type,
-                    symbol,
-                    qty,
-                    market=True,
-                    client_order_id=client_order_id,
-                    api_client=client,
-                    cache_permit=cache_permit,
-                    permit_requested_price=permit_requested_price,
-                    kind=kind,
-                )
-            else:
-                place_kw = {}
-                if post_only is not None:
-                    place_kw["post_only"] = _parse_bool_flag(post_only, True)
-                res = self.place_order(
-                    symbol,
-                    order_type,
-                    price,
-                    qty,
-                    force=False,
-                    client_order_id=client_order_id,
-                    cache_permit=cache_permit,
-                    permit_requested_price=permit_requested_price,
-                    kind=kind,
-                    **place_kw,
-                )
+            eff_market = bool(is_market or price is None)
+            submit_kw: dict[str, Any] = {
+                "price": None if eff_market else price,
+                "market": eff_market,
+                "client_order_id": client_order_id,
+                "api_client": client,
+                "cache_permit": cache_permit,
+                "permit_requested_price": permit_requested_price,
+                "kind": kind,
+            }
+            if not eff_market and post_only is not None:
+                submit_kw["post_only"] = _parse_bool_flag(post_only, True)
+            res = _po._submit_binance_order(order_type, symbol, qty, **submit_kw)
         except SubmissionRefused:
             raise
         except Exception as e:  # noqa: BLE001

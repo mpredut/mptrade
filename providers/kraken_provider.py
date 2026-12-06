@@ -649,13 +649,19 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
                 )
                 if not canon_k or canon_k.upper() in seen_u:
                     continue
-                found, val, hold_v = self._lookup_balance_candidates_with_hold(bal, (raw_k,))
+                candidates = _kraken_balance_asset_candidates(canon_k)
+                if raw_k not in candidates:
+                    candidates = (*candidates, raw_k)
+                found, val, hold_v = self._lookup_balance_candidates_with_hold(bal, candidates)
                 if found and val is None:
                     return None
                 if found and val is not None and (val > 0.0 or (hold_v is not None and hold_v > 0.0)):
                     out[canon_k] = (val, hold_v)
                     seen_u.add(canon_k.upper())
-                    seen_raw_u.add(raw_k.upper())
+                    cand_cf = {c.casefold() for c in candidates}
+                    seen_raw_u.update(
+                        k.upper() for k in bal if isinstance(k, str) and k.casefold() in cand_cf
+                    )
             return out
         except Exception as e:  # noqa: BLE001
             self._log_provider_balance_error("Kraken", "all_balances", "*", e)
@@ -766,7 +772,7 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
         if not is_market:
             submit_price = safe_pos_float(price, default=None)
             if submit_price is None:
-                raise ProviderError(f"{caller} {symbol} {s}: invalid/non-positive price={price!r}")
+                raise SubmissionRefused(f"{caller} {symbol} {s}: invalid/non-positive price={price!r}")
         rounded_qty = self._round_required_qty(symbol, qty, f"{caller} {s}")
         return s_norm, s, rounded_qty, submit_price, ordertype
 
@@ -923,9 +929,9 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
             # This is the final authoritative gate for every raw executor path,
             # including SpotDCA and trailing stop. Recheck next to the API call so
             # a switch change after orchestration cannot create a live order.
-            if not self.execution_enabled():
-                raise SubmissionRefused(
-                    "KRAKEN_LIVE_ORDERS is not true; real execution is disabled")
+            self._require_execution_enabled(
+                "KRAKEN_LIVE_ORDERS is not true; real execution is disabled"
+            )
             res = self._execute_kraken_live_order(
                 symbol,
                 s_norm,
@@ -964,18 +970,18 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
             return
         requested = safe_pos_float(qty, default=None)
         if requested is None:
-            raise ProviderError(f"preflight_order {symbol}: an invalid SELL quantity")
+            raise SubmissionRefused(f"preflight_order {symbol}: an invalid SELL quantity")
         precision = self.pair_precision(symbol)
         base_asset = precision.base_asset if precision else ""
         if not base_asset:
-            raise ProviderError(f"preflight_order {symbol}: base asset is unavailable")
+            raise SubmissionRefused(f"preflight_order {symbol}: base asset is unavailable")
         avail_f = safe_nonneg_float(self.free_balance(base_asset), default=None)
         if avail_f is None:
-            raise ProviderError(f"preflight_order {symbol}: {base_asset} balance is unavailable")
+            raise SubmissionRefused(f"preflight_order {symbol}: {base_asset} balance is unavailable")
         decimals = exact_nonneg_int(getattr(precision, "volume_decimals", None), default=8)
         tolerance = 0.5 * (10.0 ** -min(decimals, 18))
         if requested > avail_f + tolerance:
-            raise ProviderError(
+            raise SubmissionRefused(
                 f"preflight_order {symbol}: insufficient funds SELL "
                 f"qty={requested} available={avail_f} {base_asset}"
             )
@@ -1107,13 +1113,38 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
             raise SubmissionRefused("replace_not_attempted")
         post_only = _parse_bool_flag(kwargs.get("post_only"), True)
         try:
-            res = self._query_with_bot_fallback(
-                lambda cli: cli.amend_order(clean_txid, px_f, symbol, post_only=post_only),
-                f"replace_order({symbol},{clean_txid})",
-            )
+            try:
+                res = self._client().amend_order(clean_txid, px_f, symbol, post_only=post_only)
+            except Exception as primary_exc:  # noqa: BLE001
+                fb_cli = (
+                    self._order_query_fallback_client()
+                    if "permission denied" in str(primary_exc).lower()
+                    else None
+                )
+                if fb_cli is None:
+                    raise
+                res = fb_cli.amend_order(clean_txid, px_f, symbol, post_only=post_only)
         except Exception as exc:  # noqa: BLE001
             print(f"[Kraken] replace_order {symbol} {clean_txid}: {exc}")
-            raise SubmissionRefused("replace_not_attempted") from exc
+            low = str(exc).lower()
+            if any(
+                tok in low
+                for tok in (
+                    "unknown order",
+                    "not found",
+                    "cannot amend",
+                    "already",
+                    "closed",
+                    "canceled",
+                    "cancelled",
+                    "not open",
+                    "permission denied",
+                )
+            ):
+                raise SubmissionRefused("replace_not_attempted") from exc
+            if self._is_definitive_refusal(exc):
+                raise SubmissionRefused(f"kraken_replace_rejected:{exc}") from exc
+            return None
         if not isinstance(res, dict) or not clean_order_id(res.get("amend_id")):
             raise SubmissionRefused("replace_not_attempted")
         if not post_only:

@@ -51,6 +51,8 @@ import instrument_registry as _default_ir  # noqa: F401
 from .ohlc_utils import extract_yahoo_chart_result_and_quote, ProviderError
 from .order_id_context import VENUE_PROVIDER_SPECS  # noqa: F401
 from .order_ohlc_utils import (  # noqa: F401
+    DEFINITIVE_REFUSAL_TOKENS,
+    INTERNAL_NON_REFUSAL_ERROR_TOKENS,
     POST_ONLY_CROSS_TOKENS,
     aggregate_fills_by_order_id,
     compute_post_only_maker_price,
@@ -487,11 +489,16 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         )
 
     def _round_required_qty(self, symbol: str, qty: float, err_prefix: str = "submit_order") -> float:
-        """Round ``qty`` using ``round_quantity`` and raise ``ProviderError`` if non-positive."""
+        """Round ``qty`` using ``round_quantity`` and raise ``SubmissionRefused`` if non-positive."""
         rounded = self.round_quantity(symbol, qty)
         if rounded <= 0:
-            raise ProviderError(f"{err_prefix}({symbol}): invalid non-positive quantity qty={rounded}")
+            raise SubmissionRefused(f"{err_prefix}({symbol}): invalid non-positive quantity qty={rounded}")
         return rounded
+
+    def _require_execution_enabled(self, message: Optional[str] = None) -> None:
+        """Fail closed with ``SubmissionRefused`` when live order execution is disabled."""
+        if not self.execution_enabled():
+            raise SubmissionRefused(message or f"real execution is disabled on {self.name}")
 
     @staticmethod
     def _execute_confirmed_cancel(order_id: Any, cancel_fn: Any) -> None:
@@ -551,8 +558,7 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
     ) -> str:
         """Submit an order via the strict ``StrategyExecutor`` contract and return its venue order ID."""
         s_norm = self._validate_submit_order_side(symbol, side)
-        if not self.execution_enabled():
-            raise ProviderError(f"submit_order({symbol}): real execution is disabled on {self.name}")
+        self._require_execution_enabled(f"submit_order({symbol}): real execution is disabled on {self.name}")
         is_market = _parse_bool_flag(market, False) or price is None
         eff_price = price if price is not None else (self.get_current_price(symbol) or 0.0)
         call_kw = dict(kwargs)
@@ -795,50 +801,8 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         return []
 
     _POST_ONLY_CROSS_TOKENS = POST_ONLY_CROSS_TOKENS
-
-    _INTERNAL_NON_REFUSAL_ERROR_TOKENS = (
-        "invalid order_id",
-        "invalid order id",
-        "invalid order payload",
-        "invalid order status",
-        "invalid order sizes",
-        "invalid order cache",
-        "invalid order row",
-        "invalid order_min",
-        "invalid order side",
-        "failed to fetch tick size",
-        "insufficient completed",
-        "not enough data",
-        "not enough history",
-        "not enough bars",
-        "not enough candles",
-    )
-
-    _DEFINITIVE_REFUSAL_TOKENS = (
-        "insufficient",
-        "not enough",
-        "minimum value",
-        "min value",
-        "order minimum",
-        "order has zero size",
-        "volume minimum",
-        "cost minimum",
-        "invalid price",
-        "invalid size",
-        "eorder:invalid order",
-        "invalid order:",
-        "invalid order type",
-        "invalid order size",
-        "invalid order price",
-        "invalid arguments",
-        "permission denied",
-        "positions limit exceeded",
-        "tick size",
-        "could not immediately match",
-        "price must be",
-        "too far from",
-        *_POST_ONLY_CROSS_TOKENS,
-    )
+    _INTERNAL_NON_REFUSAL_ERROR_TOKENS = INTERNAL_NON_REFUSAL_ERROR_TOKENS
+    _DEFINITIVE_REFUSAL_TOKENS = DEFINITIVE_REFUSAL_TOKENS
 
     _RECONCILE_DEFINITIVE_REFUSAL_TOKENS = (
         "insufficient funds",

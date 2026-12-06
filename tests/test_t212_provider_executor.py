@@ -1992,5 +1992,39 @@ def test_pass36_t212_client_history_backoff_unexpected_json_and_lifecycle_future
     assert st_obj._buy_is_stale(future_buy_ord, 105.0) is True
 
 
+def test_wave_e_t212_bare_ticker_balance_and_presubmit_refusals(monkeypatch):
+    """Wave E: T212 all_free_and_locked_balances resolves bare tickers to *_US_EQ holdings and pre-wire rejections raise SubmissionRefused."""
+    cli = SimpleNamespace(
+        get_cash=lambda: {"free": 500.0},
+        get_portfolio=lambda: [{"ticker": "NVDA_US_EQ", "quantity": 5.0, "averagePrice": 120.0}],
+        list_active_orders=lambda: [
+            {"id": 1, "ticker": "NVDA_US_EQ", "quantity": -1.5, "filledQuantity": 0.0, "limitPrice": 150.0, "status": "NEW"}
+        ],
+        place_limit_order=lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("place_limit_order rounded quantity must be non-zero")),
+    )
+    tp = T212Provider(client=cli, live_enabled=False, order_validity="DAY")
+    monkeypatch.setattr("providers.t212_provider._get_usd_ron", lambda: 5.0, raising=False)
+    fake_md = SimpleNamespace(get_usd_ron=lambda: 5.0, get_eur_usd=lambda: 1.0)
+    monkeypatch.setattr(
+        "importlib.import_module",
+        lambda name: fake_md if name == "t212.market_data" else __import__(name),
+    )
+    bal = tp.all_free_and_locked_balances(["NVDA"])
+    assert bal is not None
+    assert bal["NVDA"] == pytest.approx((3.5, 1.5))
+    assert bal["NVDA_US_EQ"] == pytest.approx((3.5, 1.5))
+
+    # Pre-wire checks raise SubmissionRefused
+    with pytest.raises(SubmissionRefused, match="T212_LIVE_ORDERS is not true"):
+        tp.submit_order("NVDA_US_EQ", "BUY", 1.0, price=120.0)
+    tp_live = T212Provider(client=cli, live_enabled=True, order_validity="DAY")
+    monkeypatch.setattr(tp_live, "require_account_cache_fresh_for_submit", lambda *_a, **_kw: None)
+    with pytest.raises(SubmissionRefused, match="invalid T212 price"):
+        tp_live.submit_order("NVDA_US_EQ", "BUY", 1.0, price=-5.0, market=False)
+    with pytest.raises(SubmissionRefused, match="rounded quantity must be non-zero"):
+        tp_live.submit_order("NVDA_US_EQ", "BUY", 1.0, price=120.0, market=False)
+
+
+
 
 

@@ -510,3 +510,118 @@ def test_hyperliquid_modify_spot_order_and_provider_replace_order(monkeypatch):
     )
     monkeypatch.setattr(hp, "_signer", lambda: signer_timeout)
     assert hp.replace_order("HYPEUSDC", "88801", "SELL", 25.5, 2.0) is None
+
+
+def test_wave_e_binance_definitive_api_refusal_live_gate_direct_limit_and_tick_quantization(monkeypatch):
+    """Wave E: definitive BinanceAPIException raises SubmissionRefused, BinanceProvider enforces live_enabled, limit submit_order bypasses place_order_mechanics, tick quantization handles 0.05 ticks, and WS stream reconnects on silence."""
+    import asyncio
+    from decimal import Decimal, ROUND_DOWN, ROUND_UP
+    from types import SimpleNamespace
+    from binance.exceptions import BinanceAPIException
+    import binance_api.bapi_placeorder as bpo
+    import binance_api.bapi_ws as bws
+    from providers.quantity import quantize_price_to_tick
+
+    # 1. Exact non-power-of-10 tick quantization (0.05 tick)
+    assert quantize_price_to_tick(10.03, "0.05", rounding=ROUND_DOWN) == Decimal("10.00")
+    assert quantize_price_to_tick(10.03, "0.05", rounding=ROUND_UP) == Decimal("10.05")
+    tick_client = SimpleNamespace(
+        get_symbol_info=lambda _s: {
+            "baseAsset": "FOO",
+            "quoteAsset": "USDC",
+            "filters": [
+                {"filterType": "PRICE_FILTER", "tickSize": "0.05"},
+                {"filterType": "LOT_SIZE", "stepSize": "0.1", "minQty": "0.1"},
+            ],
+        }
+    )
+    monkeypatch.setattr(bpo.ProviderSsotBridgeMixin, "read_passive_ssot_current_price", staticmethod(lambda _s: 10.05))
+    stepped_buy = bpo._step_binance_post_only_price("BUY", 10.05, "FOOUSDC", tick_client)
+    stepped_sell = bpo._step_binance_post_only_price("SELL", 10.05, "FOOUSDC", tick_client)
+    assert (Decimal(str(stepped_buy)) % Decimal("0.05")) == Decimal("0")
+    assert (Decimal(str(stepped_sell)) % Decimal("0.05")) == Decimal("0")
+    assert stepped_buy < 10.05 and stepped_sell > 10.05
+
+    # 2. Definitive BinanceAPIException (-2010) -> SubmissionRefused; ambiguous (-1001) -> None
+    monkeypatch.setattr(bpo.cfg, "is_trade_enabled", lambda: True)
+    monkeypatch.setattr(bpo, "require_account_cache_for_submit", lambda: None)
+
+    def _raise_code(code, msg):
+        body = f'{{"code": {code}, "msg": "{msg}"}}'
+        raise BinanceAPIException(SimpleNamespace(text=body), 400, body)
+
+    rej_cli = SimpleNamespace(order_limit_buy=lambda **_kw: _raise_code(-2010, "Account has insufficient balance"))
+    with pytest.raises(SubmissionRefused, match="binance_api_rejected:-2010"):
+        bpo._submit_binance_order("BUY", "BTCUSDC", 0.1, price=100.0, api_client=rej_cli)
+
+    amb_cli = SimpleNamespace(order_limit_buy=lambda **_kw: _raise_code(-1001, "Internal error; unable to process"))
+    assert bpo._submit_binance_order("BUY", "BTCUSDC", 0.1, price=100.0, api_client=amb_cli) is None
+
+    # 3. Trading disabled raises SubmissionRefused even with cache_permit=None, and BinanceProvider respects live_enabled=False
+    monkeypatch.setattr(bpo.cfg, "is_trade_enabled", lambda: False)
+    with pytest.raises(SubmissionRefused, match="trading_disabled"):
+        bpo._submit_binance_order("BUY", "BTCUSDC", 0.1, price=100.0, api_client=amb_cli)
+
+    monkeypatch.setattr(bpo.cfg, "is_trade_enabled", lambda: True)
+    bp_dry = BinanceProvider(live_enabled=False)
+    assert bp_dry.place_order("BTCUSDC", "BUY", 100.0, 1.0) is None
+    with pytest.raises(SubmissionRefused, match="trading_disabled"):
+        bp_dry.submit_order("BTCUSDC", "BUY", 1.0, price=100.0)
+    with pytest.raises(SubmissionRefused, match="replace_not_attempted"):
+        bp_dry.replace_order("BTCUSDC", "123", "BUY", 100.0, 1.0)
+
+    # 4. BinanceProvider.submit_order limit branch routes directly to _submit_binance_order with injected api_client (no place_order_mechanics detour)
+    submitted_calls: list[dict] = []
+    fake_bapi = FakeBapi()
+    monkeypatch.setattr(market_api, "_bapi", fake_bapi)
+    monkeypatch.setattr(
+        bpo,
+        "place_order_mechanics",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("limit submit_order must not call place_order_mechanics")),
+    )
+    monkeypatch.setattr(
+        bpo,
+        "_submit_binance_order",
+        lambda *a, **kw: (submitted_calls.append({"args": a, "kw": kw}) or {"orderId": 777}),
+    )
+    bp_live = BinanceProvider(live_enabled=True)
+    oid = bp_live.submit_order("BTCUSDC", "BUY", 0.1, price=100.0, market=False, client_order_id="CID_LIMIT_1", post_only=False)
+    assert oid == "777"
+    assert len(submitted_calls) == 1
+    assert submitted_calls[0]["kw"]["api_client"] is fake_bapi.client
+    assert submitted_calls[0]["kw"]["market"] is False
+    assert submitted_calls[0]["kw"]["post_only"] is False
+
+    # 5. BinanceAccountStream forces reconnect when silent past loss_timeout_sec and ignores non-200 ping
+    class _SilentWs:
+        def __init__(self):
+            self.sent: list[str] = []
+            self.recv_count = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def send(self, msg):
+            self.sent.append(msg)
+
+        async def recv(self):
+            self.recv_count += 1
+            if self.recv_count == 1:
+                return '{"id": "login", "status": 200, "result": {}}'
+            if self.recv_count == 2:
+                return '{"id": "ping", "status": 500, "error": {"msg": "err"}}'
+            raise asyncio.TimeoutError()
+
+    stream = bws.BinanceAccountStream(on_event=lambda _e: None, loss_timeout_sec=1.0, keepalive_sec=3600.0)
+    monkeypatch.setattr(stream, "_signed_logon_msg", lambda _m: '{"id":"login"}')
+    fake_ws = _SilentWs()
+    monkeypatch.setattr(bws.websockets, "connect", lambda *_a, **_kw: fake_ws)
+    mono_vals = iter([100.0, 100.1, 100.2, 100.3, 105.0, 105.1])
+    monkeypatch.setattr(bws.time, "monotonic", lambda: next(mono_vals, 110.0))
+    with pytest.raises(RuntimeError, match="account stream silent"):
+        asyncio.run(stream._connect_and_run())
+    assert stream._healthy is False
+

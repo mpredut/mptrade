@@ -393,7 +393,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         if (c := self._hl()) is None:
             return None
         try:
-            addr = self._env_account_address(env=self._hl_env_map())
+            addr = self._env_account_address(c, env=self._hl_env_map())
             if not addr:
                 return None
             user_state = _call_hl_info_read(c.info.spot_user_state, addr)
@@ -435,7 +435,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         if (c := self._hl()) is None:
             return None
         try:
-            addr = self._env_account_address(env=self._hl_env_map())
+            addr = self._env_account_address(c, env=self._hl_env_map())
             if not addr:
                 return None
             user_state = _call_hl_info_read(c.info.spot_user_state, addr)
@@ -607,7 +607,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             fb_px = (safe_pos_float(price, default=0.0) or 0.0) if _parse_bool_flag(allow_price_fallback, False) else 0.0
             base_px = curr_px if curr_px > 0.0 else fb_px
             if base_px <= 0.0:
-                raise ProviderError(
+                raise SubmissionRefused(
                     f"{caller}({symbol}) market: price unavailable"
                     if caller == "submit_order"
                     else f"{caller} {'BUY' if buy_b else 'SELL'} {symbol}: market price unavailable"
@@ -618,14 +618,14 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             order_tif = "Ioc"
         else:
             if price is None or isinstance(price, bool):
-                raise ProviderError(f"{caller}({symbol}): invalid price={price!r}")
+                raise SubmissionRefused(f"{caller}({symbol}): invalid price={price!r}")
             raw_px = safe_pos_float(price, default=None) if caller == "submit_order" else price
             if raw_px is None:
-                raise ProviderError(f"{caller}({symbol}): invalid price={price!r}")
+                raise SubmissionRefused(f"{caller}({symbol}): invalid price={price!r}")
             order_tif = "Alo" if _parse_bool_flag(post_only, False) else "Gtc"
         submit_px = self.round_price(symbol, raw_px)
         if submit_px <= 0:
-            raise ProviderError(f"{caller}({symbol}): non-positive price={price!r}")
+            raise SubmissionRefused(f"{caller}({symbol}): non-positive price={price!r}")
         return submit_px, order_tif
 
     def _execute_spot_order_live(
@@ -958,10 +958,10 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
     # -- StrategyExecutor contract using the real Hyperliquid API. -------------
     # get_current_price and free_balance already satisfy the contract.
     def _signer(self):
-        """Return a signing client or raise ProviderError when its key is absent."""
+        """Return a signing client or raise SubmissionRefused when its key is absent."""
         secret = secret_env("HL_SECRET_KEY", env=self._hl_env_map())
         if not secret:
-            raise ProviderError("HL_SECRET_KEY missing - HL orders cannot be signed")
+            raise SubmissionRefused("HL_SECRET_KEY missing - HL orders cannot be signed")
         return self._new_client(secret)
 
     def check_execution_auth_health(
@@ -1340,11 +1340,10 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         s_norm = self._validate_submit_order_side(symbol, side)
         side, is_buy = s_norm, s_norm == "BUY"
         # Safety: real orders require HL_LIVE_ORDERS due to spot/DN co-mingling.
-        if not self.execution_enabled():
-            raise ProviderError(f"HL_LIVE_ORDERS=false -- refusing a real order on HL ({side} {symbol})")
+        self._require_execution_enabled(f"HL_LIVE_ORDERS=false -- refusing a real order on HL ({side} {symbol})")
         pair = self._pair()
         if pair is None:
-            raise ProviderError(
+            raise SubmissionRefused(
                 f"submit_order({symbol}): spot pair unavailable")
         eff_market = _parse_bool_flag(market, False) or price is None
         px, order_tif = self._resolve_spot_order_price_and_tif(
@@ -1390,25 +1389,25 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             return
         qty_f = safe_pos_float(qty, default=None)
         if qty_f is None:
-            raise ProviderError(f"preflight_order({symbol}): invalid BUY quantity")
+            raise SubmissionRefused(f"preflight_order({symbol}): invalid BUY quantity")
         if price is None:
             mid_f = safe_pos_float(self.get_current_price(symbol), default=None)
             if mid_f is None:
-                raise ProviderError(f"preflight_order({symbol}): price unavailable")
+                raise SubmissionRefused(f"preflight_order({symbol}): price unavailable")
             price_f = mid_f * (1.05 if _parse_bool_flag(market, False) else 1.0)
         else:
             price_f = safe_pos_float(price, default=None)
             if price_f is None:
-                raise ProviderError(f"preflight_order({symbol}): invalid BUY price")
+                raise SubmissionRefused(f"preflight_order({symbol}): invalid BUY price")
         required = safe_pos_float(qty_f * price_f, default=None)
         if required is None:
-            raise ProviderError(f"preflight_order({symbol}): invalid BUY notional")
+            raise SubmissionRefused(f"preflight_order({symbol}): invalid BUY notional")
         avail_f = safe_nonneg_float(self.free_balance("USDC"), default=None)
         if avail_f is None:
-            raise ProviderError(f"preflight_order({symbol}): the USDC balance cannot be confirmed")
+            raise SubmissionRefused(f"preflight_order({symbol}): the USDC balance cannot be confirmed")
         tolerance = max(1e-9, required * 1e-12)
         if avail_f + tolerance < required:
-            raise ProviderError(
+            raise SubmissionRefused(
                 f"preflight_order({symbol}) {kind or 'BUY'}: insufficient USDC balance "
                 f"({avail_f:.8f} < {required:.8f}) -- the order was not sent"
             )
@@ -1416,7 +1415,9 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
     def order_by_client_id(self, symbol: str, client_order_id: str):
         """Recover a Hyperliquid spot order by CLOID when supported by the SDK."""
         self.validate_symbol(symbol)
-        c, pair, addr = self._hl(), self._pair(), self._env_account_address(env=self._hl_env_map())
+        c = self._hl()
+        pair = self._pair()
+        addr = self._env_account_address(c, env=self._hl_env_map())
         if c is None or pair is None or not addr:
             raise ProviderError(
                 "order_by_client_id: client/pair/address unavailable")
@@ -1460,7 +1461,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         self.validate_symbol(symbol)
         oid = require_int_order_id(order_id, f"order_status({order_id})")
         c, _pair, addr = self._require_hl_client_and_pair(
-            f"order_status({order_id})", require_addr=True
+            f"order_status({order_id})", require_addr=True, pass_client_to_addr=True
         )
         try:
             if not callable(query := getattr(c.info, "query_order_by_oid", None)):
