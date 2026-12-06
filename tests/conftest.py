@@ -190,10 +190,16 @@ def _isolate_cachedb_dir(tmp_path, _isolation_patch):
     _isolation_patch.setenv("NOTIFICATION_QUEUE_FILE", str(tmp_path / "notify_queue_state.json"))
     _isolation_patch.delenv("OPENAI_COMPAT_FALLBACK_API_KEY", raising=False)
     _isolation_patch.setenv("QWEN_CLI_BIN", "")
-    for _qwen_env_var in ("QWEN_CLI_AUTH_TYPE", "QWEN_CLI_MODELS", "QWEN_CLI_PRIMARY_TOPICS", "LLM_TRACE_DIR"):
+    for _qwen_env_var in (
+        "QWEN_CLI_AUTH_TYPE",
+        "QWEN_CLI_MODELS",
+        "QWEN_CLI_EXTREME_MODEL",
+        "QWEN_CLI_PRIMARY_TOPICS",
+        "LLM_TRACE_DIR",
+    ):
         _isolation_patch.delenv(_qwen_env_var, raising=False)
     _isolation_patch.setenv("CLAUDE_CODE_BIN", "")
-    for _claude_env_var in ("CLAUDE_CODE_MODELS", "CLAUDE_CODE_PRIMARY_TOPICS"):
+    for _claude_env_var in ("CLAUDE_CODE_MODELS", "CLAUDE_CODE_EXTREME_MODEL", "CLAUDE_CODE_PRIMARY_TOPICS"):
         _isolation_patch.delenv(_claude_env_var, raising=False)
     _botcore_init.configure_runtime_services(
         clock_fn=None,

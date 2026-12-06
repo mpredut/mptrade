@@ -318,6 +318,11 @@ class LlmTransportBase(ABC):
         raise NotImplementedError(f"Transport '{cls.name}' does not implement execute()")
 
     @classmethod
+    def resolve_extreme_model(cls) -> str:
+        """Return formatted extreme-stakes model ID for this transport when configured, else ``""``."""
+        return ""
+
+    @classmethod
     def probe_quota(cls, *, now_ts: Optional[float] = None, **kwargs: Any) -> Optional[dict[str, Any]]:
         """Probe live quota/usage snapshot for this transport, or ``None`` if unsupported/unavailable."""
         return None
@@ -486,6 +491,14 @@ class HeadlessCliTransportBase(LlmTransportBase):
     @abstractmethod
     def extract_text(cls, raw_stdout: Any) -> tuple[Optional[str], Optional[str]]:
         """Extract ``(response_text, error_detail)`` from CLI stdout."""
+
+    @classmethod
+    def resolve_extreme_model(cls) -> str:
+        """Resolve optional ``<ENV_PREFIX>_EXTREME_MODEL`` formatted for this headless CLI transport."""
+        if not cls.env_prefix:
+            return ""
+        raw = clean_scalar_str(optional_env(f"{cls.env_prefix}_EXTREME_MODEL", "")) or ""
+        return cls.format_model_id(raw) if raw else ""
 
     @classmethod
     def reject_json_payload(cls, model_slug: str, parsed_obj: Any) -> bool:

@@ -312,6 +312,23 @@ def resolve_claude_code_fallback_model(*, quota_snapshot: Optional[Mapping[str, 
     )
 
 
+def resolve_transport_extreme_model(
+    transport_name: str,
+    *,
+    allow_degraded: bool = False,
+) -> str:
+    """Return formatted extreme-stakes model ID for ``transport_name`` when configured and non-degraded."""
+    ext_cls = _resolve_transport_cls(transport_name)
+    if ext_cls is None:
+        return ""
+    model_id = ext_cls.resolve_extreme_model()
+    if not model_id:
+        return ""
+    if not _parse_bool_flag(allow_degraded, False) and is_degraded_trading_model(model_id):
+        return ""
+    return model_id
+
+
 def resolve_secondary_external_fallback(
     failed_transport: str,
     *,

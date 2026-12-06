@@ -65,6 +65,7 @@ from intelligence.sentiment.llm_quota_router import (
     resolve_configured_openai_compat_model,
     resolve_crypto_executor_model_override,
     resolve_topic_primary_route,
+    resolve_transport_extreme_model,
 )
 from intelligence.sentiment.openai_compat_rest import strip_openai_compat_prefix
 from intelligence.sentiment.collectors.macro_telemetry_collector import (
@@ -465,14 +466,27 @@ class AutonomousAIReconciler:
                 and primary_route.transport_ready
                 and primary_route.model
             ):
-                model_override = primary_route.model
-                allow_cli_fallback = True
-                logger.info(
-                    "[%s] Primary routing cycle to %s (%s_primary with agy fallback).",
-                    resolved_topic,
-                    model_override,
-                    primary_route.transport,
+                ext_extreme = (
+                    resolve_transport_extreme_model(primary_route.transport)
+                    if effective_extreme
+                    else ""
                 )
+                model_override = ext_extreme or primary_route.model
+                allow_cli_fallback = True
+                if ext_extreme:
+                    logger.info(
+                        "[%s] Escalating extreme-stakes catalyst to %s (%s_primary with agy fallback).",
+                        resolved_topic,
+                        model_override,
+                        primary_route.transport,
+                    )
+                else:
+                    logger.info(
+                        "[%s] Primary routing cycle to %s (%s_primary with agy fallback).",
+                        resolved_topic,
+                        model_override,
+                        primary_route.transport,
+                    )
             else:
                 if ui_turn_pending and primary_route.is_external and primary_route.model:
                     logger.info(

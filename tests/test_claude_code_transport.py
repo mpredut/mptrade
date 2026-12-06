@@ -582,3 +582,98 @@ def test_auto_technical_repair_opus_fallback_and_claude_readonly_tools(dual_tran
     assert neon_carbon_updates["LLM_HIGH_STAKE_MODEL"] == "gemini-4-carbon-high"
     assert neon_carbon_updates["LLM_COMPACT_MODEL"] == "gemini-4-carbon-low"
     assert all("flash" not in v and "hydrogen" not in v for v in neon_carbon_updates.values())
+
+
+def test_claude_code_primary_opus_regular_fable_extreme_and_fallback_chain(dual_transport_env, tmp_path, monkeypatch):
+    """Claude Code primary routes regular cycles to opus, extreme triggers to claude-fable-5-2, with opus/sonnet -> qwen -> agy fallback."""
+    from intelligence.sentiment.llm_quota_router import (
+        resolve_topic_execution_route,
+        resolve_transport_extreme_model,
+    )
+    from orchestratorOS.supervisor.autonomous_ai_reconciler import AutonomousAIReconciler, LogEventSummary
+
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "")
+    monkeypatch.setenv("CLAUDE_CODE_PRIMARY_TOPICS", "all")
+    monkeypatch.setenv("CLAUDE_CODE_MODELS", "opus,sonnet")
+    monkeypatch.setenv("CLAUDE_CODE_EXTREME_MODEL", "claude-fable-5-2")
+    monkeypatch.setenv("LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR", "gemini-4-neon-xhigh")
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_SHARETRADE_EXECUTOR", raising=False)
+
+    # 1. Extreme model resolution honors config and blocks degraded -low/Flash slugs
+    assert resolve_transport_extreme_model("claude_code") == "claude_code:claude-fable-5-2"
+    assert resolve_transport_extreme_model("qwen_cli") == ""
+    monkeypatch.setenv("CLAUDE_CODE_EXTREME_MODEL", "claude-sonnet-5-5-low")
+    assert resolve_transport_extreme_model("claude_code") == ""
+    monkeypatch.setenv("CLAUDE_CODE_EXTREME_MODEL", "claude-fable-5-2")
+
+    # 2. auto_technical_repair explicit AGY override is never hijacked by CLAUDE_CODE_PRIMARY_TOPICS=all
+    rep_route = resolve_topic_execution_route("auto_technical_repair")
+    assert rep_route.transport == "agy" and rep_route.model == "gemini-4-neon-xhigh"
+    crypto_route = resolve_topic_execution_route("auto_cryptotrade_executor")
+    assert crypto_route.transport == "claude_code" and crypto_route.model == "claude_code:opus"
+
+    # 3. Reconciler routes regular/high-signal to claude_code:opus and extreme triggers to claude_code:claude-fable-5-2
+    captured: list[tuple[str, str | None, bool | None, bool | None]] = []
+
+    class _MockAuditor:
+        _explicit_model = False
+        model = "gemini-4-neon-medium"
+        fallback_models = ("gemini-4-neon-medium", "gemini-4-carbon-medium", "claude-sonnet-5-5-medium")
+        last_model_used = "claude_code:opus"
+
+        def query_json(self, prompt, **kwargs):
+            captured.append((
+                kwargs.get("topic_key"),
+                kwargs.get("model"),
+                kwargs.get("allow_cli_fallback"),
+                kwargs.get("escalate_xhigh"),
+            ))
+            self.last_model_used = kwargs.get("model") or "claude_code:opus"
+            return {"summary": "HOLD", "market_trading_decisions": [{"decision": "HOLD", "confidence": 0.0, "thesis": "flat"}]}
+
+    rec = AutonomousAIReconciler(
+        workspace_dir=str(tmp_path),
+        cache_dir=str(tmp_path / "cachedb"),
+        mode="shadow",
+        gemini_auditor=_MockAuditor(),
+        notify_enabled=False,
+    )
+    sensors = SimpleNamespace(
+        prices_and_trends={"BTCUSDC": {"price": 70000.0}},
+        portfolio_summary={"positions": []},
+        microstructure={},
+        geopolitical_threat={},
+        sentiment_advisor={},
+        source_timestamps={},
+    )
+    logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
+
+    rec.synthesize_and_diagnose(sensors, logs, topic_key="auto_cryptotrade_executor", escalate_high_effort=False, extreme_escalation=False)
+    assert captured[-1] == ("auto_cryptotrade_executor", "claude_code:opus", True, None)
+
+    rec.synthesize_and_diagnose(sensors, logs, topic_key="auto_cryptotrade_executor", escalate_high_effort=True, extreme_escalation=False)
+    assert captured[-1] == ("auto_cryptotrade_executor", "claude_code:opus", True, None)
+
+    rec.synthesize_and_diagnose(sensors, logs, topic_key="auto_cryptotrade_executor", escalate_high_effort=True, extreme_escalation=True)
+    assert captured[-1] == ("auto_cryptotrade_executor", "claude_code:claude-fable-5-2", True, True)
+
+    rec.synthesize_and_diagnose(sensors, logs, topic_key="auto_sharetrade_executor", escalate_high_effort=False, extreme_escalation=True)
+    assert captured[-1] == ("auto_sharetrade_executor", "claude_code:claude-fable-5-2", True, True)
+
+    # 4. End-to-end extreme failure cascade: claude-fable-5-2 -> opus -> sonnet -> qwen_cli -> agy (gemini-4-neon-xhigh)
+    client, calls, _ = _wire_client(monkeypatch, qwen="fail", claude="fail", agy="ok")
+    out = client.query_text(
+        "extreme catalyst prompt",
+        model="claude_code:claude-fable-5-2",
+        topic_key="auto_cryptotrade_executor",
+        allow_cli_fallback=True,
+        escalate_high_effort=True,
+        urgent_escalation=True,
+        escalate_xhigh=True,
+    )
+    assert out == '{"ok":"agy"}'
+    claude_models = [argv[argv.index("--model") + 1] for argv in calls["claude"]]
+    assert claude_models == ["claude-fable-5-2", "opus", "sonnet"]
+    assert len(calls["qwen"]) == 1
+    assert calls["agy"] == ["gemini-4-neon-xhigh"]
