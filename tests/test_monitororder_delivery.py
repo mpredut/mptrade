@@ -1089,5 +1089,105 @@ def test_monitororder_expires_ai_executor_orders_by_ttl_without_repricing():
     monitororder.reset_monitororder_state_for_test()
 
 
+def test_configurable_market_escalation_after_timeout_and_guardrails(monkeypatch):
+    """Active repriceable orders unfilled >= MONITOR_MARKET_ESCALATION_SEC escalate to MARKET with full guardrails."""
+    now_s = 1_796_560_000.0
+    old_ts_ms = int((now_s - 200.0) * 1000)
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_ENABLED", True)
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_SEC", 180.0)
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT", 1.5)
+    monkeypatch.setattr(monitororder.time, "time", lambda: now_s)
+
+    # 1. Partial-fill BUY unfilled after 200s within +1.0% drift -> cancels and submits MARKET strictly for remaining qty (1.4)
+    monitororder.reset_monitororder_state_for_test()
+    partial_cancel = OrderStatus("canceled", 0.6, 60.0, 0.0, venue_status="CANCELED", orig_qty=2.0)
+    def _make_open_buy():
+        return {
+            "90001": {
+                "orderId": "90001",
+                "clientOrderId": "TA_esc_buy_1",
+                "price": 100.0,
+                "origQty": 2.0,
+                "executedQty": 0.4,
+                "quantity": 2.0,
+                "time": old_ts_ms,
+            }
+        }
+
+    with _replacement_env(_make_open_buy(), 101.0, order_id="90002", complete_claim=True, silence_notify=True) as (_, placed), \
+         patch.object(monitororder.mkt, "order_status", return_value=partial_cancel), \
+         patch.object(monitororder, "_native_replace_enabled_for", return_value=True):
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
+    assert len(placed) == 1
+    sym, side, px, qty, kw = placed[0]
+    assert (sym, side) == ("TAOUSDC", "BUY")
+    assert px == pytest.approx(101.0)
+    assert qty == pytest.approx(1.4)
+    assert kw["force"] is True
+    assert kw["market"] is True
+    assert kw["post_only"] is False
+    assert kw["kind"] == "monitor_order_replace_market"
+
+    # 2. If resting order completely filled right before cancel -> ZERO MARKET order submitted (zero double-fill)
+    monitororder.reset_monitororder_state_for_test()
+    filled_status = OrderStatus("closed", 2.0, 200.0, 0.0, venue_status="FILLED", orig_qty=2.0)
+    with _replacement_env(_make_open_buy(), 101.0, order_id="90003", complete_claim=True, silence_notify=True) as (_, placed), \
+         patch.object(monitororder.mkt, "order_status", return_value=filled_status):
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
+    assert placed == []
+
+    # 3. Adverse BUY drift (+2.5% > 1.5% cap) -> skips MARKET escalation (and outside 2.0% MAX_PROC stays resting)
+    monitororder.reset_monitororder_state_for_test()
+    with _replacement_env(_make_open_buy(), 102.5, order_id="90004", complete_claim=True, silence_notify=True) as (_, placed):
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
+    assert placed == []
+
+    # 4. SELL blocked by G_PROF -> skips MARKET escalation
+    monitororder.reset_monitororder_state_for_test()
+    open_sell = {
+        "90005": {
+            "orderId": "90005",
+            "clientOrderId": "TA_esc_sell_1",
+            "price": 100.0,
+            "origQty": 1.0,
+            "quantity": 1.0,
+            "time": old_ts_ms,
+        }
+    }
+    with _replacement_env(open_sell, 99.5, order_id="90006", complete_claim=True, silence_notify=True) as (_, placed), \
+         patch.object(monitororder, "_reprice_clears_profit_reference", return_value=False):
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
+    assert placed == []
+
+    # 5. Config kill-switch MONITOR_MARKET_ESCALATION_ENABLED=False falls back to normal LIMIT chase (no force/market)
+    monitororder.reset_monitororder_state_for_test()
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_ENABLED", False)
+    with _replacement_env(_make_open_buy(), 101.0, order_id="90007", complete_claim=True, silence_notify=True) as (_, placed):
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
+    assert len(placed) == 1
+    assert "force" not in placed[0][4]
+    assert "market" not in placed[0][4]
+    assert placed[0][4]["kind"] == "monitor_order_replace"
+
+    # 6. Passive fallbuyer order aged >= 180s is NEVER escalated even when enabled
+    monitororder.reset_monitororder_state_for_test()
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_ENABLED", True)
+    open_fb = {
+        "90008": {
+            "orderId": "90008",
+            "clientOrderId": "FB_dip_1",
+            "price": 100.0,
+            "origQty": 1.0,
+            "quantity": 1.0,
+            "time": old_ts_ms,
+        }
+    }
+    with _replacement_env(open_fb, 100.5, order_id="90009", complete_claim=True, silence_notify=True) as (_, placed):
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
+    assert placed == []
+    monitororder.reset_monitororder_state_for_test()
+
+
+
 
 

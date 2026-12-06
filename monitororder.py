@@ -22,6 +22,10 @@ from providers.venue_fee_maintenance import (
     compute_near_market_limit_price,
 )
 import order_guard
+from order_executor.policy import (
+    resolve_execution_policy,
+    should_escalate_to_market,
+)
 import order_retry
 import order_lifecycle
 from botcore import (
@@ -42,6 +46,7 @@ from botcore import (
     lru_dict_put,
     normalize_side,
     require_pos_float,
+    required_bool_env,
     required_env,
     required_float_env,
     required_int_env,
@@ -62,6 +67,14 @@ REPRICE_OFFSET = MIN_PROC / 100.0
 MAX_TRACKED_ORDER_IDS = 10_000
 MONITOR_OPEN_ORDER_INTERVAL = required_int_env("MONITOR_OPEN_ORDER_INTERVAL")
 TIME_SLEEP_ERROR = max(1, MONITOR_OPEN_ORDER_INTERVAL // 3)
+MONITOR_MARKET_ESCALATION_ENABLED = required_bool_env("MONITOR_MARKET_ESCALATION_ENABLED")
+MONITOR_MARKET_ESCALATION_SEC = require_pos_float(
+    required_float_env("MONITOR_MARKET_ESCALATION_SEC"), "MONITOR_MARKET_ESCALATION_SEC"
+)
+MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT = require_pos_float(
+    required_float_env("MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT"),
+    "MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT",
+)
 
 # Order Market TTL configurations (in seconds)
 MAX_GLOBAL_ORDER_TTL_SEC = required_float_env("MAX_GLOBAL_ORDER_TTL_SEC")  # 3 days hard cap
@@ -306,6 +319,7 @@ def _record_replacement_success(
     quantity: float,
     orders: dict,
     initial_prices: dict,
+    escalate_to_market: bool = False,
 ) -> None:
     tracked = order_lifecycle.complete_accepted_claim(
         order_retry,
@@ -330,6 +344,10 @@ def _record_replacement_success(
     _notified_placed_order_ids.add(new_oid)
     _reprice_refusal_cooldowns.pop(oid_str, None)
     _reprice_refusal_cooldowns.pop(new_oid, None)
+    if escalate_to_market:
+        _clear_initial_order_price(initial_prices, order_id, oid_str)
+        print(f"Escalated order {order_id} from {price} to MARKET (ref {new_price}). New ID: {raw_new_id}")
+        return
     orders[raw_new_id] = {
         "price": new_price,
         "quantity": quantity,
@@ -456,6 +474,29 @@ def _expire_open_order_if_ttl_exceeded(
     return False, age_sec, effective_ttl
 
 
+def _seed_initial_order_price(
+    order_id,
+    oid_str: str,
+    cid: str,
+    price_f: float,
+    initial_prices: dict,
+) -> float:
+    """Resolve and cache the original emission price for ``order_id`` across derived replacements."""
+    init_px_f = safe_pos_float(initial_prices.get(order_id), default=None)
+    if init_px_f is None:
+        cid_base = cid.rsplit("_", 1)[0] if cid and "_" in cid else None
+        for alt_k in (oid_str, exact_nonneg_int(oid_str, default=None), cid or None, cid_base):
+            if alt_k is not None and alt_k in initial_prices:
+                init_px_f = safe_pos_float(initial_prices.pop(alt_k, None), default=None)
+                if init_px_f is not None:
+                    break
+    if init_px_f is not None:
+        initial_prices[order_id] = init_px_f
+        return init_px_f
+    lru_dict_put(initial_prices, order_id, price_f, MAX_TRACKED_ORDER_IDS)
+    return price_f
+
+
 def _compute_reprice_target_price(
     *,
     symbol: str,
@@ -478,18 +519,7 @@ def _compute_reprice_target_price(
     When ``use_crossing=True`` (low/zero taker fee premium), targets a slippage-bounded crossing
     LIMIT through spot so the order fills immediately rather than getting stranded behind a trend.
     """
-    init_px_f = safe_pos_float(initial_prices.get(order_id), default=None)
-    if init_px_f is None:
-        cid_base = cid.rsplit("_", 1)[0] if cid and "_" in cid else None
-        for alt_k in (oid_str, exact_nonneg_int(oid_str, default=None), cid or None, cid_base):
-            if alt_k is not None and alt_k in initial_prices:
-                init_px_f = safe_pos_float(initial_prices.pop(alt_k, None), default=None)
-                if init_px_f is not None:
-                    break
-    if init_px_f is not None:
-        initial_prices[order_id] = init_px_f
-    else:
-        lru_dict_put(initial_prices, order_id, price_f, MAX_TRACKED_ORDER_IDS)
+    _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
 
     difference_percent = diff_percent(current_price, price)
     print(f"{order_type.capitalize()} price {price}, current price {current_price} difference: {difference_percent:.2f}%, Order ID {order_id}")
@@ -547,31 +577,37 @@ def _lease_replacement_and_preflight(
     replace_bypass_guards: list[str],
     replace_wait_for_trend: bool,
     replace_post_only: bool = True,
+    escalate_to_market: bool = False,
 ):
     """Persist ``awaiting_cancel`` replacement intent, acquire lease, and verify preflight/permit before canceling."""
     replace_pfx = rc.resolve_monitororder_replace_prefix(owner)
+    replace_kind = "monitor_order_replace_market" if escalate_to_market else "monitor_order_replace"
     has_explicit_ttl = (
         order_ts > 0
         or oid_str in custom_ttl_map
         or (cid and cid in custom_ttl_map)
     )
     replacement_ttl = max(60.0, effective_ttl - age_sec) if has_explicit_ttl else None
+    outbox_kwargs = {
+        "smart": False,
+        "post_only": False if escalate_to_market else replace_post_only,
+        "kind": replace_kind,
+        "bypass_guards": list(replace_bypass_guards),
+        "allow_math_reference_sell": True,
+        "wait_for_trend": replace_wait_for_trend,
+        "prefix": replace_pfx,
+        "parent_client_order_id": cid,
+        "parent_owner": owner,
+    }
+    if escalate_to_market:
+        outbox_kwargs["force"] = True
+        outbox_kwargs["market"] = True
     replacement_id = order_retry.enqueue(
         symbol, order_type, quantity,
-        {
-            "smart": False,
-            "post_only": replace_post_only,
-            "kind": "monitor_order_replace",
-            "bypass_guards": list(replace_bypass_guards),
-            "allow_math_reference_sell": True,
-            "wait_for_trend": replace_wait_for_trend,
-            "prefix": replace_pfx,
-            "parent_client_order_id": cid,
-            "parent_owner": owner,
-        },
+        outbox_kwargs,
         requested_price=new_price, ref_price=current_price,
         failure_reason="submit_pending",
-        provider_name=provider_name, kind="monitor_order_replace",
+        provider_name=provider_name, kind=replace_kind,
         lifecycle="awaiting_cancel", replaces_order_id=order_id,
         replaces_original_qty=original_quantity,
         ttl_sec=replacement_ttl)
@@ -615,7 +651,7 @@ def _lease_replacement_and_preflight(
             order_type,
             new_price,
             quantity,
-            market=False,
+            market=escalate_to_market,
             enforce_business_minimum=True,
             provider_name=provider_name,
         )
@@ -627,7 +663,7 @@ def _lease_replacement_and_preflight(
                 venue_cache_gate(symbol, order_type)
         cache_permit = mkt.preflight_order(
             symbol, order_type, preflight_qty, new_price,
-            market=False, kind="monitor_order_replace")
+            market=escalate_to_market, kind=replace_kind)
         if requires_permit and cache_permit is None:
             raise SubmissionRefused("account_cache_not_fresh")
     except Exception as exc:  # noqa: BLE001
@@ -661,13 +697,15 @@ def _dispatch_native_or_cancel_replace(
     replace_bypass_guards: list[str],
     replace_wait_for_trend: bool,
     replace_post_only: bool = True,
+    escalate_to_market: bool = False,
     orders: dict,
     initial_prices: dict,
 ) -> None:
     """Execute atomic native replace when supported, else cancel + reconcile status + submit replacement."""
     native_cancel_only = False
     native_refused = False
-    if _native_replace_enabled_for(symbol, provider_name):
+    replace_kind = "monitor_order_replace_market" if escalate_to_market else "monitor_order_replace"
+    if not escalate_to_market and _native_replace_enabled_for(symbol, provider_name):
         refreshed_claim = order_retry.begin_claimed_submit(replacement_claim)
         if refreshed_claim is None:
             print(
@@ -873,18 +911,23 @@ def _dispatch_native_or_cancel_replace(
     replacement_claim = refreshed_claim
 
     outcome = {}
+    place_kw = {
+        "smart": False,
+        "post_only": False if escalate_to_market else replace_post_only,
+        "kind": replace_kind,
+        "bypass_guards": set(replace_bypass_guards),
+        "allow_math_reference_sell": True,
+        "wait_for_trend": replace_wait_for_trend,
+        "caller_owns_retry": True,
+        "client_order_id": client_order_id,
+        "_outcome_context": outcome,
+        "cache_permit": cache_permit,
+    }
+    if escalate_to_market:
+        place_kw["force"] = True
+        place_kw["market"] = True
     try:
-        new_order = mkt.place(
-            symbol, order_type, new_price, quantity_rem, smart=False,
-            post_only=replace_post_only,
-            kind="monitor_order_replace",
-            bypass_guards=set(replace_bypass_guards),
-            allow_math_reference_sell=True,
-            wait_for_trend=replace_wait_for_trend,
-            caller_owns_retry=True,
-            client_order_id=client_order_id,
-            _outcome_context=outcome,
-            cache_permit=cache_permit)
+        new_order = mkt.place(symbol, order_type, new_price, quantity_rem, **place_kw)
     except Exception as exc:  # noqa: BLE001
         new_order = None
         outcome.update(state="unknown", reason=f"replacement_exception:{exc}")
@@ -904,6 +947,7 @@ def _dispatch_native_or_cancel_replace(
             quantity=quantity_rem,
             orders=orders,
             initial_prices=initial_prices,
+            escalate_to_market=escalate_to_market,
         )
     else:
         failure_reason = str(outcome.get("reason") or "replacement_not_accepted")
@@ -1073,51 +1117,91 @@ def monitor_open_orders_by_type(
             continue
 
         price_f = safe_pos_float(price, default=0.0) or 0.0
-        new_price = _compute_reprice_target_price(
-            symbol=symbol,
-            order_type=order_type,
-            order_id=order_id,
-            oid_str=oid_str,
-            cid=cid,
-            price=price,
-            price_f=price_f,
-            current_price=current_price,
-            eff_max_proc=eff_max_proc,
-            eff_initial_max_proc=eff_initial_max_proc,
-            eff_reprice_offset=eff_reprice_offset,
-            use_crossing=use_crossing,
-            initial_prices=initial_prices,
-        )
-        if new_price is None:
-            continue
-
         original_quantity = extract_order_qty(order, default=None)
         quantity = extract_remaining_qty(order, default=original_quantity)
-        if not original_quantity or not quantity:
-            print(
-                f"Order {order_id} has an invalid or unfilled remaining quantity; "
-                "it is not canceled or replaced."
-            )
-            continue
+        init_px_f = _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
 
-        if not _reprice_clears_profit_reference(symbol, order_type, new_price, provider_name, owner):
-            spot_improves_fill = (
-                (current_price < price_f - 1e-12)
-                if order_type == "SELL"
-                else (current_price > price_f + 1e-12)
+        escalate_to_market = False
+        new_price = None
+        if MONITOR_MARKET_ESCALATION_ENABLED and order_ts > 0 and age_sec >= MONITOR_MARKET_ESCALATION_SEC and original_quantity and quantity:
+            exec_policy = resolve_execution_policy(
+                owner,
+                market_escalation_sec=MONITOR_MARKET_ESCALATION_SEC,
+                market_escalation_max_drift_pct=MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT,
             )
-            if (
-                use_crossing
-                and spot_improves_fill
-                and _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, owner)
-            ):
+            pg_ok = (
+                _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, owner)
+                if order_type == "SELL"
+                else True
+            )
+            esc_ok, esc_reason = should_escalate_to_market(
+                exec_policy,
+                side=order_type,
+                age_sec=age_sec,
+                initial_price=init_px_f,
+                current_price=current_price,
+                remaining_qty=quantity,
+                profit_guard_ok=pg_ok,
+                crossing_fee_eligible=use_crossing,
+            )
+            if esc_ok:
+                escalate_to_market = True
                 new_price = current_price
-            else:
                 print(
-                    f"[MONITORORDER] {order_type} {symbol} reprice to {format_price_log(new_price)} "
-                    f"does not clear the profit reference; keeping order {order_id} resting until TTL."
+                    f"[MONITORORDER] Order {order_id} ({owner}) unfilled after {age_sec:.0f}s "
+                    f"(>= {MONITOR_MARKET_ESCALATION_SEC:.0f}s); escalating remaining {quantity} "
+                    f"{symbol} {order_type} to MARKET (ref={format_price_log(current_price)})."
+                )
+            elif esc_reason not in {"escalation_disabled", "timeout_not_reached"}:
+                print(
+                    f"[MONITORORDER] Order {order_id} ({owner}) market escalation skipped "
+                    f"({esc_reason}; age={age_sec:.0f}s); continuing LIMIT monitor."
+                )
+
+        if not escalate_to_market:
+            new_price = _compute_reprice_target_price(
+                symbol=symbol,
+                order_type=order_type,
+                order_id=order_id,
+                oid_str=oid_str,
+                cid=cid,
+                price=price,
+                price_f=price_f,
+                current_price=current_price,
+                eff_max_proc=eff_max_proc,
+                eff_initial_max_proc=eff_initial_max_proc,
+                eff_reprice_offset=eff_reprice_offset,
+                use_crossing=use_crossing,
+                initial_prices=initial_prices,
+            )
+            if new_price is None:
+                continue
+
+            if not original_quantity or not quantity:
+                print(
+                    f"Order {order_id} has an invalid or unfilled remaining quantity; "
+                    "it is not canceled or replaced."
                 )
                 continue
+
+            if not _reprice_clears_profit_reference(symbol, order_type, new_price, provider_name, owner):
+                spot_improves_fill = (
+                    (current_price < price_f - 1e-12)
+                    if order_type == "SELL"
+                    else (current_price > price_f + 1e-12)
+                )
+                if (
+                    use_crossing
+                    and spot_improves_fill
+                    and _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, owner)
+                ):
+                    new_price = current_price
+                else:
+                    print(
+                        f"[MONITORORDER] {order_type} {symbol} reprice to {format_price_log(new_price)} "
+                        f"does not clear the profit reference; keeping order {order_id} resting until TTL."
+                    )
+                    continue
 
         leased = _lease_replacement_and_preflight(
             symbol=symbol,
@@ -1138,6 +1222,7 @@ def monitor_open_orders_by_type(
             replace_bypass_guards=replace_bypass_guards,
             replace_wait_for_trend=replace_wait_for_trend,
             replace_post_only=replace_post_only,
+            escalate_to_market=escalate_to_market,
         )
         if leased is None:
             continue
@@ -1161,6 +1246,7 @@ def monitor_open_orders_by_type(
             replace_bypass_guards=replace_bypass_guards,
             replace_wait_for_trend=replace_wait_for_trend,
             replace_post_only=replace_post_only,
+            escalate_to_market=escalate_to_market,
             orders=orders,
             initial_prices=initial_prices,
         )
