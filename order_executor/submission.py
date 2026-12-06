@@ -122,6 +122,8 @@ def build_intent_place_kwargs(
 
 
 def _classify_venue_status_token(venue_status: str) -> Optional[ExecutionState]:
+    if venue_status == "REPLACED":
+        return ExecutionState.REPLACED
     bucket = classify_terminal_non_fill_bucket(venue_status, include_failed=True)
     return _TERMINAL_BUCKET_TO_EXECUTION_STATE.get(bucket) if bucket else None
 

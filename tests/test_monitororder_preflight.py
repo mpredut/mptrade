@@ -759,6 +759,28 @@ class MonitorOrderPreflightTest(TempDirTestCase):
         prof_mock.assert_called_once()
         preflight.assert_called_once()
 
+    def test_post_cancel_permanent_venue_rejection_drops_claim(self):
+        _, place = self._run_post_cancel_replacement(
+            place_side_effect=self._make_outcome_refusal("venue_status:REJECTED"),
+        )
+        place.assert_called_once()
+        self.assertEqual(monitororder.order_retry.load_all(), [])
+
+    def test_post_cancel_ambiguous_defer_reason_never_marked_deferred(self):
+        def _ambiguous_place(*args, **kwargs):
+            kwargs["_outcome_context"].update(
+                accepted=False, reason="defer_wait", state="unknown",
+            )
+            return None
+
+        _, place = self._run_post_cancel_replacement(place_side_effect=_ambiguous_place)
+        place.assert_called_once()
+        persisted = monitororder.order_retry.load_all()
+        self.assertEqual(len(persisted), 1)
+        self.assertEqual(persisted[0]["submission_state"], "unknown")
+        self.assertEqual(persisted[0]["attempts"], 1)
+        self.assertIsNone(persisted[0].get("deferred_since_ts"))
+
 
 class SellRepriceProfitHelperTest(TempDirTestCase):
     def test_uses_venue_profit_margin(self):

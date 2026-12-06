@@ -54,7 +54,10 @@ from providers import order_id_context as rc
 from providers.base import MarketDataProvider
 from providers.execution_audit import ExecutionAudit, find_order_audit_record
 from providers.order_ohlc_utils import extract_orig_qty
-from providers.order_status_ssot import STALE_ACCOUNT_CACHE_REASONS
+from providers.order_status_ssot import (
+    STALE_ACCOUNT_CACHE_REASONS,
+    classify_terminal_non_fill_bucket,
+)
 record_client_order_id = rc.record_client_order_id
 from providers.strategy_executor import OrderStatus
 from state_io import (
@@ -749,6 +752,7 @@ def _rotate_record_client_order_id(rec: dict, *, sync_claim: Optional[dict] = No
     )
     rec["place_kwargs"] = {**placement, "client_order_id": new_cid}
     if isinstance(sync_claim, dict):
+        rec["claim_revision"] = revision
         sync_claim["revision"] = revision
         sync_claim["claim_revision"] = revision
         sync_claim["place_kwargs"] = dict(rec["place_kwargs"])
@@ -1518,7 +1522,10 @@ def advance_claimed_status(claimed: dict, status: OrderStatus, now=None) -> Outb
     unowned_non_resubmittable_cid = (not rec_owner) and rec_cid_low.startswith(("0x", "fb_", "fee_"))
     rec_policy = resolve_execution_policy(rec_owner, kind=rec_kind)
     if (
-        (str(status.venue_status or "").upper() in {"REJECTED", "EXPIRED"} or status.status == "expired")
+        (
+            classify_terminal_non_fill_bucket(status.venue_status) in {"REJECTED", "EXPIRED"}
+            or status.status == "expired"
+        )
         and rec_policy.allow_terminal_resubmit
         and not unowned_non_resubmittable_cid
         and not MarketDataProvider.uses_day_order_validity(claimed.get("provider_name"))
@@ -1575,11 +1582,10 @@ def is_safe_to_supersede_record(rec: object) -> bool:
     lc = record_lifecycle(rec)
     if lc not in ("submit_pending", "awaiting_cancel"):
         return False
-    if lc == "submit_pending":
-        sub_st = (clean_scalar_str(rec.get("submission_state")) or "").lower()
-        fail_r = (clean_scalar_str(rec.get("last_failure_reason")) or "").lower()
-        if sub_st in _PROTECTED_SUBMISSION_STATES or fail_r in _PROTECTED_FAILURE_REASONS:
-            return False
+    sub_st = (clean_scalar_str(rec.get("submission_state")) or "").lower()
+    fail_r = (clean_scalar_str(rec.get("last_failure_reason")) or "").lower()
+    if sub_st in _PROTECTED_SUBMISSION_STATES or fail_r in _PROTECTED_FAILURE_REASONS:
+        return False
     return True
 
 

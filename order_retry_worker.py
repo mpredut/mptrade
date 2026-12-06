@@ -36,18 +36,16 @@ from botcore import (
 )
 from cachepaths import ORDER_RETRY_QUARANTINE_ALERTS_FILENAME, resolve_cachedb_filepath, split_symbol_assets
 from instrument_registry import resolve_symbol_identity
-from order_executor.models import RefusalDisposition, normalize_bypass_tokens
+from order_executor.models import normalize_bypass_tokens
 from order_executor.policy import (
     REPLACE_BYPASS_GUARDS,
-    classify_refusal_disposition,
-    is_retryable_post_only_venue_refusal,
     resolve_execution_policy,
+    resolve_outbox_failure_action,
 )
 import order_retry as oq
 from providers.execution_audit import ExecutionAudit
 from providers.market_api import api as mkt, resolve_symbol_provider_name
 from providers.order_id_context import record_client_order_id
-from providers.order_ohlc_utils import is_post_only_cross_refusal
 from providers.order_status_ssot import (
     is_confirmed_cancel_order_status,
     parse_venue_status_reason,
@@ -617,11 +615,22 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     stats["attempted"] += 1
     next_attempt_num = safe_int(r.get("attempts"), 0) + 1
     req_qty_before_place = r.get("qty")
+    is_mkt_retry = _parse_bool_flag(kwargs.get("market"), False) or _parse_bool_flag(kwargs.get("force"), False)
+    if "post_only" in kwargs:
+        pre_eff_post_only = _parse_bool_flag(kwargs.get("post_only"), False)
+    elif not is_mkt_retry and provider_name and callable(getattr(mkt, "provider_by_name", None)):
+        try:
+            prov_obj = mkt.provider_by_name(provider_name)
+            po_fn = getattr(prov_obj, "supports_post_only", None) if prov_obj is not None else None
+            pre_eff_post_only = bool(po_fn()) if callable(po_fn) else False
+        except Exception:  # noqa: BLE001
+            pre_eff_post_only = False
+    else:
+        pre_eff_post_only = False
     is_post_only_passive_retry = (
         not oq.is_fixed_limit_record(r)
-        and not _parse_bool_flag(kwargs.get("market"), False)
-        and not _parse_bool_flag(kwargs.get("force"), False)
-        and kwargs.get("post_only") is True
+        and not is_mkt_retry
+        and pre_eff_post_only
         and kwargs.get("smart") is False
     )
     if oq.is_fixed_limit_record(r):
@@ -673,42 +682,32 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     refusal_reason = outcome_context.get("reason") or (
         "pre_submit_refused" if submission_state == "refused" else "submit_ambiguous"
     )
-    disposition = classify_refusal_disposition(
-        refusal_reason, submit_attempted=(submission_state != "refused")
-    )
     rec_kind_lc = (clean_scalar_str(r.get("kind")) or "").lower()
     is_venue_status_fail = parse_venue_status_reason(refusal_reason) is not None
-    eff_post_only = _parse_bool_flag(
-        outcome_context.get("post_only"), _parse_bool_flag(kwargs.get("post_only"), False)
+    eff_post_only = _parse_bool_flag(outcome_context.get("post_only"), pre_eff_post_only)
+    allow_po_retry = (
+        rec_kind_lc == "monitor_order_replace"
+        or not oq.is_fixed_limit_record(r)
     )
-    is_post_only_venue_cross = is_retryable_post_only_venue_refusal(
-        refusal_reason, post_only=eff_post_only
+    claim_outcome, rotate_cid = resolve_outbox_failure_action(
+        refusal_reason,
+        submission_state=submission_state,
+        is_market=is_mkt_retry,
+        post_only=eff_post_only,
+        allow_post_only_retry=allow_po_retry,
+        drop_permanent_disposition=True,
     )
-    retryable_post_only_cross = (
-        (is_post_only_cross_refusal(refusal_reason) or is_post_only_venue_cross)
-        and (
-            rec_kind_lc in {"monitor_order_replace", "monitor_order_replace_market"}
-            or not oq.is_fixed_limit_record(r)
-        )
-    )
-    if (
-        submission_state == "refused"
-        and not retryable_post_only_cross
-        and (
-            disposition == RefusalDisposition.REJECTED_PERMANENT
-            or is_venue_status_fail
-        )
-    ):
+    if claim_outcome == "success":
         oq.complete_claim(r, "success", now)
         stats["terminal_failed"] += 1
-    elif disposition == RefusalDisposition.DEFERRED or oq.is_non_failure_deferral(refusal_reason):
+    elif claim_outcome == "deferred":
         oq.complete_claim(
             r, "deferred", now, failure_reason=refusal_reason, submission_state=submission_state
         )
     else:
         oq.complete_claim(
             r, "failure", now, failure_reason=refusal_reason, submission_state=submission_state,
-            rotate_client_order_id=is_venue_status_fail,
+            rotate_client_order_id=rotate_cid,
         )
     repeat_pre_submit_refusal = (
         submission_state == "refused"

@@ -2074,5 +2074,54 @@ def test_defer_wait_and_tagged_prefix_fast_poll_consolidate_and_evict_as_deferre
     assert remaining_ids == {"older-non-deferred", r3}
 
 
+def test_wave_a_claim_revision_rotation_awaiting_cancel_supersede_and_compound_status(tmp_path, monkeypatch):
+    """Wave A: rotated activate_claimed_replacement keeps claim_revision in sync, protects awaiting_cancel, retries compound statuses."""
+    from providers.strategy_executor import OrderStatus
+
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(tmp_path / "order_retry_queue.jsonl"))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "order_retry_queue.lock"))
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+    now = 1_750_000_000.0
+
+    # 1. activate_claimed_replacement(..., rotate_client_order_id=True) syncs claim_revision so begin_claimed_submit succeeds
+    rid = oq.enqueue(
+        "TAOUSDC", "SELL", 1.0, {}, requested_price=300.0, now=now,
+        lifecycle="awaiting_cancel", replaces_order_id="101", replaces_original_qty=1.0,
+    )
+    claimed = oq.claim([rid], now=now + 1.0)[0]
+    activated = oq.activate_claimed_replacement(
+        claimed, qty=1.0, now=now + 2.0, rotate_client_order_id=True,
+    )
+    assert activated == "activated"
+    assert claimed["revision"] == 1
+    assert claimed["claim_revision"] == 1
+    disk_after = oq.get(rid)
+    assert disk_after is not None and disk_after["claim_revision"] == 1
+    submitted = oq.begin_claimed_submit(claimed, now=now + 3.0)
+    assert submitted is not None
+    assert submitted["submission_state"] == "producer_claimed"
+
+    # 2. is_safe_to_supersede_record protects awaiting_cancel when submission_state is producer_claimed or unknown
+    for st in ("producer_claimed", "unknown"):
+        assert oq.is_safe_to_supersede_record({"lifecycle": "awaiting_cancel", "submission_state": st}) is False
+    assert oq.is_safe_to_supersede_record({"lifecycle": "awaiting_cancel", "submission_state": "refused"}) is True
+
+    # 3. advance_claimed_status retries compound BADALOPXREJECTED / EXPIRED_IN_MATCH
+    for vst in ("BADALOPXREJECTED", "EXPIRED_IN_MATCH"):
+        oq.rewrite([])
+        r_cmp = oq.enqueue("HYPEUSDC", "BUY", 2.0, {}, requested_price=30.0, now=now)
+        c_cmp = oq.claim([r_cmp], now=now + 1.0)[0]
+        oq.complete_claim(c_cmp, "accepted", order={"orderId": "hl-1", "status": "NEW"}, now=now + 1.0)
+        c_acc = oq.claim([r_cmp], now=now + 10.0)[0]
+        res_act = oq.advance_claimed_status(
+            c_acc,
+            OrderStatus("canceled", 0.0, 0.0, 0.0, vst),
+            now=now + 11.0,
+        )
+        assert res_act.action == "retry_terminal"
+        reloaded = oq.get(r_cmp)
+        assert reloaded is not None and reloaded["lifecycle"] == "submit_pending"
+
+
 
 

@@ -72,6 +72,7 @@ from order_executor.policy import (
     NON_RETRYABLE_PRE_SUBMIT_REASONS,
     is_retryable_post_only_venue_refusal,
     resolve_execution_policy,
+    resolve_outbox_failure_action,
 )
 import order_guard
 import order_lifecycle
@@ -724,23 +725,24 @@ class Instrument:
                     )
                 if order_retry.RETRY_ENABLED:
                     if ctx.prequeued_claim is not None:
-                        claim_outcome = (
-                            "success"
-                            if (
-                                terminal_filter_refusal
-                                or ctx.reason in NON_RETRYABLE_PRE_SUBMIT_REASONS
-                                or terminal_venue_status_refusal
-                            )
-                            else "deferred"
-                            if order_retry.is_non_failure_deferral(ctx.reason)
-                            else "failure"
+                        claim_sub_state = "unknown" if ctx.submit_attempted else "refused"
+                        claim_outcome, rotate_cid = resolve_outbox_failure_action(
+                            ctx.reason,
+                            submission_state=claim_sub_state,
+                            is_market=ctx.is_market,
+                            post_only=effective_post_only,
+                            allow_post_only_retry=resolve_execution_policy(
+                                ctx.caller_module or "default", kind=ctx.order_kind
+                            ).allow_terminal_resubmit,
+                            drop_permanent_disposition=False,
+                            extra_terminal_reasons=NON_RETRYABLE_PRE_SUBMIT_REASONS,
                         )
                         order_retry.complete_claim(
                             ctx.prequeued_claim,
                             claim_outcome,
                             failure_reason=ctx.reason,
-                            submission_state="unknown" if ctx.submit_attempted else "refused",
-                            rotate_client_order_id=bool(claim_outcome == "failure" and is_venue_status_refusal),
+                            submission_state=claim_sub_state,
+                            rotate_client_order_id=rotate_cid,
                         )
                         if claim_outcome != "success":
                             ctx.retry_enqueued = True

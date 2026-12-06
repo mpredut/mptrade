@@ -356,3 +356,29 @@ def test_qlimit2_parabolic_defer_wait_tags_and_propagates_as_deferred(monkeypatc
     assert classify_refusal_disposition(verdict.reason) == RefusalDisposition.DEFERRED
 
 
+def test_wave_a_policy_qty_zero_after_policy_and_resolve_outbox_failure_action() -> None:
+    from order_executor.policy import is_retryable_post_only_venue_refusal, resolve_outbox_failure_action
+
+    # qty_zero_after_policy is transient (balance/policy can recover), not permanent
+    assert classify_refusal_disposition("qty_zero_after_policy") == RefusalDisposition.RETRY_TRANSIENT
+    assert is_retryable_post_only_venue_refusal("venue_status:BADALOPXREJECTED", post_only=True) is True
+    assert is_retryable_post_only_venue_refusal("venue_status:BADALOPXREJECTED", post_only=False) is False
+    assert is_retryable_post_only_venue_refusal("venue_status:MINTRADENTLREJECTED", post_only=True) is False
+
+    # Ambiguous submission_state != 'refused' NEVER drops or defers, regardless of reason
+    assert resolve_outbox_failure_action("defer_wait", submission_state="unknown") == ("failure", False)
+    assert resolve_outbox_failure_action(
+        "below_min_notional", submission_state="unknown", drop_permanent_disposition=True
+    ) == ("failure", False)
+    # Post-only venue rejection retries with rotated CID; non-post-only venue_status:REJECTED drops
+    assert resolve_outbox_failure_action(
+        "venue_status:BADALOPXREJECTED", submission_state="refused", post_only=True
+    ) == ("failure", True)
+    assert resolve_outbox_failure_action(
+        "venue_status:REJECTED", submission_state="refused", post_only=False
+    ) == ("success", False)
+    assert resolve_outbox_failure_action(
+        "defer_wait", submission_state="refused", drop_permanent_disposition=True
+    ) == ("deferred", False)
+
+

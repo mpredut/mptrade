@@ -103,7 +103,6 @@ AMBIGUOUS_SUBMIT_REASONS: frozenset[str] = frozenset({
 })
 
 PERMANENT_REFUSAL_EXACT: frozenset[str] = TERMINAL_FILTER_REFUSAL_REASONS | frozenset({
-    "qty_zero_after_policy",
     "invalid_side",
     "invalid_price",
     "invalid_qty",
@@ -260,6 +259,54 @@ def classify_refusal_disposition(
     if any(tok in low for tok in TRANSIENT_RETRY_SUBSTRINGS):
         return RefusalDisposition.RETRY_TRANSIENT
     return RefusalDisposition.RETRY_TRANSIENT
+
+
+def resolve_outbox_failure_action(
+    reason: object,
+    *,
+    submission_state: object,
+    is_market: bool = False,
+    post_only: bool = False,
+    allow_post_only_retry: bool = True,
+    drop_permanent_disposition: bool = False,
+    drop_non_post_only_venue_status: bool = True,
+    extra_terminal_reasons: frozenset[str] = frozenset(),
+) -> tuple[str, bool]:
+    """Resolve canonical ``(claim_outcome, rotate_client_order_id)`` for a failed outbox attempt.
+
+    Ambiguous/in-flight submissions (``submission_state != 'refused'``) are never dropped or deferred.
+    """
+    sub_lc = (clean_scalar_str(submission_state) or "unknown").lower()
+    if sub_lc != "refused":
+        return "failure", False
+    reason_s = clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or ""
+    reason_lc = reason_s.lower()
+    is_venue_status_fail = parse_venue_status_reason(reason_s) is not None
+    can_retry_po = (
+        not _parse_bool_flag(is_market, False)
+        and _parse_bool_flag(allow_post_only_retry, True)
+        and (
+            is_retryable_post_only_venue_refusal(reason_s, post_only=post_only)
+            or any(tok in reason_lc for tok in POST_ONLY_CROSS_TOKENS)
+        )
+    )
+    disposition = classify_refusal_disposition(reason_s, submit_attempted=False)
+    venue_status_terminal = (
+        is_venue_status_fail
+        and not can_retry_po
+        and (drop_non_post_only_venue_status or disposition == RefusalDisposition.REJECTED_PERMANENT)
+    )
+    is_terminal = (
+        reason_lc in extra_terminal_reasons
+        or is_terminal_filter_refusal(reason_s)
+        or venue_status_terminal
+        or (drop_permanent_disposition and not can_retry_po and disposition == RefusalDisposition.REJECTED_PERMANENT)
+    )
+    if is_terminal:
+        return "success", False
+    if disposition == RefusalDisposition.DEFERRED:
+        return "deferred", False
+    return "failure", is_venue_status_fail
 
 
 def _reprice_mode_for_owner(owner_key: str) -> RepriceMode:

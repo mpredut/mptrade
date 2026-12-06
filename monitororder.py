@@ -28,6 +28,7 @@ from order_executor.policy import (
     REPLACE_BYPASS_GUARDS,
     compute_adverse_drift_pct,
     resolve_execution_policy,
+    resolve_outbox_failure_action,
     should_escalate_to_market,
 )
 from order_executor.submission import build_producer_place_kwargs
@@ -1268,24 +1269,23 @@ def _dispatch_native_or_cancel_replace(
     else:
         failure_reason = str(outcome.get("reason") or "replacement_not_accepted")
         submission_state = "refused" if outcome.get("state") == "refused" else "unknown"
-        terminal_pre_submit_refusal = (
-            submission_state == "refused"
-            and (
-                failure_reason in {"execution_disabled", "trading_disabled"}
-                or order_retry.is_terminal_filter_refusal(failure_reason)
-            )
+        eff_post_only = _parse_bool_flag(outcome.get("post_only"), replace_post_only)
+        claim_outcome, rotate_cid = resolve_outbox_failure_action(
+            failure_reason,
+            submission_state=submission_state,
+            is_market=escalate_to_market,
+            post_only=eff_post_only,
+            allow_post_only_retry=not escalate_to_market,
+            drop_permanent_disposition=False,
+            extra_terminal_reasons=frozenset({"execution_disabled", "trading_disabled"}),
         )
-        claim_outcome = (
-            "success" if terminal_pre_submit_refusal else
-            "deferred"
-            if order_retry.is_non_failure_deferral(failure_reason)
-            else "failure"
-        )
+        terminal_pre_submit_refusal = claim_outcome == "success"
         order_retry.complete_claim(
             replacement_claim, claim_outcome,
             failure_reason=failure_reason,
             submission_state=submission_state,
-            rotate_client_order_id=bool(claim_outcome == "failure" and parse_venue_status_reason(failure_reason) is not None))
+            rotate_client_order_id=rotate_cid,
+        )
         if terminal_pre_submit_refusal:
             _clear_initial_order_price(initial_prices, order_id, oid_str)
             print(
@@ -1293,13 +1293,19 @@ def _dispatch_native_or_cancel_replace(
                 f"after old order {order_id} was canceled; the stale "
                 f"replacement intent was removed ({failure_reason}).")
         else:
+            persisted_rec = order_retry.get(replacement_claim.get("id")) if rotate_cid else None
+            carry_cid = (
+                order_retry.record_client_order_id(persisted_rec)
+                if isinstance(persisted_rec, dict)
+                else None
+            ) or client_order_id
             # Preserve anchor price and near-market dwell clock under child client_order_id
             # (base CID for revision bumps + venue 128-bit CID) so outbox-retried replacements inherit them.
             _carry_over_replacement_tracking(
                 order_id=order_id,
                 oid_str=oid_str,
                 price_f=price_f,
-                client_order_id=client_order_id,
+                client_order_id=carry_cid,
                 symbol=symbol,
                 provider_name=provider_name,
                 initial_prices=initial_prices,

@@ -273,7 +273,7 @@ class ProcessOnceTest(TempDirTestCase):
 
             now = 1000.0 + 400
             stats = worker.process_once(
-                FakeMkt(refuse_reason="trend_deferred", refuse_state=None), now=now
+                FakeMkt(refuse_reason="trend_deferred"), now=now
             )
             rec = oq.load_all()[0]
             self.assertEqual(stats["attempted"], 1)
@@ -2004,6 +2004,31 @@ def test_order_retry_worker_priority_lanes_and_refusal_dispositions(tmp_path, mo
     res_wft = worker.process_once(mkt_wft, now=t0 + 400.0)
     assert res_wft["succeeded"] == 1
     assert mkt_wft.calls[0]["kw"]["wait_for_trend"] is False
+
+    # Ambiguous submission (submission_state='unknown') is NEVER downgraded to 'deferred' even with a deferral reason
+    oq.rewrite([])
+    rid_unk = oq.enqueue("TAOUSDC", "BUY", 1.0, {"client_order_id": "TA_UNK"}, requested_price=300.0, now=t0)
+    mkt_unk = FakeMkt(price=300.0, refuse_reason="trend_deferred", refuse_state="unknown")
+    res_unk = worker.process_once(mkt_unk, now=t0 + 400.0)
+    assert res_unk["terminal_failed"] == 0
+    rec_unk = oq.get(rid_unk)
+    assert rec_unk is not None
+    assert rec_unk["submission_state"] == "unknown"
+    assert rec_unk["attempts"] == 1
+    assert rec_unk.get("deferred_since_ts") is None
+
+    # Defaulted post_only venue (supports_post_only=True without explicit post_only kwarg) steps back passive retry price
+    oq.rewrite([])
+    oq.enqueue(
+        "HYPEUSDC", "BUY", 2.0,
+        {"client_order_id": "TA_HL_PO", "module": "tradeall", "smart": False},
+        requested_price=50.0, kind="trend_signal", provider_name="hyperliquid", now=t0,
+    )
+    mkt_hl = FakeMkt(price=50.0, succeed=True)
+    mkt_hl.provider_by_name = lambda _v: type("_P", (), {"supports_post_only": staticmethod(lambda: True)})()
+    res_hl = worker.process_once(mkt_hl, now=t0 + 400.0)
+    assert res_hl["succeeded"] == 1
+    assert mkt_hl.calls[0]["price"] < 50.0
 
 
 

@@ -1969,5 +1969,31 @@ def test_assetguardian_isolates_per_symbol_errors_and_reports_degraded_and_error
     assert hb_ok == {"status": "ok"}
 
 
+def test_reconcile_pending_campaign_releases_refused_outcome(monkeypatch):
+    """Wave A: AssetGuardian releases pending campaign on lifecycle outcome='refused' instead of stalling as active."""
+    state_store = MemoryState()
+    campaign = {
+        "peak_price": 250.0,
+        "peak_ts": 100.0,
+        "initial_cash": 1000.0,
+        "completed_tiers": [],
+        "attempts_by_tier": {"7": 1},
+        "pending": {
+            "client_order_id": "AGB_refused_1",
+            "threshold": 7.0,
+            "attempt": 1,
+            "requested_qty": 1.0,
+            "submission_outcome": "refused",
+            "refusal_reason": "profit_guard",
+        },
+    }
+    monkeypatch.setattr(ag, "STATE", state_store)
+    next_campaign, outcome = ag._reconcile_pending_campaign("TAOUSDC", "buy", campaign)
+    assert outcome == "retryable"
+    assert next_campaign.get("completed_tiers") == []
+    assert next_campaign.get("pending") is None
+    assert next_campaign["attempts_by_tier"]["7"] == 0
+
+
 
 

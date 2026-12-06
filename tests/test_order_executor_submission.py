@@ -1681,3 +1681,21 @@ def test_pass1_audit_compound_status_case_insensitive_filter_and_default_post_on
     assert refused_audits[-1].get("order_id") == "hl-rej-100"
     assert refused_audits[-1].get("venue_status") == "BADALOPXREJECTED"
 
+
+def test_classify_submission_outcome_recognizes_replaced_and_compound_statuses():
+    from order_executor.models import ExecutionState
+    from order_executor.submission import classify_submission_outcome
+
+    assert classify_submission_outcome({"orderId": "1", "status": "REPLACED"}, {}) == (
+        ExecutionState.REPLACED, "replaced"
+    )
+    assert classify_submission_outcome({"orderId": "2", "status": "BADALOPXREJECTED"}, {}) == (
+        ExecutionState.REJECTED_PERMANENT, "badalopxrejected"
+    )
+    assert classify_submission_outcome({"orderId": "3", "status": "EXPIRED_IN_MATCH"}, {}) == (
+        ExecutionState.EXPIRED, "expired_in_match"
+    )
+    assert classify_submission_outcome(
+        None, {"state": "refused", "reason": "venue_status:BADALOPXREJECTED"}
+    ) == (ExecutionState.REJECTED_PERMANENT, "venue_status:BADALOPXREJECTED")
+

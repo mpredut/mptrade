@@ -1817,10 +1817,15 @@ def _reconcile_pending_campaign(symbol, kind, state):
     state = box["state"]
     if result.outcome == "terminal":
         return record_terminal_fn(symbol, state, result.status), "terminal"
-    if result.outcome in {"absent", "retryable"}:
+    if result.outcome in {"absent", "retryable", "refused"}:
         state = _reuse_unaccepted_attempt(symbol, kind, state, result.intent)
-        truth = ("confirmed absent" if result.outcome == "absent"
-                 else "lookup unavailable")
+        truth = (
+            "confirmed absent"
+            if result.outcome == "absent"
+            else "definitively refused"
+            if result.outcome == "refused"
+            else "lookup unavailable"
+        )
         print(
             f"[{symbol}] {side_label} intent {truth}; release for same-ID, revalidated retry "
             "without completing tier.")
