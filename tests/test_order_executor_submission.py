@@ -1373,8 +1373,26 @@ def test_post_5b4_adversarial_audit_fixes_and_final_live_producers(monkeypatch, 
         bypass_guards={"all"},
         market=True,
     )
-    assert submitted_trail[0]["post_only"] is True   # Kraken LIMIT rebuy stays passive maker!
+    assert submitted_trail[0]["post_only"] is False  # Default 1.005x aggressive cushion crosses -> never post_only
     assert submitted_trail[1]["post_only"] is False  # MARKET exit is never post_only
+
+    class _PassiveKrakenTrailing(_DummyKrakenTrailing):
+        _REBUY_LIMIT_CUSHION_FACTOR = 1.0
+        _SELL_LIMIT_SLIPPAGE_FACTOR = 1.0
+
+    kr_passive = _PassiveKrakenTrailing()
+    kr_passive._submit_lifecycle_order(
+        {"intent_id": "kr_t_3", "client_order_id": "KR_TS_3"},
+        lambda _x: None,
+        "TAOUSD",
+        "BUY",
+        1.0,
+        150.0,
+        kind="TRAIL_REBUY",
+        bypass_guards={"all"},
+        market=False,
+    )
+    assert submitted_trail[2]["post_only"] is True   # Passive 1.0x Kraken LIMIT rebuy stays maker post_only=True
 
     # 8. mt_position_accounting._restore_resting_tp_orders emits canonical OrderIntent kwargs
     restored_calls: list[tuple] = []
@@ -1396,3 +1414,190 @@ def test_post_5b4_adversarial_audit_fixes_and_final_live_producers(monkeypatch, 
     assert restored_calls[0][3]["wait_for_trend"] is True
     assert restored_calls[0][3]["caller_owns_retry"] is True
     assert restored_calls[0][3]["kind"] == "TP"
+
+
+def test_full_flow_adversarial_audit_regressions(monkeypatch, tmp_path) -> None:
+    from instrument import Instrument, _accepted_order_payload, _zero_fill_terminal_non_fill_status
+    import monitororder as mo
+    from order_executor import (
+        ExecutionState,
+        OrderIntent,
+        RefusalDisposition,
+        build_ai_enforce_place_kwargs,
+        build_intent_place_kwargs,
+        build_producer_place_kwargs,
+        classify_refusal_disposition,
+        classify_submission_outcome,
+        resolve_execution_policy,
+    )
+    import order_retry as oq
+    from providers.execution_audit import AuditedStrategyExecutor, ExecutionAudit
+    from providers.order_id_context import QUANTITY_POLICY_EXEMPT_BUY_BOTS
+    from providers.order_ohlc_utils import extract_executed_qty, extract_orig_qty
+    from providers.order_status_ssot import (
+        CanonicalOrderState,
+        classify_order_evidence_state,
+        classify_order_lifecycle_state,
+        format_prompt_intent_status,
+        is_non_fill_order_status,
+    )
+    from tests.conftest import DummySpotExecutionProvider
+
+    # 1. Compound terminal non-fill without executedQty must NEVER fall back to origQty as filled
+    comp_payload = {"orderId": "12345", "status": "MINTRADENTLREJECTED", "origQty": "1.0"}
+    assert is_non_fill_order_status("MINTRADENTLREJECTED") is True
+    assert extract_executed_qty(comp_payload) == 0.0
+    assert _zero_fill_terminal_non_fill_status(comp_payload) == "MINTRADENTLREJECTED"
+    assert _accepted_order_payload(comp_payload) is False
+
+    # 2. format_prompt_intent_status, classify_order_lifecycle_state, classify_order_evidence_state
+    assert format_prompt_intent_status(
+        "EXECUTED", "EXPIRED", in_open_book=False, filled_qty=0.5, section="last_cycle_execution_status"
+    ) == "PARTIALLY_FILLED"
+    assert format_prompt_intent_status(
+        "EXECUTED", "EXPIRED_IN_MATCH", in_open_book=False, filled_qty=0.0, section="last_cycle_execution_status"
+    ) == "EXPIRED_IN_MATCH"
+    assert classify_order_lifecycle_state("MINTRADENTLREJECTED", filled_qty=0.0) == CanonicalOrderState.REJECTED
+    assert classify_order_lifecycle_state("EXPIRED_IN_MATCH", filled_qty=0.0) == CanonicalOrderState.EXPIRED
+    assert classify_order_lifecycle_state("ARCHIVED_CANCELED", filled_qty=0.0) == CanonicalOrderState.CANCELED
+    assert classify_order_evidence_state("REPLACED", collapse_cancel_variants=True, default_unqualified_state="PARTIAL") == "CANCELED"
+
+    # 3. order_executor.submission factory fail-closed validations & AI enforce parity
+    with pytest.raises(ValueError):
+        build_producer_place_kwargs(owner="rtrade", venue="binance", symbol="BTCUSDC", side="", qty=1.0, limit_price=100.0)
+    with pytest.raises(ValueError):
+        build_producer_place_kwargs(owner="rtrade", venue="binance", symbol="BTCUSDC", side="BUY", qty=0.0, limit_price=100.0)
+    with pytest.raises(ValueError):
+        build_producer_place_kwargs(owner="rtrade", venue="binance", symbol="BTCUSDC", side="BUY", qty=1.0, limit_price=100.0, ttl_sec=0.0)
+
+    lim_intent = OrderIntent(
+        intent_id="lim_1", owner="tradeall", venue="binance", symbol="BTCUSDC", side="BUY",
+        order_type="LIMIT", policy=resolve_execution_policy("tradeall"), qty=1.0, limit_price=100.0,
+    )
+    with pytest.raises(ValueError):
+        build_intent_place_kwargs(lim_intent, crossing_allowed=False, force=True)
+
+    # bool-is-int guard, iterator non-exhaustion, bypass_guards=True, and intent_id/client_order_id preservation
+    non_po_inst = SimpleNamespace(
+        symbol="NVDA", provider_name="t212",
+        _provider=SimpleNamespace(supports_post_only=lambda: False),
+    )
+    ai_zero_po = build_ai_enforce_place_kwargs(
+        inst=non_po_inst, intent={"post_only": 0}, intent_id="", client_order_id=" AI_1 ",
+        decision="BUY", target_qty=1.0, price=100.0, is_limit=True,
+        bypass_guards=(g for g in ("G_PROF", "GLLM1")), outcome_ctx={},
+    )
+    assert "post_only" not in ai_zero_po
+    assert ai_zero_po["intent_id"] == ""
+    assert ai_zero_po["client_order_id"] == " AI_1 "
+    assert ai_zero_po["bypass_guards"] == {"G_PROF", "GLLM1"}
+
+    ai_true_bg = build_ai_enforce_place_kwargs(
+        inst=non_po_inst, intent={}, intent_id="i1", client_order_id="AI_1",
+        decision="BUY", target_qty=1.0, price=100.0, is_limit=False,
+        bypass_guards=True, outcome_ctx={},
+    )
+    assert ai_true_bg["bypass_guards"] is True
+
+    # 4. classify_refusal_disposition & classify_submission_outcome on venue_status:*
+    assert classify_refusal_disposition("venue_status:MINTRADENTLREJECTED", submit_attempted=False) == RefusalDisposition.REJECTED_PERMANENT
+    assert classify_refusal_disposition("venue_status:EXPIRED", submit_attempted=False) == RefusalDisposition.RETRY_TRANSIENT
+    assert classify_submission_outcome(None, {"state": "refused", "reason": "venue_status:EXPIRED"}) == (
+        ExecutionState.EXPIRED, "venue_status:EXPIRED"
+    )
+    assert classify_submission_outcome(None, {"state": "refused", "reason": "venue_status:MINTRADENTLREJECTED"}) == (
+        ExecutionState.REJECTED_PERMANENT, "venue_status:MINTRADENTLREJECTED"
+    )
+
+    # 5. venue_fee_maintenance policy stays 1:1 aligned with QUANTITY_POLICY_EXEMPT_BUY_BOTS SSOT
+    assert resolve_execution_policy("venue_fee_maintenance").quantity_policy_exempt_buy == (
+        "venue_fee_maintenance" in QUANTITY_POLICY_EXEMPT_BUY_BOTS
+    )
+
+    # 6. AuditedStrategyExecutor omits post_only when executor.submit_order does not accept it (T212 parity)
+    no_po_calls: list[dict] = []
+
+    class _NoPostOnlyExecutor:
+        name = "t212"
+        def submit_order(self, symbol, side, qty, price=None, *, market=False, kind=None, client_order_id=None):
+            no_po_calls.append({"symbol": symbol, "side": side, "market": market})
+            return "t212_oid_1"
+
+    audited = AuditedStrategyExecutor(_NoPostOnlyExecutor(), audit=ExecutionAudit(directory=str(tmp_path)))
+    assert audited.submit_order_with_intent(
+        "iid_t212", "NVDA", "SELL", 1.0, None, market=True, kind="hard_stop", client_order_id="RT_1", post_only=False
+    ) == "t212_oid_1"
+    assert len(no_po_calls) == 1
+
+    # 7. monitororder: extract_orig_qty avoids double-subtracting executedQty on partial fills;
+    # _evaluate_near_market_state clears cid_base too; _clear_initial_order_price clears both int & str keys.
+    norm_partial = {"origQty": "10.0", "qty": "4.0", "executedQty": "6.0", "remainingQty": "4.0"}
+    assert extract_orig_qty(norm_partial) == pytest.approx(10.0)
+
+    monkeypatch.setattr(mo, "_near_market_since", {"MO_TA_OR_abc_0": 1000.0, "MO_TA_OR_abc": 1000.0})
+    monkeypatch.setattr(mo, "_seen_outside_band_order_ids", mo.OrderedIdSet())
+    monkeypatch.setattr(mo, "_derived_replacement_order_ids", mo.OrderedIdSet())
+    assert mo._evaluate_near_market_state(
+        oid_str="2002", cid="MO_TA_OR_abc_0", is_manual_owner=False, is_close_now=False,
+        order_ts=1000.0, age_sec=500.0, now_ts=1500.0,
+    ) == 0.0
+    assert "MO_TA_OR_abc" not in mo._near_market_since
+    assert "MO_TA_OR_abc_0" not in mo._near_market_since
+
+    mixed_px = {12345: 50.0, "12345": 50.0}
+    mo._clear_initial_order_price(mixed_px, 12345, "12345")
+    assert 12345 not in mixed_px and "12345" not in mixed_px
+
+    # 8. order_retry: resolve_accepted_order cleans safe awaiting_cancel; rotate_client_order_id bumps revision
+    q_file = tmp_path / "retry_q.jsonl"
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(q_file))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "retry_q.lock"))
+    rid = oq.enqueue(
+        "TAOUSDC", "SELL", 1.0, {"client_order_id": "MO_TA_OR_77_0", "post_only": True},
+        requested_price=150.0, ref_price=150.0, failure_reason="monitor_order_replace",
+        provider_name="binance", lifecycle="awaiting_cancel", replaces_order_id="77",
+        replaces_original_qty=1.0, submission_state="refused", ttl_sec=600.0,
+    )
+    cl = oq.claim([rid], now=1_800_000_000.0)[0]
+    assert oq.activate_claimed_replacement(cl, 1.0, now=1_800_000_005.0, rotate_client_order_id=True) == "activated"
+    assert cl["revision"] == 1 and cl["claim_revision"] == 1
+    assert cl["place_kwargs"]["client_order_id"].endswith("_1")
+    # Re-seed safe awaiting_cancel and verify resolve_accepted_order purges it cleanly
+    q_file.write_text("", encoding="utf-8")
+    oq.enqueue(
+        "TAOUSDC", "SELL", 1.0, {"client_order_id": "MO_TA_OR_88_0"},
+        requested_price=150.0, ref_price=150.0, failure_reason="monitor_order_replace",
+        provider_name="binance", lifecycle="awaiting_cancel", replaces_order_id="88",
+        replaces_original_qty=1.0, submission_state="refused", ttl_sec=600.0,
+    )
+    assert oq.resolve_accepted_order("TAOUSDC", "88") is True
+    assert oq.load_all() == []
+
+    # 9. Instrument.place records fq & avg_px on immediate FILLED OrderEventType.ACKED
+    import botcore
+    import instrument as inst_mod
+
+    ledger_events: list[tuple] = []
+    monkeypatch.setattr(botcore, "is_trade_enabled", lambda: True)
+    monkeypatch.setattr(
+        inst_mod,
+        "get_default_ledger_writer",
+        lambda: SimpleNamespace(record_event=lambda ev, **kw: ledger_events.append((ev, kw)) or True),
+    )
+
+    class _ImmediateFillProv(DummySpotExecutionProvider):
+        def place_order(self, symbol, side, price, qty, **kwargs):
+            return {"orderId": "bn_fill_1", "status": "FILLED", "origQty": "2.0", "executedQty": "2.0", "cummulativeQuoteQty": "300.0"}
+
+    fill_prov = _ImmediateFillProv(name="binance", symbol="TAOUSDC")
+    fill_inst = Instrument(
+        "TAO", "TAOUSDC", "binance", base="TAO", quote="USDC",
+        api=SimpleNamespace(provider_by_name=lambda _p: fill_prov, provider_for=lambda _s: fill_prov),
+    )
+    res_fill = fill_inst.place(
+        "SELL", 150.0, 2.0, force=True, smart=False, caller_owns_retry=True,
+        module="assetguardian", bypass_guards={"all"}, client_order_id="AGS_fill_1",
+    )
+    assert res_fill is not None
+    acked_ev = [kw for ev, kw in ledger_events if str(ev) == "ACKED"]
+    assert acked_ev and acked_ev[-1]["fq"] == pytest.approx(2.0) and acked_ev[-1]["avg_px"] == pytest.approx(150.0)

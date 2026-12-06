@@ -258,7 +258,17 @@ class AuditedStrategyExecutor:
         if cache_permit is not None:
             submit_kwargs["cache_permit"] = cache_permit
         if post_only is not None:
-            submit_kwargs["post_only"] = _parse_bool_flag(post_only, True)
+            accepts_post_only = True
+            try:
+                sig = inspect.signature(self._executor.submit_order)
+                accepts_post_only = (
+                    "post_only" in sig.parameters
+                    or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                )
+            except (TypeError, ValueError):
+                accepts_post_only = True
+            if accepts_post_only:
+                submit_kwargs["post_only"] = _parse_bool_flag(post_only, True)
         outcome = capture_submission(
             lambda: self._executor.submit_order(
                 symbol, side, qty, price, **submit_kwargs))

@@ -307,7 +307,11 @@ def is_non_fill_order_status(status: object, submission_state: object = None) ->
     """Return True when ``status`` or ``submission_state`` proves an order has no verified fill fallback."""
     st_u = _norm_upper_status(status)
     sub_lc = _norm_lower_status(submission_state)
-    return st_u in NON_FILL_ORDER_STATUSES or sub_lc in NON_FILL_SUBMISSION_STATES
+    return (
+        st_u in NON_FILL_ORDER_STATUSES
+        or is_terminal_non_fill_venue_status(st_u)
+        or sub_lc in NON_FILL_SUBMISSION_STATES
+    )
 
 
 def is_active_or_filled_status(status: object, filled_qty: object = 0.0) -> bool:
@@ -461,7 +465,7 @@ def classify_order_evidence_state(
         return "EXPIRED"
     if not collapse_cancel_variants and v_u in {"REPLACED", "REJECTED"}:
         return v_u
-    if v_u in CANCEL_OR_EXPIRE_VENUE_STATUSES or is_terminal_non_fill_venue_status(v_u):
+    if v_u == "REPLACED" or v_u in CANCEL_OR_EXPIRE_VENUE_STATUSES or is_terminal_non_fill_venue_status(v_u):
         return "CANCELED"
     if v_u and is_open_working_status(v_u, allow_empty=False):
         if not require_qty_match_for_filled and qty_complete:
@@ -514,6 +518,12 @@ def classify_order_lifecycle_state(
         return CanonicalOrderState.REJECTED
     if v_u in ("CANCELED", "CANCELLED", "CANCELED_OR_EXPIRED") or l_lc in ("canceled", "cancelled", "canceled_or_expired"):
         return CanonicalOrderState.CANCELED
+    if is_terminal_non_fill_venue_status(v_u):
+        if v_u == "EXPIRED_IN_MATCH" or v_u.endswith("EXPIRED"):
+            return CanonicalOrderState.EXPIRED
+        if v_u.endswith("REJECTED"):
+            return CanonicalOrderState.REJECTED
+        return CanonicalOrderState.CANCELED
     if sub_lc == "refused" or v_u in ("REFUSED", "BLOCKED_BY_GUARD") or l_lc in ("refused", "refused_before_submit"):
         return CanonicalOrderState.REFUSED_PRE_SUBMIT
     if sub_lc == "unknown" or v_u in ("UNKNOWN", "SUBMIT_UNKNOWN") or l_lc in ("unknown", "submit_unknown"):
@@ -543,7 +553,13 @@ def format_prompt_intent_status(
         if in_open_book:
             return "PARTIALLY_FILLED" if fq > 0.0 else "OPEN_RESTING"
         if it_u == "EXECUTED":
-            if v_u in TERMINAL_CANCEL_VENUE_STATUSES:
+            if fq > 0.0 and (
+                v_u == "PARTIALLY_FILLED"
+                or v_u in TERMINAL_CANCEL_VENUE_STATUSES
+                or is_terminal_non_fill_venue_status(v_u)
+            ):
+                return "PARTIALLY_FILLED"
+            if v_u in TERMINAL_CANCEL_VENUE_STATUSES or is_terminal_non_fill_venue_status(v_u):
                 return v_u
             if is_unfilled_resting_limit:
                 return "OPEN_RESTING"

@@ -1140,6 +1140,7 @@ def complete_claim(
     claimed, outcome, now=None, *, failure_reason=None,
     order=None, status=None, provider_name=None, submission_state=None,
     clear_status_error: bool = False,
+    rotate_client_order_id: bool = False,
 ):
     """Finalize one exact leased revision without losing accepted-order tracking."""
     if not isinstance(claimed, dict):
@@ -1270,6 +1271,16 @@ def complete_claim(
                     rec, rec.get("last_failure_reason"), next_reason, prev_attempts, prev_last_ts, now
                 )
                 rec["last_failure_reason"] = next_reason
+                if rotate_client_order_id:
+                    revision = max(0, exact_int(rec.get("revision"), 0)) + 1
+                    rec["revision"] = revision
+                    placement = dict(rec.get("place_kwargs") or {})
+                    rec["place_kwargs"] = {
+                        **placement,
+                        "client_order_id": _client_order_id(
+                            rec.get("id", ""), revision, prefix=rec.get("prefix") or placement.get("prefix") or "OR"
+                        ),
+                    }
             elif outcome == "deferred":
                 prev_last_ts = safe_pos_float(rec.get("last_attempt_ts"), default=None)
                 if safe_pos_float(rec.get("deferred_since_ts"), default=None) is None:
@@ -1332,7 +1343,7 @@ def compute_replacement_qty(original_qty, status) -> float | None:
     return max(0.0, orig_f - filled_f)
 
 
-def activate_claimed_replacement(claimed, qty, now=None):
+def activate_claimed_replacement(claimed, qty, now=None, *, rotate_client_order_id: bool = False):
     """Atomically make a confirmed-cancel replacement eligible for submission."""
     if not isinstance(claimed, dict):
         return None
@@ -1370,6 +1381,17 @@ def activate_claimed_replacement(claimed, qty, now=None):
                     ttl_started_ts=now,
                     last_attempt_ts=0.0,
                 )
+                if rotate_client_order_id:
+                    revision = max(0, exact_int(rec.get("revision"), 0)) + 1
+                    rec["revision"] = revision
+                    placement = dict(rec.get("place_kwargs") or {})
+                    new_cid = _client_order_id(
+                        rec.get("id", ""), revision, prefix=rec.get("prefix") or placement.get("prefix") or "OR"
+                    )
+                    rec["place_kwargs"] = {**placement, "client_order_id": new_cid}
+                    claimed["revision"] = revision
+                    claimed["claim_revision"] = revision
+                    claimed["place_kwargs"] = dict(rec["place_kwargs"])
                 if rec.get("ttl_sec") is not None:
                     rec["expires_at_ts"] = now + resolve_record_ttl(rec)
                 rec.pop("status_error", None)
@@ -1412,15 +1434,26 @@ def resolve_accepted_order(symbol, order_id) -> bool:
         return False
     removed_records = _remove_matching_locked(
         lambda rec: (
-            _record_lifecycle(rec, default="") == "accepted"
-            and _canonical_queue_symbol(rec.get("symbol")) == target_sym
-            and extract_order_id(rec.get("order_id")) == target_oid
+            _canonical_queue_symbol(rec.get("symbol")) == target_sym
+            and (
+                (
+                    _record_lifecycle(rec, default="") == "accepted"
+                    and extract_order_id(rec.get("order_id")) == target_oid
+                )
+                or (
+                    _record_lifecycle(rec, default="") == "awaiting_cancel"
+                    and extract_order_id(rec.get("replaces_order_id")) == target_oid
+                    and (clean_scalar_str(rec.get("submission_state")) or "").lower()
+                    not in {"producer_claimed", "unknown"}
+                )
+            )
         )
     )
-    if removed_records:
+    accepted_removed = [rec for rec in removed_records if _record_lifecycle(rec, default="") == "accepted"]
+    if accepted_removed:
         try:
             audit = ExecutionAudit()
-            for rec in removed_records:
+            for rec in accepted_removed:
                 record_outbox_audit(
                     audit,
                     rec,

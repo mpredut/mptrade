@@ -216,6 +216,11 @@ def classify_refusal_disposition(
         return RefusalDisposition.AMBIGUOUS
     if low in DEFERRAL_REASONS or any(tok in low for tok in DEFERRAL_SUBSTRINGS):
         return RefusalDisposition.DEFERRED
+    if low.startswith("venue_status:"):
+        v_tok = low.split(":", 1)[1].strip()
+        if v_tok in {"expired", "canceled", "cancelled", "post_only_rejected", "badalopxrejected"}:
+            return RefusalDisposition.RETRY_TRANSIENT
+        return RefusalDisposition.REJECTED_PERMANENT
     if (
         low in PERMANENT_REFUSAL_EXACT
         or low.startswith(PERMANENT_REFUSAL_PREFIXES)
@@ -314,7 +319,6 @@ POLICY_PROFILES: dict[str, ExecutionPolicy] = {
         crossing_mode=CrossingMode.PASSIVE_ONLY,
         reprice_mode=RepriceMode.NONE,
         retry_mode=RetryMode.NONE,
-        quantity_policy_exempt_buy=True,
         allow_terminal_resubmit=False,
     ),
     "manual": _make_profile(

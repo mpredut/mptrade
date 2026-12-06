@@ -54,6 +54,7 @@ from providers.order_id_context import record_client_order_id
 from providers.order_ohlc_utils import is_post_only_cross_refusal
 from providers.order_status_ssot import is_confirmed_cancel_order_status
 from providers.quantity import resolve_assets
+from providers.venue_fee_maintenance import compute_near_market_limit_price
 from state_io import (
     discard_generation_file,
     encode_json_payload,
@@ -367,6 +368,7 @@ def _fetch_claimed_order_status(
 def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
     """Advance an ``awaiting_cancel`` replacement claim once the replaced order cancels or terminates."""
     confirmed_child_absent = False
+    clear_producer_claim_if_open = False
     sub_state = (clean_scalar_str(r.get("submission_state")) or "").lower()
     if sub_state in {"producer_claimed", "unknown"}:
         caps = _reconciliation_capabilities(mkt, symbol, provider_name)
@@ -389,6 +391,7 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
                         quarantine_reason=quarantine_reason,
                     )
                 return
+            clear_producer_claim_if_open = True
         else:
             reconciliation_state, existing_order = _reconcile_client_order(
                 mkt, symbol, record_client_order_id(r), provider_name=provider_name
@@ -464,7 +467,7 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
             status=status.status, venue_status=venue_status, filled_qty=status.filled_qty,
         )
     else:
-        release_kw = {"submission_state": "refused"} if confirmed_child_absent else {}
+        release_kw = {"submission_state": "refused"} if (confirmed_child_absent or clear_producer_claim_if_open) else {}
         oq.complete_claim(r, "release", now, clear_status_error=True, **release_kw)
 
 
@@ -611,11 +614,19 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     stats["attempted"] += 1
     next_attempt_num = safe_int(r.get("attempts"), 0) + 1
     req_qty_before_place = r.get("qty")
-    submit_px = (
-        safe_pos_float(r.get("requested_price"), default=price_f)
-        if oq.is_fixed_limit_record(r)
-        else price
+    is_post_only_passive_retry = (
+        not oq.is_fixed_limit_record(r)
+        and not _parse_bool_flag(kwargs.get("market"), False)
+        and not _parse_bool_flag(kwargs.get("force"), False)
+        and kwargs.get("post_only") is True
+        and kwargs.get("smart") is False
     )
+    if oq.is_fixed_limit_record(r):
+        submit_px = safe_pos_float(r.get("requested_price"), default=price_f)
+    elif is_post_only_passive_retry and price_f is not None:
+        submit_px = compute_near_market_limit_price(side_u, price_f, 0.0008, crossing=False)
+    else:
+        submit_px = price
     try:
         if retry_stage != "standard":
             print(
@@ -661,8 +672,20 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         refusal_reason, submit_attempted=(submission_state != "refused")
     )
     rec_kind_lc = (clean_scalar_str(r.get("kind")) or "").lower()
+    reason_lc = str(refusal_reason or "").lower()
+    is_venue_status_fail = reason_lc.startswith("venue_status:")
+    is_post_only_venue_cross = (
+        kwargs.get("post_only") is True
+        and reason_lc in {
+            "venue_status:expired",
+            "venue_status:canceled",
+            "venue_status:cancelled",
+            "venue_status:post_only_rejected",
+            "venue_status:badalopxrejected",
+        }
+    )
     retryable_post_only_cross = (
-        is_post_only_cross_refusal(refusal_reason)
+        (is_post_only_cross_refusal(refusal_reason) or is_post_only_venue_cross)
         and (
             rec_kind_lc in {"monitor_order_replace", "monitor_order_replace_market"}
             or not oq.is_fixed_limit_record(r)
@@ -674,6 +697,7 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         and (
             disposition == RefusalDisposition.REJECTED_PERMANENT
             or oq.is_terminal_filter_refusal(refusal_reason)
+            or is_venue_status_fail
         )
     ):
         oq.complete_claim(r, "success", now)
@@ -684,7 +708,8 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         )
     else:
         oq.complete_claim(
-            r, "failure", now, failure_reason=refusal_reason, submission_state=submission_state
+            r, "failure", now, failure_reason=refusal_reason, submission_state=submission_state,
+            rotate_client_order_id=is_venue_status_fail,
         )
     repeat_pre_submit_refusal = (
         submission_state == "refused"

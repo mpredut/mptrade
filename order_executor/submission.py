@@ -6,7 +6,7 @@ this module depends only on ``botcore`` and sibling ``order_executor`` domain mo
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, Optional
 
 from botcore import (
@@ -85,8 +85,8 @@ def build_intent_place_kwargs(
         force_flag = _parse_bool_flag(force, is_market)
         if is_market and not force_flag:
             raise ValueError("Cannot override MARKET OrderIntent with force=False")
-        if not is_market and force_flag and policy.crossing_mode == CrossingMode.PASSIVE_ONLY:
-            raise ValueError("Cannot override PASSIVE_ONLY LIMIT OrderIntent with force=True")
+        if not is_market and force_flag:
+            raise ValueError("Cannot override LIMIT OrderIntent with force=True")
 
     kwargs: dict[str, Any] = {"smart": False}
 
@@ -125,6 +125,19 @@ def build_intent_place_kwargs(
     return kwargs
 
 
+def _classify_venue_status_token(venue_status: str) -> Optional[ExecutionState]:
+    if venue_status in _TERMINAL_NON_FILL_VENUE_STATES:
+        return _TERMINAL_NON_FILL_VENUE_STATES[venue_status]
+    if venue_status and "PENDING" not in venue_status:
+        if venue_status == "EXPIRED_IN_MATCH" or venue_status.endswith("EXPIRED"):
+            return ExecutionState.EXPIRED
+        if venue_status.endswith("REJECTED"):
+            return ExecutionState.REJECTED_PERMANENT
+        if venue_status.endswith(("CANCELED", "CANCELLED", "CANCEL")):
+            return ExecutionState.CANCELED
+    return None
+
+
 def classify_submission_outcome(
     order_res: Any,
     outcome_context: Optional[Mapping[str, Any]] = None,
@@ -138,15 +151,8 @@ def classify_submission_outcome(
             return ExecutionState.FILLED, None
         if venue_status in _PARTIAL_VENUE_STATUSES:
             return ExecutionState.PARTIAL, None
-        if venue_status in _TERMINAL_NON_FILL_VENUE_STATES:
-            return _TERMINAL_NON_FILL_VENUE_STATES[venue_status], venue_status.lower()
-        if venue_status and "PENDING" not in venue_status:
-            if venue_status == "EXPIRED_IN_MATCH" or venue_status.endswith("EXPIRED"):
-                return ExecutionState.EXPIRED, venue_status.lower()
-            if venue_status.endswith("REJECTED"):
-                return ExecutionState.REJECTED_PERMANENT, venue_status.lower()
-            if venue_status.endswith(("CANCELED", "CANCELLED", "CANCEL")):
-                return ExecutionState.CANCELED, venue_status.lower()
+        if (term_state := _classify_venue_status_token(venue_status)) is not None:
+            return term_state, venue_status.lower()
         return ExecutionState.OPEN, None
 
     ctx = outcome_context if isinstance(outcome_context, Mapping) else {}
@@ -154,6 +160,10 @@ def classify_submission_outcome(
     category_s = (clean_scalar_str(ctx.get("category")) or "").lower()
     reason_s = clean_scalar_str(ctx.get("reason"))
     pre_submit_refused = state_s == "refused" or category_s == "refused_pre_submit"
+    if pre_submit_refused and reason_s and reason_s.lower().startswith("venue_status:"):
+        v_tok = clean_upper_scalar(reason_s.split(":", 1)[1]) or ""
+        if (term_state := _classify_venue_status_token(v_tok)) is not None:
+            return term_state, reason_s
     submit_attempted = not pre_submit_refused
     disposition = classify_refusal_disposition(reason_s, submit_attempted=submit_attempted)
     return _DISPOSITION_TO_EXECUTION_STATE[disposition], reason_s
@@ -194,13 +204,28 @@ def submit_order_intent(
 
 
 def _normalize_bypass_guards(bypass_guards: Any) -> frozenset[str]:
-    """Normalize string or iterable guard bypass tokens into a canonical ``frozenset``."""
+    """Normalize bool, guard object, string, or iterable bypass tokens into a canonical ``frozenset``."""
+    if bypass_guards is None or bypass_guards is False:
+        return frozenset()
+    if bypass_guards is True:
+        return frozenset({"all"})
     if isinstance(bypass_guards, str):
         tok = clean_scalar_str(bypass_guards)
         return frozenset({tok}) if tok else frozenset()
-    if bypass_guards:
-        return frozenset(bypass_guards)
-    return frozenset()
+    if isinstance(bypass_guards, Iterable) and not isinstance(bypass_guards, (bytes, bytearray, Mapping)):
+        out: set[str] = set()
+        for item in bypass_guards:
+            if item is True:
+                out.add("all")
+            elif item is not None and item is not False:
+                code = clean_scalar_str(getattr(item, "code", None))
+                tok = code if code else clean_scalar_str(str(item))
+                if tok:
+                    out.add(tok)
+        return frozenset(out)
+    code = clean_scalar_str(getattr(bypass_guards, "code", None))
+    tok = code if code else clean_scalar_str(str(bypass_guards))
+    return frozenset({tok}) if tok else frozenset()
 
 
 def build_producer_intent_and_kwargs(
@@ -230,10 +255,19 @@ def build_producer_intent_and_kwargs(
     extra_kwargs: Optional[Mapping[str, Any]] = None,
 ) -> tuple[OrderIntent, dict[str, Any]]:
     """Canonical SSOT factory building ``(OrderIntent, Instrument.place kwargs)`` for any producer."""
-    side_u = normalize_side(side) or clean_upper_scalar(side) or "BUY"
+    side_u = normalize_side(side) or clean_upper_scalar(side) or ""
     market_flag = _parse_bool_flag(is_market, False)
     forced_flag = market_flag if is_forced is None else _parse_bool_flag(is_forced, market_flag)
-    eff_ttl = safe_pos_float(ttl_sec, default=None)
+    eff_ttl: Optional[float] = None
+    if ttl_sec is not None:
+        eff_ttl = safe_pos_float(ttl_sec, default=None)
+        if eff_ttl is None:
+            raise ValueError(f"OrderIntent ttl_sec must be > 0, got {ttl_sec!r}")
+    qty_f: Optional[float] = None
+    if qty is not None:
+        qty_f = safe_pos_float(qty, default=None)
+        if qty_f is None:
+            raise ValueError(f"OrderIntent qty must be > 0, got {qty!r}")
     kind_s = clean_scalar_str(kind) or ""
     motiv_s = clean_scalar_str(motivation) or ""
     policy = resolve_execution_policy(
@@ -245,7 +279,6 @@ def build_producer_intent_and_kwargs(
     )
     lim_px = None if market_flag else safe_pos_float(limit_price, default=None)
     ref_px = safe_pos_float(reference_price, default=None)
-    qty_f = safe_pos_float(qty, default=None)
     clean_iid = (
         clean_order_id(intent_id)
         or clean_order_id(client_order_id)
@@ -324,8 +357,9 @@ def build_ai_enforce_place_kwargs(
     )
     explicit_po = intent.get("post_only") if isinstance(intent, Mapping) else None
     crossing_allowed = bool(limit_flag and explicit_po is False)
-    emit_post_only = bool(limit_flag and (explicit_po in (True, False) or venue_supports_po))
+    emit_post_only = bool(limit_flag and (isinstance(explicit_po, bool) or venue_supports_po))
     is_deep_passive = bool(limit_flag and explicit_po is not False and (explicit_po is True or venue_supports_po))
+    preserved_bypass = set(bypass_guards) if isinstance(bypass_guards, Iterator) else bypass_guards
 
     built = build_producer_place_kwargs(
         owner="ai_executor",
@@ -342,7 +376,7 @@ def build_ai_enforce_place_kwargs(
         intent_id=intent_id,
         client_order_id=client_order_id,
         ttl_sec=ttl_s,
-        bypass_guards=bypass_guards,
+        bypass_guards=preserved_bypass,
         include_intent_id=True,
     )
     built.pop("caller_owns_retry", None)
@@ -357,14 +391,13 @@ def build_ai_enforce_place_kwargs(
         "market": not limit_flag,
         "enforce_business_minimum": False,
         "wait_for_trend": False,
-        "intent_id": intent_id,
-        "client_order_id": client_order_id,
         "regime_context": None,
-        "bypass_guards": bypass_guards,
         "_outcome_context": outcome_ctx,
         **built,
+        "intent_id": intent_id,
+        "client_order_id": client_order_id,
+        "bypass_guards": preserved_bypass,
     }
-    place_kwargs["bypass_guards"] = bypass_guards
     if not limit_flag:
         place_kwargs["slippage"] = max_slippage_ratio
     return place_kwargs

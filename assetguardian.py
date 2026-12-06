@@ -2424,7 +2424,12 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
         )
         if sell_tier is None:
             sell_tx.rollback("assetguardian_sell_no_tier")
-            cand_sell_g = effective_growth if effective_growth is not None else rolling_growth_percent
+            if effective_growth is not None:
+                cand_sell_g = effective_growth
+            elif isinstance(sell_state, dict) and (trough_f := _finite_float(sell_state.get("trough_price"), positive=True)) is not None:
+                cand_sell_g = ((current_price - trough_f) / trough_f) * 100.0
+            else:
+                cand_sell_g = rolling_growth_percent
             due_sell_pair = _first_due_sell_tier(
                 cand_sell_g, _completed_tier_values(sell_state), sell_mult, portfolio_growth_pct, _symbol_volatility_mult(symbol)
             )

@@ -847,7 +847,8 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         except Exception as exc:  # noqa: BLE001
             print(f"[HL] replace_order({symbol},{oid_i}) preflight failed: {exc}")
             raise SubmissionRefused("replace_not_attempted") from exc
-        def _is_definitive_replace_rejection(val) -> bool:
+        def _classify_replace_rejection(val) -> Optional[str]:
+            """Classify a Hyperliquid modify error: ``'fallback'``, ``'keep_resting'``, or ``None`` (ambiguous)."""
             low = str(val or "").lower()
             if any(
                 t in low
@@ -857,10 +858,8 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                     "rate limit", "too many requests", "jsondecodeerror", "expecting value",
                 )
             ):
-                return False
-            if self._is_definitive_refusal(low):
-                return True
-            return any(
+                return None
+            if any(
                 tok in low
                 for tok in (
                     "cannot modify",
@@ -871,16 +870,28 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                     "already filled",
                     "already canceled",
                     "already cancelled",
+                )
+            ):
+                return "fallback"
+            if self._is_definitive_refusal(low) or any(
+                tok in low
+                for tok in (
                     "order has zero size",
                     "invalid price",
                     "invalid size",
                     "min value",
+                    "minimum value",
                     "must be a valid",
                     "badalopx",
                     "post only",
+                    "insufficient",
+                    "not enough",
+                    "permission",
                     "rejected",
                 )
-            )
+            ):
+                return "keep_resting"
+            return None
 
         try:
             ok, new_oid, msg = signer.modify_spot_order(
@@ -897,13 +908,19 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             raise
         except Exception as exc:  # noqa: BLE001
             print(f"[HL] replace_order({symbol},{oid_i}) failed: {exc}")
-            if _is_definitive_replace_rejection(exc):
+            kind = _classify_replace_rejection(exc)
+            if kind == "fallback":
                 raise SubmissionRefused("replace_not_attempted") from exc
+            if kind == "keep_resting":
+                raise SubmissionRefused(f"hyperliquid_replace_rejected:{exc}") from exc
             return None
         if not ok:
             print(f"[HL] replace_order({symbol},{oid_i}) rejected: {msg}")
-            if _is_definitive_replace_rejection(msg):
+            kind = _classify_replace_rejection(msg)
+            if kind == "fallback":
                 raise SubmissionRefused("replace_not_attempted")
+            if kind == "keep_resting":
+                raise SubmissionRefused(f"hyperliquid_replace_rejected:{msg}")
             return None
         clean_oid = extract_order_id(new_oid, default=None)
         if not clean_oid and client_order_id is not None:

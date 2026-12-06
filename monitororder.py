@@ -7,7 +7,7 @@ from notify_engine import ntfyapi as alert
 from intelligence import resolve_cached_volatility_1h_pct
 import instrument_registry as sym
 from providers import order_id_context as rc
-from providers.order_ohlc_utils import extract_remaining_qty
+from providers.order_ohlc_utils import extract_orig_qty, extract_remaining_qty
 extract_client_order_id = rc.extract_client_order_id
 from cachepaths import normalize_venue_name, split_symbol_assets
 from providers.market_api import (  # Single guarded proxy (Instrument.place).
@@ -678,8 +678,8 @@ def _evaluate_near_market_state(
     if not is_close_now:
         if _near_market_since.pop(oid_str, None) is not None:
             _mark_state_dirty()
-        if cid:
-            if _near_market_since.pop(cid, None) is not None:
+        for alt_k in _cid_lookup_keys(cid):
+            if _near_market_since.pop(alt_k, None) is not None:
                 _mark_state_dirty()
         if oid_str not in _seen_outside_band_order_ids:
             _seen_outside_band_order_ids.add(oid_str)
@@ -690,10 +690,10 @@ def _evaluate_near_market_state(
         carried_ts = None
         for alt_k in _cid_lookup_keys(cid):
             if alt_k in _near_market_since:
-                carried_ts = safe_pos_float(_near_market_since.pop(alt_k, None), default=None)
-                if carried_ts is not None:
+                popped_ts = safe_pos_float(_near_market_since.pop(alt_k, None), default=None)
+                if carried_ts is None and popped_ts is not None:
+                    carried_ts = popped_ts
                     _derived_replacement_order_ids.add(oid_str)
-                    break
         if carried_ts is not None:
             start_ts = carried_ts
         else:
@@ -998,6 +998,7 @@ def _dispatch_native_or_cancel_replace(
 ) -> None:
     """Execute atomic native replace when supported, else cancel + reconcile status + submit replacement."""
     native_cancel_only = False
+    native_venue_rejected = False
     native_refused = False
     lookup_confirmed_absent = False
     replace_kind = "monitor_order_replace_market" if escalate_to_market else "monitor_order_replace"
@@ -1099,7 +1100,8 @@ def _dispatch_native_or_cancel_replace(
                 "before any further submission."
             )
             return
-        if native_refused and native_reason not in {"replace_not_attempted", "replace_cancel_only"}:
+        native_venue_rejected = native_refused and native_reason.startswith("venue_status:")
+        if native_refused and not native_venue_rejected and native_reason not in {"replace_not_attempted", "replace_cancel_only"}:
             order_retry.complete_claim(replacement_claim, "success")
             cd_sec, cd_tier = _record_reprice_refusal_cooldown(oid_str, native_reason or "refused")
             print(
@@ -1107,7 +1109,7 @@ def _dispatch_native_or_cancel_replace(
                 f"{native_reason or 'refused'} (tier={cd_tier}, cooldown={cd_sec:.0f}s). The existing order remains active."
             )
             return
-        native_cancel_only = native_reason == "replace_cancel_only"
+        native_cancel_only = (native_reason == "replace_cancel_only") or native_venue_rejected
         if native_cancel_only:
             try:
                 cache_permit = mkt.preflight_order(
@@ -1174,7 +1176,7 @@ def _dispatch_native_or_cancel_replace(
     if not is_confirmed_cancel_order_status(status):
         order_retry.complete_claim(
             replacement_claim,
-            "success" if status.terminal else "release",
+            "success" if (status.terminal or not cancel_confirmed or native_venue_rejected) else "release",
             **fallback_submission_kw,
         )
         if status.terminal:
@@ -1194,7 +1196,9 @@ def _dispatch_native_or_cancel_replace(
 
     quantity_rem = order_retry.compute_replacement_qty(original_quantity, status)
     activation = (
-        order_retry.activate_claimed_replacement(replacement_claim, quantity_rem)
+        order_retry.activate_claimed_replacement(
+            replacement_claim, quantity_rem, rotate_client_order_id=native_venue_rejected
+        )
         if quantity_rem is not None
         else None
     )
@@ -1220,6 +1224,7 @@ def _dispatch_native_or_cancel_replace(
         print(skip_msg)
         return
     replacement_claim = refreshed_claim
+    client_order_id = order_retry.record_client_order_id(replacement_claim) or client_order_id
 
     outcome = {}
     place_kw = _build_replace_place_kwargs(
@@ -1278,7 +1283,8 @@ def _dispatch_native_or_cancel_replace(
         order_retry.complete_claim(
             replacement_claim, claim_outcome,
             failure_reason=failure_reason,
-            submission_state=submission_state)
+            submission_state=submission_state,
+            rotate_client_order_id=bool(claim_outcome == "failure" and failure_reason.startswith("venue_status:")))
         if terminal_pre_submit_refusal:
             _clear_initial_order_price(initial_prices, order_id, oid_str)
             print(
@@ -1478,7 +1484,7 @@ def monitor_open_orders_by_type(
             continue
 
         price_f = safe_pos_float(price, default=0.0) or 0.0
-        original_quantity = extract_order_qty(order, default=None)
+        original_quantity = extract_orig_qty(order, default=None) or extract_order_qty(order, default=None)
         quantity = extract_remaining_qty(order, default=original_quantity)
         init_px_f = _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
         is_close_now = order_lifecycle.is_close_to_market(
@@ -1656,10 +1662,10 @@ def monitor_open_orders_by_type(
 
 
 def _clear_initial_order_price(initial_prices: dict, order_id: object, oid_str: str) -> None:
-    removed = any(
-        key is not None and initial_prices.pop(key, None) is not None
-        for key in (order_id, oid_str, exact_nonneg_int(oid_str, default=None))
-    )
+    removed = False
+    for key in (order_id, oid_str, exact_nonneg_int(oid_str, default=None)):
+        if key is not None and initial_prices.pop(key, None) is not None:
+            removed = True
     for tracking_map in (_near_market_since, _reprice_refusal_cooldowns):
         if tracking_map.pop(oid_str, None) is not None:
             removed = True

@@ -64,6 +64,7 @@ from providers.quantity import (
     round_provider_qty,
 )
 from providers.strategy_executor import SubmissionRefused
+from order_executor import resolve_execution_policy
 import order_guard
 import order_lifecycle
 import order_retry
@@ -108,6 +109,9 @@ def _is_aborted(cb: Any) -> bool:
 
 _SELL_FAIL_OPEN_CACHE_REASONS = frozenset(
     {"account_cache_not_fresh", "account_cache_snapshot_changed"}
+)
+_RETRYABLE_POST_ONLY_VENUE_STATUSES = frozenset(
+    {"EXPIRED", "CANCELED", "CANCELLED", "POST_ONLY_REJECTED", "BADALOPXREJECTED"}
 )
 
 
@@ -179,6 +183,8 @@ class _PlaceContext:
     retry_enqueued: bool = False
     order: Any = None
     reason: Optional[str] = None
+    venue_rejected_order_id: Any = None
+    venue_rejected_status: Optional[str] = None
 
 
 def _is_instrument_spec(item: Any) -> bool:
@@ -613,6 +619,18 @@ class Instrument:
             caller=caller,
             regime_context=ctx.regime_context,
         )
+        is_venue_status_refusal = isinstance(ctx.reason, str) and ctx.reason.startswith("venue_status:")
+        venue_status_tok = ctx.reason.split(":", 1)[1].upper() if is_venue_status_refusal else ""
+        venue_retryable_post_only = bool(
+            is_venue_status_refusal
+            and not ctx.is_market
+            and _parse_bool_flag(ctx.kwargs.get("post_only"), False)
+            and venue_status_tok in _RETRYABLE_POST_ONLY_VENUE_STATUSES
+            and resolve_execution_policy(
+                ctx.caller_module or "default", kind=ctx.order_kind
+            ).allow_terminal_resubmit
+        )
+        terminal_venue_status_refusal = is_venue_status_refusal and not venue_retryable_post_only
         if ctx.order is not None and not ctx.caller_owns_retry:
             try:
                 if ctx.prequeued_claim is not None:
@@ -660,12 +678,17 @@ class Instrument:
                         "invalid_price",
                     }
                     and not terminal_filter_refusal
-                    and not (isinstance(ctx.reason, str) and ctx.reason.startswith("venue_status:"))
+                    and not terminal_venue_status_refusal
                 )
             )
         ):
             try:
                 if ctx.prequeued_intent_id:
+                    audit_extra: dict[str, Any] = {}
+                    if ctx.venue_rejected_order_id is not None:
+                        audit_extra["order_id"] = ctx.venue_rejected_order_id
+                    if ctx.venue_rejected_status:
+                        audit_extra["venue_status"] = ctx.venue_rejected_status
                     _EXECUTION_AUDIT.record(
                         "submit_unknown" if ctx.submit_attempted else "submit_refused",
                         intent_id=ctx.prequeued_intent_id,
@@ -678,6 +701,7 @@ class Instrument:
                         kind=ctx.order_kind,
                         client_order_id=ctx.prequeued_client_order_id,
                         failure_reason=ctx.reason,
+                        **audit_extra,
                     )
                 if order_retry.RETRY_ENABLED:
                     if ctx.prequeued_claim is not None:
@@ -692,7 +716,7 @@ class Instrument:
                                     "aborted_by_caller",
                                     "invalid_price",
                                 }
-                                or (isinstance(ctx.reason, str) and ctx.reason.startswith("venue_status:"))
+                                or terminal_venue_status_refusal
                             )
                             else "deferred"
                             if order_retry.is_non_failure_deferral(ctx.reason)
@@ -703,6 +727,7 @@ class Instrument:
                             claim_outcome,
                             failure_reason=ctx.reason,
                             submission_state="unknown" if ctx.submit_attempted else "refused",
+                            rotate_client_order_id=bool(claim_outcome == "failure" and is_venue_status_refusal),
                         )
                         if claim_outcome != "success":
                             ctx.retry_enqueued = True
@@ -763,7 +788,25 @@ class Instrument:
         )
         ledger_cid = clean_order_id(ctx.prequeued_client_order_id) or clean_order_id(ctx.kwargs.get("client_order_id"))
         if ctx.order is None and not ctx.submit_attempted and not ctx.prequeued_intent_id:
-            if ctx.retry_enqueued or ledger_iid or ledger_cid:
+            if is_venue_status_refusal and (ledger_iid or ledger_cid or ctx.venue_rejected_order_id):
+                get_default_ledger_writer().record_event(
+                    OrderEventType.SUBMIT_REFUSED,
+                    venue=self.provider_name,
+                    symbol=self.symbol,
+                    owner=ctx.caller_module or caller,
+                    side=ctx.side_u,
+                    market=ctx.is_market,
+                    qty=ctx.qty if safe_pos_float(ctx.qty, default=None) is not None else ctx.orig_qty,
+                    px=ctx.price if safe_pos_float(ctx.price, default=None) is not None else ctx.orig_price,
+                    iid=ledger_iid,
+                    cid=ledger_cid,
+                    vid=ctx.venue_rejected_order_id,
+                    vst=ctx.venue_rejected_status,
+                    kind=ctx.order_kind,
+                    reason=ctx.reason,
+                    src="instrument_place",
+                )
+            elif ctx.retry_enqueued or ledger_iid or ledger_cid:
                 dedup_key = (str(self.provider_name), str(self.symbol), ledger_iid or ledger_cid or "", str(ctx.reason or ""))
                 now_mono = time.monotonic()
                 dedup_lock = getattr(Instrument, "_ledger_guard_block_dedup_lock", None)
@@ -797,6 +840,13 @@ class Instrument:
                         src="instrument_guard",
                     )
         elif ctx.order is not None and not ctx.prequeued_intent_id and not (ctx.caller_owns_retry and ledger_iid):
+            ord_fq = safe_pos_float(extract_executed_qty(ctx.order), default=None) if isinstance(ctx.order, dict) else None
+            ord_avg_px = None
+            if ord_fq is not None and isinstance(ctx.order, dict):
+                cumm_q = safe_pos_float(ctx.order.get("cummulativeQuoteQty") or ctx.order.get("cost"), default=None)
+                ord_avg_px = (cumm_q / ord_fq) if cumm_q is not None else safe_pos_float(
+                    ctx.order.get("avgPrice") or ctx.order.get("price"), default=None
+                )
             get_default_ledger_writer().record_event(
                 OrderEventType.ACKED,
                 venue=self.provider_name,
@@ -811,6 +861,8 @@ class Instrument:
                 vid=extract_order_id(ctx.order),
                 kind=ctx.order_kind,
                 vst=ctx.order.get("status") if isinstance(ctx.order, dict) else None,
+                **({"fq": ord_fq} if ord_fq is not None else {}),
+                **({"avg_px": ord_avg_px} if ord_avg_px is not None else {}),
                 src="instrument_place",
             )
 
@@ -898,7 +950,7 @@ class Instrument:
             ):
                 raise SubmissionRefused("invalid_retry_price_constraint")
         ctx.preflight_order = getattr(self._provider, "preflight_order", None)
-        if ctx.requires_permit and ctx.smart and ctx.caller_supplied_cache_permit:
+        if ctx.requires_permit and ctx.smart and not ctx.is_market and ctx.caller_supplied_cache_permit:
             raise SubmissionRefused("external_cache_permit_not_allowed_for_smart_cancel")
         if ctx.requires_permit and ctx.cache_permit is None:
             prepare_order_state = getattr(self._provider, "prepare_order_state", None)
@@ -1609,6 +1661,8 @@ class Instrument:
             ctx.order = None
             ctx.submit_attempted = False
             ctx.reason = f"venue_status:{bad_venue_st}"
+            ctx.venue_rejected_order_id = extract_order_id(response)
+            ctx.venue_rejected_status = bad_venue_st
         else:
             ctx.order, ctx.reason = None, "response_without_order_id"
         return ctx.order

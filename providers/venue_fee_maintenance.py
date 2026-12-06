@@ -668,6 +668,23 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                             }
                         )
                     elif not retry_soon:
+                        rej_st = zero_fill_terminal_non_fill_status(order)
+                        audit.record(
+                            "submit_refused" if rej_st else "submit_unknown",
+                            intent_id=intent_id,
+                            venue="binance",
+                            symbol=self.BNB_SYMBOL,
+                            submission_state="refused" if rej_st else "unknown",
+                            reason=f"venue_status:{rej_st}" if rej_st else "submit_failed",
+                            side="buy",
+                            qty=qty_f,
+                            price=px_f,
+                            market=False,
+                            kind="fee_reserve",
+                            client_order_id=coid,
+                            **({"order_id": str(rej_oid)} if isinstance(order, dict) and (rej_oid := extract_order_id(order, default=None)) else {}),
+                            **({"venue_status": rej_st} if rej_st else {}),
+                        )
                         topup_action = "submit_failed"
                         retry_soon = True
 

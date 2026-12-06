@@ -56,7 +56,11 @@ from .order_ohlc_utils import (
     extract_executed_qty,
     extract_orig_qty,
 )
-from .order_status_ssot import is_active_or_filled_status, zero_fill_terminal_non_fill_status
+from .order_status_ssot import (
+    is_active_or_filled_status,
+    is_cancel_or_expire_status,
+    zero_fill_terminal_non_fill_status,
+)
 from .quantity import _floor_qty_decimals, round_provider_qty
 from .strategy_executor import OrderNotFound
 from .venue_fee_maintenance import allows_near_market_crossing
@@ -1275,7 +1279,7 @@ def reconcile_open_intent_by_client_id(
     if is_active_or_filled_status(st_lc, filled_q):
         matched_cid = (clean_scalar_str(extract_client_order_id(found, default="")) or base_cid).lower()
         return _adopt(found, matched_cid)
-    if st_lc in {"canceled", "cancelled", "expired"}:
+    if is_cancel_or_expire_status(st_lc, st_lc, include_composite=True):
         try:
             st_check = _call_inst_or_provider_order_lookup(
                 inst, "order_status", oid_str, raise_on_error=True

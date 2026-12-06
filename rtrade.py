@@ -792,12 +792,18 @@ class _LivePairVenue:
             cache_permit = self.preflight_order(side, final_qty, price=None, market=True, kind=kind)
         if self.pair_store is not None and pair_id:
             self.pair_store.intent(pair_id, side, price, final_qty, client_id, kind=store_kind, symbol=self.symbol)
+        supports_po_fn = getattr(self.executor, "supports_post_only", None)
+        pass_post_only = (
+            exit_kw["post_only"]
+            if callable(supports_po_fn) and _parse_bool_flag(supports_po_fn(), False)
+            else None
+        )
         try:
             order_id = self.audited_executor.submit_order_with_intent(
                 exit_intent.intent_id, self.symbol, exit_intent.side, final_qty, price=None,
                 market=True, kind=exit_kw["kind"], reference_price=price,
                 client_order_id=exit_kw["client_order_id"], cache_permit=cache_permit,
-                post_only=exit_kw["post_only"],
+                post_only=pass_post_only,
             )
         except SubmissionRefused as exc:
             if self.pair_store is not None and pair_id:

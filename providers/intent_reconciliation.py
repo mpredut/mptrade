@@ -433,8 +433,13 @@ def _apply_failed_intent_audit_record(
 
     is_cancel_terminal = (
         not is_fill
-        and ev in ("order_terminal", "order_terminal_retry")
-        and is_cancel_or_expire_status(v_stat, l_stat)
+        and (
+            ev == "cancel_accepted"
+            or (
+                ev in ("order_terminal", "order_terminal_retry", "order_status")
+                and is_cancel_or_expire_status(v_stat, l_stat, include_composite=True)
+            )
+        )
     )
     if is_cancel_terminal:
         if st_up == "FAILED":
