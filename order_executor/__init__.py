@@ -1,6 +1,10 @@
 """Centralized order execution contract, lifecycle taxonomy, and policy SSOT."""
 from __future__ import annotations
 
+from .engine import (
+    ExecutorCycleReport,
+    OrderExecutorEngine,
+)
 from .models import (
     ACTIVE_EXECUTION_STATES,
     CrossingMode,
@@ -38,6 +42,8 @@ __all__ = [
     "DEFERRAL_REASONS",
     "ExecutionPolicy",
     "ExecutionState",
+    "ExecutorCycleReport",
+    "OrderExecutorEngine",
     "OrderIntent",
     "PERMANENT_REFUSAL_EXACT",
     "POLICY_PROFILES",
