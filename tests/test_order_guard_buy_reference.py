@@ -241,6 +241,39 @@ class BuyReferenceSwitchTest(unittest.TestCase):
                 self.assertTrue(order_guard.profit_guard(
                     provider, "TAOUSDC", "BUY", 298.0, 1.15, window_ref=216.28))
 
+    def _ai_window_case(self, mode, verdict, side="BUY"):
+        """Run one dynamic-mode check under an advisor verdict; return (allowed, window hours asked of the venue)."""
+        provider = _OrdersProvider(last_fill=216.28)
+        asked = []
+        inner = provider.get_orders
+        provider.get_orders = lambda symbol, opp_side, window_s: (asked.append(window_s / 3600.0), inner(symbol, opp_side, window_s))[1]
+        refs = dict(binance_buy_reference="dynamic", binance_sell_reference="dynamic", dynamic_window_ai_bias_mode=mode)
+        with patch.object(order_guard, "_MARGINS", _margins(**refs)), \
+                patch.object(order_guard, "_symbol_trend", return_value="flat"), \
+                patch.object(order_guard, "load_cached_sentiment_advisor_eval", return_value=verdict):
+            allowed = order_guard.profit_guard(provider, "TAOUSDC", side, 293.0, 1.15, window_ref=None)
+        return allowed, asked
+
+    def test_the_sentiment_advisor_picks_the_buy_window_only_when_enforced_and_fresh(self):
+        import time
+        bullish = {"recommended_action": "ACCUMULATE", "market_bias": "BULLISH", "risk_level": "MODERATE", "ts": time.time()}
+        defensive = {"recommended_action": "DEFENSIVE", "market_bias": "BEARISH", "risk_level": "HIGH", "ts": time.time()}
+        cautious = {"recommended_action": "HOLD", "market_bias": "CAUTION", "risk_level": "HIGH", "ts": time.time()}
+        stale = {**bullish, "ts": time.time() - order_guard._AI_BIAS_MAX_AGE_SEC - 60.0}
+        # Shadow and off leave the price-trend window (flat, 24h) in force; enforce applies the advisor's.
+        self.assertEqual(self._ai_window_case("off", bullish)[1], [24.0])
+        self.assertEqual(self._ai_window_case("shadow", bullish)[1], [24.0])
+        self.assertEqual(self._ai_window_case("enforce", bullish)[1], [8.0])
+        self.assertEqual(self._ai_window_case("enforce", defensive)[1], [72.0])
+        # A cautious, stale or missing verdict never moves the window; a SELL never reads the advisor.
+        for verdict in (cautious, stale, None):
+            self.assertEqual(self._ai_window_case("enforce", verdict)[1], [24.0])
+        self.assertEqual(self._ai_window_case("enforce", defensive, side="SELL")[1], [24.0])
+        self.assertEqual(order_guard.ai_bias_buy_trend(margins=_margins(dynamic_window_ai_bias_mode="off")), (None, "off"))
+
+    def test_the_repository_runs_the_advisor_window_in_shadow(self):
+        self.assertEqual(order_guard._load_margins()["dynamic_window_ai_bias_mode"], "shadow")
+
     def test_sell_orders_never_use_short_dynamic_window(self):
         # On SELL with static mode ('strict'), get_window_cfg returns full venue window (e.g. 336h kraken)
         with patch.object(order_guard, "_symbol_trend", return_value="bull"):

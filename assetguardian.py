@@ -41,7 +41,7 @@ from order_retry import get_accepted_order_owner_map, resolve_accepted_order
 from providers.quantity import resolve_assets
 from state_io import load_json_state, read_json_dict, save_json_state
 from guard_hierarchy import GUARD_REGISTRY
-from intelligence.macro_sentiment_ssot import load_cached_sentiment_advisor_eval
+from intelligence.macro_sentiment_ssot import load_cached_sentiment_advisor_eval, sentiment_buy_regime
 import order_guard as _og
 import pricewindow as pw
 
@@ -968,12 +968,13 @@ def _p3b_threshold_multipliers(assessment=None, bypass_guards=None, *, provider_
     sell_mult = max(1.0 - P3B_SELL_DEFENSIVE_MAX_DISCOUNT, 1.0 - sell_discount)
 
     # 2. BUY threshold multiplier
-    if action == "ACCUMULATE" and bias == "BULLISH" and risk not in {"HIGH", "EXTREME"}:
+    buy_regime = sentiment_buy_regime(assessment)
+    if buy_regime == "bull":
         buy_mult = max(
             1.0 - P3B_BUY_ACCUMULATE_MAX_DISCOUNT,
             1.0 - P3B_BUY_ACCUMULATE_MAX_DISCOUNT * conf,
         )
-    elif action == "DEFENSIVE" or (bias == "BEARISH" and risk in {"HIGH", "EXTREME"}):
+    elif buy_regime == "bear":
         buy_mult = min(
             1.0 + P3B_BUY_DEFENSIVE_MAX_PENALTY,
             1.0 + P3B_BUY_DEFENSIVE_MAX_PENALTY * conf,

@@ -601,6 +601,7 @@ _REQUIRED_ORDER_GUARD_KEYS = frozenset(
     | {
         "default_max_daily_trades", "default_safeback_sec",
         "dynamic_window_favorable_h", "dynamic_window_flat_h", "dynamic_window_adverse_h",
+        "dynamic_window_ai_bias_mode",
         "regime_context_max_age_sec",
         # Pillar 1: Internal Quantitative Mathematical Guards
         "internal_guard_mode", "intelligence_guards_mode", "parabolic_surge_pct",

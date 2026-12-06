@@ -1549,6 +1549,24 @@ def load_cached_sentiment_advisor_eval(cache_dir: str) -> Optional[Dict[str, Any
     )
 
 
+def sentiment_buy_regime(assessment: object) -> str:
+    """Pure: how a SentimentAdvisor verdict reads for a BUY.
+
+    ``bull``: it recommends accumulating a bullish market that is not at high risk. ``bear``: it is
+    defensive, or bearish at high risk. ``flat``: anything else, or no verdict.
+    """
+    if not isinstance(assessment, Mapping):
+        return "flat"
+    action = normalize_recommended_action(assessment.get("recommended_action"))
+    bias = normalize_market_bias(assessment.get("market_bias"))
+    risk = normalize_risk_level(assessment.get("risk_level"))
+    if action == "ACCUMULATE" and bias == "BULLISH" and risk not in {"HIGH", "EXTREME"}:
+        return "bull"
+    if action == "DEFENSIVE" or (bias == "BEARISH" and risk in {"HIGH", "EXTREME"}):
+        return "bear"
+    return "flat"
+
+
 def load_cached_macro_calendar_snapshot(cache_dir: str) -> Optional[Dict[str, Any]]:
     """Load cached economic calendar and corporate earnings snapshot from ``cache_dir`` without network I/O."""
     return load_cached_macro_snapshot(cache_dir, "macro_calendar_files", CACHE_MACRO_CALENDAR_FILENAME)

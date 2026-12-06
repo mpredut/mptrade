@@ -30,6 +30,7 @@ from botcore import (
     extract_order_qty,
     extract_timestamp_ms,
     extract_timestamp_s,
+    is_cache_fresh,
     load_dotenv,
     normalize_side,
     obj_attr,
@@ -80,6 +81,11 @@ from intelligence.internal.state.survival import (
     _resolve_trend_duration,
     get_weight_for_cash_permission_at_quant_time,
     resolve_effective_trend_duration,
+)
+from intelligence.macro_sentiment_ssot import (
+    load_cached_sentiment_advisor_eval,
+    resolve_derived_telemetry_intervals,
+    sentiment_buy_regime,
 )
 import llm_order_guard as _llm_order_guard
 from market_regime import MarketRegimeService, MarketRegimeDecision, MarketRegimeContext
@@ -403,6 +409,31 @@ def get_dynamic_window_sec_cfg(
     else:  # flat, sideways, chop, or unknown
         hours = max(12.0, min(48.0, flat_h))
     return hours * 3600.0
+
+
+# A verdict older than the advisor's longest scheduled interval means the advisor is not running.
+_AI_BIAS_MAX_AGE_SEC = resolve_derived_telemetry_intervals()["max_dynamic_sentiment_interval_sec"]
+
+
+def ai_bias_buy_trend(now: Optional[float] = None, *, margins=None) -> Tuple[Optional[str], str]:
+    """Return ``(trend, mode)`` for the BUY profit window.
+
+    ``trend`` is how the SentimentAdvisor reads the market (``bull`` | ``flat`` | ``bear``), or None when
+    ``dynamic_window_ai_bias_mode`` is off or its verdict is missing or stale; ``mode`` is that setting.
+    """
+    m = _load_margins() if margins is None else margins
+    mode = validate_guard_mode_cfg(m["dynamic_window_ai_bias_mode"], "dynamic_window_ai_bias_mode")
+    if mode == "off":
+        return None, mode
+    try:
+        verdict = load_cached_sentiment_advisor_eval(get_cachedb_dir())
+    except Exception:
+        verdict = None
+    if not isinstance(verdict, dict) or not is_cache_fresh(
+        verdict.get("ts"), resolve_now_ts(now), _AI_BIAS_MAX_AGE_SEC
+    ):
+        return None, mode
+    return sentiment_buy_regime(verdict), mode
 
 
 def get_window_cfg(
@@ -1285,6 +1316,15 @@ def evaluate_math_profit_reference(
         )
         if trend is None:
             trend = _symbol_trend(symbol, provider=provider)
+        ai_trend, ai_mode = ai_bias_buy_trend() if side == "BUY" else (None, "off")
+        if ai_trend is not None and ai_trend != trend:
+            ai_hours = get_dynamic_window_sec_cfg(symbol, provider=provider, order_type=side, resolved_trend=ai_trend) / 3600.0
+            print(
+                f"[PROFIT_WINDOW_AI_{ai_mode.upper()}] {side} {symbol}: SentimentAdvisor reads '{ai_trend}' "
+                f"(price trend '{trend}') -> {ai_hours:.1f}h reference window"
+            )
+            if ai_mode == "enforce":
+                trend = ai_trend
         dyn_window_s = get_dynamic_window_sec_cfg(
             symbol,
             provider=provider,
