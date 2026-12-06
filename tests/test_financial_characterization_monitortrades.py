@@ -1042,6 +1042,7 @@ class MonitorTradesFinancialCharacterization(TempDirTestCase):
             free=4.0,
             fills=[_fill("BUY", 100.0, 4.0)],
         )
+        inst._provider.name = "binance"
         sym = inst.symbol
         _GRACE_TRACKER[sym] = {
             "start_ts": NOW - 10,

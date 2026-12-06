@@ -40,7 +40,9 @@ from botcore import (
 )
 from cachepaths import (
     SMART_STOP_LOSS_STATE_FILENAME,
+    VENUE_CAPABILITIES,
     cache_path,
+    normalize_venue_name,
     resolve_cachedb_filepath,
     venue_capabilities,
 )
@@ -76,8 +78,13 @@ def _prov_tag(provider: Any, fallback: Any = None) -> Tuple[str, str]:
 
 def _grace_tracker_key(sym_key: str, provider: Any = None) -> str:
     """Scope grace state by venue for secondary venues while preserving legacy unscoped keys."""
-    prov_norm = str(provider or "").strip().lower()
-    if not prov_norm or _is_simulated_provider(prov_norm) or venue_capabilities(prov_norm).legacy_unscoped_health_keys:
+    prov_norm = normalize_venue_name(provider, default="") or ""
+    if (
+        not prov_norm
+        or prov_norm not in VENUE_CAPABILITIES
+        or _is_simulated_provider(prov_norm)
+        or venue_capabilities(prov_norm).legacy_unscoped_health_keys
+    ):
         return sym_key
     return f"{prov_norm}:{sym_key}"
 
@@ -144,6 +151,8 @@ def _sanitize_grace_entries(data: Dict[str, Any], now_curr: float) -> Dict[str, 
         if not (-5.0 <= (now_curr - sts_sec) < 3600.0):
             continue
         norm_k = _normalize_grace_key(k)
+        if norm_k and ":" not in norm_k and v.get("provider"):
+            norm_k = _grace_tracker_key(norm_k, v.get("provider"))
         if norm_k:
             out[norm_k] = dict(v, start_ts=sts_sec)
     return out
