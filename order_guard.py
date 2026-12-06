@@ -30,6 +30,7 @@ from botcore import (
     extract_order_qty,
     extract_timestamp_ms,
     extract_timestamp_s,
+    load_dotenv,
     normalize_side,
     obj_attr,
     opposite_side,
@@ -37,6 +38,7 @@ from botcore import (
     require_buy_sell_side,
     require_int,
     require_nonneg_float,
+    required_bool_env,
     resolve_now_ts,
     resolve_order_notional,
     resolve_patched_attr,
@@ -93,6 +95,13 @@ _MARGINS = _gh._MARGINS
 _MARGINS_FILE_MTIME: float = _gh._MARGINS_FILE_MTIME
 _MARGINS_LAST_CHECK: float = _gh._MARGINS_LAST_CHECK
 _load_margins()
+load_dotenv()
+GT_S_ENFORCE_SELL: bool = required_bool_env("GT_S_ENFORCE_SELL")
+
+
+def gt_s_enforce_sell_enabled() -> bool:
+    """Return True when the short-trend deferral gate (GT_S) is enabled for SELL orders."""
+    return bool(GT_S_ENFORCE_SELL)
 
 
 _PROCESS_TO_MODULE = {

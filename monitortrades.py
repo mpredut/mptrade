@@ -855,8 +855,9 @@ def _execute_take_profit(
     if not _state_matches_buy_price(prev_tp_state, snapshot.avg_buy_price):
         prev_tp_state = {}
 
+    gt_s_active = (not bool(tp_decision.forced)) and order_guard.gt_s_enforce_sell_enabled()
     print(f"Price increased with {snapshot.gain_pct:.2f}% by more than {gain_threshold * 100:.2f}% versus buy price! (decision={tp_decision.reason})")
-    if sellable_qty <= 0 or _is_trend_gate_deferred(symbol, inst):
+    if sellable_qty <= 0 or (gt_s_active and _is_trend_gate_deferred(symbol, inst)):
         if sellable_qty <= 0:
             print(f"No can sell (sellable_qty={sellable_qty})")
         else:
@@ -878,7 +879,7 @@ def _execute_take_profit(
         "cancelorders": True,
         "hours": MT_SELL_SAFEBACK_HOURS,
         "bypass_guards": {"profit_guard"} if bypass_pg else None,
-        "wait_for_trend": True,
+        "wait_for_trend": gt_s_active,
         "kind": "TP",
         "intent_id": tp_intent_id,
         "_outcome_context": tp_outcome_ctx,
@@ -956,7 +957,8 @@ def _execute_stop_loss(
     bounce_started_f = min(cand_bs, current_time_s * 1.0) if cand_bs is not None else None
     if prev_sl_state and bounce_started_f is not None and prev_sl_state.get("started_at") != bounce_started_f:
         prev_sl_state = {**prev_sl_state, "started_at": bounce_started_f}
-    if _is_trend_gate_deferred(symbol, inst):
+    gt_s_active = (not bool(sl_decision.forced)) and order_guard.gt_s_enforce_sell_enabled()
+    if gt_s_active and _is_trend_gate_deferred(symbol, inst):
         print(f"[{symbol}] Stop-Loss placement would be deferred by trend gate (trend up) \u2014 keeping resting TP orders intact!")
         _SL_BOUNCE_STATE[symbol] = prev_sl_state or _build_sl_bounce_state(snapshot, bounce_started_f)
         _save_mt_state()
@@ -977,7 +979,7 @@ def _execute_stop_loss(
         place_kw = {
             "safeback_seconds": sbs, "force": True, "cancelorders": True,
             "hours": MT_SELL_SAFEBACK_HOURS,
-            "bypass_guards": {"all"}, "wait_for_trend": True,
+            "bypass_guards": {"all"}, "wait_for_trend": gt_s_active,
             "kind": "STOP",
             "intent_id": stop_intent_id,
             "_outcome_context": outcome_ctx,

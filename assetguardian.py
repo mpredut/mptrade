@@ -1065,7 +1065,7 @@ def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold):
             symbol, "SELL", price, qty_to_sell,
             force=False, smart=False, caller_owns_retry=True,
             bypass_guards={"G_QLIMIT1"}, module="assetguardian",
-            wait_for_trend=True, client_order_id=client_order_id,
+            wait_for_trend=_og.gt_s_enforce_sell_enabled(), client_order_id=client_order_id,
             motivation=f"assetguardian_growth_exit_tier_{tier_threshold:g}",
             _outcome_context=_LAST_SUBMIT_OUTCOME,
         )
@@ -1083,7 +1083,12 @@ def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold):
 
 
 def buy_with_all_cash(
-    buy_symbol, cash_ratio=BUY_USE_CASH_RATIO, cash_amount=None, client_order_id=None, respect_guard=False
+    buy_symbol,
+    cash_ratio=BUY_USE_CASH_RATIO,
+    cash_amount=None,
+    client_order_id=None,
+    respect_guard=False,
+    wait_for_trend=True,
 ):
     _LAST_SUBMIT_OUTCOME.clear()
     try:
@@ -1130,7 +1135,7 @@ def buy_with_all_cash(
             buy_symbol, "BUY", current_price, qty,
             force=False, smart=False, caller_owns_retry=True,
             bypass_guards=bypass_guards, module="assetguardian",
-            wait_for_trend=True, client_order_id=client_order_id,
+            wait_for_trend=bool(wait_for_trend), client_order_id=client_order_id,
             motivation="assetguardian_drawdown_buy",
             _outcome_context=_LAST_SUBMIT_OUTCOME,
         )
@@ -1247,15 +1252,18 @@ def _clear_campaign_trend_defer(symbol, kind, state):
 
 
 def _trend_defer_ready(symbol, kind, side, threshold, state):
-    """Non-blocking trend deferral, re-evaluated by the normal Guardian loop."""
+    """Non-blocking trend deferral bounded by ``TREND_DEFER_MAX_SECONDS`` (``AG_TREND_DEFER_MAX_SEC``)."""
     state = dict(state)
+    side_u = str(side).upper()
+    if side_u == "SELL" and not _og.gt_s_enforce_sell_enabled():
+        return True, _clear_campaign_trend_defer(symbol, kind, state)
     now = time.time() * 1.0
     thr_f = require_pos_float(threshold, "threshold")
     defer = state.get("trend_defer")
     if not isinstance(defer, dict):
         defer = {}
     same_intent = (
-        str(defer.get("side") or "").upper() == str(side).upper()
+        str(defer.get("side") or "").upper() == side_u
         and _finite_float(defer.get("threshold"), positive=True) == thr_f
     )
     started_at = (_finite_float(defer.get("started_at"), positive=True)
@@ -1273,15 +1281,24 @@ def _trend_defer_ready(symbol, kind, side, threshold, state):
         if started_at is None or started_at > now:
             started_at = now
             state["trend_defer"] = {
-                "side": str(side).upper(),
+                "side": side_u,
                 "threshold": thr_f,
                 "started_at": started_at,
             }
             _save_symbol_campaign(symbol, kind, state)
         elapsed = max(0.0, now - started_at)
+        max_defer_s = safe_pos_float(TREND_DEFER_MAX_SECONDS, default=0.0) or 0.0
+        if max_defer_s > 0.0 and elapsed >= max_defer_s:
+            print(
+                f"[{symbol}] {side_u} tier {thr_f:g}% GT_S max defer reached "
+                f"({elapsed:.1f}s >= {max_defer_s:.0f}s); releasing tier for execution."
+            )
+            cleaned = _clear_campaign_trend_defer(symbol, kind, state)
+            cleaned["_trend_defer_timed_out"] = True
+            return True, cleaned
         print(
-            f"[{symbol}] {side} tier {thr_f:g}% deferred by "
-            f"short trend (GT_S): {elapsed:.1f}s elapsed; "
+            f"[{symbol}] {side_u} tier {thr_f:g}% deferred by "
+            f"short trend (GT_S): {elapsed:.1f}s/{max_defer_s:.0f}s elapsed; "
             "waiting for trend reversal without blocking sleep.")
         return False, state
 
@@ -1834,6 +1851,8 @@ def _effective_sell_tiers(portfolio_growth_pct=None, sell_mult=1.0):
 
 
 def _is_short_trend_waiting(symbol: str, side: str) -> bool:
+    if str(side).upper() == "SELL" and not _og.gt_s_enforce_sell_enabled():
+        return False
     try:
         return bool(
             pw.should_wait_short_trend(
@@ -2100,7 +2119,7 @@ def _submit_sell_tier(symbol, current_price, tier, state):
     )
 
 
-def _submit_buy_tier(symbol, current_price, cash_amount, tier, state):
+def _submit_buy_tier(symbol, current_price, cash_amount, tier, state, *, wait_for_trend: bool = True):
     threshold, allocation = tier
     cash_f = _finite_float(cash_amount, positive=True)
     px_f = _finite_float(current_price, positive=True)
@@ -2112,6 +2131,7 @@ def _submit_buy_tier(symbol, current_price, cash_amount, tier, state):
         lambda client_order_id: buy_with_all_cash(
             buy_symbol=symbol, cash_amount=cash_amount,
             client_order_id=client_order_id, respect_guard=True,
+            wait_for_trend=wait_for_trend,
         ),
     )
 
@@ -2395,7 +2415,10 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
         if not ready:
             buy_tx.set_reason("assetguardian_buy_trend_deferred")
             return False
-        if _submit_buy_tier(symbol, current_price, cash_amount, tier, campaign):
+        defer_timed_out = bool(campaign.pop("_trend_defer_timed_out", False))
+        if _submit_buy_tier(
+            symbol, current_price, cash_amount, tier, campaign, wait_for_trend=not defer_timed_out
+        ):
             buy_tx.commit()
             evaluation["pending_tier"] = True
             return True

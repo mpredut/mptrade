@@ -228,6 +228,23 @@ DEFAULT_TREND_WINDOW_SECONDS = (WINDOW_SECONDS_SMALL, WINDOW_SECONDS_BIG)
 UPWARD_EPSILON_K = 0.25           # Minimum growth_coefficient / epsilon ratio to confirm upward trend above noise.
 
 
+def short_trend_noise_floor(
+    data: object, *, epsilon_k: float = UPWARD_EPSILON_K
+) -> float:
+    """Return the sample-size-scaled short-trend noise floor ``epsilon * epsilon_k * sqrt(10 / (n - 1))``."""
+    if not isinstance(data, dict):
+        return 0.0
+    eps = safe_pos_float(data.get("epsilon"), default=0.0)
+    if eps <= 0.0:
+        return 0.0
+    scale = 1.0
+    n_f = safe_float(data.get("n_samples"), default=None)
+    if n_f is not None and (n_f - 1.0) > 10.0:
+        scale = math.sqrt(10.0 / (n_f - 1.0))
+    eps_k = safe_nonneg_float(epsilon_k, default=UPWARD_EPSILON_K)
+    return eps * (eps_k if eps_k is not None else UPWARD_EPSILON_K) * scale
+
+
 def eval_short_trend_upward(
     data: object, *, upward_epsilon_k: float = UPWARD_EPSILON_K
 ) -> bool:
@@ -248,12 +265,7 @@ def eval_short_trend_upward(
             return False
 
     eps = safe_pos_float(data.get("epsilon"), default=0.0)
-    scale = 1.0
-    n_f = safe_float(data.get("n_samples"), default=None)
-    if n_f is not None and (n_f - 1.0) > 10.0:
-        scale = math.sqrt(10.0 / (n_f - 1.0))
-    eps_k = safe_nonneg_float(upward_epsilon_k, default=UPWARD_EPSILON_K)
-    noise_floor = eps * (eps_k if eps_k is not None else UPWARD_EPSILON_K) * scale
+    noise_floor = short_trend_noise_floor(data, epsilon_k=upward_epsilon_k)
 
     raw_gc = data.get("growth_coefficient")
     if raw_gc is not None:
@@ -452,7 +464,9 @@ def extract_short_trend_slope(snap: dict, symbol: str | None = None) -> float:
 
 
 def should_wait_short_trend(short_tm, side: str, symbol: str, *, short_trend_cls=None) -> bool:
-    """Evaluate short-trend (GT_S) deferral using the per-symbol fast window when available."""
+    """Evaluate short-trend (GT_S) deferral using the per-symbol fast window and noise deadband."""
+    is_real_tm = short_trend_cls is not None and isinstance(short_tm, short_trend_cls)
+    deadband_kw = {"min_sigma_k": UPWARD_EPSILON_K} if is_real_tm else {}
     fast_w = fast_trend_window_for_symbol(symbol)
     if (
         fast_w is not None
@@ -467,9 +481,10 @@ def should_wait_short_trend(short_tm, side: str, symbol: str, *, short_trend_cls
                 window_seconds=fast_w,
                 use_noise_gate=False,
                 preloaded_snap=fast_snap,
+                **deadband_kw,
             )
         )
-    return bool(short_tm.should_wait(side, symbol, use_noise_gate=False))
+    return bool(short_tm.should_wait(side, symbol, use_noise_gate=False, **deadband_kw))
 
 
 def step_wols_power_for_symbol(symbol: str | None = None) -> float:

@@ -941,6 +941,8 @@ class Instrument:
 
     def _short_trend_defers(self, side_u: str) -> bool:
         """Raw GT_S read: True while the short trend says an order of ``side_u`` should wait."""
+        if side_u == "SELL" and not order_guard.gt_s_enforce_sell_enabled():
+            return False
         return pw.should_wait_short_trend(
             ct.get_short_trend_manager(),
             side_u,
@@ -962,7 +964,7 @@ class Instrument:
             return False
 
     def _precheck_trend_deferral(self, ctx: _PlaceContext) -> Optional[str]:
-        if ctx.wait_for_trend:
+        if ctx.wait_for_trend and not GUARD_REGISTRY["GT_S"].is_bypassed(ctx.bypassed_guards):
             try:
                 if self._short_trend_defers(ctx.side_u) and not self._is_resting_limit(ctx):
                     return "trend_deferred"
@@ -1248,7 +1250,7 @@ class Instrument:
             ctx.reason = "aborted_by_caller"
 
         # 2 & 2b: Short Trend Gate (GT_S) & Medium-Term Trend Gate (GT_M).
-        if not ctx.reason and ctx.wait_for_trend:
+        if not ctx.reason and ctx.wait_for_trend and not GUARD_REGISTRY["GT_S"].is_bypassed(ctx.bypassed_guards):
             try:
                 if self._short_trend_defers(ctx.side_u) and not self._is_resting_limit(ctx):
                     retry_note = (

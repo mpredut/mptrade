@@ -306,13 +306,15 @@ def _fire_order(symbol, action, price, reason, **kwargs):
         except Exception as _e:  # noqa: BLE001
             print(f"[KALMAN-GATE] journal error ({_e}) \u2014 block remains")
         return None
+    place_kwargs = {**_provider_kw(symbol), **kwargs}
+    place_kwargs.setdefault("wait_for_trend", False)
     return mkt.place(
         symbol,
         action,
         price,
         None,
         motivation=reason,
-        **{**_provider_kw(symbol), **kwargs},
+        **place_kwargs,
     )
 
 

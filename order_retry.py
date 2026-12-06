@@ -1631,6 +1631,7 @@ def is_due(rec, now=None, *, poll_interval_sec=None):
     if lifecycle == "submit_pending" and rec.get("last_failure_reason") in {
         "account_cache_not_fresh",
         "account_cache_snapshot_changed",
+        "trend_deferred",
     }:
         eff_poll = (
             safe_pos_float(poll_interval_sec, default=None)

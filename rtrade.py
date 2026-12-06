@@ -329,6 +329,7 @@ class _LivePairVenue:
             response = mkt.place(
                 self.symbol, side, price, qty,
                 force=False, cancelorders=False, hours=hours, smart=False,
+                wait_for_trend=False,
                 bypass_guards={"G_PROF", "GLLM1"} if RTRADE_BYPASS_PROFIT_GUARD else {"GLLM1"},
                 allow_math_reference_sell=bool(RTRADE_BYPASS_PROFIT_GUARD and side == "SELL"),
                 caller_owns_retry=True, motivation="rtrade_pair_quote",
@@ -1031,6 +1032,7 @@ class TradingBot:
                 self.symbol, side, target_price, target_qty,
                 safeback_seconds=RTRADE_DESPERATE_SAFEBACK_SEC,
                 force=False, cancelorders=True, hours=desp_hours_base / failure_count, smart=False,
+                wait_for_trend=False,
                 bypass_guards={"G_PROF", "GLLM1"},
                 kind="rtrade_legacy_quote", caller_owns_retry=True,
                 cache_permit=submit_cache_permit, _outcome_context=outcome_context,
@@ -1064,7 +1066,7 @@ class TradingBot:
         return mkt.place(
             self.symbol, side, target_price, target_qty,
             cancelorders=True, hours=normal_hours,
-            smart=False, kind="rtrade_legacy_quote",
+            smart=False, wait_for_trend=False, kind="rtrade_legacy_quote",
             bypass_guards={"G_PROF", "GLLM1"} if RTRADE_BYPASS_PROFIT_GUARD else {"GLLM1"},
             caller_owns_retry=True,
             cache_permit=submit_cache_permit, _outcome_context=outcome_context,
@@ -1109,6 +1111,7 @@ class TradingBot:
                 self.symbol, opp_side, opp_price, total_qty,
                 force=_followup_force(self.symbol, opp_side),
                 cancelorders=True, hours=RTRADE_FOLLOWUP_HOURS,
+                smart=False, wait_for_trend=False,
                 bypass_guards={"G_PROF", "GLLM1"}, caller_owns_retry=True,
                 **followup_extra,
             )

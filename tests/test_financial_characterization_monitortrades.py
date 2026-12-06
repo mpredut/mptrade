@@ -659,16 +659,15 @@ class MonitorTradesFinancialCharacterization(TempDirTestCase):
         self.run_tick(inst, trend_up=True, loss=0.025, now=NOW + 100)
         self.assertEqual(inst.placed, [])
 
-        # Tick 3 at t=230s: window expired (230s >= 220s), PositionExitManager triggers Stop-Loss,
-        # while wait_for_trend remains True (monitortrades never bypasses GT_S).
+        # Tick 3 at t=230s: window expired (230s >= 220s), PositionExitManager forces Stop-Loss,
+        # disabling wait_for_trend so GT_S cannot trap a timed-out emergency exit.
         self.run_tick(inst, trend_up=True, loss=0.025, now=NOW + 230)
         self.assertEqual(len(inst.placed), 1)
         self.assertEqual((inst.placed[0]["side"], inst.placed[0]["qty"]), ("SELL", 4.0))
-        self.assertIs(inst.placed[0]["kwargs"].get("wait_for_trend"), True)
+        self.assertIs(inst.placed[0]["kwargs"].get("wait_for_trend"), False)
         self.assertNotIn(sym, mt._SL_BOUNCE_STATE)
 
-        # If GT_S short_trend gate is active on live venue, _execute_stop_loss still defers
-        # and keeps resting TP orders intact even after bounce timeout.
+        # Even if GT_S short_trend gate would defer, a timed-out forced Stop-Loss executes.
         inst_live = FakeInstrument(
             price=97.0,
             free=4.0,
@@ -678,8 +677,8 @@ class MonitorTradesFinancialCharacterization(TempDirTestCase):
         with patch.object(mt, "_is_trend_gate_deferred", return_value=True):
             self.run_tick(inst_live, trend_up=True, loss=0.025, now=NOW)
             self.run_tick(inst_live, trend_up=True, loss=0.025, now=NOW + 230)
-        self.assertEqual(inst_live.placed, [])
-        self.assertEqual(inst_live.cancelled, [])
+        self.assertEqual(len(inst_live.placed), 1)
+        self.assertEqual(inst_live.cancelled, ["tp-keep-1"])
 
     def test_mhdsl_bounce_rollover_forces_stop_loss(self):
         """Proposal 3: Dynamic micro-trailing on bounce rollover.
@@ -1507,7 +1506,7 @@ class MonitorTradesFinancialCharacterization(TempDirTestCase):
             sold = mt._execute_take_profit(inst_tp, snap_tp, forced_dec, 3600, 0.001, {}, 0.05)
             self.assertTrue(sold)
             self.assertEqual(len(inst_tp.placed), 1)
-            self.assertTrue(inst_tp.placed[0]["kwargs"].get("wait_for_trend", True))
+            self.assertFalse(inst_tp.placed[0]["kwargs"].get("wait_for_trend", True))
 
             mt._SL_BOUNCE_STATE[sym] = {"buy_price": 120.0, "started_at": NOW - 30}
             printed_lines = []

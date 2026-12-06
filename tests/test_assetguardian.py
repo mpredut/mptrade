@@ -594,32 +594,37 @@ class AssetGuardianTest(unittest.TestCase):
                  patch.object(ag.time, "sleep") as sleep:
                 ready1, deferred = self._real_trend_defer_ready(
                     "TAOUSDC", "buy", "BUY", 7.0, initial)
-            # Even after TREND_DEFER_MAX_SECONDS, while should_wait (GT_S) is True,
-            # AssetGuardian must keep deferring and never bypass GT_S on a timer.
+            # While within TREND_DEFER_MAX_SECONDS and should_wait is True, keep deferring.
+            with patch.object(ag, "STATE", state), \
+                 patch.object(ag.cm, "get_short_trend_manager", return_value=manager), \
+                 patch.object(
+                     ag.time, "time",
+                     return_value=1000.0 + ag.TREND_DEFER_MAX_SECONDS * 0.5), \
+                 patch.object(ag.time, "sleep") as sleep2:
+                ready2, still_deferred = self._real_trend_defer_ready(
+                    "TAOUSDC", "buy", "BUY", 7.0, deferred)
+            # Once TREND_DEFER_MAX_SECONDS elapses, release the BUY tier cleanly (with timeout flag).
             with patch.object(ag, "STATE", state), \
                  patch.object(ag.cm, "get_short_trend_manager", return_value=manager), \
                  patch.object(
                      ag.time, "time",
                      return_value=1000.0 + ag.TREND_DEFER_MAX_SECONDS + 1), \
-                 patch.object(ag.time, "sleep") as sleep2:
-                ready2, still_deferred = self._real_trend_defer_ready(
-                    "TAOUSDC", "buy", "BUY", 7.0, deferred)
-            # Once should_wait becomes False (trend turns favorable), it releases immediately.
-            manager.should_wait.return_value = False
-            with patch.object(ag, "STATE", state), \
-                 patch.object(ag.cm, "get_short_trend_manager", return_value=manager), \
-                 patch.object(
-                     ag.time, "time",
-                     return_value=1000.0 + ag.TREND_DEFER_MAX_SECONDS + 5), \
                  patch.object(ag.time, "sleep") as sleep3:
                 ready3, released = self._real_trend_defer_ready(
                     "TAOUSDC", "buy", "BUY", 7.0, still_deferred)
+            # SELL bypasses GT_S immediately when GT_S_ENFORCE_SELL=False.
+            with patch.object(ag, "STATE", state), \
+                 patch.object(ag.cm, "get_short_trend_manager", return_value=manager):
+                ready_sell, _ = self._real_trend_defer_ready(
+                    "TAOUSDC", "sell", "SELL", 5.0, {"completed_tiers": []})
 
             self.assertFalse(ready1)
             self.assertFalse(ready2)
             self.assertIn("trend_defer", still_deferred)
             self.assertTrue(ready3)
+            self.assertTrue(released.get("_trend_defer_timed_out"))
             self.assertNotIn("trend_defer", released)
+            self.assertTrue(ready_sell)
             sleep.assert_not_called()
             sleep2.assert_not_called()
             sleep3.assert_not_called()

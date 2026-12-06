@@ -608,3 +608,25 @@ class TestStepWolsGeneralization(unittest.TestCase):
         self.assertIsNotNone(res.get("vol_1h_pct"))
         self.assertIsNotNone(res.get("adapt_reentry_pct"))
         self.assertIsNotNone(res.get("adapt_dca_pct"))
+
+    def test_gt_s_short_trend_noise_deadband_ignores_microstructure_noise(self):
+        mgr = cachetrend.CacheShortTrendManager(["BTCUSDC"])
+        now_ts = time.time()
+        # Tiny negative slope well below noise_floor = 0.25 * 0.10 * sqrt(10 / 99) ~= 0.00794
+        noisy_snap = {
+            "growth_coefficient": -0.001,
+            "gradient_recent": -0.001,
+            "epsilon": 0.10,
+            "n_samples": 100,
+            "window_seconds": 222.0,
+            "ts": now_ts,
+        }
+        strong_drop_snap = {**noisy_snap, "growth_coefficient": -0.02, "gradient_recent": -0.02}
+        with patch.object(mgr, "get_fresh_snapshot", return_value=noisy_snap):
+            self.assertFalse(
+                pw.should_wait_short_trend(mgr, "BUY", "BTCUSDC", short_trend_cls=cachetrend.CacheShortTrendManager)
+            )
+        with patch.object(mgr, "get_fresh_snapshot", return_value=strong_drop_snap):
+            self.assertTrue(
+                pw.should_wait_short_trend(mgr, "BUY", "BTCUSDC", short_trend_cls=cachetrend.CacheShortTrendManager)
+            )

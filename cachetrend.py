@@ -2175,6 +2175,7 @@ class CacheShortTrendManager(CacheTrendManagerBase):
         now=None,
         *,
         preloaded_snap: Optional[dict] = None,
+        min_sigma_k: float = 0.0,
     ):
         """Decide whether to delay a BUY or SELL intent; True means wait.
 
@@ -2182,7 +2183,9 @@ class CacheShortTrendManager(CacheTrendManagerBase):
         cannot block orders. ``window_seconds=None`` uses the precomputed primary window;
         another value calculates a bounded dynamic window where Cache24 is available.
         ``fast`` selects low-latency keys only for the primary window. The optional noise
-        gate treats ``|gradient| <= epsilon`` as a reason to wait.
+        gate treats ``|gradient| <= epsilon`` as a reason to wait, while ``min_sigma_k``
+        applies a symmetric deadband so microstructure noise ``|g| <= noise_floor`` does
+        not spuriously defer execution.
         """
         side = normalize_side(side)
         if side not in ("BUY", "SELL"):
@@ -2223,6 +2226,12 @@ class CacheShortTrendManager(CacheTrendManagerBase):
             eps = eps_zero if eps_zero is not None else self._epsilon(snap)
             if abs(g) <= eps:
                 return True
+        else:
+            sigma_k = safe_nonneg_float(min_sigma_k, default=0.0) or 0.0
+            if sigma_k > 0.0:
+                noise_floor = pw.short_trend_noise_floor(snap, epsilon_k=sigma_k)
+                if noise_floor > 0.0:
+                    return g < -noise_floor if side == "BUY" else g > noise_floor
         return g < 0 if side == "BUY" else g > 0
 
 

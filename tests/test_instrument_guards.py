@@ -788,14 +788,20 @@ class InstrumentGuardsTestCase(TempDirTestCase):
 
         with self.subTest("returns_immediately_without_wait_loop"):
             p = _FakeProvider(price=100.0)
-            p.seed_trade("BUY", age_sec=400.0, price=100.0)
+            p.seed_trade("SELL", age_sec=400.0, price=105.0)
             with patch("cacheManager.get_short_trend_manager", return_value=deferred):
-                order = self._inst(p).place("SELL", 102.0, 1.0, force=False, smart=False)
+                order = self._inst(p).place("BUY", 100.0, 1.0, force=False, smart=False)
 
             self.assertIsNone(order)
             self.assertEqual(p.placed, [])
             self.assertTrue(any("|refused|trend_deferred|" in line
                                 for line in self._log_lines()))
+            # With GT_S_ENFORCE_SELL=False, SELL is not blocked by GT_S.
+            p_sell = _FakeProvider(price=100.0)
+            p_sell.seed_trade("BUY", age_sec=400.0, price=100.0)
+            with patch("cacheManager.get_short_trend_manager", return_value=deferred):
+                sell_order = self._inst(p_sell).place("SELL", 102.0, 1.0, force=False, smart=False)
+            self.assertIsNotNone(sell_order)
 
         with self.subTest("auto_quantity_enters_outbox_with_numeric_qty"):
             open(oq.QUEUE_FILE, 'w').close()
@@ -1433,8 +1439,10 @@ class InstrumentGuardsTestCase(TempDirTestCase):
              patch("order_guard.profit_guard", return_value=True):
             self.assertEqual(_reason("BUY", shallow), "trend_deferred")
             self.assertNotEqual(_reason("BUY", deep), "trend_deferred")
-            # Only a BUY rests under the price; a market order executes now; the caller can still opt out.
-            self.assertEqual(_reason("SELL", 100.0 * (1.0 + (margin_pct + 0.5) / 100.0)), "trend_deferred")
+            # SELL bypasses GT_S by default (GT_S_ENFORCE_SELL=false), and defers when enabled.
+            self.assertNotEqual(_reason("SELL", 100.0 * (1.0 + (margin_pct + 0.5) / 100.0)), "trend_deferred")
+            with patch.object(order_guard, "GT_S_ENFORCE_SELL", True):
+                self.assertEqual(_reason("SELL", 100.0 * (1.0 + (margin_pct + 0.5) / 100.0)), "trend_deferred")
             self.assertEqual(_reason("BUY", deep, market=True), "trend_deferred")
             self.assertNotEqual(_reason("BUY", shallow, wait_for_trend=False), "trend_deferred")
             # An unread live price never lifts the gate.
@@ -1443,9 +1451,8 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             with patch.object(inst, "price", return_value=None):
                 self.assertEqual(_reason("BUY", deep), "trend_deferred")
 
-    def test_gt_s_ignores_bypass_guards_and_stop_loss_module_owns_timer(self):
-        """GT_S cannot be bypassed by bypass_guards ('GT_S' or 'all') in Instrument.place,
-        and Instrument.place contains no is_stop timer logic (managed by PositionExitManager)."""
+    def test_gt_s_respects_bypass_guards_and_sell_enforcement_policy(self):
+        """GT_S honors bypass_guards ('GT_S' or 'all') and GT_S_ENFORCE_SELL policy in Instrument.place."""
         self._clear_state()
         p = _FakeProvider(price=100.0)
         inst = self._inst(p)
@@ -1456,61 +1463,43 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         with patch("cacheManager.get_short_trend_manager", return_value=fake_stm), \
              patch("order_guard.daily_limit_guard", return_value=(True, None)), \
              patch("order_guard.profit_guard", return_value=True):
-            # 1. Caller requests bypass_guards={"GT_S"} or {"all"} -> ignored for GT_S, waits while trend is adverse
+            # 1. Caller requests bypass_guards={"GT_S"} or {"all"} -> bypasses GT_S cleanly.
             out_buy = {}
             res_buy = inst.place(
                 "BUY", 100.0, 1.0, smart=False,
-                bypass_guards={"GT_S", "all"}, caller_owns_retry=True,
+                bypass_guards={"GT_S"}, caller_owns_retry=True,
                 _outcome_context=out_buy,
             )
-            self.assertIsNone(res_buy)
-            self.assertEqual(out_buy.get("reason"), "trend_deferred")
+            self.assertIsNotNone(res_buy)
+            self.assertNotEqual(out_buy.get("reason"), "trend_deferred")
+
+            # 2. Without bypass, BUY still defers while SELL executes when GT_S_ENFORCE_SELL=False.
+            out_buy_def = {}
+            res_buy_def = inst.place(
+                "BUY", 100.0, 1.0, smart=False,
+                caller_owns_retry=True, _outcome_context=out_buy_def,
+            )
+            self.assertIsNone(res_buy_def)
+            self.assertEqual(out_buy_def.get("reason"), "trend_deferred")
 
             out_sell = {}
             res_sell = inst.place(
                 "SELL", 100.0, 1.0, smart=False,
-                bypass_guards={"GT_S", "all"}, caller_owns_retry=True,
-                _outcome_context=out_sell,
+                caller_owns_retry=True, _outcome_context=out_sell,
             )
-            self.assertIsNone(res_sell)
-            self.assertEqual(out_sell.get("reason"), "trend_deferred")
+            self.assertIsNotNone(res_sell)
+            self.assertNotEqual(out_sell.get("reason"), "trend_deferred")
 
-            # 2. Stop-Loss module (monitortrades) always passes wait_for_trend=True even on timeout;
-            # only Trailing Stop sets wait_for_trend=False after its 7-minute (420s) crash timer expires.
-            pem = PositionExitManager(PositionExitConfig(lost_threshold=0.05, sl_trend_defer_max_sec=300.0, smart_sl_enabled=False))
-            t0 = 1000.0
-            snap_init = PositionSnapshot(symbol=SYMBOL, current_price=94.0, avg_buy_price=100.0, net_qty=1.0, sellable_qty=1.0, current_time_s=t0, trend_up=True)
-            dec_init = pem.evaluate_stop_loss(snap_init)
-            self.assertEqual(dec_init.action, ExitAction.HOLD)
-
-            # Still ascending at 120s (< 300s) -> HOLD
-            snap_mid = PositionSnapshot(symbol=SYMBOL, current_price=94.1, avg_buy_price=100.0, net_qty=1.0, sellable_qty=1.0, current_time_s=t0 + 120.0, trend_up=True)
-            dec_mid = pem.evaluate_stop_loss(snap_mid)
-            self.assertEqual(dec_mid.action, ExitAction.HOLD)
-
-            # Still ascending at 305s (>= 300s) -> PositionExitManager returns timeout SELL,
-            # but monitortrades keeps wait_for_trend=True so GT_S continues to defer while trend is up!
-            snap_timeout = PositionSnapshot(symbol=SYMBOL, current_price=94.2, avg_buy_price=100.0, net_qty=1.0, sellable_qty=1.0, current_time_s=t0 + 305.0, trend_up=True)
-            dec_timeout = pem.evaluate_stop_loss(snap_timeout)
-            self.assertEqual(dec_timeout.action, ExitAction.SELL)
-            self.assertEqual(dec_timeout.metadata.get("sub_reason"), "timeout")
-            out_mt_sl = {}
-            res_mt_sl = inst.place(
-                "SELL", 94.2, 1.0, smart=False,
-                bypass_guards={"all"}, wait_for_trend=True,
-                caller_owns_retry=True, _outcome_context=out_mt_sl,
-            )
-            self.assertIsNone(res_mt_sl)
-            self.assertEqual(out_mt_sl.get("reason"), "trend_deferred")
-
-            # Trailing Stop (wait_for_trend=False after 7m timer expires) releases emergency SELL
-            res_ts_released = inst.place(
-                "SELL", 94.2, 1.0, smart=False,
-                bypass_guards={"all"}, wait_for_trend=False,
-                caller_owns_retry=True,
-            )
-            self.assertIsNotNone(res_ts_released)
-            self.assertEqual(len(p.placed), 1)
+            # 3. Emergency Stop-Loss with bypass_guards={"all"} is NEVER blocked by GT_S even if GT_S_ENFORCE_SELL=True.
+            with patch.object(order_guard, "GT_S_ENFORCE_SELL", True):
+                out_mt_sl = {}
+                res_mt_sl = inst.place(
+                    "SELL", 94.2, 1.0, smart=False,
+                    bypass_guards={"all"}, wait_for_trend=True,
+                    caller_owns_retry=True, _outcome_context=out_mt_sl,
+                )
+                self.assertIsNotNone(res_mt_sl)
+                self.assertNotEqual(out_mt_sl.get("reason"), "trend_deferred")
 
     def test_place_golden_characterization_matrix(self):
         """Step 0 Golden Characterization Matrix for Instrument.place().
@@ -2077,11 +2066,12 @@ class TestOrderRollback(unittest.TestCase):
             ]
             cancelled_ids.clear()
             out_dust_defer = {}
+            non_gts_bypass = {"GO1", "G_PROF", "G_QLIMIT1", "G_QLIMIT2", "GI_WHALE", "GI_OBOOK", "GI_FUNDING", "GLLM1", "GLLM2", "GLLM3"}
             self.assertIsNone(
                 inst_p.place(
                     "BUY", 100.0, 1.0, module="tradeall", cancelorders=True,
                     wait_for_trend=True, smart=False, caller_owns_retry=True,
-                    bypass_guards={"all"}, _outcome_context=out_dust_defer,
+                    bypass_guards=non_gts_bypass, _outcome_context=out_dust_defer,
                 )
             )
             self.assertEqual(out_dust_defer.get("reason"), "trend_deferred")
@@ -2105,14 +2095,14 @@ class TestOrderRollback(unittest.TestCase):
             inst_mod.order_lifecycle, "restore_cancelled_instrument_orders",
             side_effect=lambda *a, **kw: restored_Rollbacks.append((a, kw)) or 1,
         ), patch.object(inst_mod.order_retry, "enqueue", return_value="rec_1"):
-            # Flip short-trend False on precheck, True on Stage 3 gate -> retry_enqueued=True -> 0 rollbacks
+            # Flip short-trend False on precheck, True on Stage 2 gate -> retry_enqueued=True -> 0 rollbacks
             trend_seq = iter([False, True])
             with patch.object(inst_mod.pw, "should_wait_short_trend", side_effect=lambda *a, **k: next(trend_seq)):
                 self.assertIsNone(
                     inst_p.place(
                         "BUY", 100.0, 1.0, module="tradeall", cancelorders=True,
                         wait_for_trend=True, smart=False, caller_owns_retry=False,
-                        bypass_guards={"all"},
+                        bypass_guards=non_gts_bypass,
                     )
                 )
             self.assertEqual(len(restored_Rollbacks), 0)

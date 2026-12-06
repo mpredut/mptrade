@@ -2004,4 +2004,24 @@ def test_pass24_claim_lease_and_clock_rollback_invariants_and_crosscheck(tmp_pat
     assert submitted["claim_until"] == pytest.approx(now + 125.0)
 
 
+def test_trend_deferred_outbox_record_uses_fast_poll_interval(tmp_path, monkeypatch):
+    """GT_S trend_deferred records re-check on RETRY_WORKER_POLL_SEC (30s) rather than waiting 300s."""
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(tmp_path / "order_retry_queue.jsonl"))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "order_retry_queue.lock"))
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+    now = 1_750_000_000.0
+    rid = oq.enqueue(
+        "BTCUSDC",
+        "BUY",
+        0.01,
+        {"client_order_id": "TA_gts_fast_1"},
+        requested_price=100.0,
+        now=now,
+        failure_reason="trend_deferred",
+    )
+    rec = oq.get(rid)
+    assert oq.is_due(rec, now=now + 20.0, poll_interval_sec=30.0) is False
+    assert oq.is_due(rec, now=now + 31.0, poll_interval_sec=30.0) is True
+
+
 
