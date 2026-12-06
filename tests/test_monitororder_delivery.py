@@ -93,7 +93,7 @@ def test_failed_replacement_is_submitted_once_and_left_to_shared_outbox():
     monitororder.initial_sell_prices.clear()
     open_orders = {"old-1": {"price": 100.0, "quantity": 2.0}}
 
-    with _replacement_env(open_orders, 100.1) as (place, _), \
+    with _replacement_env(open_orders, 99.9) as (place, _), \
          patch.object(monitororder, "_native_replace_enabled_for", return_value=False), \
          patch.object(monitororder.time, "sleep") as sleep:
         monitororder.monitor_open_orders_by_type(
@@ -103,6 +103,7 @@ def test_failed_replacement_is_submitted_once_and_left_to_shared_outbox():
     place.assert_called_once()
     assert place.call_args.args[:2] == ("TAOUSDC", "SELL")
     assert place.call_args.kwargs["smart"] is False
+    assert place.call_args.kwargs["post_only"] is False
     assert failed_legacy == [{
         "symbol": "TAOUSDC", "order_type": "SELL",
         "price": 999.0, "quantity": 7.0,
@@ -271,7 +272,7 @@ class TestMonitororderNotifications(unittest.TestCase):
             3001: {"price": 100.0, "quantity": 1.0, "remainingQty": 1.0}
         }
 
-        with _replacement_env(initial_order, 100.1, order_id=9999, complete_claim=True), \
+        with _replacement_env(initial_order, 99.9, order_id=9999, complete_claim=True), \
              patch("notify_engine.ntfyapi.notify") as mock_notify:
             monitororder.monitor_open_orders_by_type("BTCUSDC", "SELL")
             self.assertEqual(mock_notify.call_count, 1)
@@ -324,78 +325,92 @@ class TestMonitororderNotifications(unittest.TestCase):
             monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
 
         self.assertEqual(len(placed), 1)
-        self.assertAlmostEqual(placed[0][2], 217.90 * (1.0 + monitororder.REPRICE_OFFSET), places=6)
+        self.assertAlmostEqual(placed[0][2], 217.90 * (1.0 - monitororder.REPRICE_OFFSET), places=6)
+        self.assertFalse(placed[0][4]["post_only"])
         self.assertFalse(placed[0][4]["wait_for_trend"])
         self.assertIn("GT_S", placed[0][4]["bypass_guards"])
 
-    def test_favorable_short_and_super_short_trend_pushes_order_in_favor_of_profit(self):
-        # SELL order very close to market (218.10 vs 217.90 -> 0.09% <= MID_PROC=0.425%)
-        # with both short and super-short trends rising -> pushed UP to 217.90 * (1 + PUSHBACK_OFFSET)
+    def test_repricing_never_pushes_order_away_from_market(self):
+        # Monotonic chase-only invariant: a SELL near/at market is NEVER pushed UP and a BUY
+        # is NEVER pushed DOWN, even on a passive-maker venue (Kraken crypto, +10 bps taker premium).
         sell_orders = {
             9001: {
-                "price": 218.10,
+                "price": 217.95,
                 "quantity": 2.0,
                 "remainingQty": 2.0,
-                "clientOrderId": "TA_OR_push_sell_0",
+                "clientOrderId": "TA_OR_no_push_sell_0",
             }
         }
-        with _replacement_env(
-            sell_orders, 217.90, order_id=9002, complete_claim=True, silence_notify=True
-        ) as (_, placed_sell), patch.object(monitororder, "_evaluate_reprice_trend_state", return_value=(True, True)):
-            monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
+        with (
+            patch.object(monitororder.mkt, "provider_name_for", return_value="Kraken"),
+            patch.object(KrakenProvider, "pair_precision", return_value=None),
+            patch.object(monitororder.api, "get_open_orders", return_value=sell_orders),
+            patch.object(monitororder.api, "get_current_price", return_value=217.90),
+            patch.object(monitororder.api, "cancel_order") as mock_cancel,
+            patch.object(monitororder.mkt, "place") as mock_place,
+            patch("notify_engine.ntfyapi.notify"),
+        ):
+            monitororder.monitor_open_orders_by_type("TAOUSD", "SELL")
+            mock_cancel.assert_not_called()
+            mock_place.assert_not_called()
 
-        self.assertEqual(len(placed_sell), 1)
-        self.assertAlmostEqual(placed_sell[0][2], 217.90 * (1.0 + monitororder.PUSHBACK_OFFSET), places=6)
-        self.assertGreater(placed_sell[0][2], 218.10)
-        self.assertFalse(placed_sell[0][4]["wait_for_trend"])
-        self.assertIn("GT_S", placed_sell[0][4]["bypass_guards"])
-
-        # Symmetric BUY order very close to market (199.80 vs 200.00 -> 0.10% <= MID_PROC=0.425%)
-        # with both short and super-short trends falling -> pushed DOWN to 200.00 * (1 - PUSHBACK_OFFSET)
         buy_orders = {
             9003: {
-                "price": 199.80,
+                "price": 199.95,
                 "quantity": 2.0,
                 "remainingQty": 2.0,
-                "clientOrderId": "TA_OR_push_buy_0",
+                "clientOrderId": "TA_OR_no_push_buy_0",
             }
         }
-        with _replacement_env(
-            buy_orders, 200.00, order_id=9004, complete_claim=True, silence_notify=True
-        ) as (_, placed_buy), patch.object(monitororder, "_evaluate_reprice_trend_state", return_value=(True, True)):
-            monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
+        with (
+            patch.object(monitororder.mkt, "provider_name_for", return_value="Kraken"),
+            patch.object(KrakenProvider, "pair_precision", return_value=None),
+            patch.object(monitororder.api, "get_open_orders", return_value=buy_orders),
+            patch.object(monitororder.api, "get_current_price", return_value=200.00),
+            patch.object(monitororder.api, "cancel_order") as mock_cancel,
+            patch.object(monitororder.mkt, "place") as mock_place,
+            patch("notify_engine.ntfyapi.notify"),
+        ):
+            monitororder.monitor_open_orders_by_type("TAOUSD", "BUY")
+            mock_cancel.assert_not_called()
+            mock_place.assert_not_called()
 
-        self.assertEqual(len(placed_buy), 1)
-        self.assertAlmostEqual(placed_buy[0][2], 200.00 * (1.0 - monitororder.PUSHBACK_OFFSET), places=6)
-        self.assertLess(placed_buy[0][2], 199.80)
-        self.assertFalse(placed_buy[0][4]["wait_for_trend"])
-        self.assertIn("GT_S", placed_buy[0][4]["bypass_guards"])
-
-    def test_favorable_short_trend_keeps_order_on_book_when_above_mid_proc(self):
-        # Order is at 0.60% distance (> MID_PROC=0.425%) while short trend is favorable:
-        # must NOT cancel the live order on the book.
+    def test_crossing_reprice_clamps_to_spot_when_cross_offset_fails_profit_reference(self):
+        # On a crossing venue (Binance), if crossing by -REPRICE_OFFSET misses G_PROF while
+        # current_price still clears G_PROF and improves fill, tighten to current_price (post_only=False).
         sell_orders = {
             9005: {
                 "price": 100.60,
                 "quantity": 1.0,
                 "remainingQty": 1.0,
-                "clientOrderId": "TA_OR_hold_0",
+                "clientOrderId": "TA_OR_clamp_spot_0",
             }
         }
-        with patch.object(monitororder.api, "get_open_orders", return_value=sell_orders), \
-             patch.object(monitororder.api, "get_current_price", return_value=100.00), \
-             patch.object(monitororder, "_evaluate_reprice_trend_state", return_value=(True, False)), \
-             patch.object(monitororder.api, "cancel_order") as mock_cancel, \
-             patch.object(monitororder.mkt, "place") as mock_place, \
-             patch("notify_engine.ntfyapi.notify"):
+        with _replacement_env(
+            sell_orders, 100.00, order_id=9006, complete_claim=True, silence_notify=True
+        ) as (_, placed), patch.object(
+            monitororder,
+            "_reprice_clears_profit_reference",
+            side_effect=lambda _s, _side, px, _p, _o: px >= 100.00,
+        ):
             monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
-            mock_cancel.assert_not_called()
-            mock_place.assert_not_called()
+
+        self.assertEqual(len(placed), 1)
+        self.assertAlmostEqual(placed[0][2], 100.00, places=6)
+        self.assertFalse(placed[0][4]["post_only"])
 
     def test_dynamic_reprice_bounds_scale_with_venue_tick_size(self):
         # Derived anchor relationships from MIN_PROC
-        self.assertAlmostEqual(monitororder.MAX_PROC, round(monitororder.MIN_PROC * 9.6, 4), places=6)
-        self.assertAlmostEqual(monitororder.INITIAL_MAX_PROC, round(monitororder.MIN_PROC * 21.25, 4), places=6)
+        self.assertAlmostEqual(
+            monitororder.MAX_PROC,
+            round(monitororder.MIN_PROC * monitororder.order_lifecycle.MONITOR_MAX_PROC_MULT, 4),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            monitororder.INITIAL_MAX_PROC,
+            round(monitororder.MIN_PROC * monitororder.order_lifecycle.MONITOR_INITIAL_MAX_PROC_MULT, 4),
+            places=6,
+        )
 
         # Fine-tick asset (BTC: px=73780, tick=0.01 -> tick_pct ~ 0.000014%)
         b_tick_pct = 0.01 / 73780.0 * 100.0
@@ -445,7 +460,7 @@ class TestMonitororderNotifications(unittest.TestCase):
         )
         self.assertAlmostEqual(t_mid, (t_min + t_max) / 2.0, places=6)
 
-        # Verify monitor_open_orders_by_type uses mkt.price_tick_size dynamically
+        # Verify monitor_open_orders_by_type uses mkt.price_tick_size dynamically (crossing on Binance)
         sell_orders = {
             9010: {
                 "price": 200.80,
@@ -460,38 +475,39 @@ class TestMonitororderNotifications(unittest.TestCase):
             monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
 
         self.assertEqual(len(placed), 1)
-        self.assertAlmostEqual(placed[0][2], 200.00 * (1.0 + t_min / 100.0), places=6)
+        self.assertAlmostEqual(placed[0][2], 200.00 * (1.0 - t_min / 100.0), places=6)
+        self.assertFalse(placed[0][4]["post_only"])
 
-    def test_cumulative_initial_max_proc_allows_sequential_step_up_to_one_percent(self):
-        # Initial anchor was 100.0; order was already stepped to 99.20.
-        # Current price is 98.60 (0.60% from 99.20 <= MAX_PROC=0.77%, and 1.40% from
-        # initial 100.0 <= INITIAL_MAX_PROC=1.70%) -> allowed!
+    def test_cumulative_initial_max_proc_allows_sequential_step_up_to_ceiling(self):
+        # Initial anchor was 100.0; order was already stepped to 98.50.
+        # Current price is 97.60 (0.92% from 98.50 <= MAX_PROC=2.0%, and 2.43% from
+        # initial 100.0 <= INITIAL_MAX_PROC=3.0%) -> allowed!
         monitororder.initial_sell_prices[8001] = 100.0
         sell_orders = {
             8001: {
-                "price": 99.20,
+                "price": 98.50,
                 "quantity": 1.0,
                 "remainingQty": 1.0,
                 "clientOrderId": "TA_OR_seq_0",
             }
         }
         with _replacement_env(
-            sell_orders, 98.60, order_id=8002, complete_claim=True, silence_notify=True
+            sell_orders, 97.60, order_id=8002, complete_claim=True, silence_notify=True
         ) as (mock_place, _):
             monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
             mock_place.assert_called_once()
 
-        # Next step: current price drops to 98.10 (1.90% from initial 100.0 > INITIAL_MAX_PROC=1.70%) -> blocked!
+        # Next step: current price drops to 96.50 (3.56% from initial 100.0 > INITIAL_MAX_PROC=3.0%) -> blocked!
         sell_orders_next = {
             8002: {
-                "price": 98.70,
+                "price": 97.60,
                 "quantity": 1.0,
                 "remainingQty": 1.0,
                 "clientOrderId": "MO_TA_OR_seq_1",
             }
         }
         with patch.object(monitororder.api, "get_open_orders", return_value=sell_orders_next), \
-             patch.object(monitororder.api, "get_current_price", return_value=98.10), \
+             patch.object(monitororder.api, "get_current_price", return_value=96.50), \
              patch.object(monitororder.mkt, "place") as mock_place_blocked, \
              patch("notify_engine.ntfyapi.notify"):
             monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
@@ -503,6 +519,7 @@ class TestMonitororderTTLResolution:
         assert monitororder.resolve_effective_order_ttl("1", "RT_rtrade-TAOUSDC_1_abc", owner="rtrade") == 300.0
         assert monitororder.resolve_effective_order_ttl("2", "TA_OR_abc_0", owner="tradeall") == 7200.0
         assert monitororder.resolve_effective_order_ttl("3", "MN_abc_0", owner="manual") == 86400.0
+        assert monitororder.resolve_effective_order_ttl("5", "FB_deadbeef", owner="fallbuyer") == 57600.0
         assert monitororder.resolve_effective_order_ttl("4", "UNKNOWN_0", owner="unknown") == 14400.0
 
     def test_custom_ttl_from_map(self):
@@ -606,7 +623,7 @@ class TestOrderRetryTTL:
     def test_subdollar_buy_replacement_uses_positive_price(self):
         open_orders = {
             555001: {
-                "price": 0.20,
+                "price": 0.199,
                 "quantity": 300.0,
                 "remainingQty": 300.0,
             }
@@ -616,7 +633,8 @@ class TestOrderRetryTTL:
         ) as (_, placed):
             monitororder.monitor_open_orders_by_type("ARBUSDC", "BUY")
         assert len(placed) == 1
-        assert abs(placed[0][2] - (0.1999 * (1.0 - monitororder.REPRICE_OFFSET))) < 1e-9
+        assert abs(placed[0][2] - (0.1999 * (1.0 + monitororder.REPRICE_OFFSET))) < 1e-9
+        assert placed[0][4]["post_only"] is False
 
     def test_subdollar_sell_replacement_avoids_plus_one_jump(self):
         open_orders = {
@@ -631,7 +649,8 @@ class TestOrderRetryTTL:
         ) as (_, placed):
             monitororder.monitor_open_orders_by_type("ARBUSDC", "SELL")
         assert len(placed) == 1
-        assert abs(placed[0][2] - (0.1999 * (1.0 + monitororder.REPRICE_OFFSET))) < 1e-9
+        assert abs(placed[0][2] - (0.1999 * (1.0 - monitororder.REPRICE_OFFSET))) < 1e-9
+        assert placed[0][4]["post_only"] is False
 
     def test_skips_redundant_replacement_when_price_unchanged(self):
         open_orders = {
@@ -815,7 +834,7 @@ def test_single_pass_ttl_and_owner_maps_reused_per_cycle_and_dynamic_provider_na
 
     open_orders = {
         "KRK-OPEN-1": {
-            "price": 24.99,
+            "price": 24.90,
             "quantity": 2.0,
             "remainingQty": 2.0,
             "clientOrderId": "TA_OR_hype_1",
@@ -841,8 +860,16 @@ def test_single_pass_ttl_and_owner_maps_reused_per_cycle_and_dynamic_provider_na
         monitororder.monitor_open_orders_by_type("HYPEUSD", "BUY", _cycle_maps=cycle_maps)
         assert len(cycle_maps) == 1
         loads_after_first = spy_cycle_load.call_count
-        # Subsequent call in the same cycle with open orders that stay on book does 0 extra map loads
-        with patch.object(monitororder, "_evaluate_reprice_trend_state", return_value=(True, False)):
+        # Subsequent call in the same cycle with an order already closer than passive target does 0 extra map loads
+        close_orders = {
+            "KRK-NEW-2": {
+                "price": 24.99,
+                "quantity": 2.0,
+                "remainingQty": 2.0,
+                "clientOrderId": "MO_TA_OR_hype_2",
+            }
+        }
+        with patch.object(monitororder.api, "get_open_orders", return_value=close_orders):
             monitororder.monitor_open_orders_by_type("HYPEUSD", "BUY", _cycle_maps=cycle_maps)
         assert spy_cycle_load.call_count == loads_after_first
 

@@ -3,10 +3,8 @@ import sys
 import time
 
 # Project imports.
-import cachetrend as ct
 from notify_engine import ntfyapi as alert
 import instrument_registry as sym
-import pricewindow as pw
 from providers import order_id_context as rc
 from providers.order_ohlc_utils import extract_remaining_qty
 extract_client_order_id = rc.extract_client_order_id
@@ -19,6 +17,10 @@ api = mkt
 from providers.ohlc_utils import ProviderError
 from providers.order_status_ssot import is_confirmed_cancel_order_status
 from providers.strategy_executor import SubmissionRefused
+from providers.venue_fee_maintenance import (
+    allows_near_market_crossing,
+    compute_near_market_limit_price,
+)
 import order_guard
 import order_retry
 import order_lifecycle
@@ -39,10 +41,13 @@ from botcore import (
     load_dotenv,
     lru_dict_put,
     normalize_side,
+    require_pos_float,
+    required_env,
     required_float_env,
     required_int_env,
     resolve_health_label,
     safe_pos_float,
+    split_csv,
     touch_module_heartbeat,
 )
 
@@ -54,7 +59,6 @@ MAX_PROC = order_lifecycle.MONITOR_MAX_PROC
 INITIAL_MAX_PROC = order_lifecycle.MONITOR_INITIAL_MAX_PROC
 MID_PROC = order_lifecycle.MONITOR_MID_PROC
 REPRICE_OFFSET = MIN_PROC / 100.0
-PUSHBACK_OFFSET = MID_PROC / 100.0
 MAX_TRACKED_ORDER_IDS = 10_000
 MONITOR_OPEN_ORDER_INTERVAL = required_int_env("MONITOR_OPEN_ORDER_INTERVAL")
 TIME_SLEEP_ERROR = max(1, MONITOR_OPEN_ORDER_INTERVAL // 3)
@@ -62,6 +66,11 @@ TIME_SLEEP_ERROR = max(1, MONITOR_OPEN_ORDER_INTERVAL // 3)
 # Order Market TTL configurations (in seconds)
 MAX_GLOBAL_ORDER_TTL_SEC = required_float_env("MAX_GLOBAL_ORDER_TTL_SEC")  # 3 days hard cap
 DEFAULT_ORDER_TTL_SEC = required_float_env("DEFAULT_ORDER_TTL_SEC")        # 4 hours
+_FB_MAX_WINDOW_MIN = max(
+    require_pos_float(tok, "FB_FALL_WINDOWS_MIN")
+    for tok in split_csv(required_env("FB_FALL_WINDOWS_MIN"))
+)
+FALLBUYER_DEFAULT_ORDER_TTL_SEC = _FB_MAX_WINDOW_MIN * required_float_env("FB_BID_VALIDITY_WINDOWS") * 60.0
 MODULE_ORDER_TTLS = {
     "rtrade": required_float_env("RTRADE_DEFAULT_ORDER_TTL_SEC"),            # 5 minutes
     "tradeall": required_float_env("TRADEALL_DEFAULT_ORDER_TTL_SEC"),       # 2 hours
@@ -69,6 +78,7 @@ MODULE_ORDER_TTLS = {
     "manual": required_float_env("MANUAL_DEFAULT_ORDER_TTL_SEC"),         # 24 hours
     "ai_executor": required_float_env("AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC"),  # 4 minutes default (per-order custom_ttl_map overrides for deep passive limits)
     "monitororder": required_float_env("TRADEALL_DEFAULT_ORDER_TTL_SEC"),   # 2 hours
+    "fallbuyer": FALLBUYER_DEFAULT_ORDER_TTL_SEC,                           # Derived from FB_FALL_WINDOWS_MIN x FB_BID_VALIDITY_WINDOWS (16h)
 }
 
 
@@ -157,6 +167,7 @@ _STRUCTURAL_REFUSAL_COOLDOWN_SEC = 900.0   # 15 min: quota, balance, exchange fi
 _MARKET_GUARD_REFUSAL_COOLDOWN_SEC = 120.0 # 2 min: trend/profit/intelligence guard deferral
 _TRANSIENT_REFUSAL_COOLDOWN_SEC = 30.0     # 30 s: stale cache, snapshot changed, short cooldown
 _STRUCTURAL_REFUSAL_TOKENS = (
+    "daily_limit",
     "qty_zero",
     "weight_policy_",
     "policy_unavailable",
@@ -387,47 +398,6 @@ def _notify_order_launched(symbol, order_type, order_id, price, quantity, owner=
         print(f"[MONITORORDER] Notification failed for order {order_id}: {exc}")
 
 
-def _evaluate_reprice_trend_state(symbol: str, order_type: str) -> tuple[bool, bool]:
-    """Return ``(short_favorable, super_short_favorable)`` for ``order_type``.
-
-    A favorable trend means price is moving in the direction that improves profit
-    for the open order (rising ``g > 0`` for SELL, falling ``g < 0`` for BUY),
-    which matches the condition where ``GT_S`` defers immediate execution.
-    Fails open to ``(False, False)`` if trend caches are unavailable.
-    """
-    try:
-        _cm_mod = sys.modules.get("cacheManager")
-        _cm_st_fn = getattr(_cm_mod, "get_short_trend_manager", None) if _cm_mod is not None else None
-        if (
-            hasattr(mkt.place, "_mock_name")
-            and not hasattr(ct.get_short_trend_manager, "_mock_name")
-            and not hasattr(_cm_st_fn, "_mock_name")
-        ):
-            return False, False
-        short_tm = ct.get_short_trend_manager()
-        if short_tm is None:
-            return False, False
-        short_favorable = bool(
-            pw.should_wait_short_trend(
-                short_tm,
-                order_type,
-                symbol,
-                short_trend_cls=getattr(ct, "CacheShortTrendManager", None),
-            )
-        )
-        super_short_favorable = bool(
-            short_tm.should_wait(
-                order_type,
-                symbol,
-                fast=True,
-                use_noise_gate=False,
-            )
-        )
-        return short_favorable, super_short_favorable
-    except Exception:
-        return False, False
-
-
 def _expire_open_order_if_ttl_exceeded(
     *,
     symbol: str,
@@ -497,13 +467,17 @@ def _compute_reprice_target_price(
     price_f: float,
     current_price: float,
     eff_max_proc: float,
-    eff_mid_proc: float,
     eff_initial_max_proc: float,
-    eff_pushback_offset: float,
     eff_reprice_offset: float,
+    use_crossing: bool,
     initial_prices: dict,
 ) -> float | None:
-    """Evaluate price proximity and short-trend state; return target ``new_price`` or ``None`` to keep resting."""
+    """Compute a monotonic chase-toward-fill replacement price or ``None`` to keep resting.
+
+    Never pushes a resting order away from execution (SELL only chases down, BUY only chases up).
+    When ``use_crossing=True`` (low/zero taker fee premium), targets a slippage-bounded crossing
+    LIMIT through spot so the order fills immediately rather than getting stranded behind a trend.
+    """
     init_px_f = safe_pos_float(initial_prices.get(order_id), default=None)
     if init_px_f is None:
         cid_base = cid.rsplit("_", 1)[0] if cid and "_" in cid else None
@@ -524,44 +498,30 @@ def _compute_reprice_target_price(
         return None
 
     print(f"Current price {current_price} and {order_type} price {price} are close!")
-    order_diff_percent = difference_percent
-    short_favorable, super_short_favorable = _evaluate_reprice_trend_state(symbol, order_type)
-
-    if short_favorable and super_short_favorable and order_diff_percent <= eff_mid_proc:
-        if order_type == "SELL":
-            new_price = max(price_f, current_price * (1.0 + eff_pushback_offset))
-        else:
-            new_price = min(price_f, current_price * (1.0 - eff_pushback_offset))
-        print(
-            f"[MONITORORDER] Favorable short+super-short trend for {order_type} "
-            f"order {order_id} near market ({order_diff_percent:.2f}% <= {eff_mid_proc:.2f}%); "
-            f"pushing order in favor of profit to {format_price_log(new_price)}"
-        )
-    elif short_favorable:
-        print(
-            f"[MONITORORDER] Short trend is favorable for {order_type} order {order_id} "
-            f"at {price} (diff {order_diff_percent:.2f}%); keeping live order on book."
-        )
+    initial_diff_percent = diff_percent(current_price, initial_prices[order_id])
+    if not are_close(current_price, initial_prices[order_id], eff_initial_max_proc):
+        print(f"However the price moved too much ({initial_diff_percent}%) compared with the initial price ({initial_prices[order_id]}). The order is no longer modified.")
         return None
-    else:
-        difference_percent = diff_percent(current_price, initial_prices[order_id])
-        if not are_close(current_price, initial_prices[order_id], eff_initial_max_proc):
-            print(f"However the price moved too much ({difference_percent}%) compared with the initial price ({initial_prices[order_id]}). The order is no longer modified.")
-            return None
-        print(f"Current price {current_price} and initial {order_type} price {initial_prices[order_id]} are close!")
-        if order_type == "SELL":
-            new_price = current_price * (1.0 + eff_reprice_offset)
-        else:
-            new_price = current_price * (1.0 - eff_reprice_offset)
+    print(f"Current price {current_price} and initial {order_type} price {initial_prices[order_id]} are close!")
+
+    new_price = compute_near_market_limit_price(
+        order_type, current_price, eff_reprice_offset, crossing=use_crossing
+    )
 
     effective_new_price = new_price
     round_px = getattr(mkt, "round_price", None)
     if callable(round_px) and not hasattr(round_px, "_mock_name"):
         effective_new_price = safe_pos_float(round_px(symbol, new_price), default=new_price)
-    if abs(effective_new_price - price_f) <= 1e-12 or abs(new_price - price_f) <= 1e-12:
+    # Strictly monotonic toward execution: never push a SELL up or a BUY down away from fill.
+    moves_toward_fill = (
+        (effective_new_price < price_f - 1e-12 and new_price < price_f - 1e-12)
+        if order_type == "SELL"
+        else (effective_new_price > price_f + 1e-12 and new_price > price_f + 1e-12)
+    )
+    if not moves_toward_fill:
         print(
-            f"Order {order_id} is already at target replacement price "
-            f"{price}; skipping redundant cancel/replace."
+            f"Order {order_id} at {price} is already at or closer to market than "
+            f"target {format_price_log(effective_new_price)}; keeping live order on book."
         )
         return None
     return new_price
@@ -586,6 +546,7 @@ def _lease_replacement_and_preflight(
     age_sec: float,
     replace_bypass_guards: list[str],
     replace_wait_for_trend: bool,
+    replace_post_only: bool = True,
 ):
     """Persist ``awaiting_cancel`` replacement intent, acquire lease, and verify preflight/permit before canceling."""
     replace_pfx = rc.resolve_monitororder_replace_prefix(owner)
@@ -599,6 +560,7 @@ def _lease_replacement_and_preflight(
         symbol, order_type, quantity,
         {
             "smart": False,
+            "post_only": replace_post_only,
             "kind": "monitor_order_replace",
             "bypass_guards": list(replace_bypass_guards),
             "allow_math_reference_sell": True,
@@ -698,6 +660,7 @@ def _dispatch_native_or_cancel_replace(
     preflight_qty,
     replace_bypass_guards: list[str],
     replace_wait_for_trend: bool,
+    replace_post_only: bool = True,
     orders: dict,
     initial_prices: dict,
 ) -> None:
@@ -718,6 +681,7 @@ def _dispatch_native_or_cancel_replace(
         try:
             native_order = mkt.place(
                 symbol, order_type, new_price, quantity, smart=False,
+                post_only=replace_post_only,
                 kind="monitor_order_replace",
                 bypass_guards=set(replace_bypass_guards),
                 allow_math_reference_sell=True,
@@ -912,6 +876,7 @@ def _dispatch_native_or_cancel_replace(
     try:
         new_order = mkt.place(
             symbol, order_type, new_price, quantity_rem, smart=False,
+            post_only=replace_post_only,
             kind="monitor_order_replace",
             bypass_guards=set(replace_bypass_guards),
             allow_math_reference_sell=True,
@@ -1014,7 +979,7 @@ def monitor_open_orders_by_type(
         return
 
     print(f"The current price : {format_price_log(current_price)}")
-    eff_min_proc, eff_mid_proc, eff_max_proc, eff_initial_max_proc = order_lifecycle.resolve_dynamic_reprice_bounds(
+    eff_min_proc, _eff_mid_proc, eff_max_proc, eff_initial_max_proc = order_lifecycle.resolve_dynamic_reprice_bounds(
         symbol,
         current_price,
         min_proc=MIN_PROC,
@@ -1025,7 +990,8 @@ def monitor_open_orders_by_type(
         tick_cache=_SYMBOL_TICK_SIZE_CACHE,
     )
     eff_reprice_offset = eff_min_proc / 100.0
-    eff_pushback_offset = eff_mid_proc / 100.0
+    use_crossing = allows_near_market_crossing(provider_name, symbol)
+    replace_post_only = not use_crossing
 
     initial_prices = initial_sell_prices if order_type == "SELL" else initial_buy_prices
     if isinstance(_cycle_maps, list) and custom_ttl_map is None and accepted_owner_map is None:
@@ -1117,10 +1083,9 @@ def monitor_open_orders_by_type(
             price_f=price_f,
             current_price=current_price,
             eff_max_proc=eff_max_proc,
-            eff_mid_proc=eff_mid_proc,
             eff_initial_max_proc=eff_initial_max_proc,
-            eff_pushback_offset=eff_pushback_offset,
             eff_reprice_offset=eff_reprice_offset,
+            use_crossing=use_crossing,
             initial_prices=initial_prices,
         )
         if new_price is None:
@@ -1136,11 +1101,23 @@ def monitor_open_orders_by_type(
             continue
 
         if not _reprice_clears_profit_reference(symbol, order_type, new_price, provider_name, owner):
-            print(
-                f"[MONITORORDER] {order_type} {symbol} reprice to {format_price_log(new_price)} "
-                f"does not clear the profit reference; keeping order {order_id} resting until TTL."
+            spot_improves_fill = (
+                (current_price < price_f - 1e-12)
+                if order_type == "SELL"
+                else (current_price > price_f + 1e-12)
             )
-            continue
+            if (
+                use_crossing
+                and spot_improves_fill
+                and _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, owner)
+            ):
+                new_price = current_price
+            else:
+                print(
+                    f"[MONITORORDER] {order_type} {symbol} reprice to {format_price_log(new_price)} "
+                    f"does not clear the profit reference; keeping order {order_id} resting until TTL."
+                )
+                continue
 
         leased = _lease_replacement_and_preflight(
             symbol=symbol,
@@ -1160,6 +1137,7 @@ def monitor_open_orders_by_type(
             age_sec=age_sec,
             replace_bypass_guards=replace_bypass_guards,
             replace_wait_for_trend=replace_wait_for_trend,
+            replace_post_only=replace_post_only,
         )
         if leased is None:
             continue
@@ -1182,6 +1160,7 @@ def monitor_open_orders_by_type(
             preflight_qty=preflight_qty,
             replace_bypass_guards=replace_bypass_guards,
             replace_wait_for_trend=replace_wait_for_trend,
+            replace_post_only=replace_post_only,
             orders=orders,
             initial_prices=initial_prices,
         )

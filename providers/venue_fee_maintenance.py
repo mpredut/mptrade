@@ -29,6 +29,7 @@ from botcore import (
 from cachepaths import (
     clean_scalar_str,
     clean_upper_scalar,
+    get_cachedb_dir,
     has_equity_suffix,
     normalize_venue_name,
 )
@@ -997,6 +998,106 @@ def build_persisted_venue_fee_resolver(
     return _resolve
 
 
+_FEE_SCHEDULE_MEM_CACHE: dict[str, tuple[Optional[tuple[int, int]], Dict[str, Any]]] = {}
+
+
+def _read_cached_venue_fee_schedule(cache_dir: str) -> Dict[str, Any]:
+    sched_path = resolve_fee_schedule_cache_path(cache_dir)
+    sig: Optional[tuple[int, int]] = None
+    try:
+        st = os.stat(sched_path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    cached = _FEE_SCHEDULE_MEM_CACHE.get(cache_dir)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    payload = read_persisted_venue_fee_schedule(cache_dir)
+    _FEE_SCHEDULE_MEM_CACHE[cache_dir] = (sig, payload)
+    return payload
+
+
+def resolve_effective_venue_fee_spec(
+    venue: str,
+    symbol: str = "",
+    *,
+    cache_dir: Optional[str | os.PathLike[str]] = None,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Return effective ``{fee_tier, maker_fee_bps, taker_fee_bps}`` for ``(venue, symbol)``.
+
+    Reads the fresh persisted ``cache_fee_schedule.json`` (stat-memoized for 0 ms hot-loop reads)
+    with static symbol overrides (e.g. Kraken 0-fee xStocks), and falls back to the venue's
+    declarative ``MarketDataProvider._DEFAULT_FEE_SPEC`` when the persisted schedule is absent
+    or stale.
+    """
+    v_norm = normalize_venue_name(venue)
+    if not v_norm:
+        return {}
+    cdir = _clean_cache_dir(cache_dir) if cache_dir is not None else get_cachedb_dir()
+    spec: Dict[str, Any] = {}
+    if cdir:
+        payload = _read_cached_venue_fee_schedule(cdir)
+        spec = _extract_venue_fee_spec_from_schedule(
+            payload, v_norm, symbol, eff_now=resolve_now_ts(now_ts)
+        )
+    if "maker_fee_bps" not in spec or "taker_fee_bps" not in spec:
+        fee_tier, def_maker_bps, def_taker_bps, _ = MarketDataProvider.resolve_venue_default_fee_spec(v_norm)
+        spec.setdefault("fee_tier", fee_tier)
+        if "maker_fee_bps" not in spec:
+            spec["maker_fee_bps"] = round(safe_nonneg_float(def_maker_bps, default=0.0) or 0.0, 2)
+        if "taker_fee_bps" not in spec:
+            spec["taker_fee_bps"] = round(safe_nonneg_float(def_taker_bps, default=0.0) or 0.0, 2)
+    return spec
+
+
+def allows_near_market_crossing(
+    venue: str,
+    symbol: str = "",
+    *,
+    max_fee_premium_bps: Optional[float] = None,
+    cache_dir: Optional[str | os.PathLike[str]] = None,
+    now_ts: Optional[float] = None,
+) -> bool:
+    """Return True when near-market LIMIT orders should cross (``post_only=False``) for ``(venue, symbol)``."""
+    threshold = (
+        safe_nonneg_float(max_fee_premium_bps, default=None)
+        if max_fee_premium_bps is not None
+        else safe_nonneg_float(required_float_env("NEAR_MARKET_CROSS_MAX_FEE_PREMIUM_BPS"), default=None)
+    )
+    if threshold is None:
+        raise ValueError("NEAR_MARKET_CROSS_MAX_FEE_PREMIUM_BPS must be a non-negative finite number")
+    spec = resolve_effective_venue_fee_spec(venue, symbol, cache_dir=cache_dir, now_ts=now_ts)
+    maker_bps = safe_nonneg_float(spec.get("maker_fee_bps"), default=None)
+    taker_bps = safe_nonneg_float(spec.get("taker_fee_bps"), default=None)
+    if maker_bps is None or taker_bps is None:
+        return False
+    return (taker_bps - maker_bps) <= threshold + 1e-9
+
+
+def compute_near_market_limit_price(
+    side: str,
+    spot_price: float,
+    offset_ratio: float,
+    *,
+    crossing: bool,
+) -> float:
+    """Compute a symmetric near-market LIMIT price around ``spot_price``.
+
+    When ``crossing=True``, applies ``offset_ratio`` through spot as a bounded slippage cap
+    (``BUY = spot * (1 + offset)``, ``SELL = spot * (1 - offset)``). When ``crossing=False``,
+    places passively behind spot (``BUY = spot * (1 - offset)``, ``SELL = spot * (1 + offset)``).
+    """
+    side_u = normalize_side(side)
+    if side_u not in ("BUY", "SELL"):
+        raise ValueError(f"Invalid side for near-market limit price: {side!r}")
+    spot_f = require_pos_float(spot_price, "spot_price")
+    off_f = safe_nonneg_float(offset_ratio, default=0.0) or 0.0
+    if crossing:
+        return spot_f * (1.0 + off_f) if side_u == "BUY" else spot_f * max(1e-9, 1.0 - off_f)
+    return spot_f * max(1e-9, 1.0 - off_f) if side_u == "BUY" else spot_f * (1.0 + off_f)
+
+
 def _effective_due_interval_sec(prev_state: Dict[str, Any], cfg: Dict[str, Any]) -> float:
     venues_map = prev_state.get("venues") if isinstance(prev_state, dict) else None
     if isinstance(venues_map, dict):
@@ -1158,10 +1259,13 @@ __all__ = [
     "VENUE_FEE_MAINTAINER_REGISTRY",
     "VenueFeeMaintainerBase",
     "VenueFeeMaintainerInterface",
+    "allows_near_market_crossing",
     "build_persisted_venue_fee_resolver",
+    "compute_near_market_limit_price",
     "load_fee_maintenance_config",
     "read_persisted_venue_fee_schedule",
     "read_persisted_venue_fee_spec",
+    "resolve_effective_venue_fee_spec",
     "resolve_fee_maintenance_state_path",
     "resolve_fee_schedule_cache_path",
     "run_venue_fee_maintenance",

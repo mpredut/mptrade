@@ -751,5 +751,59 @@ def test_pass25_xstock_fee_spec_preserves_symbol_limits_and_drops_future_alert_c
     assert "last_idle_usdc_alert_ts" not in kr_out
 
 
+def test_fee_aware_near_market_crossing_ssot(tmp_path):
+    """SSOT fee-aware crossing: Binance/Hyperliquid/xStocks/T212 cross when taker premium <= threshold; Kraken crypto stays maker."""
+    from providers.venue_fee_maintenance import (
+        allows_near_market_crossing,
+        compute_near_market_limit_price,
+        resolve_effective_venue_fee_spec,
+        resolve_fee_schedule_cache_path,
+    )
+    from state_stores.cache_fee_schedule import CacheFeeScheduleStore
+
+    now_ts = 1_796_500_000.0
+    # Empty cache_dir falls back cleanly to declarative venue defaults (and xStock 0-fee override)
+    assert allows_near_market_crossing("binance", "BTCUSDC", cache_dir=str(tmp_path), now_ts=now_ts) is True
+    assert allows_near_market_crossing("hyperliquid", "HYPEUSDC", cache_dir=str(tmp_path), now_ts=now_ts) is True
+    assert allows_near_market_crossing("t212", "NVDA_US_EQ", cache_dir=str(tmp_path), now_ts=now_ts) is True
+    assert allows_near_market_crossing("kraken", "SPCXxUSD", cache_dir=str(tmp_path), now_ts=now_ts) is True
+    assert allows_near_market_crossing("kraken", "TAOUSD", cache_dir=str(tmp_path), now_ts=now_ts) is False
+
+    # Persisted live schedule with Binance VIP0_BNB (taker 7.12 < maker 7.50) and custom threshold
+    sched_path = resolve_fee_schedule_cache_path(str(tmp_path))
+    CacheFeeScheduleStore.save_schedule(
+        sched_path,
+        {
+            "schema_version": 1,
+            "ts": now_ts,
+            "interval_sec": 14400.0,
+            "state_max_age_sec": 86400.0,
+            "venues": {
+                "binance": {
+                    "ts": now_ts,
+                    "fee_spec": {"fee_tier": "VIP0_BNB", "maker_fee_bps": 7.5, "taker_fee_bps": 7.12},
+                },
+                "hyperliquid": {
+                    "ts": now_ts,
+                    "fee_spec": {"fee_tier": "SPOT_TIER0", "maker_fee_bps": 4.0, "taker_fee_bps": 7.0},
+                },
+            },
+        },
+        indent=2,
+    )
+    bn_spec = resolve_effective_venue_fee_spec("binance", "BTCUSDC", cache_dir=str(tmp_path), now_ts=now_ts + 5.0)
+    assert bn_spec["maker_fee_bps"] == pytest.approx(7.5)
+    assert bn_spec["taker_fee_bps"] == pytest.approx(7.12)
+    assert allows_near_market_crossing("binance", "BTCUSDC", max_fee_premium_bps=0.0, cache_dir=str(tmp_path), now_ts=now_ts + 5.0) is True
+    assert allows_near_market_crossing("hyperliquid", "HYPEUSDC", max_fee_premium_bps=0.0, cache_dir=str(tmp_path), now_ts=now_ts + 5.0) is False
+    assert allows_near_market_crossing("hyperliquid", "HYPEUSDC", max_fee_premium_bps=5.0, cache_dir=str(tmp_path), now_ts=now_ts + 5.0) is True
+
+    # Symmetric near-market pricing helper
+    assert compute_near_market_limit_price("BUY", 100.0, 0.001, crossing=True) == pytest.approx(100.1)
+    assert compute_near_market_limit_price("SELL", 100.0, 0.001, crossing=True) == pytest.approx(99.9)
+    assert compute_near_market_limit_price("BUY", 100.0, 0.001, crossing=False) == pytest.approx(99.9)
+    assert compute_near_market_limit_price("SELL", 100.0, 0.001, crossing=False) == pytest.approx(100.1)
+
+
 
 

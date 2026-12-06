@@ -90,7 +90,7 @@ class MonitorOrderPreflightTest(TempDirTestCase):
                 self.filter_check.assert_called_once_with(
                     "BTCUSDC",
                     "SELL",
-                    100.0 * (1.0 + monitororder.REPRICE_OFFSET),
+                    100.0 * (1.0 - monitororder.REPRICE_OFFSET),
                     2.0,
                     market=False,
                     enforce_business_minimum=True,
@@ -123,7 +123,7 @@ class MonitorOrderPreflightTest(TempDirTestCase):
             monitororder.monitor_open_orders_by_type("BTCUSDC", "SELL")
 
         preflight.assert_called_once_with(
-            "BTCUSDC", "SELL", 2.0, 100.0 * (1.0 + monitororder.REPRICE_OFFSET),
+            "BTCUSDC", "SELL", 2.0, 100.0 * (1.0 - monitororder.REPRICE_OFFSET),
             market=False, kind="monitor_order_replace")
         cancel.assert_not_called()
         place.assert_not_called()
@@ -205,7 +205,7 @@ class MonitorOrderPreflightTest(TempDirTestCase):
         ):
             monitororder.monitor_open_orders_by_type("BTCUSDC", "SELL")
 
-        expected_px = 100.0 * (1.0 + monitororder.REPRICE_OFFSET)
+        expected_px = 100.0 * (1.0 - monitororder.REPRICE_OFFSET)
         self.assertEqual([event[0] for event in events], [
             "preflight", "cancel", "place"])
         self.assertEqual(events[0][1], ("BTCUSDC", "SELL", 2.0, expected_px))
@@ -215,6 +215,7 @@ class MonitorOrderPreflightTest(TempDirTestCase):
             "BTCUSDC", "SELL", expected_px, 2.0))
         place_kwargs = events[2][2]
         self.assertFalse(place_kwargs["smart"])
+        self.assertFalse(place_kwargs["post_only"])
         self.assertEqual(place_kwargs["kind"], "monitor_order_replace")
         self.assertIs(place_kwargs["cache_permit"], cache_permit)
         self.assertTrue(place_kwargs["caller_owns_retry"])
@@ -602,7 +603,7 @@ class MonitorOrderPreflightTest(TempDirTestCase):
             patch.object(KrakenProvider, "pair_precision", return_value=None),
             patch.object(monitororder, "_native_replace_enabled_for", return_value=True),
             patch.object(monitororder.api, "get_open_orders", return_value=orders_kr),
-            patch.object(monitororder.api, "get_current_price", return_value=200.0),
+            patch.object(monitororder.api, "get_current_price", return_value=199.5),
             patch.object(monitororder, "are_close", return_value=True),
             patch.object(monitororder.mkt, "preflight_order", return_value=None) as pf_kr,
             patch.object(monitororder.api, "cancel_order") as cancel_kr,
@@ -618,6 +619,7 @@ class MonitorOrderPreflightTest(TempDirTestCase):
         pf_kr.assert_called_once()
         self.assertIsNone(pf_kr.call_args.args[2])
         place_kr.assert_called_once()
+        self.assertTrue(place_kr.call_args.kwargs["post_only"])
         cancel_kr.assert_not_called()
         persisted_kr = monitororder.order_retry.load_all()
         self.assertEqual(len(persisted_kr), 1)
