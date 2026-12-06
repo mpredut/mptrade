@@ -287,9 +287,9 @@ def _reprice_clears_profit_reference(
 ) -> bool:
     # The replace path bypasses G_PROF downstream so a post-cancel fallback submit cannot strand
     # the position; re-apply the profit reference here, before any cancel.
-    # Manual BUY orders intentionally reflect operator entry price (bypass G_PROF), while
-    # manual SELL orders and deterministic bots preserve the profit reference guard.
-    if (clean_scalar_str(owner) or "").lower() == "manual" and normalize_side(order_type) == "BUY":
+    # Manual orders within the tight near-market band intentionally reflect operator execution
+    # price symmetrically on both BUY and SELL (bypass G_PROF); deterministic bots remain profit-only.
+    if (clean_scalar_str(owner) or "").lower() == "manual":
         return True
     provider = _resolve_provider(symbol, provider_name)
     if provider is None:
@@ -1130,10 +1130,11 @@ def monitor_open_orders_by_type(
         original_quantity = extract_order_qty(order, default=None)
         quantity = extract_remaining_qty(order, default=original_quantity)
         init_px_f = _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
-        # Manual orders use half the bot chase band (~1.0% + tick scaling) so near-market manual
-        # entries are chased while deeper manual dip-buys / target limits stay resting untouched.
+        # Manual orders use a tight 0.25x chase band (~0.5% + tick scaling) symmetrically on
+        # both BUY and SELL so near-market manual orders execute promptly while deeper manual
+        # dip-buys and target limits stay resting untouched on the book.
         is_manual_owner = (clean_scalar_str(owner) or "").lower() == "manual"
-        order_max_proc = eff_max_proc * 0.5 if is_manual_owner else eff_max_proc
+        order_max_proc = eff_max_proc * 0.25 if is_manual_owner else eff_max_proc
 
         escalate_to_market = False
         new_price = None

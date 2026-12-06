@@ -1192,8 +1192,8 @@ def test_configurable_market_escalation_after_timeout_and_guardrails(monkeypatch
     monitororder.reset_monitororder_state_for_test()
 
 
-def test_manual_buy_skips_g_prof_within_tight_band_while_dip_buy_and_manual_sell_stay_protected(monkeypatch):
-    """Manual BUY within 0.5x chase band (~1.0%) bypasses G_PROF; deeper manual dip-BUYs stay passive; manual SELL keeps G_PROF."""
+def test_manual_orders_use_symmetric_half_percent_band_and_bypass_g_prof(monkeypatch):
+    """Manual BUY & SELL within 0.25x chase band (~0.5%) bypass G_PROF symmetrically; deeper manual orders stay passive; bot SELL keeps G_PROF."""
     now_s = 1_796_560_000.0
     old_ts_ms = int((now_s - 200.0) * 1000)
     monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_ENABLED", True)
@@ -1201,60 +1201,96 @@ def test_manual_buy_skips_g_prof_within_tight_band_while_dip_buy_and_manual_sell
     monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT", 1.5)
     monkeypatch.setattr(monitororder.time, "time", lambda: now_s)
 
-    # Use the real _reprice_clears_profit_reference (not the autouse True stub) to verify manual BUY vs manual SELL G_PROF handling
+    # Use the real _reprice_clears_profit_reference (not the autouse True stub) to verify manual vs bot G_PROF handling
     monkeypatch.setattr(monitororder, "_reprice_clears_profit_reference", _ORIG_REPRICE_CLEARS_PROFIT)
     monkeypatch.setattr(monitororder, "_resolve_provider", lambda *_a, **_kw: SimpleNamespace(name="binance"))
     monkeypatch.setattr(monitororder.order_guard, "get_margin_cfg", lambda *_a, **_kw: 0.0115)
 
-    # 1. Manual BUY at 151.9 vs spot 153.1 (0.79% <= 1.0%) -> skips G_PROF and reprices/chases
+    # 1. Manual BUY at 153.0 vs spot 153.6 (0.39% <= 0.5%) -> skips G_PROF and reprices/chases
     monitororder.reset_monitororder_state_for_test()
-    open_manual_near = {
+    open_manual_near_buy = {
         "735100638": {
             "orderId": "735100638",
             "clientOrderId": "and_44c1ffaa86404e0ca8f810826a3f27b7",
-            "price": 151.9,
+            "price": 153.0,
             "origQty": 6.6269,
             "quantity": 6.6269,
             "time": int((now_s - 30.0) * 1000),
         }
     }
-    with _replacement_env(open_manual_near, 153.1, order_id="735100999", complete_claim=True, silence_notify=True) as (_, placed), \
+    with _replacement_env(open_manual_near_buy, 153.6, order_id="735100999", complete_claim=True, silence_notify=True) as (_, placed), \
          patch.object(monitororder.order_guard, "check_math_profit_reference", return_value=False):
         monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
     assert len(placed) == 1
     assert placed[0][1] == "BUY"
-    assert placed[0][2] > 153.1
+    assert placed[0][2] > 153.6
     assert placed[0][4]["post_only"] is False
 
-    # 2. Manual dip-BUY at 150.9 vs spot 153.1 (1.45% > 1.0% manual band), even aged 200s -> stays passive (no reprice, no MARKET)
+    # 2. Manual SELL at 154.2 vs spot 153.6 (0.39% <= 0.5%) -> symmetrically skips G_PROF and reprices/chases
+    monitororder.reset_monitororder_state_for_test()
+    open_manual_near_sell = {
+        "735097003": {
+            "orderId": "735097003",
+            "clientOrderId": "and_e4d50e4013814fd5b040c3b8f37802ae",
+            "price": 154.2,
+            "origQty": 6.6594,
+            "quantity": 6.6594,
+            "time": int((now_s - 30.0) * 1000),
+        }
+    }
+    with _replacement_env(open_manual_near_sell, 153.6, order_id="735100997", complete_claim=True, silence_notify=True) as (_, placed), \
+         patch.object(monitororder.order_guard, "check_math_profit_reference", return_value=False):
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
+    assert len(placed) == 1
+    assert placed[0][1] == "SELL"
+    assert placed[0][2] < 153.6
+    assert placed[0][4]["post_only"] is False
+
+    # 3. Deeper manual dip-BUY (152.0 vs 153.6, 1.04% > 0.5%) and manual TP SELL (155.2 vs 153.6, 1.04% > 0.5%),
+    #    even aged 200s -> stay completely passive (no reprice, no MARKET escalation)
     monitororder.reset_monitororder_state_for_test()
     open_manual_dip = {
         "735100093": {
             "orderId": "735100093",
             "clientOrderId": "and_308aa082acbe48d4a053f0d70a13d922",
-            "price": 150.9,
+            "price": 152.0,
             "origQty": 0.6626,
             "quantity": 0.6626,
             "time": old_ts_ms,
         }
     }
-    with _replacement_env(open_manual_dip, 153.1, order_id="735100998", complete_claim=True, silence_notify=True) as (_, placed):
+    with _replacement_env(open_manual_dip, 153.6, order_id="735100998", complete_claim=True, silence_notify=True) as (_, placed):
         monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
     assert placed == []
 
-    # 3. Manual SELL at 154.0 vs spot 153.1 (0.58% <= 1.0%) STILL enforces G_PROF so manual TP is not dragged below profit
     monitororder.reset_monitororder_state_for_test()
-    open_manual_sell = {
-        "735097003": {
-            "orderId": "735097003",
-            "clientOrderId": "and_e4d50e4013814fd5b040c3b8f37802ae",
-            "price": 154.0,
-            "origQty": 6.6594,
-            "quantity": 6.6594,
+    open_manual_tp = {
+        "735097004": {
+            "orderId": "735097004",
+            "clientOrderId": "and_e4d50e4013814fd5b040c3b8f37802af",
+            "price": 155.2,
+            "origQty": 1.0,
+            "quantity": 1.0,
             "time": old_ts_ms,
         }
     }
-    with _replacement_env(open_manual_sell, 153.1, order_id="735100997", complete_claim=True, silence_notify=True) as (_, placed), \
+    with _replacement_env(open_manual_tp, 153.6, order_id="735100996", complete_claim=True, silence_notify=True) as (_, placed):
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
+    assert placed == []
+
+    # 4. Deterministic bot SELL (tradeall) within 0.5% STILL enforces G_PROF
+    monitororder.reset_monitororder_state_for_test()
+    open_bot_sell = {
+        "735097005": {
+            "orderId": "735097005",
+            "clientOrderId": "TA_bot_sell_1",
+            "price": 154.2,
+            "origQty": 1.0,
+            "quantity": 1.0,
+            "time": old_ts_ms,
+        }
+    }
+    with _replacement_env(open_bot_sell, 153.6, order_id="735100995", complete_claim=True, silence_notify=True) as (_, placed), \
          patch.object(monitororder.order_guard, "check_math_profit_reference", return_value=False):
         monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
     assert placed == []

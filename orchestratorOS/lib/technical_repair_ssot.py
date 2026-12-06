@@ -1308,7 +1308,7 @@ _LOG_DAEMON_RECOVERED_RE = re.compile(
     r"Starting MacroAnalyzer|Macro analyzer cycle active:|"
     r"Starting Autonomous AI Supervisor cycle|\[INTENT GATEWAY\]|"
     r"\[TRADEALL\]\s+[A-Z0-9_]+\s+resolved trend:|"
-    r"OK \(tun0 \+ HTTPS through the tunnel\)|PIA healthy \(tun0 \+ DNS \+ HTTPS\)|\[order_retry\]\s+(?:start|ACCEPTED\b|FILLED\b|\{'attempted':)|\.env loaded from .*hyperliquid)",
+    r"OK \(tun0 \+ HTTPS through the tunnel\)|PIA healthy \(tun0 \+ DNS \+ HTTPS\)|\[order_(?:retry|executor(?::retry)?)\]\s+(?:start|ACCEPTED\b|FILLED\b|\{'attempted':)|\.env loaded from .*hyperliquid)",
     re.IGNORECASE,
 )
 _LOG_STARTUP_FATAL_EXC_RE = re.compile(
