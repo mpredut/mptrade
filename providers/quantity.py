@@ -809,7 +809,12 @@ def decide_quantity(
         final,
         balance_cap,
         price,
-        min_notional_usd=6.0 if _parse_bool_flag(enforce_business_minimum, default=True) else 0.0,
+        min_notional_usd=(
+            resolve_venue_sell_dust_min_usd(venue_l, provider=provider)
+            if _parse_bool_flag(enforce_business_minimum, default=True)
+            else 0.0
+        ),
+        provider=provider,
     )
     if adj_mode is not None:
         final = _round_qty(adj_final)

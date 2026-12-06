@@ -398,3 +398,38 @@ def test_t212_order_manager_partial_fill_on_cancelled_or_expired_order(tmp_path,
     assert isinstance(info_sell, dict)
     assert notified[-1]["title"] == "EXPIRED SELL NVDA@155.00 ~233 $~ [t212:order_manager]"
     assert notified[-1]["body"] == "~232.50 USD · partial fill (qty: 1.5, order: exp-sell-part-1)"
+
+
+def test_wave_b_t212_order_manager_transient_http_and_replaced_statuses(tmp_path, monkeypatch):
+    """Wave B: T212 order_manager treats HTTP 408/425/429 as SUBMIT_UNKNOWN and recognizes REPLACED/CANCELLING/REPLACING."""
+    from providers.order_ledger import OrderEventType
+
+    assert {"CANCELLING", "REPLACING"}.issubset(order_manager.T212_ORDER_OPEN)
+    assert "REPLACED" in order_manager.T212_ORDER_TERMINAL
+    assert order_manager._classify_t212_venue_status("REPLACED") == "canceled"
+    assert order_manager._classify_t212_venue_status("CANCELLING") == "open"
+    assert order_manager._classify_t212_venue_status("REPLACING") == "open"
+
+    marker_file = tmp_path / "marker_nvda.json"
+    monkeypatch.setattr(order_manager, "_marker_path", lambda *_a, **_kw: str(marker_file))
+    monkeypatch.setattr(order_manager, "get_price_usd", lambda _symbol: None)
+    monkeypatch.setattr(order_manager, "notify", lambda **_kw: None)
+    recorded_events: list[OrderEventType] = []
+
+    class _SpyLedger:
+        def record_event(self, ev, **_kw):
+            recorded_events.append(ev)
+
+    monkeypatch.setattr(order_manager, "get_default_ledger_writer", lambda: _SpyLedger())
+    for http_code, expected_ev in ((429, OrderEventType.SUBMIT_UNKNOWN), (408, OrderEventType.SUBMIT_UNKNOWN), (400, OrderEventType.SUBMIT_REFUSED)):
+        if marker_file.exists():
+            marker_file.unlink()
+        recorded_events.clear()
+        cli = SimpleNamespace(
+            list_active_orders=lambda: [],
+            get_portfolio=lambda: [],
+            place_limit_order=lambda *_a, **_kw: (http_code, {"message": "rate_limit" if http_code == 429 else "err"}),
+        )
+        res = order_manager.place_order_with_retry(cli, "NVDA_US_EQ", 1.0, 150.0, "DAY", dry_run=False, write_marker=True)
+        assert res is False
+        assert recorded_events[-1] == expected_ev

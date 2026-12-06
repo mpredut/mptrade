@@ -265,7 +265,12 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
     def _env_account_address(client=None, *, env: Optional[dict[str, str]] = None) -> Optional[str]:
         """Resolve ``HL_ACCOUNT_ADDRESS`` from ``env``/environment (or an injected client fallback)."""
         return clean_scalar_str(optional_env("HL_ACCOUNT_ADDRESS", env=env)) or (
-            clean_scalar_str(getattr(client, "account_address", None)) if client is not None else None
+            (
+                clean_scalar_str(getattr(client, "account_address", None))
+                or clean_scalar_str(getattr(client, "address", None))
+            )
+            if client is not None
+            else None
         )
 
     def _new_client(self, secret_key=None):
@@ -754,7 +759,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                 if isinstance(oid, (int, float))
                 else clean_oid
             )
-            return {"orderId": out_oid, "ok": ok, "msg": msg}
+            return self._build_order_result(out_oid, ok, msg)
         except SubmissionRefused:
             raise
         except Exception as e:  # noqa: BLE001
@@ -839,10 +844,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             if self._is_definitive_refusal(low) or any(
                 tok in low
                 for tok in (
-                    "order has zero size",
-                    "min value",
                     "must be a valid",
-                    "not enough",
                     "permission",
                     "rejected",
                 )
@@ -895,7 +897,24 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         ):
             self._invalidate_fills_cache(symbol)
         out_oid = exact_pos_int(clean_oid, default=clean_oid)
-        return {"orderId": out_oid, "ok": True, "msg": msg}
+        return self._build_order_result(out_oid, True, msg)
+
+    @staticmethod
+    def _build_order_result(out_oid: object, ok: bool, msg: object) -> dict:
+        """Build a venue-normalized Hyperliquid order placement/modify payload with fill metadata."""
+        res: dict[str, Any] = {"orderId": out_oid, "ok": ok, "msg": msg}
+        msg_s = clean_scalar_str(msg) or ""
+        msg_lc = msg_s.lower()
+        if msg_lc.startswith("filled "):
+            res["status"] = "FILLED"
+            sz_part, _, px_part = msg_s[7:].strip().partition("@")
+            if (fq := safe_pos_float(sz_part.strip(), default=None)) is not None:
+                res["executedQty"] = fq
+            if px_part and (apx := safe_pos_float(px_part.strip(), default=None)) is not None:
+                res["avgPrice"] = apx
+        elif msg_lc in {"resting", "modified"}:
+            res["status"] = "NEW"
+        return res
 
     @staticmethod
     def _invoke_spot_order(

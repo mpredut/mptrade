@@ -879,7 +879,9 @@ class HyperliquidFeeMaintainer(VenueFeeMaintainerBase):
         stake_disc = 0.0
 
         cli = hp._hl()
-        addr = hp._env_account_address(cli)
+        hl_env_fn = getattr(hp, "_hl_env_map", None)
+        hl_env = hl_env_fn() if callable(hl_env_fn) else None
+        addr = hp._env_account_address(cli, env=hl_env)
         info_obj = getattr(cli, "info", None)
         uf_fn = getattr(info_obj, "user_fees", None)
         if callable(uf_fn) and addr:

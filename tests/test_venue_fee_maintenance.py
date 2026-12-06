@@ -805,5 +805,40 @@ def test_fee_aware_near_market_crossing_ssot(tmp_path):
     assert compute_near_market_limit_price("SELL", 100.0, 0.001, crossing=False) == pytest.approx(100.1)
 
 
+def test_hyperliquid_fee_maintainer_reads_hl_env_and_client_address(monkeypatch):
+    """Wave B: HyperliquidFeeMaintainer resolves HL_ACCOUNT_ADDRESS via _hl_env_map() and client.address fallback."""
+    from types import SimpleNamespace
+    from providers.hyperliquid_provider import HyperliquidProvider
+    from providers.venue_fee_maintenance import HyperliquidFeeMaintainer
+
+    monkeypatch.delenv("HL_ACCOUNT_ADDRESS", raising=False)
+    assert HyperliquidProvider._env_account_address(SimpleNamespace(address="0xfeedface")) == "0xfeedface"
+
+    seen_addrs: list[str] = []
+    fake_cli = SimpleNamespace(
+        address="0xdeadbeef",
+        info=SimpleNamespace(
+            user_fees=lambda addr: (
+                seen_addrs.append(addr)
+                or {
+                    "userSpotAddRate": "0.0002",
+                    "userSpotCrossRate": "0.0005",
+                    "activeReferralDiscount": "0.04",
+                    "activeStakingDiscount": "0.0",
+                }
+            )
+        ),
+    )
+    hp = HyperliquidProvider(live_enabled=False)
+    monkeypatch.setattr(hp, "_hl", lambda: fake_cli)
+    monkeypatch.setattr(hp, "_hl_env_map", lambda: {"HL_ACCOUNT_ADDRESS": "0x1234abcd"})
+    monkeypatch.setattr(HyperliquidProvider, "extract_cached_fee_and_limits", lambda *_a, **_kw: {})
+    out = HyperliquidFeeMaintainer(provider=hp).maintain(1_760_000_000.0, {}, {})
+    assert seen_addrs == ["0x1234abcd"]
+    assert out["fee_spec"]["maker_fee_bps"] == pytest.approx(2.0)
+    assert out["fee_spec"]["taker_fee_bps"] == pytest.approx(5.0)
+    assert out["fee_spec"]["fee_tier"] == "SPOT_LIVE_DISC"
+
+
 
 

@@ -46,16 +46,18 @@ from cachepaths import (  # noqa: E402
 from common import notify  # noqa: E402
 from notify_engine.ntfyapi import emit_trade_notification  # noqa: E402
 from providers.order_ledger import OrderEventType, get_default_ledger_writer  # noqa: E402
+from providers.t212_provider import (  # noqa: E402
+    _OPEN_STATUSES as _T212_PROVIDER_OPEN_STATUSES,
+    _STATUS_MAP as _T212_PROVIDER_STATUS_MAP,
+    _definitive_submit_failure as _t212_definitive_submit_failure,
+)
 from market_data import get_price_usd, get_usd_ron  # noqa: E402
 from state_io import encode_json_payload, load_json_state, save_json_state  # noqa: E402
 from t212_broker_lifecycle import t212_active_order_matches, t212_portfolio_position  # noqa: E402
 from t212_client import T212Client  # noqa: E402
 
-T212_ORDER_TERMINAL = {"FILLED", "CANCELLED", "CANCELED", "EXPIRED", "REJECTED"}
-T212_ORDER_OPEN = {
-    "LOCAL", "UNCONFIRMED", "CONFIRMED", "NEW", "OPEN", "PENDING",
-    "PARTIALLY_FILLED",
-}
+T212_ORDER_TERMINAL = set(_T212_PROVIDER_STATUS_MAP)
+T212_ORDER_OPEN = set(_T212_PROVIDER_OPEN_STATUSES) | {"OPEN", "PENDING"}
 ABSENCE_CONFIRMATIONS = 2
 
 
@@ -243,7 +245,7 @@ def _classify_t212_venue_status(status: str, *, post_submit: bool = False) -> st
     """Map an upper-cased T212 venue order status to a marker lifecycle token."""
     if status == "FILLED":
         return "filled"
-    if status in {"CANCELLED", "CANCELED", "EXPIRED"}:
+    if status in {"CANCELLED", "CANCELED", "REPLACED", "EXPIRED"}:
         return "expired" if status == "EXPIRED" else "canceled"
     if status == "REJECTED":
         return "submit_pending"
@@ -580,7 +582,7 @@ def place_order_with_retry(
     record["submit_error"] = f"T212 HTTP {status}: {encode_json_payload(data, default=str)[:400]}"
     _persist_marker(record, marker_path)
     ledger.record_event(
-        OrderEventType.SUBMIT_REFUSED if (safe_int(status, 0) in range(400, 500)) else OrderEventType.SUBMIT_UNKNOWN,
+        OrderEventType.SUBMIT_REFUSED if _t212_definitive_submit_failure(status, data) else OrderEventType.SUBMIT_UNKNOWN,
         venue="t212",
         symbol=ticker,
         owner="t212_one_shot",

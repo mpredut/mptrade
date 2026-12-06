@@ -1883,3 +1883,10 @@ def test_pass37_xstock_watch_check_pairs_endpoint_isolation(monkeypatch):
     assert st2.get("alerted_pair") is True
     assert len(alerts) == 2
 
+
+def test_wave_b_kraken_buy_slippage_fee_buffer():
+    """Wave B: KrakenProvider reserves 0.5% BUY fee/slippage buffer matching Kraken funding conversion."""
+    kp = KrakenProvider(live_enabled=False)
+    assert kp.fee_cap_quantity("HYPEUSD", "BUY", 25.0, 4.0) == pytest.approx(4.0 * 0.995)
+    assert kp.fee_cap_quantity("HYPEUSD", "SELL", 25.0, 4.0) == pytest.approx(4.0)
+

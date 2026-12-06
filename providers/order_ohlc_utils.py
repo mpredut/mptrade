@@ -77,7 +77,6 @@ from .order_id_context import (  # noqa: F401
 )
 from .order_status_ssot import (
     OPEN_WORKING_OR_EMPTY_VENUE_STATUSES,
-    UNFILLED_ORDER_STATUSES,
     is_non_fill_order_status,
 )
 
@@ -509,7 +508,7 @@ def aggregate_fills_by_order_id(
             }
             if st_item := item.get("status"):
                 entry["status"] = st_item
-                if item["qty"] > 0 and st_item in UNFILLED_ORDER_STATUSES:
+                if item["qty"] > 0 and is_non_fill_order_status(st_item):
                     entry["executedQty"] = item["qty"]
             if item.get("clientOrderId"):
                 entry["clientOrderId"] = item["clientOrderId"]
@@ -677,7 +676,18 @@ def filter_and_normalize_open_orders(
             and rc_mod is not None
             and not rc_mod.order_matches_owner(cid, allowed_owners)
         ):
-            if not cid.startswith("OR_"):
+            resolved_owner = (
+                (clean_scalar_str(rc_mod.resolve_order_owner(cid)) or "").lower()
+                if cid and callable(getattr(rc_mod, "resolve_order_owner", None))
+                else ""
+            )
+            can_infer_from_map = (
+                not cid
+                or cid.startswith("OR_")
+                or resolved_owner in {"", "unspecified", "unknown", "order_retry"}
+                or resolved_owner.startswith("alt:")
+            )
+            if not can_infer_from_map:
                 continue
             if accepted_owner_map is None:
                 try:
@@ -690,7 +700,11 @@ def filter_and_normalize_open_orders(
                 if fb_oid
                 else clean_order_id(order.get("orderId"))
             ) or ""
-            inferred = accepted_owner_map.get(oid_key) or accepted_owner_map.get(cid)
+            inferred = (
+                accepted_owner_map.get(oid_key)
+                or accepted_owner_map.get(cid)
+                or (accepted_owner_map.get(cid.lower()) if cid else None)
+            )
             allowed_set = rc_mod._normalize_allowed_owners(allowed_owners)
             if not inferred or str(inferred).strip().lower() not in allowed_set:
                 continue

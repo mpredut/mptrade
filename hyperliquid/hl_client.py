@@ -549,7 +549,7 @@ class HLClient:
             )
         except Exception as e:  # noqa: BLE001
             return False, None, str(e)
-        return _parse_order_response(res, include_avg_px=False)
+        return _parse_order_response(res, include_avg_px=True)
 
     def modify_spot_order(
         self,
@@ -603,7 +603,7 @@ class HLClient:
         st = _first_exchange_status(res)
         if st == "success":
             return True, None, "modified"
-        return _parse_order_response(res, include_avg_px=False)
+        return _parse_order_response(res, include_avg_px=True)
 
     # ----- signed trading -----------------------------------------------------
     def set_leverage(self, coin: str, leverage: int) -> None:

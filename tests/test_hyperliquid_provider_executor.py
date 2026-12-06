@@ -1941,3 +1941,34 @@ def test_pass37_hl_strategy_stale_order_ms_and_future_ts_invariants(tmp_path, mo
     assert strat.s["orders"] == []
 
 
+def test_wave_b_hl_spot_order_preserves_avg_px_and_status(monkeypatch):
+    """Wave B: spot_order/modify_spot_order include avgPx and HyperliquidProvider populates status/executedQty/avgPrice."""
+    from providers.hyperliquid_provider import _hl_client_module
+
+    HLClient = _hl_client_module().HLClient
+    cli = object.__new__(HLClient)
+    cli.exchange = SimpleNamespace(
+        order=lambda *_a, **_kw: {
+            "status": "ok",
+            "response": {"data": {"statuses": [{"filled": {"oid": 555, "totalSz": "1.5", "avgPx": "24.75"}}]}},
+        },
+        modify_order=lambda *_a, **_kw: {
+            "status": "ok",
+            "response": {"data": {"statuses": [{"filled": {"oid": 556, "totalSz": "2.0", "avgPx": "25.10"}}]}},
+        },
+    )
+    ok_s, oid_s, msg_s = cli.spot_order("@107", True, 1.5, 25.0, sz_decimals=2)
+    assert ok_s is True and oid_s == 555 and msg_s == "filled 1.5 @ 24.75"
+
+    ok_m, oid_m, msg_m = cli.modify_spot_order(555, "@107", True, 2.0, 25.1, sz_decimals=2)
+    assert ok_m is True and oid_m == 556 and msg_m == "filled 2.0 @ 25.10"
+
+    filled_payload = HyperliquidProvider._build_order_result(555, True, msg_s)
+    assert filled_payload["status"] == "FILLED"
+    assert filled_payload["executedQty"] == pytest.approx(1.5)
+    assert filled_payload["avgPrice"] == pytest.approx(24.75)
+
+    resting_payload = HyperliquidProvider._build_order_result(557, True, "resting")
+    assert resting_payload["status"] == "NEW"
+
+

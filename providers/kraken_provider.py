@@ -177,6 +177,7 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
     _PUBLIC_ORDERBOOK_HOST = "kraken.com"
     _DEFERS_PREFLIGHT_QUANTITY = True
     _ENFORCE_VENUE_ACCOUNT_CACHE_HEALTH = True
+    _BUY_SLIPPAGE_FEE_BUFFER = 0.995
     _DEFAULT_FEE_SPEC = ("PRO_TIER0", 16.0, 26.0, 1.0)
     _HISTORICAL_OHLC_PRIORITY = 2
     _REFERENCE_FALLBACK_QUOTES: tuple[str, ...] = ("USD", "EUR")

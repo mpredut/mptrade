@@ -1765,5 +1765,36 @@ def test_pass31_open_order_partial_fill_time_zero_broker_history_and_yahoo_futur
     assert tick_fresh_d is True
 
 
+def test_wave_b_open_order_owner_map_non_binance_and_compound_fill_aggregation():
+    """Wave B: filter_and_normalize_open_orders resolves HL/Kraken/T212 owners via owner_map_fn; aggregate_fills handles compound statuses."""
+    from providers import order_id_context as rc
+
+    open_orders = [
+        {"orderId": "hl-1", "clientOrderId": "0x" + "ab" * 16, "side": "BUY", "price": "30.0", "origQty": "2.0"},
+        {"orderId": "krk-2", "clientOrderId": "cd" * 16, "side": "BUY", "price": "31.0", "origQty": "1.0"},
+        {"orderId": "t212-3", "clientOrderId": "", "side": "BUY", "price": "150.0", "origQty": "1.0"},
+        {"orderId": "ai-4", "clientOrderId": "AI_intent_9", "side": "BUY", "price": "32.0", "origQty": "1.0"},
+    ]
+    owner_map = {"hl-1": "tradeall", "krk-2": "tradeall", "t212-3": "tradeall", "ai-4": "tradeall"}
+    filtered = order_ohlc_utils.filter_and_normalize_open_orders(
+        open_orders,
+        "BUY",
+        allowed_owners={"tradeall"},
+        rc_mod=rc,
+        owner_map_fn=lambda: owner_map,
+    )
+    assert set(filtered.keys()) == {"hl-1", "krk-2", "t212-3"}
+
+    agg = order_ohlc_utils.aggregate_fills_by_order_id([
+        {"orderId": "bn-exp-1", "side": "SELL", "price": "100.0", "origQty": "1.0", "executedQty": "0.4", "status": "EXPIRED_IN_MATCH", "timestamp": 1_760_000_000_000},
+        {"orderId": "hl-mc-2", "side": "BUY", "price": "25.0", "origQty": "2.0", "executedQty": "1.2", "status": "MARGINCANCELED", "timestamp": 1_760_000_001_000},
+    ])
+    by_id = {row["orderId"]: row for row in agg}
+    assert by_id["bn-exp-1"]["executedQty"] == pytest.approx(0.4)
+    assert by_id["hl-mc-2"]["executedQty"] == pytest.approx(1.2)
+    assert order_ohlc_utils.extract_executed_qty(by_id["bn-exp-1"]) == pytest.approx(0.4)
+    assert order_ohlc_utils.extract_executed_qty(by_id["hl-mc-2"]) == pytest.approx(1.2)
+
+
 
 

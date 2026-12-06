@@ -798,8 +798,11 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
 
     _DEFINITIVE_REFUSAL_TOKENS = (
         "insufficient",
+        "not enough",
         "minimum value",
+        "min value",
         "order minimum",
+        "order has zero size",
         "volume minimum",
         "cost minimum",
         "invalid price",
