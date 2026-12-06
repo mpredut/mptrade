@@ -571,6 +571,7 @@ class MonitorOrderPreflightTest(TempDirTestCase):
         self.assertEqual(persisted_open[0]["submission_state"], "refused")
 
         # 6. Pre-dispatch guard refusal during native replace preserves live order without cancel or second place.
+        monitororder._reprice_refusal_cooldowns.clear()
         monitororder.order_retry.rewrite([])
         orders = {101: {"price": 100.0, "quantity": 2.0}}
         with (

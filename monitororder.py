@@ -1123,6 +1123,13 @@ def _dispatch_native_or_cancel_replace(
         )
         if status.terminal:
             _clear_initial_order_price(initial_prices, order_id, oid_str)
+        elif not cancel_confirmed:
+            cd_sec, cd_tier = _record_reprice_refusal_cooldown(oid_str, "cancel_not_confirmed")
+            print(
+                f"Order {order_id} reconciled as {venue_status or 'UNKNOWN'} after unconfirmed cancel "
+                f"(tier={cd_tier}, cooldown={cd_sec:.0f}s); no replacement is submitted."
+            )
+            return
         print(
             f"Order {order_id} reconciled as {venue_status or 'UNKNOWN'}; "
             "no replacement is submitted."
@@ -1367,10 +1374,14 @@ def monitor_open_orders_by_type(
         original_quantity = extract_order_qty(order, default=None)
         quantity = extract_remaining_qty(order, default=original_quantity)
         init_px_f = _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
-        # Manual orders use a tight 0.25x chase band (~0.5% + tick scaling) symmetrically on
-        # both BUY and SELL so near-market manual orders execute promptly while deeper manual
-        # dip-buys and target limits stay resting untouched on the book.
-        is_manual_owner = (clean_scalar_str(owner) or "").lower() == "manual"
+        # Manual orders (including external venue UI orders without a clientOrderId, such as
+        # Hyperliquid web/app orders without cloid) use a tight 0.25x chase band (~0.5% + tick
+        # scaling) symmetrically on BUY and SELL so near-market manual orders execute promptly
+        # while deeper manual dip-buys and target limits stay resting untouched on the book.
+        owner_lc = (clean_scalar_str(owner) or "").lower()
+        is_manual_owner = owner_lc == "manual" or (
+            not cid and owner_lc in {"", "unspecified", "unknown", "external"}
+        )
         order_max_proc = eff_max_proc * 0.25 if is_manual_owner else eff_max_proc
         is_close_now = are_close(current_price, price, order_max_proc)
         now_eval_ts = time.time()

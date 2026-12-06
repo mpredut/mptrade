@@ -79,8 +79,12 @@ class OrderExecutorEngine:
     clock_fn: Callable[[], float] = field(default_factory=lambda: time.time)
     sleep_fn: Callable[[float], None] = field(default_factory=lambda: time.sleep)
     heartbeat_fn: Callable[..., Any] = field(default_factory=lambda: touch_module_heartbeat)
+    auth_alert_fn: Optional[Callable[[dict[str, Any]], None]] = None
+    auth_check_interval_sec: float = 21600.0
     emit_legacy_heartbeats: bool = True
     _last_retry_ts: float = field(default=0.0, init=False, repr=False)
+    _last_auth_check_ts: float = field(default=0.0, init=False, repr=False)
+    _last_auth_alert_ts: dict[tuple[str, str], float] = field(default_factory=dict, init=False, repr=False)
     _immediate_retry_requested: bool = field(default=False, init=False, repr=False)
     _started: bool = field(default=False, init=False, repr=False)
 
@@ -220,6 +224,52 @@ class OrderExecutorEngine:
                 intervals={"poll": self.retry_poll_sec},
             )
 
+    def _run_auth_health_check(self, now_ts: float) -> None:
+        """Periodically verify venue execution credentials/agent-wallet expiry and dispatch alerts."""
+        providers_fn = getattr(self.mkt_api, "providers", None)
+        if not callable(providers_fn):
+            return
+        check_interval = safe_pos_float(self.auth_check_interval_sec, default=21600.0) or 21600.0
+        due = (
+            self._last_auth_check_ts <= 0.0
+            or now_ts < self._last_auth_check_ts
+            or is_interval_due(now_ts, self._last_auth_check_ts, check_interval, force=False)
+        )
+        if not due:
+            return
+        self._last_auth_check_ts = now_ts
+        try:
+            providers = list(providers_fn() or ())
+        except Exception as exc:  # noqa: BLE001
+            print(f"[order_executor:auth] could not enumerate providers (continuing): {exc}")
+            return
+        for prov in providers:
+            check_fn = getattr(prov, "check_execution_auth_health", None)
+            if not callable(check_fn):
+                continue
+            try:
+                report = check_fn(now_ts=now_ts)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[order_executor:auth] health check error for {getattr(prov, 'name', 'venue')}: {exc}")
+                continue
+            if not isinstance(report, dict) or not _parse_bool_flag(report.get("alert"), False):
+                continue
+            venue = str(report.get("venue") or getattr(prov, "name", "venue")).lower()
+            status = str(report.get("status") or "warning").lower()
+            severity = str(report.get("severity") or "warning").lower()
+            cooldown = 21600.0 if severity == "critical" else 86400.0
+            alert_key = (venue, status)
+            prev_ts = self._last_auth_alert_ts.get(alert_key, 0.0)
+            if prev_ts > 0.0 and now_ts >= prev_ts and (now_ts - prev_ts) < cooldown:
+                continue
+            self._last_auth_alert_ts[alert_key] = now_ts
+            print(f"[order_executor:auth] ALERT ({venue}/{status}): {report.get('message')}")
+            if callable(self.auth_alert_fn):
+                try:
+                    self.auth_alert_fn(report)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[order_executor:auth] alert dispatch failed (continuing): {exc}")
+
     def run_cycle(
         self,
         *,
@@ -229,6 +279,7 @@ class OrderExecutorEngine:
     ) -> ExecutorCycleReport:
         """Execute one serialized single-writer cycle: outbox pass first, then open-order monitor pass."""
         now_ts = resolve_now_ts(now if now is not None else self.clock_fn())
+        self._run_auth_health_check(now_ts)
 
         retry_ran, retry_stats, retry_err, retry_corrupted = self._run_retry_phase(
             now_ts, force_retry=force_retry

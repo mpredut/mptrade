@@ -129,6 +129,16 @@ def _first_exchange_status(res: object) -> object:
     return statuses[0] if statuses else None
 
 
+def _top_level_exchange_error(res: object) -> str | None:
+    """Return a readable error string when a Hyperliquid exchange response fails at top level."""
+    if not isinstance(res, dict) or res.get("status") == "ok":
+        return None
+    raw_resp = res.get("response")
+    if raw_resp is not None:
+        return clean_scalar_str(str(raw_resp)) or str(res)
+    return str(res)
+
+
 def _parse_order_response(res: object, *, include_avg_px: bool = False) -> tuple[bool, int | None, str]:
     """Extract (ok, oid, status_message) from a Hyperliquid Exchange.order payload."""
     st = _first_exchange_status(res)
@@ -680,6 +690,8 @@ class HLClient:
             res = self.exchange.cancel(coin, oid_i)
             st = _first_exchange_status(res)
             if st is None:
+                if (top_err := _top_level_exchange_error(res)):
+                    log(f"  ! cancel oid={oid} rejected: {top_err}")
                 return False
             if st == "success":
                 return True

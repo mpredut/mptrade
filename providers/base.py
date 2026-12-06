@@ -615,6 +615,16 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         """Return normalized pair precision and limits, or None if unavailable."""
         return None
 
+    def check_execution_auth_health(
+        self,
+        *,
+        warn_days: float = 14.0,
+        critical_days: float = 3.0,
+        now_ts: Optional[float] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Optional venue execution credential / agent-wallet expiry health check."""
+        return None
+
     def _pair_precision_attr(self, symbol: str, attr: str, default: Any = None) -> Any:
         try:
             pp = self.pair_precision(symbol) if hasattr(self, "pair_precision") else None

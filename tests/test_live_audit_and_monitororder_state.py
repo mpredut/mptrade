@@ -37,6 +37,7 @@ def _mock_monitor_place_env(monkeypatch, open_orders_fn, price_fn):
     monkeypatch.setattr(monitororder.mkt, "order_filter_refusal", lambda *a, **kw: None)
     monkeypatch.setattr(monitororder.mkt, "preflight_order", lambda *a, **kw: {"permit": True})
     monkeypatch.setattr(monitororder.mkt, "round_price", lambda _sym, px: px)
+    monkeypatch.setattr(monitororder.mkt, "price_tick_size", lambda *_a, **_kw: 0.001)
     monkeypatch.setattr(
         monitororder.mkt,
         "order_status",
@@ -373,3 +374,225 @@ def test_ssot_replace_bypass_guards_and_engine_outbox_mutation_seq() -> None:
     # Next tick 3s later triggers immediate retry even though retry_poll_sec is 30s
     rep2 = engine.run_cycle(now=1003.0)
     assert rep2.retry_ran is True
+
+
+def test_step_5b1_hl_top_level_error_logging_and_cancel_cooldown(capsys, monkeypatch) -> None:
+    """HL top-level status=='err' responses are logged explicitly, and unconfirmed cancel triggers anti-churn cooldown."""
+    from providers.hyperliquid_provider import HyperliquidProvider, _hl_client_module
+    from providers.strategy_executor import SubmissionRefused
+
+    hlc = _hl_client_module()
+
+    logged: list[str] = []
+    monkeypatch.setattr(hlc, "log", lambda msg: logged.append(str(msg)))
+    cli = object.__new__(hlc.HLClient)
+    cli.exchange = SimpleNamespace(
+        cancel=lambda coin, oid: {"status": "err", "response": "User or API Wallet 0x54f6 does not exist."}
+    )
+    assert cli.cancel("@107", 627229917736) is False
+    assert any("User or API Wallet 0x54f6 does not exist." in m for m in logged)
+
+    # HyperliquidProvider.replace_order logs rejection message before raising SubmissionRefused
+    hp = HyperliquidProvider(live_enabled=True)
+    monkeypatch.setattr(hp, "_resolve_spot_order_price_and_tif", lambda *a, **kw: (62.0, "Gtc"))
+    monkeypatch.setattr(hp, "round_quantity", lambda _s, q: q)
+    monkeypatch.setattr(hp, "_pair", lambda: "@107")
+    monkeypatch.setattr(hp, "_signer", lambda: SimpleNamespace(
+        sz_decimals=lambda _t: 2,
+        modify_spot_order=lambda *a, **kw: (False, None, "User or API Wallet 0x54f6 does not exist."),
+    ))
+    with pytest.raises(SubmissionRefused, match="replace_not_attempted"):
+        hp.replace_order("HYPEUSDC", "627229917736", "BUY", 62.0, 1.72, post_only=False)
+    assert "User or API Wallet 0x54f6 does not exist." in capsys.readouterr().out
+
+    # monitororder records an anti-churn cooldown when cancel is not confirmed and order stays OPEN
+    monitororder.reset_monitororder_state_for_test()
+    monkeypatch.setattr(monitororder, "_native_replace_enabled_for", lambda *_a, **_kw: False)
+    monkeypatch.setattr(monitororder.api, "cancel_order", lambda *_a, **_kw: False)
+    monkeypatch.setattr(
+        monitororder.mkt,
+        "order_status",
+        lambda *_a, **_kw: OrderStatus("open", 0.0, 0.0, 0.0, venue_status="OPEN"),
+    )
+    monkeypatch.setattr(monitororder.order_retry, "complete_claim", lambda *_a, **_kw: True)
+    monitororder._dispatch_native_or_cancel_replace(
+        symbol="HYPEUSDC",
+        order_type="BUY",
+        order_id="627229917736",
+        oid_str="627229917736",
+        price=61.872,
+        price_f=61.872,
+        new_price=62.05,
+        quantity=1.72,
+        original_quantity=1.72,
+        provider_name="hyperliquid",
+        replacement_claim={"id": "c1"},
+        client_order_id="MO_OR_test_0",
+        cache_permit=None,
+        preflight_qty=1.72,
+        replace_bypass_guards=sorted(REPLACE_BYPASS_GUARDS),
+        replace_wait_for_trend=False,
+        replace_post_only=False,
+        escalate_to_market=False,
+        orders={},
+        initial_prices={},
+    )
+    cd_info = monitororder._active_reprice_refusal_cooldown("627229917736")
+    assert cd_info is not None
+    assert cd_info[1] == "cancel_not_confirmed"
+    monitororder.reset_monitororder_state_for_test()
+
+
+def test_step_5b1_hl_ui_manual_order_without_cloid_uses_half_percent_band(tmp_path, monkeypatch) -> None:
+    """External UI orders without clientOrderId (Hyperliquid web/app) use the 0.5% manual band and passive TP protection."""
+    _isolated_queue(tmp_path, monkeypatch)
+    monitororder.reset_monitororder_state_for_test()
+    now_box = [1_796_570_000.0]
+    spot_box = [62.0]
+    monkeypatch.setattr(monitororder.time, "time", lambda: now_box[0])
+
+    # 1. External HL UI order without clientOrderId at 1.2% away (> 0.5%, < 2.0%) -> treated as passive manual target!
+    hl_ui_tp = {
+        "627300001": {
+            "orderId": "627300001",
+            "price": 62.75,
+            "origQty": 5.0,
+            "quantity": 5.0,
+            "time": int((now_box[0] - 20.0) * 1000),
+        }
+    }
+    placed, canceled = _mock_monitor_place_env(
+        monkeypatch,
+        lambda side, _sym: dict(hl_ui_tp) if side == "SELL" else {},
+        lambda _sym: spot_box[0],
+    )
+    monitororder.monitor_open_orders_by_type("HYPEUSDC", "SELL")
+    assert placed == [] and canceled == []
+    assert "627300001" in monitororder._passive_target_order_ids
+
+    # Even if spot later approaches to 0.4% (62.50 vs 62.75), it stays resting untouched
+    spot_box[0] = 62.50
+    now_box[0] += 300.0
+    monitororder.monitor_open_orders_by_type("HYPEUSDC", "SELL")
+    assert placed == [] and canceled == []
+
+    # 2. Fresh external HL UI order without clientOrderId at 0.24% (<= 0.5%) -> chased immediately!
+    monitororder.reset_monitororder_state_for_test()
+    hl_ui_near = {
+        "627300002": {
+            "orderId": "627300002",
+            "price": 61.872,
+            "origQty": 1.72,
+            "quantity": 1.72,
+            "time": int((now_box[0] - 10.0) * 1000),
+        }
+    }
+    placed2, _ = _mock_monitor_place_env(
+        monkeypatch,
+        lambda side, _sym: dict(hl_ui_near) if side == "BUY" else {},
+        lambda _sym: 62.02,
+    )
+    monitororder.monitor_open_orders_by_type("HYPEUSDC", "BUY")
+    assert len(placed2) == 1
+    assert placed2[0][4]["post_only"] is False
+    monitororder.reset_monitororder_state_for_test()
+
+
+def test_step_5b1_hl_agent_wallet_expiry_health_and_email_alert(monkeypatch) -> None:
+    """HyperliquidProvider.check_execution_auth_health detects invalid/missing/expiring keys and triggers email+ntfy."""
+    import order_executor_worker as oew
+    from providers.hyperliquid_provider import HyperliquidProvider
+
+    now_s = 1_796_570_000.0
+    hp = HyperliquidProvider(live_enabled=True)
+    hp._env_loaded = True
+    hp._client_tried = True
+
+    # 1. Invalid key -> critical alert
+    monkeypatch.setattr(hp, "_signer", lambda: (_ for _ in ()).throw(ValueError("Non-hexadecimal digit found")))
+    rep_bad = hp.check_execution_auth_health(now_ts=now_s)
+    assert rep_bad["status"] == "invalid_key"
+    assert rep_bad["severity"] == "critical"
+    assert rep_bad["alert"] is True
+
+    # Helper to mock valid signer with controlled extra_agents payload
+    def _mock_agents(agents_payload):
+        signer = SimpleNamespace(
+            exchange=SimpleNamespace(
+                wallet=SimpleNamespace(address="0x1ea400f6aebe6cc35544fde4b21ff8b99981e540"),
+                account_address="0xBf48fd0c624c1ab06FDc87F919C0A9108bD90233",
+            ),
+            info=SimpleNamespace(extra_agents=lambda _addr: agents_payload),
+        )
+        monkeypatch.setattr(hp, "_signer", lambda: signer)
+
+    # 2. Missing/revoked agent -> critical alert
+    _mock_agents([])
+    rep_miss = hp.check_execution_auth_health(now_ts=now_s)
+    assert rep_miss["status"] == "missing_agent"
+    assert rep_miss["alert"] is True
+
+    # 3. Expiring in 10 days (<= 14d warn) -> warning alert
+    _mock_agents([{
+        "name": "mptrade",
+        "address": "0x1ea400f6aebe6cc35544fde4b21ff8b99981e540",
+        "validUntil": int((now_s + 10.0 * 86400.0) * 1000),
+    }])
+    rep_warn = hp.check_execution_auth_health(now_ts=now_s)
+    assert rep_warn["status"] == "expiring_soon"
+    assert rep_warn["severity"] == "warning"
+    assert rep_warn["alert"] is True
+    assert rep_warn["remaining_days"] == pytest.approx(10.0)
+
+    # 4. Expiring in 2 days (<= 3d critical) -> critical alert
+    _mock_agents([{
+        "name": "mptrade",
+        "address": "0x1ea400f6aebe6cc35544fde4b21ff8b99981e540",
+        "validUntil": int((now_s + 2.0 * 86400.0) * 1000),
+    }])
+    rep_crit = hp.check_execution_auth_health(now_ts=now_s)
+    assert rep_crit["status"] == "critical"
+    assert rep_crit["alert"] is True
+
+    # 5. Healthy (180 days) -> no alert
+    _mock_agents([{
+        "name": "mptrade",
+        "address": "0x1ea400f6aebe6cc35544fde4b21ff8b99981e540",
+        "validUntil": int((now_s + 180.0 * 86400.0) * 1000),
+    }])
+    rep_ok = hp.check_execution_auth_health(now_ts=now_s)
+    assert rep_ok["status"] == "ok"
+    assert rep_ok["alert"] is False
+
+    # 6. OrderExecutorEngine dispatches alert on startup cycle, throttles duplicates, and worker sends email=True
+    dispatched: list[dict] = []
+    _mock_agents([{
+        "name": "mptrade",
+        "address": "0x1ea400f6aebe6cc35544fde4b21ff8b99981e540",
+        "validUntil": int((now_s + 10.0 * 86400.0) * 1000),
+    }])
+    engine = OrderExecutorEngine(
+        mkt_api=SimpleNamespace(stop=False, providers=lambda: [hp]),
+        retry_mod=SimpleNamespace(RETRY_ENABLED=False),
+        retry_worker_mod=SimpleNamespace(WORKER_POLL_SEC=30.0),
+        monitor_mod=SimpleNamespace(
+            MONITOR_OPEN_ORDER_INTERVAL=3.0,
+            TIME_SLEEP_ERROR=1.0,
+            monitor_open_orders_by_type=lambda *a, **kw: None,
+        ),
+        symbols_fn=lambda: (),
+        heartbeat_fn=lambda *a, **kw: None,
+        auth_alert_fn=dispatched.append,
+        auth_check_interval_sec=3600.0,
+    )
+    engine.run_cycle(now=now_s)
+    engine.run_cycle(now=now_s + 7200.0)  # Re-checked after 2h, but warning cooldown is 24h -> throttled!
+    assert len(dispatched) == 1
+    engine.run_cycle(now=now_s + 90000.0)  # Past 24h cooldown -> alerts again!
+    assert len(dispatched) == 2
+
+    with patch.object(oew.alert, "notify") as mock_notify:
+        oew._notify_execution_auth_alert(dispatched[0])
+        mock_notify.assert_called_once()
+        assert mock_notify.call_args.kwargs["email"] is True
+        assert "HYPERLIQUID" in mock_notify.call_args.kwargs["title"]
