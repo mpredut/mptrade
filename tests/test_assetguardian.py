@@ -1991,5 +1991,77 @@ def test_reconcile_pending_campaign_releases_refused_outcome(monkeypatch):
     assert next_campaign["attempts_by_tier"]["7"] == 0
 
 
+def test_audit_preemption_rollback_blocked_on_accepted_or_exception_submit(monkeypatch):
+    """H5: Preempted lower-priority orders are NEVER rolled back when submit accepted or threw before outcome."""
+    restored = []
+    state_store = MemoryState()
+    monkeypatch.setattr(ag, "STATE", state_store)
+    monkeypatch.setattr(ag, "_restore_preempted_orders", lambda sym, orders, reason: restored.append((sym, list(orders), reason)))
+    monkeypatch.setattr(ag, "_get_portfolio_growth_percent", lambda **_kw: 0.0)
+    monkeypatch.setattr(ag, "_read_p3b_sentiment", lambda **_kw: None)
+    monkeypatch.setattr(ag, "_is_short_trend_waiting", lambda *_a, **_kw: False)
+    monkeypatch.setattr(ag, "_trend_defer_ready", lambda sym, kind, side, thr, st: (True, st))
+    monkeypatch.setattr(ag, "has_preemptible_open_orders", lambda *_a, **_kw: True)
+
+    preempted_flag = [False]
+
+    def _fake_sell_tier(_sym, _px, _min_row, _free, _prov, *, canceled_orders_out=None, **_kw):
+        preempted_flag[0] = True
+        if isinstance(canceled_orders_out, list):
+            canceled_orders_out.append({"orderId": "pre-1", "price": "150.0", "origQty": "1.0"})
+        return (9.0, 0.12, 0.12), {"trough_price": 100.0, "initial_qty": 1.0, "completed_tiers": []}, 30.0
+
+    monkeypatch.setattr(ag, "_sell_campaign_tier", _fake_sell_tier)
+    monkeypatch.setattr(ag.api, "get_current_price", lambda _s: 130.0)
+    monkeypatch.setattr(
+        ag, "_get_symbol_window_extrema",
+        lambda _s, _px, **_kw: ({"price": 100.0, "timestamp": 1000.0}, {"price": 130.0, "timestamp": 1000.0}),
+    )
+    monkeypatch.setattr(
+        ag.mkt, "provider_by_name",
+        lambda _n: SimpleNamespace(
+            free_balance=lambda _a: 1.0,
+            price_tick_size=lambda *_a, **_kw: 0.01,
+            open_orders=lambda *_a, **_kw: [],
+        ),
+    )
+
+    # Trigger 1: mkt.place accepted (state='accepted') then post-submit persist raised -> _submit_sell_tier returns False -> NO rollback!
+    def _submit_accepted_then_err(*_a, **_kw):
+        ag._LAST_SUBMIT_OUTCOME.clear()
+        ag._LAST_SUBMIT_OUTCOME.update(accepted=True, state="accepted", reason=None)
+        return False
+
+    monkeypatch.setattr(ag, "_submit_sell_tier", _submit_accepted_then_err)
+    preempted_flag[0] = False
+    assert ag.evaluate_symbol("BTCUSDC") is False
+    assert preempted_flag[0] is True
+    assert restored == []
+
+    # Trigger 2: _prepare_and_place_ag_order catches raw mkt.place exception -> sets state='unknown' -> NO rollback!
+    ag._LAST_SUBMIT_OUTCOME.clear()
+    monkeypatch.setattr(ag.mkt, "place", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("socket reset")))
+    res = ag._prepare_and_place_ag_order(
+        "binance", SimpleNamespace(price_tick_size=lambda *_a, **_kw: 0.01),
+        "BTCUSDC", "SELL", 130.0, 1.0,
+        wait_for_trend=False, bypass_guards={"G_QLIMIT1"}, client_order_id="AGS_1",
+        motivation="test", refuse_return=None,
+    )
+    assert res is None
+    assert ag._LAST_SUBMIT_OUTCOME.get("state") == "unknown"
+
+    # Trigger 3: Confirmed pre-submit refusal with no pending campaign DOES roll back preempted orders
+    def _submit_refused(*_a, **_kw):
+        ag._LAST_SUBMIT_OUTCOME.clear()
+        ag._LAST_SUBMIT_OUTCOME.update(accepted=False, state="refused", reason="profit_guard")
+        return False
+
+    monkeypatch.setattr(ag, "_submit_sell_tier", _submit_refused)
+    preempted_flag[0] = False
+    assert ag.evaluate_symbol("BTCUSDC") is False
+    assert preempted_flag[0] is True
+    assert len(restored) == 1 and restored[0][2] == "assetguardian_sell_refused"
+
+
 
 

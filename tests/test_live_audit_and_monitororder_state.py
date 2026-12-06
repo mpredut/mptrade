@@ -875,3 +875,69 @@ def test_adaptive_band_150_cap_and_unified_strictly_adverse_drift_cap(tmp_path, 
     monitororder.monitor_open_orders_by_type("ARBUSDC", "BUY")
     assert placed == [] and canceled == []
     monitororder.reset_monitororder_state_for_test()
+
+
+def test_audit_coarse_tick_drift_cap_no_inversion_and_hashed_venue_cid_rotation_carryover(tmp_path, monkeypatch) -> None:
+    """M1+L1: Coarse-tick band never inverts drift cap, and hashed-venue CID rotation preserves anchor/dwell."""
+    import order_lifecycle
+
+    # 1. M1: Coarse tick symbol (ARBUSDC @ 0.08, tick=0.0001 -> tick_pct=0.125%, vol_1h=3.0%)
+    coarse_band = order_lifecycle.resolve_near_market_band_pct("ARBUSDC", 0.08, vol_1h_pct=3.0, tick_size=0.0001)
+    assert coarse_band > 2.0
+    # resolve_adverse_drift_cap_pct itself never returns < band_pct even with a smaller hard max_cap_pct
+    assert order_lifecycle.resolve_adverse_drift_cap_pct(coarse_band, max_cap_pct=2.0) >= coarse_band
+
+    # In monitororder, tick overflow scales max_cap_pct so full +0.50% headroom is preserved for coarse-tick symbols
+    _isolated_queue(tmp_path, monkeypatch)
+    now_s = 1_796_600_000.0
+    monkeypatch.setattr(monitororder.time, "time", lambda: now_s)
+    monkeypatch.setattr(monitororder, "resolve_cached_volatility_1h_pct", lambda _sym: 3.0)
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT", 2.0)
+    monitororder.reset_monitororder_state_for_test()
+    monitororder.initial_buy_prices["801"] = 0.0782  # spot 0.0800 -> +2.30% adverse (< coarse_band + 0.50% ~= 2.54%)
+    buy_coarse = {
+        "801": {"orderId": "801", "clientOrderId": "TA_coarse", "price": 0.0790, "origQty": 100.0, "quantity": 100.0, "time": int((now_s - 20.0) * 1000)}
+    }
+    placed, _ = _mock_monitor_place_env(
+        monkeypatch, lambda side, _s: dict(buy_coarse) if side == "BUY" else {}, lambda _s: 0.0800,
+    )
+    monkeypatch.setattr(monitororder, "MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT", 2.0)
+    monkeypatch.setattr(monitororder.mkt, "price_tick_size", lambda _s, **_kw: 0.0001, raising=False)
+    monitororder.monitor_open_orders_by_type("ARBUSDC", "BUY")
+    assert len(placed) == 1
+
+    # 2. L1: Hyperliquid/Kraken 128-bit hashed venue CID after rev 1 -> rev 2 rotation still recovers anchor & dwell via accepted_cid_map
+    monitororder.reset_monitororder_state_for_test()
+    monitororder.order_retry.rewrite([])
+    rid = monitororder.order_retry.enqueue(
+        "HYPEUSDC", "BUY", 2.0,
+        {"client_order_id": "MO_MN_OR_999_2", "module": "monitororder"},
+        requested_price=60.0, ref_price=60.0, provider_name="hyperliquid", now=now_s - 10.0,
+    )
+    claim = monitororder.order_retry.claim([rid], now=now_s - 5.0)[0]
+    assert monitororder.order_retry.complete_claim(
+        claim, "accepted", now=now_s - 5.0, order={"orderId": "777001"}, provider_name="hyperliquid"
+    ) is True
+    monitororder.initial_buy_prices["MO_MN_OR_999"] = 58.0
+    monitororder._near_market_since["MO_MN_OR_999"] = now_s - 120.0
+    hl_rotated = {
+        "777001": {
+            "orderId": "777001",
+            "clientOrderId": "0xdeadbeef000000000000000000000002",
+            "price": 60.0,
+            "origQty": 2.0,
+            "quantity": 2.0,
+            "time": int((now_s - 5.0) * 1000),
+        }
+    }
+    monkeypatch.setattr(monitororder, "resolve_cached_volatility_1h_pct", lambda _sym: 1.0)
+    monkeypatch.setattr(monitororder.mkt, "price_tick_size", lambda _s, **_kw: 0.01, raising=False)
+    _mock_monitor_place_env(
+        monkeypatch, lambda side, _s: dict(hl_rotated) if side == "BUY" else {}, lambda _s: 60.10,
+    )
+    monkeypatch.setattr(monitororder, "_resolve_provider_name", lambda _s: "hyperliquid")
+    monitororder.monitor_open_orders_by_type("HYPEUSDC", "BUY")
+    assert monitororder.initial_buy_prices.get("777001") == pytest.approx(58.0)
+    assert monitororder._near_market_since.get("777001") == pytest.approx(now_s - 120.0)
+    assert "777001" in monitororder._derived_replacement_order_ids
+    monitororder.reset_monitororder_state_for_test()

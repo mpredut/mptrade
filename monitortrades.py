@@ -926,6 +926,12 @@ def _execute_take_profit(
 
     sell_frac = safe_pos_float(getattr(tp_decision, "sell_fraction", 1.0), 1.0)
     sell_qty = round(sellable_qty * sell_frac, 8) if 0.0 < sell_frac < 1.0 else sellable_qty
+    if safe_pos_float(sell_qty, default=None) is None:
+        print(f"No can sell (sell_qty={sell_qty})")
+        if prev_tp_state:
+            _TP_RIDE_STATE[symbol] = prev_tp_state
+            _save_mt_state()
+        return False
     bypass_pg = current_price < snapshot.avg_buy_price or bool(tp_decision.forced)
     tp_intent_id = (pending_tp or {}).get("intent_id") or f"mt_tp_{symbol}_{math.trunc(current_time_s)}"
     tp_cid = (pending_tp or {}).get("client_order_id")
@@ -1335,7 +1341,7 @@ def _execute_reentry_buy(
     applied_scale_f = safe_float(applied_scale, 1.0)
     if applied_scale_f is not None and 0.0 < applied_scale_f < 1.0 and not _is_simulated_env_or_inst(inst):
         extra_kwargs["applied_scale"] = applied_scale_f
-    if safe_pos_float(order_price, default=None) is None:
+    if safe_pos_float(order_price, default=None) is None or safe_pos_float(buy_qty, default=None) is None:
         _restore_reentry_state(symbol, prev_reentry_state)
         return False
     reentry_kw = _build_mt_place_kwargs(

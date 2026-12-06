@@ -380,5 +380,13 @@ def test_wave_a_policy_qty_zero_after_policy_and_resolve_outbox_failure_action()
     assert resolve_outbox_failure_action(
         "defer_wait", submission_state="refused", drop_permanent_disposition=True
     ) == ("deferred", False)
+    # M4: venue_status:BADALOPXREJECTED must respect post_only=False (consistent with is_retryable_post_only_venue_refusal)
+    assert resolve_outbox_failure_action(
+        "venue_status:BADALOPXREJECTED", submission_state="refused", post_only=False
+    ) == ("success", False)
+    # Non-venue_status post-only cross rejection message still retries without CID rotation
+    assert resolve_outbox_failure_action(
+        "Post only order would have immediately matched", submission_state="refused", post_only=False
+    ) == ("failure", False)
 
 

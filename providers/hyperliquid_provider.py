@@ -759,7 +759,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                 if isinstance(oid, (int, float))
                 else clean_oid
             )
-            return self._build_order_result(out_oid, ok, msg)
+            return self._build_order_result(out_oid, ok, msg, orig_qty=qty)
         except SubmissionRefused:
             raise
         except Exception as e:  # noqa: BLE001
@@ -844,6 +844,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             if self._is_definitive_refusal(low) or any(
                 tok in low
                 for tok in (
+                    "post only",
                     "must be a valid",
                     "permission",
                     "rejected",
@@ -897,19 +898,34 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         ):
             self._invalidate_fills_cache(symbol)
         out_oid = exact_pos_int(clean_oid, default=clean_oid)
-        return self._build_order_result(out_oid, True, msg)
+        return self._build_order_result(out_oid, True, msg, orig_qty=qty_r)
 
     @staticmethod
-    def _build_order_result(out_oid: object, ok: bool, msg: object) -> dict:
+    def _build_order_result(
+        out_oid: object,
+        ok: bool,
+        msg: object,
+        *,
+        orig_qty: Optional[float] = None,
+    ) -> dict:
         """Build a venue-normalized Hyperliquid order placement/modify payload with fill metadata."""
         res: dict[str, Any] = {"orderId": out_oid, "ok": ok, "msg": msg}
         msg_s = clean_scalar_str(msg) or ""
         msg_lc = msg_s.lower()
         if msg_lc.startswith("filled "):
-            res["status"] = "FILLED"
+            orig_q = safe_pos_float(orig_qty, default=None)
+            if orig_q is not None:
+                res["origQty"] = orig_q
             sz_part, _, px_part = msg_s[7:].strip().partition("@")
-            if (fq := safe_pos_float(sz_part.strip(), default=None)) is not None:
+            fq = safe_pos_float(sz_part.strip(), default=None)
+            if fq is not None:
                 res["executedQty"] = fq
+                if orig_q is not None and fq < orig_q * (1.0 - 1e-6):
+                    res["status"] = "PARTIALLY_FILLED"
+                else:
+                    res["status"] = "FILLED"
+            else:
+                res["status"] = "FILLED"
             if px_part and (apx := safe_pos_float(px_part.strip(), default=None)) is not None:
                 res["avgPrice"] = apx
         return res

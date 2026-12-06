@@ -287,7 +287,10 @@ def resolve_outbox_failure_action(
         and _parse_bool_flag(allow_post_only_retry, True)
         and (
             is_retryable_post_only_venue_refusal(reason_s, post_only=post_only)
-            or any(tok in reason_lc for tok in POST_ONLY_CROSS_TOKENS)
+            or (
+                not is_venue_status_fail
+                and any(tok in reason_lc for tok in POST_ONLY_CROSS_TOKENS)
+            )
         )
     )
     disposition = classify_refusal_disposition(reason_s, submit_attempted=False)
@@ -585,5 +588,6 @@ __all__ = [
     "is_terminal_filter_refusal",
     "normalize_policy_owner",
     "resolve_execution_policy",
+    "resolve_outbox_failure_action",
     "should_escalate_to_market",
 ]

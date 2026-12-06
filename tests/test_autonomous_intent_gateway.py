@@ -7685,3 +7685,24 @@ def test_wave_c_reconcile_overlays_authoritative_status_and_correlates_synthetic
     assert changed is True
     assert intents[0]["execution_payload"]["status"] == "FILLED"
     assert float(intents[0]["execution_payload"]["executedQty"]) == pytest.approx(1.0)
+
+
+def test_audit_submit_unknown_reason_placeholder_falls_back_to_failure_reason():
+    """L2: submit_unknown audit record with placeholder reason ('null'/'   '/True) preserves failure_reason fallback."""
+    from providers.intent_reconciliation import _apply_failed_intent_audit_record
+
+    for bad_reason in ("null", "   ", "None", True):
+        intent = {"intent_id": "i-unk-1", "symbol": "BTCUSDC", "decision": "BUY", "status": "FAILED", "history": []}
+        rec = {
+            "event": "submit_unknown",
+            "symbol": "BTCUSDC",
+            "side": "BUY",
+            "qty": 0.01,
+            "client_order_id": "AI_unk_1",
+            "reason": bad_reason,
+            "failure_reason": "http_timeout",
+            "ts": 1_797_000_010.0,
+        }
+        assert _apply_failed_intent_audit_record(intent, rec) is True
+        assert intent["status"] == "SUBMIT_UNKNOWN"
+        assert intent["execution_payload"]["reason"] == "http_timeout"

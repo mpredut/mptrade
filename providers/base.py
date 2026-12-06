@@ -796,6 +796,24 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
 
     _POST_ONLY_CROSS_TOKENS = POST_ONLY_CROSS_TOKENS
 
+    _INTERNAL_NON_REFUSAL_ERROR_TOKENS = (
+        "invalid order_id",
+        "invalid order id",
+        "invalid order payload",
+        "invalid order status",
+        "invalid order sizes",
+        "invalid order cache",
+        "invalid order row",
+        "invalid order_min",
+        "invalid order side",
+        "failed to fetch tick size",
+        "insufficient completed",
+        "not enough data",
+        "not enough history",
+        "not enough bars",
+        "not enough candles",
+    )
+
     _DEFINITIVE_REFUSAL_TOKENS = (
         "insufficient",
         "not enough",
@@ -807,7 +825,11 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         "cost minimum",
         "invalid price",
         "invalid size",
-        "invalid order",
+        "eorder:invalid order",
+        "invalid order:",
+        "invalid order type",
+        "invalid order size",
+        "invalid order price",
         "invalid arguments",
         "permission denied",
         "positions limit exceeded",
@@ -815,6 +837,27 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         "could not immediately match",
         "price must be",
         "too far from",
+        *_POST_ONLY_CROSS_TOKENS,
+    )
+
+    _RECONCILE_DEFINITIVE_REFUSAL_TOKENS = (
+        "insufficient funds",
+        "insufficient margin",
+        "insufficient balance",
+        "insufficient spot",
+        "order minimum not met",
+        "volume minimum not met",
+        "cost minimum not met",
+        "order has zero size",
+        "minimum value",
+        "invalid price",
+        "invalid size",
+        "invalid arguments",
+        "permission denied",
+        "positions limit exceeded",
+        "tick size check failed",
+        "could not immediately match",
+        "price must be",
         *_POST_ONLY_CROSS_TOKENS,
     )
 
@@ -830,7 +873,17 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
     def _is_definitive_refusal(cls, error: object) -> bool:
         """Return True when a venue error message indicates a permanent order rejection."""
         text = str(error or "").lower()
+        if any(token in text for token in cls._INTERNAL_NON_REFUSAL_ERROR_TOKENS):
+            return False
         return any(token in text for token in cls._DEFINITIVE_REFUSAL_TOKENS)
+
+    @classmethod
+    def _is_definitive_reconcile_refusal(cls, error: object) -> bool:
+        """Strict venue-refusal check safe for skipping ``order_by_client_id`` during reconciliation."""
+        text = str(error or "").lower()
+        if any(token in text for token in cls._INTERNAL_NON_REFUSAL_ERROR_TOKENS):
+            return False
+        return any(token in text for token in cls._RECONCILE_DEFINITIVE_REFUSAL_TOKENS)
 
     def step_post_only_maker_price(
         self,

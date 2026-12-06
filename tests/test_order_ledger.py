@@ -2455,6 +2455,38 @@ def test_wave_c_ledger_scaled_qty_update_recently_closed_isolation_and_replaced_
     )
     assert compat is not None and compat["event"] == "order_terminal" and compat["status"] == "canceled"
 
+    # 5. M2: Closed REJECTED rows with venue order_id or retry=True emit order_terminal / order_terminal_retry
+    closed_rej_retry = ledger_row_to_audit_record(
+        {
+            "v": "hyperliquid", "sym": "HYPEUSDC", "state": "REJECTED",
+            "iid": "ai-1", "vid": "88888", "vst": "BADALOPXREJECTED", "retry": True, "closed_ts": t0,
+        },
+        is_closed=True,
+    )
+    assert closed_rej_retry is not None
+    assert closed_rej_retry["event"] == "order_terminal_retry"
+    assert closed_rej_retry["status"] == "rejected"
+    assert closed_rej_retry["venue_status"] == "BADALOPXREJECTED"
+
+    closed_rej_vid = ledger_row_to_audit_record(
+        {
+            "v": "hyperliquid", "sym": "HYPEUSDC", "state": "REJECTED",
+            "iid": "ai-2", "vid": "88889", "vst": "MINTRADENTLREJECTED", "closed_ts": t0,
+        },
+        is_closed=True,
+    )
+    assert closed_rej_vid is not None
+    assert closed_rej_vid["event"] == "order_terminal"
+    assert closed_rej_vid["status"] == "rejected"
+
+    closed_presubmit_refused = ledger_row_to_audit_record(
+        {"v": "binance", "sym": "BTCUSDC", "state": "REJECTED", "iid": "ai-3", "reason": "below_min_notional", "closed_ts": t0},
+        is_closed=True,
+    )
+    assert closed_presubmit_refused is not None
+    assert closed_presubmit_refused["event"] == "submit_refused"
+    assert closed_presubmit_refused["status"] == "refused"
+
 
 
 

@@ -495,6 +495,7 @@ def _record_replacement_success(
 
 _ORIG_GET_TTL_MAP = order_retry.get_accepted_order_ttl_map
 _ORIG_GET_OWNER_MAP = order_retry.get_accepted_order_owner_map
+_ORIG_GET_TTL_AND_OWNER_MAPS = order_retry.get_accepted_order_ttl_and_owner_maps
 
 
 def _resolve_accepted_ttl_and_owner_maps(
@@ -525,6 +526,29 @@ def _resolve_accepted_ttl_and_owner_maps(
         custom_ttl_map if isinstance(custom_ttl_map, dict) else {},
         accepted_owner_map if isinstance(accepted_owner_map, dict) else {},
     )
+
+
+_ORIG_RESOLVE_TTL_AND_OWNER_MAPS = _resolve_accepted_ttl_and_owner_maps
+
+
+def _resolve_accepted_order_maps(
+    custom_ttl_map: dict | None = None,
+    accepted_owner_map: dict | None = None,
+) -> tuple[dict, dict, dict]:
+    if (
+        custom_ttl_map is None
+        and accepted_owner_map is None
+        and _resolve_accepted_ttl_and_owner_maps is _ORIG_RESOLVE_TTL_AND_OWNER_MAPS
+        and order_retry.get_accepted_order_ttl_map is _ORIG_GET_TTL_MAP
+        and order_retry.get_accepted_order_owner_map is _ORIG_GET_OWNER_MAP
+        and order_retry.get_accepted_order_ttl_and_owner_maps is _ORIG_GET_TTL_AND_OWNER_MAPS
+    ):
+        try:
+            return order_retry.get_accepted_order_maps()
+        except Exception:
+            return {}, {}, {}
+    ttl_map, owner_map = _resolve_accepted_ttl_and_owner_maps(custom_ttl_map, accepted_owner_map)
+    return ttl_map, owner_map, {}
 
 
 def _should_notify_order_launched(owner):
@@ -606,15 +630,19 @@ def _expire_open_order_if_ttl_exceeded(
     return False, age_sec, effective_ttl
 
 
-def _cid_lookup_keys(cid: str) -> tuple[str, ...]:
+def _cid_lookup_keys(*cids: str) -> tuple[str, ...]:
     """Return canonical client-order-ID lookup keys (exact CID plus revision-stripped base CID)."""
-    if not cid:
-        return ()
-    if "_" in cid:
-        cid_base = cid.rsplit("_", 1)[0]
-        if cid_base and cid_base != cid:
-            return (cid, cid_base)
-    return (cid,)
+    keys: list[str] = []
+    for cid in cids:
+        if not cid:
+            continue
+        if cid not in keys:
+            keys.append(cid)
+        if "_" in cid:
+            cid_base = cid.rsplit("_", 1)[0]
+            if cid_base and cid_base not in keys:
+                keys.append(cid_base)
+    return tuple(keys)
 
 
 def _seed_initial_order_price(
@@ -623,12 +651,14 @@ def _seed_initial_order_price(
     cid: str,
     price_f: float,
     initial_prices: dict,
+    *,
+    extra_cid: str = "",
 ) -> float:
     """Resolve and cache the original emission price for ``order_id`` across derived replacements."""
     init_px_f = safe_pos_float(initial_prices.get(order_id), default=None)
     if init_px_f is None:
         init_px_f, _ = _pop_order_id_float(
-            initial_prices, oid_str, exact_nonneg_int(oid_str, default=None), *_cid_lookup_keys(cid)
+            initial_prices, oid_str, exact_nonneg_int(oid_str, default=None), *_cid_lookup_keys(cid, extra_cid)
         )
     if init_px_f is not None:
         initial_prices[order_id] = init_px_f
@@ -648,6 +678,7 @@ def _evaluate_near_market_state(
     *,
     oid_str: str,
     cid: str = "",
+    extra_cid: str = "",
     is_manual_owner: bool,
     is_close_now: bool,
     order_ts: float,
@@ -664,10 +695,11 @@ def _evaluate_near_market_state(
       cold start for an already-aged manual order) so resting orders entering the band are
       never dumped immediately at MARKET on tick 0.
     """
+    cid_keys = _cid_lookup_keys(cid, extra_cid)
     if not is_close_now:
         if _near_market_since.pop(oid_str, None) is not None:
             _mark_state_dirty()
-        for alt_k in _cid_lookup_keys(cid):
+        for alt_k in cid_keys:
             if _near_market_since.pop(alt_k, None) is not None:
                 _mark_state_dirty()
         if oid_str not in _seen_outside_band_order_ids:
@@ -677,7 +709,7 @@ def _evaluate_near_market_state(
 
     if oid_str not in _near_market_since:
         carried_ts = None
-        for alt_k in _cid_lookup_keys(cid):
+        for alt_k in cid_keys:
             if alt_k in _near_market_since:
                 popped_ts = safe_pos_float(_near_market_since.pop(alt_k, None), default=None)
                 if carried_ts is None and popped_ts is not None:
@@ -1012,6 +1044,7 @@ def _dispatch_native_or_cancel_replace(
     native_venue_rejected = False
     native_refused = False
     lookup_confirmed_absent = False
+    prechecked_status = None
     replace_kind = "monitor_order_replace_market" if escalate_to_market else "monitor_order_replace"
     if not escalate_to_market and _native_replace_enabled_for(symbol, provider_name):
         refreshed_claim = order_retry.begin_claimed_submit(replacement_claim)
@@ -1116,6 +1149,62 @@ def _dispatch_native_or_cancel_replace(
             )
             return
         native_cancel_only = (native_reason == "replace_cancel_only") or native_venue_rejected
+        if not native_cancel_only and not native_refused and lookup_confirmed_absent:
+            # Ambiguous native cancelReplace whose child order is confirmed absent:
+            # verify parent order status BEFORE preflight/cancel so an already-canceled
+            # parent is treated as cancel-only rather than silently dropped.
+            try:
+                pre_status = mkt.order_status(symbol, str(order_id))
+            except Exception as exc:  # noqa: BLE001
+                _carry_over_replacement_tracking(
+                    order_id=order_id,
+                    oid_str=oid_str,
+                    price_f=price_f,
+                    client_order_id=client_order_id,
+                    symbol=symbol,
+                    provider_name=provider_name,
+                    initial_prices=initial_prices,
+                )
+                order_retry.complete_claim(
+                    replacement_claim,
+                    "status_error",
+                    failure_reason=str(exc),
+                    submission_state="refused",
+                )
+                _record_reprice_refusal_cooldown(oid_str, "cancel_status_error")
+                print(
+                    f"The native replacement for {order_id} confirmed child absent, "
+                    f"but parent status reconciliation failed: {exc}. Deferring safely."
+                )
+                return
+            pre_venue_st = str(pre_status.venue_status or "").upper()
+            if is_confirmed_cancel_order_status(pre_status):
+                native_cancel_only = True
+                prechecked_status = pre_status
+            elif pre_status.terminal:
+                order_retry.complete_claim(replacement_claim, "success", submission_state="refused")
+                _clear_initial_order_price(initial_prices, order_id, oid_str)
+                print(
+                    f"Order {order_id} reconciled as terminal ({pre_venue_st or pre_status.status}) "
+                    "after child-absent native replace; no replacement is submitted."
+                )
+                return
+            elif pre_venue_st in {"PENDING_CANCEL", "CANCELING", "CANCELLING"}:
+                _carry_over_replacement_tracking(
+                    order_id=order_id,
+                    oid_str=oid_str,
+                    price_f=price_f,
+                    client_order_id=client_order_id,
+                    symbol=symbol,
+                    provider_name=provider_name,
+                    initial_prices=initial_prices,
+                )
+                order_retry.complete_claim(replacement_claim, "release", submission_state="refused")
+                print(
+                    f"Order {order_id} is {pre_venue_st} after child-absent native replace; "
+                    "keeping durable replacement awaiting cancel."
+                )
+                return
         if native_cancel_only:
             try:
                 cache_permit = mkt.preflight_order(
@@ -1157,20 +1246,32 @@ def _dispatch_native_or_cancel_replace(
                 f"The cancel request for order {order_id} raised {exc}; "
                 "reconciling venue status before deciding on replacement."
             )
-    try:
-        status = mkt.order_status(symbol, str(order_id))
-    except Exception as exc:  # noqa: BLE001
-        order_retry.complete_claim(
-            replacement_claim, "status_error",
-            failure_reason=str(exc),
-            **fallback_submission_kw)
-        _record_reprice_refusal_cooldown(oid_str, "cancel_status_error")
-        print(
-            f"The cancellation of {order_id} is ambiguous and status "
-            f"reconciliation failed: {exc}. The durable replacement "
-            "remains non-submittable and is deferred."
-        )
-        return
+    if prechecked_status is not None:
+        status = prechecked_status
+    else:
+        try:
+            status = mkt.order_status(symbol, str(order_id))
+        except Exception as exc:  # noqa: BLE001
+            _carry_over_replacement_tracking(
+                order_id=order_id,
+                oid_str=oid_str,
+                price_f=price_f,
+                client_order_id=client_order_id,
+                symbol=symbol,
+                provider_name=provider_name,
+                initial_prices=initial_prices,
+            )
+            order_retry.complete_claim(
+                replacement_claim, "status_error",
+                failure_reason=str(exc),
+                **fallback_submission_kw)
+            _record_reprice_refusal_cooldown(oid_str, "cancel_status_error")
+            print(
+                f"The cancellation of {order_id} is ambiguous and status "
+                f"reconciliation failed: {exc}. The durable replacement "
+                "remains non-submittable and is deferred."
+            )
+            return
     venue_status = str(status.venue_status or "").upper()
     if is_confirmed_cancel_order_status(status) and not cancel_confirmed:
         # Someone else canceled it first (normally its owner, which re-submits on its own loop):
@@ -1180,9 +1281,20 @@ def _dispatch_native_or_cancel_replace(
         print(f"Order {order_id} was already canceled by its owner; no replacement is submitted.")
         return
     if not is_confirmed_cancel_order_status(status):
+        drop_unconfirmed = status.terminal or not cancel_confirmed or native_venue_rejected
+        if not drop_unconfirmed:
+            _carry_over_replacement_tracking(
+                order_id=order_id,
+                oid_str=oid_str,
+                price_f=price_f,
+                client_order_id=client_order_id,
+                symbol=symbol,
+                provider_name=provider_name,
+                initial_prices=initial_prices,
+            )
         order_retry.complete_claim(
             replacement_claim,
-            "success" if (status.terminal or not cancel_confirmed or native_venue_rejected) else "release",
+            "success" if drop_unconfirmed else "release",
             **fallback_submission_kw,
         )
         if status.terminal:
@@ -1411,9 +1523,15 @@ def monitor_open_orders_by_type(
         market_api=mkt,
         tick_cache=_SYMBOL_TICK_SIZE_CACHE,
     )
+    tick_band_overflow = max(0.0, near_market_band_pct - order_lifecycle.NEAR_MARKET_BAND_CAP_PCT)
+    eff_max_drift_cap = (
+        MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT + tick_band_overflow
+        if MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT > 0
+        else None
+    )
     adverse_drift_cap_pct = order_lifecycle.resolve_adverse_drift_cap_pct(
         near_market_band_pct,
-        max_cap_pct=MONITOR_MARKET_ESCALATION_MAX_DRIFT_PCT,
+        max_cap_pct=eff_max_drift_cap,
     )
     eff_reprice_offset = eff_min_proc / 100.0
     use_crossing = allows_near_market_crossing(provider_name, symbol)
@@ -1422,10 +1540,15 @@ def monitor_open_orders_by_type(
     initial_prices = initial_sell_prices if order_type == "SELL" else initial_buy_prices
     if isinstance(_cycle_maps, list) and custom_ttl_map is None and accepted_owner_map is None:
         if not _cycle_maps:
-            _cycle_maps.append(_resolve_accepted_ttl_and_owner_maps())
-        custom_ttl_map, accepted_owner_map = _cycle_maps[0]
+            _cycle_maps.append(_resolve_accepted_order_maps())
+        cached_maps = _cycle_maps[0]
+        if len(cached_maps) == 3:
+            custom_ttl_map, accepted_owner_map, accepted_cid_map = cached_maps
+        else:
+            custom_ttl_map, accepted_owner_map = cached_maps
+            accepted_cid_map = {}
     else:
-        custom_ttl_map, accepted_owner_map = _resolve_accepted_ttl_and_owner_maps(
+        custom_ttl_map, accepted_owner_map, accepted_cid_map = _resolve_accepted_order_maps(
             custom_ttl_map, accepted_owner_map
         )
 
@@ -1457,8 +1580,9 @@ def monitor_open_orders_by_type(
         is_manual_owner = _is_manual_order(owner, cid)
         effective_owner = "manual" if is_manual_owner else owner
 
-        if rc.order_matches_owner(cid, "monitororder") or any(
-            k in _near_market_since or k in initial_prices for k in _cid_lookup_keys(cid)
+        tracked_cid = accepted_cid_map.get(oid_str) or ""
+        if rc.order_matches_owner(cid, "monitororder") or rc.order_matches_owner(tracked_cid, "monitororder") or any(
+            k in _near_market_since or k in initial_prices for k in _cid_lookup_keys(cid, tracked_cid)
         ):
             _derived_replacement_order_ids.add(oid_str)
         already_notified = oid_str in _notified_placed_order_ids
@@ -1497,7 +1621,9 @@ def monitor_open_orders_by_type(
         price_f = safe_pos_float(price, default=0.0) or 0.0
         original_quantity = extract_orig_qty(order, default=None) or extract_order_qty(order, default=None)
         quantity = extract_remaining_qty(order, default=original_quantity)
-        init_px_f = _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
+        init_px_f = _seed_initial_order_price(
+            order_id, oid_str, cid, price_f, initial_prices, extra_cid=tracked_cid
+        )
         is_close_now = order_lifecycle.is_close_to_market(
             current_price, price, band_pct=near_market_band_pct, close_fn=are_close
         )
@@ -1505,6 +1631,7 @@ def monitor_open_orders_by_type(
         near_market_age_sec = _evaluate_near_market_state(
             oid_str=oid_str,
             cid=cid,
+            extra_cid=tracked_cid,
             is_manual_owner=is_manual_owner,
             is_close_now=is_close_now,
             order_ts=order_ts,

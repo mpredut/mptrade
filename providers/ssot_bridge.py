@@ -714,13 +714,16 @@ class ProviderSsotBridgeMixin:
         for cache_file in (self._filled_orders_cache_file(), self._fills_cache_file()):
             if cache_file and cache_file not in seen:
                 seen.add(cache_file)
-                self.invalidate_ssot_fills_cache(
-                    symbol,
-                    cache_file,
-                    match_fn=match_fn,
-                    skip_if_order_id=skip_if_order_id,
-                    min_filled_qty=min_filled_qty,
-                )
+                try:
+                    self.invalidate_ssot_fills_cache(
+                        symbol,
+                        cache_file,
+                        match_fn=match_fn,
+                        skip_if_order_id=skip_if_order_id,
+                        min_filled_qty=min_filled_qty,
+                    )
+                except Exception as exc:  # noqa: BLE001 -- Post-submit cache invalidation is best-effort.
+                    print(f"[CACHE] _invalidate_fills_cache({symbol}, {cache_file}) failed (ignored): {exc}")
 
     def _invalidate_fills_cache_on_terminal_order(
         self,

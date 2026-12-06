@@ -2370,3 +2370,33 @@ def test_monitortrades_load_mt_state_sanitizes_future_and_stale_reentry_state(mo
     mt._REENTRY_STATE.clear()
 
 
+def test_audit_zero_qty_reentry_and_partial_tp_restore_state_without_value_error(monkeypatch):
+    """M3: Non-positive buy_qty or dust partial TP sell_qty restores state cleanly instead of raising OrderIntent ValueError."""
+    from strategies.position_exit_manager import ExitAction, ExitDecision, PositionSnapshot
+
+    mt.reset_trades_monitor_state_for_test()
+    sym = "BTCUSDC"
+    inst = FakeInstrument(price=100000.0, free=0.0, fills=[])
+    prev_reentry = {"trough": 95000.0, "peak": 98000.0, "started_at": 1000.0, "sell_time": 900.0}
+    monkeypatch.setattr(mt, "_save_mt_state", lambda: None)
+
+    # 1. _execute_reentry_buy with buy_qty <= 0 returns False and restores _REENTRY_STATE cleanly
+    assert mt._execute_reentry_buy(inst, sym, 100000.0, 0.0, 0.0001, 60.0, "STOP", dict(prev_reentry)) is False
+    assert mt._REENTRY_STATE[sym] == prev_reentry
+    assert inst.placed == []
+
+    # 2. _execute_take_profit with dust sellable_qty * partial sell_fraction rounding to 0.0 restores _TP_RIDE_STATE cleanly
+    prev_tp = {"peak_price": 105000.0, "started_at": 1000.0, "buy_price": 90000.0}
+    snap = PositionSnapshot(
+        symbol=sym, current_price=100000.0, avg_buy_price=90000.0,
+        net_qty=4e-9, sellable_qty=4e-9, current_time_s=1100.0,
+    )
+    tp_dec = ExitDecision(action=ExitAction.PARTIAL_SELL, should_exit=True, reason="partial_tp", forced=False, sell_fraction=0.5)
+    assert mt._execute_take_profit(
+        inst, snap, tp_dec, 60.0, 0.0001, dict(prev_tp), 0.05,
+    ) is False
+    assert mt._TP_RIDE_STATE[sym] == prev_tp
+    assert inst.placed == []
+    mt.reset_trades_monitor_state_for_test()
+
+

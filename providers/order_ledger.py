@@ -1175,7 +1175,11 @@ def ledger_row_to_audit_record(
         elif st == OrderLedgerState.REPLACED.value:
             ev_out, status_out, vst_out = "order_terminal", "canceled", norm_vst or "REPLACED"
         elif st == OrderLedgerState.REJECTED.value:
-            ev_out, status_out, vst_out = "submit_refused", "refused", norm_vst or "REJECTED"
+            if is_retry_ev or clean_order_id(row.get("vid")):
+                ev_out = "order_terminal_retry" if is_retry_ev else "order_terminal"
+                status_out, vst_out = "rejected", norm_vst or "REJECTED"
+            else:
+                ev_out, status_out, vst_out = "submit_refused", "refused", norm_vst or "REJECTED"
         elif st == OrderLedgerState.FAILED.value:
             ev_out, status_out, vst_out = "submit_unknown", "unknown", norm_vst
         else:

@@ -960,21 +960,31 @@ def infer_concrete_record_owner(rec: dict) -> str:
     return owner if _is_concrete_owner(owner) else ""
 
 
-def get_accepted_order_ttl_and_owner_maps() -> tuple[dict, dict]:
-    """Return ``(ttl_map, owner_map)`` for active accepted orders from a single queue pass."""
+def get_accepted_order_maps() -> tuple[dict, dict, dict]:
+    """Return ``(ttl_map, owner_map, cid_map)`` for active accepted orders from a single queue pass."""
     ttl_map: dict = {}
     owner_map: dict = {}
+    cid_map: dict = {}
     for r in _safe_load_all():
         keys = _active_order_keys(r)
         if not keys:
             continue
         ttl_val = safe_pos_float(r.get("ttl_sec"), default=None)
         inferred = infer_concrete_record_owner(r)
+        rec_cid = record_client_order_id(r)
         for k in keys:
             if ttl_val is not None:
                 ttl_map[k] = ttl_val
             if inferred:
                 owner_map[k] = inferred
+            if rec_cid:
+                cid_map[k] = rec_cid
+    return ttl_map, owner_map, cid_map
+
+
+def get_accepted_order_ttl_and_owner_maps() -> tuple[dict, dict]:
+    """Return ``(ttl_map, owner_map)`` for active accepted orders from a single queue pass."""
+    ttl_map, owner_map, _ = get_accepted_order_maps()
     return ttl_map, owner_map
 
 
@@ -1168,6 +1178,8 @@ def complete_claim(
     order=None, status=None, provider_name=None, submission_state=None,
     clear_status_error: bool = False,
     rotate_client_order_id: bool = False,
+    mark_cancel_unconfirmed: bool = False,
+    clear_cancel_unconfirmed: bool = False,
 ):
     """Finalize one exact leased revision without losing accepted-order tracking."""
     if not isinstance(claimed, dict):
@@ -1211,6 +1223,7 @@ def complete_claim(
                     rec["last_failure_reason"] = None
                     rec["submission_state"] = "accepted"
                     rec.pop("status_error", None)
+                    rec.pop("cancel_unconfirmed_since_ts", None)
                     if provider_name is not None:
                         rec["provider_name"] = str(provider_name)
                     if isinstance(order, dict) and order.get("status") is not None:
@@ -1271,8 +1284,14 @@ def complete_claim(
                 for key in _TERMINAL_RESET_KEYS:
                     rec.pop(key, None)
             elif outcome == "release":
+                if record_lifecycle(rec) in {"accepted", "awaiting_cancel"}:
+                    rec["last_status_ts"] = now
                 if clear_status_error:
                     rec.pop("status_error", None)
+                if clear_cancel_unconfirmed:
+                    rec.pop("cancel_unconfirmed_since_ts", None)
+                elif mark_cancel_unconfirmed and safe_pos_float(rec.get("cancel_unconfirmed_since_ts"), default=None) is None:
+                    rec["cancel_unconfirmed_since_ts"] = now
             elif outcome == "failure":
                 prev_attempts = max(
                     max(0, exact_int(rec.get("attempts"), 0)),

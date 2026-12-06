@@ -819,3 +819,108 @@ class SellRepriceProfitHelperTest(TempDirTestCase):
             self.assertTrue(
                 monitororder._reprice_clears_profit_reference(
                     "BTCUSDC", "SELL", 99.0, "Binance", "tradeall"))
+
+
+class AuditNativeReplaceAndCarryoverTest(TempDirTestCase):
+    def setUp(self):
+        super().setUp()
+        monitororder.reset_monitororder_state_for_test()
+        self._old_queue_file = monitororder.order_retry.QUEUE_FILE
+        self._old_queue_lock = monitororder.order_retry.LOCK_FILE
+        self._old_retry_enabled = monitororder.order_retry.RETRY_ENABLED
+        monitororder.order_retry.QUEUE_FILE = os.path.join(self.tmp, "order_retry_queue.jsonl")
+        monitororder.order_retry.LOCK_FILE = os.path.join(self.tmp, "order_retry_queue.lock")
+        monitororder.order_retry.RETRY_ENABLED = True
+        self._filter_patcher = patch.object(monitororder.mkt, "order_filter_refusal", return_value=None)
+        self._filter_patcher.start()
+        self._profit_patcher = patch.object(monitororder, "_reprice_clears_profit_reference", return_value=True)
+        self._profit_patcher.start()
+
+    def tearDown(self):
+        monitororder.reset_monitororder_state_for_test()
+        monitororder.order_retry.QUEUE_FILE = self._old_queue_file
+        monitororder.order_retry.LOCK_FILE = self._old_queue_lock
+        monitororder.order_retry.RETRY_ENABLED = self._old_retry_enabled
+        self._profit_patcher.stop()
+        self._filter_patcher.stop()
+        super().tearDown()
+
+    def test_ambiguous_native_replace_child_absent_canceled_parent_recovers_without_drop(self):
+        """H3: Ambiguous cancelReplace with child absent & parent CANCELED recovers instead of dropping on preflight/cancel."""
+        orders = {101: {"price": 100.0, "quantity": 2.0, "origQty": 2.0, "clientOrderId": "TA_101"}}
+        place_calls = []
+
+        def _place(*args, **kwargs):
+            place_calls.append((args, kwargs))
+            if kwargs.get("replaces_order_id"):
+                ctx = kwargs.get("_outcome_context")
+                if isinstance(ctx, dict):
+                    ctx.update(accepted=False, state="unknown", reason="response_without_order_id")
+                return None
+            return {"orderId": "202", "status": "NEW", "origQty": "2.0"}
+
+        preflight_calls = [0]
+
+        def _preflight(*args, **kwargs):
+            preflight_calls[0] += 1
+            if preflight_calls[0] == 1:
+                return object()
+            raise RuntimeError("account_cache_not_fresh")
+
+        with (
+            patch.object(monitororder, "_native_replace_enabled_for", return_value=True),
+            patch.object(monitororder.api, "get_open_orders", return_value=orders),
+            patch.object(monitororder.api, "get_current_price", return_value=100.0),
+            patch.object(monitororder, "are_close", return_value=True),
+            patch.object(monitororder.mkt, "preflight_order", side_effect=_preflight),
+            patch.object(monitororder.mkt, "order_by_client_id", return_value=None),
+            patch.object(monitororder.api, "cancel_order", return_value=False) as cancel_mock,
+            patch.object(
+                monitororder.mkt,
+                "order_status",
+                return_value=OrderStatus("canceled", 0.0, 0.0, 0.0, venue_status="CANCELED"),
+            ),
+            patch.object(monitororder.mkt, "place", side_effect=_place),
+            patch("builtins.print"),
+        ):
+            monitororder.monitor_open_orders_by_type("BTCUSDC", "SELL")
+
+        # Must NOT call api.cancel_order (parent already canceled by cancelReplace) and MUST place replacement 202
+        cancel_mock.assert_not_called()
+        self.assertEqual(len(place_calls), 2)
+        persisted = monitororder.order_retry.load_all()
+        self.assertEqual(len(persisted), 1)
+        self.assertEqual(persisted[0]["lifecycle"], "accepted")
+        self.assertEqual(persisted[0]["order_id"], "202")
+
+    def test_async_cancel_deferral_carries_over_anchor_and_dwell(self):
+        """L1: Deferring replacement on status_error or async PENDING_CANCEL carries anchor and dwell onto child CID."""
+        now_s = 1_797_000_500.0
+        monitororder.initial_sell_prices[301] = 100.5
+        monitororder._near_market_since["301"] = now_s - 90.0
+        orders = {301: {"price": 100.2, "quantity": 1.0, "origQty": 1.0, "clientOrderId": "TA_301"}}
+        with (
+            patch.object(monitororder.time, "time", return_value=now_s),
+            patch.object(monitororder, "_native_replace_enabled_for", return_value=False),
+            patch.object(monitororder.api, "get_open_orders", return_value=orders),
+            patch.object(monitororder.api, "get_current_price", return_value=100.0),
+            patch.object(monitororder, "are_close", return_value=True),
+            patch.object(monitororder.mkt, "preflight_order", return_value=object()),
+            patch.object(monitororder.api, "cancel_order", return_value=True),
+            patch.object(
+                monitororder.mkt,
+                "order_status",
+                return_value=OrderStatus("open", 0.0, 0.0, 0.0, venue_status="PENDING_CANCEL"),
+            ),
+            patch("builtins.print"),
+        ):
+            monitororder.monitor_open_orders_by_type("BTCUSDC", "SELL")
+
+        recs = monitororder.order_retry.load_all()
+        self.assertEqual(len(recs), 1)
+        child_cid = monitororder.order_retry.record_client_order_id(recs[0])
+        self.assertTrue(child_cid)
+        self.assertAlmostEqual(monitororder.initial_sell_prices[child_cid], 100.5)
+        self.assertAlmostEqual(monitororder._near_market_since[child_cid], now_s - 90.0)
+        # Original order_id anchor remains intact while old order is still open
+        self.assertAlmostEqual(monitororder.initial_sell_prices[301], 100.5)

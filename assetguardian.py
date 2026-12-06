@@ -19,6 +19,7 @@ from providers.market_api import api as mkt   # Single guarded proxy (Instrument
 api = mkt
 from providers.execution_audit import ExecutionAudit
 from providers.order_ohlc_utils import extract_remaining_qty
+from providers.strategy_executor import SubmissionRefused
 from order_executor import build_producer_place_kwargs
 from order_lifecycle import (
     OrderPreemptionTransaction,
@@ -988,6 +989,9 @@ def _prepare_and_place_ag_order(
         return None
     except Exception as e:
         print(f"{err_prefix} {symbol}: {e}")
+        if not _LAST_SUBMIT_OUTCOME.get("state"):
+            state_val = "refused" if isinstance(e, SubmissionRefused) else "unknown"
+            _LAST_SUBMIT_OUTCOME.update(accepted=False, state=state_val, reason=f"submit_exception:{e}")
         return None
 
 
@@ -2315,10 +2319,13 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
                 sell_tx.commit()
                 evaluation["pending_tier"] = _has_pending_campaign(_symbol_campaign(symbol, "sell"))
                 return True
-            if _LAST_SUBMIT_OUTCOME.get("state") == "unknown":
-                sell_tx.mark_ambiguous()
-            else:
+            if (
+                _LAST_SUBMIT_OUTCOME.get("state") == "refused"
+                and not _has_pending_campaign(_symbol_campaign(symbol, "sell"))
+            ):
                 sell_tx.set_reason("assetguardian_sell_refused")
+            else:
+                sell_tx.mark_ambiguous()
             return False
 
     first_buy_trigger = _trigger_threshold_for_buy_tier(BUY_TIERS[0][0], buy_mult, volatility_mult=vol_mult)
@@ -2421,10 +2428,13 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
             buy_tx.commit()
             evaluation["pending_tier"] = True
             return True
-        if _LAST_SUBMIT_OUTCOME.get("state") == "unknown":
-            buy_tx.mark_ambiguous()
-        else:
+        if (
+            _LAST_SUBMIT_OUTCOME.get("state") == "refused"
+            and not _has_pending_campaign(_symbol_campaign(symbol, "buy"))
+        ):
             buy_tx.set_reason("assetguardian_buy_refused")
+        else:
+            buy_tx.mark_ambiguous()
         return False
 
 

@@ -2031,5 +2031,67 @@ def test_order_retry_worker_priority_lanes_and_refusal_dispositions(tmp_path, mo
     assert mkt_hl.calls[0]["price"] < 50.0
 
 
+def test_audit_awaiting_cancel_release_backoff_and_unconfirmed_open_retirement(monkeypatch, tmp_path):
+    """H4: awaiting_cancel release updates last_status_ts (no tight loop) and retires unconfirmed native-replace records after grace."""
+    q_file = tmp_path / "q.jsonl"
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(q_file))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "q.lock"))
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+
+    t0 = 1_800_000_000.0
+    rid = oq.enqueue(
+        "HYPEUSDC", "SELL", 1.0,
+        {"client_order_id": "MO_MN_OR_555_0", "post_only": True},
+        requested_price=60.0, ref_price=60.0, failure_reason="native_replace_unknown",
+        provider_name="hyperliquid", lifecycle="awaiting_cancel",
+        replaces_order_id="555", replaces_original_qty=1.0,
+        submission_state="unknown", now=t0,
+    )
+    monkeypatch.setattr(worker, "_reconcile_client_order", lambda *_a, **_kw: (worker._RECONCILE_NOT_FOUND, None))
+    monkeypatch.setattr(worker, "_is_not_found_absence_reliable", lambda *_a, **_kw: (True, None))
+    mkt_open = FakeMkt(price=60.0)
+    mkt_open.status = OrderStatus("open", 0.0, 0.0, 0.0, venue_status="OPEN")
+    mkt_open.reconciliation_capabilities = lambda *_a, **_kw: OrderReconciliationCapabilities(
+        lookup_by_client_order_id=True, not_found_reliable_for_seconds=86400.0
+    )
+
+    # First poll at t0 + 10s: confirms child absent, stamps cancel_unconfirmed_since_ts & last_status_ts (throttled!)
+    claimed1 = oq.claim([rid], now=t0 + 10.0)[0]
+    worker._process_awaiting_cancel_claim(mkt_open, claimed1, "HYPEUSDC", "hyperliquid", t0 + 10.0, {"succeeded": 0, "reconciled": 0, "quarantined": 0})
+    rec1 = oq.get(rid)
+    assert rec1 is not None
+    assert rec1["lifecycle"] == "awaiting_cancel"
+    assert rec1["submission_state"] == "refused"
+    assert rec1["last_status_ts"] == pytest.approx(t0 + 10.0)
+    assert rec1["cancel_unconfirmed_since_ts"] == pytest.approx(t0 + 10.0)
+    # H4b: Zero-backoff tight polling prevented immediately after release
+    assert oq.is_due(rec1, now=t0 + 11.0, poll_interval_sec=30.0) is False
+
+    # Pending cancel clears unconfirmed grace timer so real in-flight cancel is never retired prematurely
+    mkt_pending = FakeMkt(price=60.0)
+    mkt_pending.status = OrderStatus("open", 0.0, 0.0, 0.0, venue_status="PENDING_CANCEL")
+    claimed_pc = oq.claim([rid], now=t0 + 45.0)[0]
+    worker._process_awaiting_cancel_claim(mkt_pending, claimed_pc, "HYPEUSDC", "hyperliquid", t0 + 45.0, {"succeeded": 0, "reconciled": 0, "quarantined": 0})
+    rec_pc = oq.get(rid)
+    assert rec_pc is not None and "cancel_unconfirmed_since_ts" not in rec_pc
+
+    # Re-seed unconfirmed open parent at t0 + 50s and verify retirement after 60s grace so manual cancel cannot resurrect
+    oq.rewrite([])
+    rid2 = oq.enqueue(
+        "HYPEUSDC", "SELL", 1.0,
+        {"client_order_id": "MO_MN_OR_556_0", "post_only": True},
+        requested_price=60.0, ref_price=60.0, failure_reason="native_replace_unknown",
+        provider_name="hyperliquid", lifecycle="awaiting_cancel",
+        replaces_order_id="556", replaces_original_qty=1.0,
+        submission_state="unknown", now=t0,
+    )
+    c1 = oq.claim([rid2], now=t0 + 50.0)[0]
+    worker._process_awaiting_cancel_claim(mkt_open, c1, "HYPEUSDC", "hyperliquid", t0 + 50.0, {"succeeded": 0, "reconciled": 0, "quarantined": 0})
+    assert len(oq.load_all()) == 1
+    c2 = oq.claim([rid2], now=t0 + 115.0)[0]
+    worker._process_awaiting_cancel_claim(mkt_open, c2, "HYPEUSDC", "hyperliquid", t0 + 115.0, {"succeeded": 0, "reconciled": 0, "quarantined": 0})
+    assert oq.load_all() == []
+
+
 
 

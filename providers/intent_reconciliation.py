@@ -423,7 +423,7 @@ def _apply_failed_intent_audit_record(
             return False
         exec_payload = _build_submit_unknown_payload(
             sym_val, side_u, orig_qty=orig_q, client_order_id=rec.get("client_order_id"),
-            reason=rec.get("reason") or rec.get("failure_reason"),
+            reason=clean_scalar_str(rec.get("reason")) or clean_scalar_str(rec.get("failure_reason")),
         )
         intent["execution_payload"] = exec_payload
         _record_intent_state(

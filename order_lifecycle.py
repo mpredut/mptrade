@@ -446,7 +446,7 @@ class TrackedOrderLifecycle:
             err_text = str(pending.get("submit_error") or pending.get("refusal_reason") or "").lower()
             if (
                 str(pending.get("submission_outcome") or "").strip().lower() == "refused"
-                or MarketDataProvider._is_definitive_refusal(err_text)
+                or MarketDataProvider._is_definitive_reconcile_refusal(err_text)
             ):
                 persist(None)
                 return TrackedOrderResult("refused", pending)
@@ -1227,7 +1227,9 @@ def resolve_adverse_drift_cap_pct(
         eff_extra = NEAR_MARKET_ADVERSE_DRIFT_EXTRA_PCT
     cap = eff_band + eff_extra
     hard_cap = safe_pos_float(max_cap_pct, default=None)
-    return min(cap, hard_cap) if hard_cap is not None else cap
+    if hard_cap is None:
+        return cap
+    return min(cap, max(eff_band, hard_cap))
 
 
 def resolve_near_market_band_pct(

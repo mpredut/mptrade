@@ -1972,3 +1972,83 @@ def test_wave_b_hl_spot_order_preserves_avg_px_and_status(monkeypatch):
     assert resting_payload == {"orderId": 557, "ok": True, "msg": "resting"}
 
 
+def test_audit_hl_partial_fill_preserves_orig_qty_and_replace_post_only_refusal(monkeypatch):
+    """H1+L3: HL partial 'filled' emits origQty + PARTIALLY_FILLED (ledger receives final fill), and bare 'post only' replace error raises SubmissionRefused."""
+    from order_executor.models import ExecutionState
+    from order_executor.submission import classify_submission_outcome
+    from providers.order_ledger import OrderLedgerState, apply_order_event, update_recently_closed
+    from providers.order_ohlc_utils import extract_orig_qty
+    from providers.strategy_executor import SubmissionRefused
+
+    # 1. Partial fill preserves origQty=10.0, PARTIALLY_FILLED status, and OrderLedger receives remaining fill
+    partial = HyperliquidProvider._build_order_result(12345, True, "filled 4.0 @ 25.0", orig_qty=10.0)
+    assert partial["origQty"] == pytest.approx(10.0)
+    assert partial["executedQty"] == pytest.approx(4.0)
+    assert partial["avgPrice"] == pytest.approx(25.0)
+    assert partial["status"] == "PARTIALLY_FILLED"
+    assert extract_orig_qty(partial) == pytest.approx(10.0)
+    assert classify_submission_outcome(partial)[0] == ExecutionState.PARTIAL
+
+    full = HyperliquidProvider._build_order_result(12346, True, "filled 10.0 @ 25.0", orig_qty=10.0)
+    assert full["origQty"] == pytest.approx(10.0)
+    assert full["status"] == "FILLED"
+
+    t0 = 1_797_000_000.0
+    orders: dict[str, dict] = {}
+    closed: list[dict] = []
+    rc_map: dict[str, float] = {}
+    apply_order_event(
+        orders,
+        {
+            "ev": "ACKED", "v": "hyperliquid", "sym": "HYPEUSDC", "iid": "iid-hl-part",
+            "vid": "12345", "qty": 10.0, "fq": 4.0, "avg_px": 25.0, "vst": partial["status"], "ts": t0,
+        },
+        closed_out=closed,
+        recently_closed=rc_map,
+    )
+    assert closed == []
+    rc_map = update_recently_closed(rc_map, closed, eff_now=t0 + 1.0)
+    key = apply_order_event(
+        orders,
+        {
+            "ev": "STATUS", "v": "hyperliquid", "sym": "HYPEUSDC", "iid": "iid-hl-part",
+            "vid": "12345", "qty": 10.0, "fq": 10.0, "avg_px": 25.05, "vst": "FILLED", "ts": t0 + 5.0,
+        },
+        closed_out=closed,
+        recently_closed=rc_map,
+    )
+    assert key is not None and len(closed) == 1
+    assert closed[0]["state"] == OrderLedgerState.FILLED.value
+    assert closed[0]["fq"] == pytest.approx(10.0)
+
+    # 2. Bare 'post only' rejection in replace_order raises SubmissionRefused (not ambiguous None)
+    prov = HyperliquidProvider.__new__(HyperliquidProvider)
+    prov._token = "HYPE"
+    prov._pair_id = "@107"
+    prov._client_tried = True
+    prov._env_loaded = True
+    prov._signer_inst = SimpleNamespace(
+        sz_decimals=lambda _t: 2,
+        modify_spot_order=lambda *_a, **_kw: (False, None, "Post only cannot cross BBO"),
+    )
+    monkeypatch.setattr(prov, "validate_symbol", lambda _s: None)
+    monkeypatch.setattr(prov, "_resolve_live_order_flag", lambda _kw: True)
+    monkeypatch.setattr(prov, "_resolve_spot_order_price_and_tif", lambda *_a, **_kw: (25.0, "Alo"))
+    monkeypatch.setattr(prov, "round_quantity", lambda _s, q: float(q))
+    monkeypatch.setattr(prov, "_pair", lambda: "@107")
+    monkeypatch.setattr(prov, "_signer", lambda: prov._signer_inst)
+    with pytest.raises(SubmissionRefused, match="hyperliquid_replace_rejected"):
+        prov.replace_order("HYPEUSDC", "12345", "BUY", 25.0, 2.0, post_only=True)
+
+    # 3. Post-submit fills cache invalidation error never turns an accepted order into SubmissionRefused
+    monkeypatch.setattr(
+        prov,
+        "invalidate_ssot_fills_cache",
+        lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("invalid Order cache items")),
+    )
+    monkeypatch.setattr(prov, "_filled_orders_cache_file", lambda: "hl_filled.json")
+    monkeypatch.setattr(prov, "_fills_cache_file", lambda: "hl_fills.json")
+    prov._invalidate_fills_cache("HYPEUSDC")  # must swallow best-effort cache error without raising
+
+
+

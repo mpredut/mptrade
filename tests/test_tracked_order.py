@@ -331,3 +331,42 @@ class TrackedOrderLifecycleTest(unittest.TestCase):
         )
         self.assertEqual(res_ok.outcome, "active")
         self.assertEqual([e[0] for e in audited], ["submit_requested", "submit_accepted"])
+
+    def test_reconcile_internal_errors_do_not_short_circuit_client_id_lookup(self):
+        """H2: Internal/parsing/cache errors must never skip order_by_client_id during reconcile."""
+        from providers.base import MarketDataProvider
+
+        for internal_err in (
+            "ValueError: invalid order_id in SubmissionOutcome: True",
+            "ProviderError: submit_order(TAOUSDC): invalid order id",
+            "ValueError: invalid Order cache items",
+            "ProviderError: failed to fetch tick size",
+            "insufficient completed daily history",
+            "not enough data for indicator",
+        ):
+            self.assertFalse(MarketDataProvider._is_definitive_refusal(internal_err), msg=internal_err)
+            self.assertFalse(MarketDataProvider._is_definitive_reconcile_refusal(internal_err), msg=internal_err)
+            self.api.lookup_calls.clear()
+            self.api.lookup = {"orderId": "888", "status": "NEW"}
+            self.api.statuses = [OrderStatus("open", 0.0, 0.0, 0.0, "NEW")]
+            pending = self.lifecycle.new_intent(
+                intent_id="CID-INT", client_order_id="CID-INT",
+                symbol="TAOUSDC", side="BUY", requested_qty=1.0,
+                requested_price=250.0, kind="ASSET_GUARDIAN_BUY_TIER",
+            )
+            pending["submission_outcome"] = "unknown"
+            pending["submit_error"] = internal_err
+            res = self.lifecycle.reconcile(pending, persist=self.store.persist)
+            self.assertEqual(res.outcome, "active", msg=internal_err)
+            self.assertEqual(len(self.api.lookup_calls), 1, msg=internal_err)
+            self.assertEqual(res.intent.get("order_id"), "888")
+
+        for real_refusal in (
+            "EOrder:Insufficient funds",
+            "Post only order would have immediately matched",
+            "Order minimum not met",
+            "Tick size check failed",
+        ):
+            self.assertTrue(MarketDataProvider._is_definitive_refusal(real_refusal), msg=real_refusal)
+            self.assertTrue(MarketDataProvider._is_definitive_reconcile_refusal(real_refusal), msg=real_refusal)
+        self.assertTrue(MarketDataProvider._is_definitive_refusal("EOrder:Invalid order"))

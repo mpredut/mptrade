@@ -424,6 +424,10 @@ def _reconcile_pending_submission(
     return False, r
 
 
+_AWAITING_CANCEL_UNCONFIRMED_GRACE_SEC = 60.0
+_PENDING_CANCEL_VENUE_STATUSES = frozenset({"PENDING_CANCEL", "CANCELING", "CANCELLING"})
+
+
 def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
     """Advance an ``awaiting_cancel`` replacement claim once the replaced order cancels or terminates."""
     confirmed_child_absent = False
@@ -472,7 +476,7 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
         replacement_qty = oq.compute_replacement_qty(r.get("replaces_original_qty"), status)
         activation = oq.activate_claimed_replacement(r, replacement_qty, now)
         if activation == "activated":
-            oq.complete_claim(r, "release", now, clear_status_error=True)
+            oq.complete_claim(r, "release", now, clear_status_error=True, clear_cancel_unconfirmed=True)
             _audit_event(
                 r, "replacement_cancel_confirmed",
                 replaced_order_id=replaced_order_id, replacement_qty=replacement_qty,
@@ -493,8 +497,35 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
             status=status.status, venue_status=venue_status, filled_qty=status.filled_qty,
         )
     else:
+        is_pending_cancel = venue_status in _PENDING_CANCEL_VENUE_STATUSES
+        unconfirmed_since = safe_pos_float(r.get("cancel_unconfirmed_since_ts"), default=None)
+        if (
+            not is_pending_cancel
+            and unconfirmed_since is not None
+            and (now - unconfirmed_since) >= _AWAITING_CANCEL_UNCONFIRMED_GRACE_SEC
+        ):
+            oq.complete_claim(r, "success", now)
+            _audit_event(
+                r, "replacement_not_required",
+                replaced_order_id=replaced_order_id,
+                status=status.status, venue_status=venue_status,
+                reason="cancel_not_observed",
+            )
+            return
+        mark_unconfirmed = (
+            (confirmed_child_absent or clear_producer_claim_if_open)
+            and not is_pending_cancel
+        )
         release_kw = {"submission_state": "refused"} if (confirmed_child_absent or clear_producer_claim_if_open) else {}
-        oq.complete_claim(r, "release", now, clear_status_error=True, **release_kw)
+        oq.complete_claim(
+            r,
+            "release",
+            now,
+            clear_status_error=True,
+            mark_cancel_unconfirmed=mark_unconfirmed,
+            clear_cancel_unconfirmed=is_pending_cancel,
+            **release_kw,
+        )
 
 
 def _process_accepted_claim(mkt, r, symbol, provider_name, now, stats):
