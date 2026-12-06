@@ -65,6 +65,7 @@ from .intent_state import (
     extract_intent_side,
     extract_intent_timestamp_s,
     extract_intent_trade_plan_levels,
+    extract_raw_intent_trade_plan_levels,
     parse_pos_epoch_s,
     symbols_match_intent_scope_and_quote,
 )
@@ -793,7 +794,25 @@ def evaluate_ai_target_ev_guard(
     eff_px = safe_pos_float(price, default=0.0) or 0.0
     if eff_px <= 0.0:
         return True, "", {}
-    inv_px, tgt_px = extract_intent_trade_plan_levels(intent, side=side, ref_price=eff_px)
+    raw_inv_px, raw_tgt_px = extract_raw_intent_trade_plan_levels(intent)
+    probe_intent = dict(intent)
+    if raw_inv_px is not None:
+        probe_intent["invalidation_px"] = raw_inv_px
+    if raw_tgt_px is not None:
+        probe_intent["target_px"] = raw_tgt_px
+    inv_px, tgt_px = extract_intent_trade_plan_levels(probe_intent, side=side, ref_price=eff_px)
+    if raw_tgt_px is not None and tgt_px is None:
+        return (
+            False,
+            f"ai_invalid_trade_plan({symbol}@{venue}:target={raw_tgt_px:g} invalid for {side}@{eff_px:g})",
+            {"target_px": raw_tgt_px, "entry_price": eff_px},
+        )
+    if raw_inv_px is not None and inv_px is None:
+        return (
+            False,
+            f"ai_invalid_trade_plan({symbol}@{venue}:invalidation={raw_inv_px:g} invalid for {side}@{eff_px:g})",
+            {"invalidation_px": raw_inv_px, "entry_price": eff_px},
+        )
     if tgt_px is None:
         return True, "", {}
     order_type = extract_intent_order_type(intent)

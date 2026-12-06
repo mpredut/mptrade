@@ -532,37 +532,60 @@ class AutonomousIntentGateway:
         only when the replace-only rule lets this intent preempt it.
         """
         try:
-            try:
-                open_buys = [
-                    o for o in (inst.open_orders() or [])
-                    if isinstance(o, dict) and normalize_side(extract_order_side(o)) == "BUY"
-                ]
-            except Exception as open_err:
-                # Resting bids are a refinement; the budget still binds on fills when the venue scan fails.
-                logger.warning("[LLM TRADER] Risk budget: open-order scan failed on %s: %s", getattr(inst, "symbol", ""), open_err)
-                open_buys = []
+            raw_open = inst.open_orders()
+            if not isinstance(raw_open, (list, tuple)):
+                logger.warning(
+                    "[LLM TRADER] Risk budget unavailable on %s: open_orders() returned non-sequence (%s)",
+                    getattr(inst, "symbol", ""),
+                    type(raw_open).__name__,
+                )
+                return None
+            open_buys = [
+                o for o in raw_open
+                if isinstance(o, dict) and normalize_side(extract_order_side(o)) == "BUY"
+            ]
             replaced_buys: List[Dict[str, Any]] = []
             if isinstance(intent, dict) and open_buys:
                 named = set(extract_intent_cancel_order_ids(intent))
+                named_lc = {x.lower() for x in named}
                 own = _parse_bool_flag(intent.get("replace_open_orders"), False)
                 bots = _parse_bool_flag(intent.get("cancel_bot_open_orders"), False)
                 may_preempt = self._build_non_ai_cancel_filter(symbol, venue, "BUY", price, confidence, "NORMAL")
                 # Venues that rewrite the client order ID (Hyperliquid, Kraken) identify an AI order by its order ID.
                 known_ai_oids = collect_known_ai_order_ids(all_intents or [], venue=venue, symbol=symbol)
                 for o in open_buys:
-                    is_named = bool(
-                        {str(extract_order_id(o, default="")), str(extract_client_order_id(o, default=""))} & named
-                    )
-                    if resolve_order_actor(o, known_ai_order_ids=known_ai_oids, venue=venue, symbol=symbol) == "AI":
-                        if is_named or own:
+                    oid_s = str(extract_order_id(o, default="") or "")
+                    coid_s = str(extract_client_order_id(o, default="") or "")
+                    if not (oid_s or coid_s):
+                        continue
+                    is_ai = resolve_order_actor(o, known_ai_order_ids=known_ai_oids, venue=venue, symbol=symbol) == "AI"
+                    if named:
+                        # Mirrors cancel_existing_ai_open_orders: explicit cancel_order_ids narrows cancellation to listed IDs only.
+                        is_named = bool(
+                            (oid_s and oid_s.lower() in named_lc) or (coid_s and coid_s.lower() in named_lc)
+                        )
+                        if not is_named:
+                            continue
+                        if is_ai or (may_preempt is None or may_preempt(o, "BUY")):
                             replaced_buys.append(o)
-                    elif (is_named or bots) and (may_preempt is None or may_preempt(o, "BUY")):
+                    elif is_ai:
+                        if own:
+                            replaced_buys.append(o)
+                    elif bots and (may_preempt is None or may_preempt(o, "BUY")):
                         replaced_buys.append(o)
+            filled_buys = inst.orders("BUY", 86400.0)
+            if not isinstance(filled_buys, (list, tuple)):
+                logger.warning(
+                    "[LLM TRADER] Risk budget unavailable on %s: orders() returned non-sequence (%s)",
+                    getattr(inst, "symbol", ""),
+                    type(filled_buys).__name__,
+                )
+                return None
             nav_usd = load_and_evaluate_nav_drawdown(
                 self.workspace_dir, now_ts=now_ts, include_live_point=True
             ).get("current_nav_usd")
             return compute_symbol_risk_budget(
-                inst.orders("BUY", 86400.0),
+                filled_buys,
                 [o for o in open_buys if not any(o is r for r in replaced_buys)],
                 price,
                 nav_usd,

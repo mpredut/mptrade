@@ -48,6 +48,7 @@ from .intent_state import (
     is_non_fiat_btc_quote_instrument,
     normalize_intent_fields,
     order_matches_intent_client_id,
+    sync_intent_trade_plan_levels,
 )
 from .order_id_context import (
     extract_client_order_id,
@@ -792,19 +793,24 @@ def cancel_existing_ai_open_orders(
                     MarketDataProvider.resolve_accepted_retry_order(sym_str, cid_done)
             raw_prov = getattr(inst, "provider_name", None)
             prov_arg = None if hasattr(raw_prov, "_mock_name") else clean_scalar_str(raw_prov)
-            if targeted is None or (include_bots and any(t.lower() not in matched_targets_lc for t in targeted)):
+            unmatched_targets = (
+                [t for t in targeted if t.lower() not in matched_targets_lc and t not in excluded]
+                if targeted is not None
+                else None
+            )
+            if targeted is None or unmatched_targets:
                 to_discard = MarketDataProvider.discard_superseded_symbol_retry_records(
                     sym_str,
                     want_side,
                     canceled_ids=canceled_ids,
                     ai_order_ids=ai_oids,
-                    include_bot_orders=bool(
-                        include_bots
-                        and (non_ai_cancel_filter is None or non_ai_cancel_filter(None, want_side or side))
-                    ),
+                    include_bot_orders=include_bots,
+                    only_bot_orders=only_bots,
                     any_side=eff_any_side,
                     cancel_fn_is_mock=hasattr(cancel_fn, "_mock_name"),
                     provider_name=prov_arg,
+                    target_order_ids=unmatched_targets,
+                    non_ai_cancel_filter=non_ai_cancel_filter,
                 )
                 if to_discard and log:
                     log.info(
@@ -1113,16 +1119,20 @@ def preflight_intent_and_resolve_price(
         return False, intent_id, decision, symbol, venue, confidence, inst, effective_usd, price, is_limit
 
     intent["requested_price"] = round(price, 8)
-    if any(k in intent for k in ("invalidation_px", "invalidation_price", "stop_loss_px", "target_px", "take_profit_px", "tp_px")):
-        inv_px, tgt_px = extract_intent_trade_plan_levels(intent, side=decision, ref_price=price)
-        if inv_px is not None:
-            intent["invalidation_px"] = inv_px
-        else:
-            intent.pop("invalidation_px", None)
-        if tgt_px is not None:
-            intent["target_px"] = tgt_px
-        else:
-            intent.pop("target_px", None)
+    if any(
+        k in intent
+        for k in (
+            "invalidation_px",
+            "invalidation_price",
+            "stop_loss_px",
+            "invalid_invalidation_px",
+            "target_px",
+            "take_profit_px",
+            "tp_px",
+            "invalid_target_px",
+        )
+    ):
+        sync_intent_trade_plan_levels(intent, intent, side=decision, ref_price=price)
     return True, intent_id, decision, symbol, venue, confidence, inst, effective_usd, price, is_limit
 
 

@@ -91,6 +91,7 @@ from market_regime import MarketRegimeService, MarketRegimeDecision, MarketRegim
 import providers.market_api as _market_api_mod
 import providers.order_id_context as _order_id_ctx
 from providers.ohlc_utils import ProviderError
+from providers.order_ohlc_utils import extract_remaining_qty
 from providers.strategy_executor import SubmissionRefused
 import qlimit_order_guard as _qlimit_order_guard
 
@@ -828,18 +829,25 @@ def compute_symbol_risk_budget(
     if nav is None or pct is None or px is None:
         return None
 
-    def _qty_and_notional(orders) -> Tuple[float, float]:
+    def _qty_and_notional(orders, *, remaining: bool = False) -> Tuple[float, float]:
         qty_sum = usd_sum = 0.0
         for o in (orders or ()):
-            _ts, o_qty, o_px = _order_ts_qty_price(o)
+            if not isinstance(o, dict):
+                continue
+            o_px = extract_order_price(o, default=0.0) or 0.0
+            o_qty = (
+                (extract_remaining_qty(o, default=0.0) or 0.0)
+                if remaining
+                else (extract_order_qty(o, default=0.0) or 0.0)
+            )
             if o_qty > 0.0 and o_px > 0.0:
                 qty_sum += o_qty
                 usd_sum += o_qty * o_px
         return qty_sum, usd_sum
 
     qty, cost = _qty_and_notional(filled_buys)
-    resting = _qty_and_notional(open_buys)[1]
-    replaced = _qty_and_notional(replaced_buys)[1]
+    resting = _qty_and_notional(open_buys, remaining=True)[1]
+    replaced = _qty_and_notional(replaced_buys, remaining=True)[1]
     budget = nav * pct / 100.0
     avg_cost = cost / qty if qty > 0.0 else None
     return {
@@ -1260,6 +1268,7 @@ class ProfitRefVerdict:
     allowed: bool
     diff_pct: Optional[float] = None
     threshold_pct: Optional[float] = None
+    reason: Optional[str] = None
 
     @property
     def profit_depth(self) -> Optional[float]:
@@ -1315,7 +1324,7 @@ def evaluate_math_profit_reference(
     px_val = safe_pos_float(price, default=None)
     prof_pct = safe_float(profit_percentage, default=None)
     if px_val is None or prof_pct is None:
-        return ProfitRefVerdict(False)
+        return ProfitRefVerdict(False, reason="invalid_order")
 
     if mode == "dynamic":
         trend = (
@@ -1364,12 +1373,12 @@ def evaluate_math_profit_reference(
         if pos_window_ref is None and hasattr(provider, "get_orders"):
             ok_hist, pos_window_ref = _fetch_dyn_window_ref()
             if not ok_hist:
-                return ProfitRefVerdict(False)
+                return ProfitRefVerdict(False, reason="history_unavailable")
         elif pos_window_ref is not None and profit_diff_pct(side, px_val, pos_window_ref) < prof_pct:
             if hasattr(provider, "get_orders"):
                 ok_hist, resolved_dyn_ref = _fetch_dyn_window_ref()
                 if not ok_hist:
-                    return ProfitRefVerdict(False)
+                    return ProfitRefVerdict(False, reason="history_unavailable")
                 if resolved_dyn_ref is None:
                     print(f"[GUARD] {side} {symbol}: dynamic window ({dyn_hours:.1f}h, trend='{trend}') has no fills; "
                           f"anchor {pos_window_ref} from older period bypassed")
@@ -1391,7 +1400,7 @@ def evaluate_math_profit_reference(
                 f"found recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}%, threshold {prof_pct}%\n"
                 f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED."
             )
-            return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct)
+            return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct, reason="profit_guard")
         print(f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
               f"recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}% >= {prof_pct}%. Permitted.")
         return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
@@ -1408,7 +1417,7 @@ def evaluate_math_profit_reference(
             )
         except ProviderError as exc:
             print(f"[GUARD] {side} {symbol} (mode={mode}): window history unavailable ({exc}) -> BLOCKED")
-            return ProfitRefVerdict(False)
+            return ProfitRefVerdict(False, reason="history_unavailable")
         except Exception:
             pass
 
@@ -1427,7 +1436,7 @@ def evaluate_math_profit_reference(
           f"diff {diff:.2f}%, threshold {prof_pct}%")
     if diff < prof_pct:
         print(f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED.")
-        return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct)
+        return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct, reason="profit_guard")
     return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
 
 

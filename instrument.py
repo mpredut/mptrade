@@ -1693,13 +1693,29 @@ class Instrument:
         regime_ctx = self._resolve_regime_context()
         if order_guard.get_profit_guard_mode_cfg(self._provider.name, side_u) != "off":
             window_ref = self._call_profit_guard_window_ref(self.symbol, side_u, None, regime_context=regime_ctx)
-            if not order_guard.check_math_profit_reference(
+            pg_kwargs = self._build_profit_guard_kwargs(window_ref, regime_ctx, None, None, None, None, include_qty=False)
+            if order_guard.check_math_profit_reference is order_guard._ORIG_CHECK_MATH_PROFIT_REFERENCE:
+                verdict = order_guard.evaluate_math_profit_reference(
+                    self._provider,
+                    self.symbol,
+                    side_u,
+                    px,
+                    margin_pct,
+                    **pg_kwargs,
+                )
+                if not verdict.allowed:
+                    if verdict.reason == "history_unavailable":
+                        return "gate_unavailable"
+                    if verdict.reason == "invalid_order":
+                        return "invalid_order"
+                    return "profit_guard"
+            elif not order_guard.check_math_profit_reference(
                 self._provider,
                 self.symbol,
                 side_u,
                 px,
                 margin_pct,
-                **self._build_profit_guard_kwargs(window_ref, regime_ctx, None, None, None, None, include_qty=False),
+                **pg_kwargs,
             ):
                 return "profit_guard"
         return None

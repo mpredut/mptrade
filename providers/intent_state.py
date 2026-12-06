@@ -366,6 +366,8 @@ def extract_intent_ttl_sec(data: Any) -> Optional[float]:
 
 _INVALIDATION_PX_KEYS: tuple[str, ...] = ("invalidation_px", "invalidation_price", "stop_loss_px")
 _TARGET_PX_KEYS: tuple[str, ...] = ("target_px", "take_profit_px", "tp_px")
+_INVALID_INVALIDATION_PX_KEY = "invalid_invalidation_px"
+_INVALID_TARGET_PX_KEY = "invalid_target_px"
 _HORIZON_MAX_HOURS: float = 720.0
 
 
@@ -402,6 +404,55 @@ def _parse_optional_plan_px(data: dict[str, Any], keys: tuple[str, ...]) -> Opti
         if val is not None:
             return round(val, 8)
     return None
+
+
+def extract_raw_intent_trade_plan_levels(
+    data: dict[str, Any],
+) -> tuple[Optional[float], Optional[float]]:
+    """Extract raw positive ``(invalidation_px, target_px)`` without dropping geometrically invalid levels."""
+    if not isinstance(data, dict):
+        return None, None
+    inv_px = _parse_optional_plan_px(data, (*_INVALIDATION_PX_KEYS, _INVALID_INVALIDATION_PX_KEY))
+    tgt_px = _parse_optional_plan_px(data, (*_TARGET_PX_KEYS, _INVALID_TARGET_PX_KEY))
+    return inv_px, tgt_px
+
+
+def sync_intent_trade_plan_levels(
+    target: dict[str, Any],
+    source: dict[str, Any],
+    *,
+    side: str = "",
+    ref_price: Optional[float] = None,
+) -> tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+    """Validate trade-plan levels against ``ref_price``, retaining invalid supplied levels for the EV/R:R guard."""
+    eff_side = normalize_side(side) or extract_intent_side(source)
+    raw_inv, raw_tgt = extract_raw_intent_trade_plan_levels(source)
+    probe = dict(source)
+    if raw_inv is not None:
+        probe["invalidation_px"] = raw_inv
+    if raw_tgt is not None:
+        probe["target_px"] = raw_tgt
+    inv_px, tgt_px = extract_intent_trade_plan_levels(probe, side=eff_side, ref_price=ref_price)
+    keep_invalid = eff_side in ("BUY", "SELL")
+    if inv_px is not None:
+        target["invalidation_px"] = inv_px
+        target.pop(_INVALID_INVALIDATION_PX_KEY, None)
+    else:
+        target.pop("invalidation_px", None)
+        if keep_invalid and raw_inv is not None:
+            target[_INVALID_INVALIDATION_PX_KEY] = raw_inv
+        else:
+            target.pop(_INVALID_INVALIDATION_PX_KEY, None)
+    if tgt_px is not None:
+        target["target_px"] = tgt_px
+        target.pop(_INVALID_TARGET_PX_KEY, None)
+    else:
+        target.pop("target_px", None)
+        if keep_invalid and raw_tgt is not None:
+            target[_INVALID_TARGET_PX_KEY] = raw_tgt
+        else:
+            target.pop(_INVALID_TARGET_PX_KEY, None)
+    return inv_px, tgt_px, raw_inv, raw_tgt
 
 
 def extract_intent_trade_plan_levels(
@@ -606,15 +657,7 @@ def normalize_trading_decisions(plan: dict[str, Any]) -> list[dict[str, Any]]:
             d["order_type"] = order_type
             if limit_px is not None and order_type == "LIMIT":
                 d["limit_price"] = limit_px
-            inv_px, tgt_px = extract_intent_trade_plan_levels(d, side=raw_side, ref_price=limit_px)
-            if inv_px is not None:
-                d["invalidation_px"] = inv_px
-            elif "invalidation_px" in d:
-                d.pop("invalidation_px", None)
-            if tgt_px is not None:
-                d["target_px"] = tgt_px
-            elif "target_px" in d:
-                d.pop("target_px", None)
+            sync_intent_trade_plan_levels(d, d, side=raw_side, ref_price=limit_px)
             if (hor_h := extract_intent_horizon_hours(d)) is not None:
                 d["horizon_h"] = hor_h
             elif "horizon_h" in d:
@@ -781,7 +824,6 @@ def validate_and_build_intent_dict(
     thesis = clean_scalar_str(decision.get("thesis")) or ""
     order_type = extract_intent_order_type(decision)
     limit_px = extract_intent_limit_price(decision, default=None) if order_type == "LIMIT" else None
-    inv_px, tgt_px = extract_intent_trade_plan_levels(decision, side=side, ref_price=limit_px)
     replace_open = _parse_bool_flag(decision.get("replace_open_orders"), default=False)
     cancel_bot_open = _parse_bool_flag(decision.get("cancel_bot_open_orders"), default=False)
     cancel_oids = extract_intent_cancel_order_ids(decision)
@@ -803,10 +845,7 @@ def validate_and_build_intent_dict(
         "created_by": clean_scalar_str(source) or "",
         "history": [],
     }
-    if inv_px is not None:
-        rec["invalidation_px"] = inv_px
-    if tgt_px is not None:
-        rec["target_px"] = tgt_px
+    sync_intent_trade_plan_levels(rec, decision, side=side, ref_price=limit_px)
     if (hor_h := extract_intent_horizon_hours(decision)) is not None:
         rec["horizon_h"] = hor_h
     if order_type == "LIMIT" and (ttl_s := extract_intent_ttl_sec(decision)) is not None:
@@ -1090,7 +1129,9 @@ __all__ = [
     "extract_intent_side",
     "extract_intent_timestamp_s",
     "extract_intent_trade_plan_levels",
+    "extract_raw_intent_trade_plan_levels",
     "extract_intent_ttl_sec",
+    "sync_intent_trade_plan_levels",
     "generate_unique_intent_id",
     "has_explicit_market_order_type",
     "intent_venue_client_order_ids",

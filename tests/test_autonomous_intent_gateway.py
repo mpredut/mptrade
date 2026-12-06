@@ -7464,15 +7464,11 @@ def test_gateway_resolves_risk_budget_from_all_buyers_fills_and_nav(temp_workspa
     inst.orders.assert_called_once_with("BUY", 86400.0)
     assert budget["used_usd"] == pytest.approx(4200.0) and budget["left_usd"] == pytest.approx(971.7)
     assert budget["underwater"] is True
-    # A failed venue open-order scan only drops the resting-bid refinement; fills and NAV still bind
+    # A failed venue open-order scan hides resting bids, so the budget is unavailable (the lane fails closed on BUY)
     inst.open_orders.side_effect = RuntimeError("venue scan failed")
-    with patch(
-        "orchestratorTrade.autonomous_intent_gateway.load_and_evaluate_nav_drawdown",
-        return_value={"current_nav_usd": 17239.0},
-    ):
-        budget_no_scan = gw._resolve_symbol_risk_budget(inst, 52500.0, time.time())
-    assert budget_no_scan["used_usd"] == pytest.approx(3690.0) and budget_no_scan["underwater"] is True
-    # Unreadable fills or NAV make the budget unavailable (the lane then fails closed on BUY)
+    assert gw._resolve_symbol_risk_budget(inst, 52500.0, time.time()) is None
+    inst.open_orders.side_effect = None
+    # Unreadable fills or NAV make the budget unavailable as well
     inst.orders.side_effect = RuntimeError("order cache not ready")
     assert gw._resolve_symbol_risk_budget(inst, 52500.0, time.time()) is None
 

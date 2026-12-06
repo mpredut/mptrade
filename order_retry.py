@@ -12,7 +12,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from botcore import (
     FileLock,
@@ -1830,9 +1830,12 @@ def discard_superseded_symbol_records(
     canceled_ids: Iterable[str] = (),
     ai_order_ids: Optional[set[str]] = None,
     include_bot_orders: bool = False,
+    only_bot_orders: bool = False,
     any_side: bool = False,
     cancel_fn_is_mock: bool = False,
     provider_name: Optional[str] = None,
+    target_order_ids: Optional[Iterable[str]] = None,
+    non_ai_cancel_filter: Optional[Callable[[Optional[dict[str, Any]], str], bool]] = None,
 ) -> list[str]:
     """Atomically discard superseded ``submit_pending`` / ``awaiting_cancel`` retry records for ``symbol``."""
     sym_str = _canonical_queue_symbol(symbol)
@@ -1850,6 +1853,7 @@ def discard_superseded_symbol_records(
     if not any_side_b and want_side_u not in {"BUY", "SELL"}:
         return []
     include_bots_b = _parse_bool_flag(include_bot_orders, False)
+    only_bots_b = _parse_bool_flag(only_bot_orders, False)
     is_mock_b = _parse_bool_flag(cancel_fn_is_mock, False)
     default_q = os.path.abspath(resolve_queue_filepath(_DEFAULT_QUEUE_FILE))
     active_q = os.path.abspath(resolve_queue_filepath())
@@ -1857,11 +1861,17 @@ def discard_superseded_symbol_records(
         return []
     canceled_set = _clean_id_set(canceled_ids)
     ai_oids = _clean_id_set(ai_order_ids)
+    targeted_lc: Optional[set[str]] = (
+        {tid.lower() for tid in _clean_id_set(target_order_ids)}
+        if target_order_ids is not None
+        else None
+    )
 
     def _matches_superseded(rec: object) -> bool:
         if not isinstance(rec, dict) or _canonical_queue_symbol(rec.get("symbol")) != sym_str:
             return False
-        if not clean_order_id(rec.get("id")):
+        rec_id = clean_order_id(rec.get("id"))
+        if not rec_id:
             return False
         if want_prov:
             rec_prov = normalize_venue_name(clean_scalar_str(rec.get("provider_name")), default="")
@@ -1875,13 +1885,29 @@ def discard_superseded_symbol_records(
         rec_side = normalize_side(rec.get("side"))
         if not any_side_b and rec_side != want_side_u:
             return False
+        rec_cid = record_client_order_id(rec) or ""
+        if targeted_lc is not None:
+            rec_rep_oid = extract_order_id(rec.get("replaces_order_id"), default="") or ""
+            rec_refs_lc = {
+                ref.lower()
+                for ref in (rec_id, rec_oid, rec_cid, rec_rep_oid)
+                if ref
+            }
+            if not (rec_refs_lc & targeted_lc):
+                return False
         rec_probe = {
             "orderId": rec_oid,
-            "clientOrderId": record_client_order_id(rec) or clean_order_id(rec.get("prefix")) or "",
+            "clientOrderId": rec_cid or clean_order_id(rec.get("prefix")) or "",
             "intent_id": clean_order_id(rec.get("intent_id")) or "",
         }
-        is_ai_rec = rc.resolve_order_actor(rec_probe, ai_oids) == "AI"
-        return bool(is_ai_rec or include_bots_b)
+        is_ai_rec = rc.resolve_order_actor(rec_probe, ai_oids, venue=want_prov or None, symbol=sym_str) == "AI"
+        if is_ai_rec:
+            return not only_bots_b
+        if not include_bots_b:
+            return False
+        if callable(non_ai_cancel_filter) and not non_ai_cancel_filter(rec, rec_side):
+            return False
+        return True
 
     removed = _remove_matching_locked(_matches_superseded)
     return [rid for rec in removed if (rid := clean_order_id(rec.get("id")))]
