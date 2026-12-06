@@ -1001,8 +1001,13 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                     "and update HL_SECRET_KEY in hyperliquid/.env."
                 ),
             }
-        valid_until_raw = safe_pos_float(matched.get("validUntil"), default=None)
-        if valid_until_raw is None:
+        expiry = self.classify_credential_expiry(
+            matched.get("validUntil"),
+            now_ts=eff_now,
+            warn_days=warn_days,
+            critical_days=critical_days,
+        )
+        if expiry is None:
             return {
                 "venue": "hyperliquid",
                 "status": "ok",
@@ -1012,8 +1017,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                 "account_address": acct_addr,
                 "agent_name": clean_scalar_str(matched.get("name")) or "",
             }
-        valid_until_s = valid_until_raw / 1000.0 if valid_until_raw > 1e11 else valid_until_raw
-        remaining_days = (valid_until_s - eff_now) / 86400.0
+        exp_status, exp_severity, exp_alert, remaining_days, valid_until_s = expiry
         agent_name = clean_scalar_str(matched.get("name")) or "unnamed"
         base_info: dict[str, Any] = {
             "venue": "hyperliquid",
@@ -1021,39 +1025,37 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             "account_address": acct_addr,
             "agent_name": agent_name,
             "valid_until_ts": valid_until_s,
-            "remaining_days": round(remaining_days, 1),
+            "remaining_days": remaining_days,
         }
-        warn_d = safe_pos_float(warn_days, default=14.0) or 14.0
-        crit_d = safe_pos_float(critical_days, default=3.0) or 3.0
-        if remaining_days <= 0.0:
+        if exp_status == "expired":
             return {
                 **base_info,
-                "status": "expired",
-                "severity": "critical",
-                "alert": True,
+                "status": exp_status,
+                "severity": exp_severity,
+                "alert": exp_alert,
                 "message": (
                     f"Hyperliquid API agent '{agent_name}' ({signer_addr}) has EXPIRED. "
                     "Re-authorize a new 180-day API wallet at app.hyperliquid.xyz/API "
                     "and update HL_SECRET_KEY in hyperliquid/.env."
                 ),
             }
-        if remaining_days <= crit_d:
+        if exp_status == "critical":
             return {
                 **base_info,
-                "status": "critical",
-                "severity": "critical",
-                "alert": True,
+                "status": exp_status,
+                "severity": exp_severity,
+                "alert": exp_alert,
                 "message": (
                     f"Hyperliquid API agent '{agent_name}' ({signer_addr}) expires in {remaining_days:.1f} day(s). "
                     "Renew at app.hyperliquid.xyz/API and update HL_SECRET_KEY in hyperliquid/.env before trading halts."
                 ),
             }
-        if remaining_days <= warn_d:
+        if exp_status == "expiring_soon":
             return {
                 **base_info,
-                "status": "expiring_soon",
-                "severity": "warning",
-                "alert": True,
+                "status": exp_status,
+                "severity": exp_severity,
+                "alert": exp_alert,
                 "message": (
                     f"Hyperliquid API agent '{agent_name}' ({signer_addr}) expires in {remaining_days:.1f} day(s). "
                     "Plan renewal at app.hyperliquid.xyz/API and update HL_SECRET_KEY in hyperliquid/.env."

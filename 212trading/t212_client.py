@@ -879,3 +879,14 @@ class T212Client:
         """Return account cash breakdown (free, invested, blocked, total) in account base currency."""
         res = self._read_cached("_cash_cache", "/equity/account/cash", "account cash", expect_type=dict)
         return res if isinstance(res, dict) else None
+
+    def check_auth_status(self) -> tuple[int, dict | None]:
+        """Run one lightweight authenticated read (GET /equity/account/info) returning ``(http_status, data)``."""
+        status, body = http_get(f"{self.base}/equity/account/info", headers=self._headers("_auth_info"))
+        if status != 200 or not body:
+            return status, None
+        try:
+            data = parse_json_payload(body)
+        except ValueError:
+            return status, None
+        return status, (data if isinstance(data, dict) else None)

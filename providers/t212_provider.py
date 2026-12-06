@@ -67,7 +67,7 @@ from .strategy_executor import (
     PairPrecision,
     SubmissionRefused,
 )
-from credentials import t212_credentials
+from credentials import CredentialConfigurationError, CredentialProfileMissingError, t212_credentials
 from instrument_registry import venue_for_symbol
 
 _T212_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "212trading")
@@ -974,6 +974,90 @@ class T212Provider(MarketDataProvider):
         md = importlib.import_module("212trading.market_data")
         sym_clean = canonical_base_asset(symbol) or str(symbol or "").strip()
         return md._chart(sym_clean, rng=rng, interval=interval)
+
+    def check_execution_auth_health(
+        self,
+        *,
+        warn_days: float = 14.0,
+        critical_days: float = 3.0,
+        now_ts: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Verify Trading 212 API credentials via one lightweight GET /equity/account/info probe."""
+        del warn_days, critical_days, now_ts
+        try:
+            cli = self._client()
+        except (CredentialConfigurationError, CredentialProfileMissingError) as exc:
+            return {
+                "venue": "t212",
+                "status": "invalid_key",
+                "severity": "critical",
+                "alert": True,
+                "message": (
+                    f"Trading 212 API credentials are missing or incomplete ({exc}). "
+                    "Verify T212_API_KEY and T212_API_SECRET in 212trading/.env."
+                ),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "venue": "t212",
+                "status": "check_error",
+                "severity": "ok",
+                "alert": False,
+                "message": f"Trading 212 client initialization error: {exc}",
+            }
+        auth_fn = getattr(cli, "check_auth_status", None)
+        if not callable(auth_fn):
+            return {
+                "venue": "t212",
+                "status": "check_error",
+                "severity": "ok",
+                "alert": False,
+                "message": "Trading 212 client check_auth_status() unavailable.",
+            }
+        try:
+            status_code, info = auth_fn()
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "venue": "t212",
+                "status": "check_error",
+                "severity": "ok",
+                "alert": False,
+                "message": f"Trading 212 auth probe error: {exc}",
+            }
+        if status_code in (401, 403):
+            return {
+                "venue": "t212",
+                "status": "auth_failed",
+                "severity": "critical",
+                "alert": True,
+                "http_status": status_code,
+                "message": (
+                    f"Trading 212 API key rejected (HTTP {status_code}). "
+                    "Verify or regenerate the API key in Trading 212 Settings -> API and update 212trading/.env."
+                ),
+            }
+        if status_code == 200:
+            out: dict[str, Any] = {
+                "venue": "t212",
+                "status": "ok",
+                "severity": "ok",
+                "alert": False,
+                "env": getattr(cli, "env", ""),
+            }
+            if isinstance(info, dict):
+                if (ccy := clean_upper_scalar(info.get("currencyCode"))) is not None:
+                    out["currency_code"] = ccy
+                if info.get("id") is not None:
+                    out["account_id"] = info.get("id")
+            return out
+        return {
+            "venue": "t212",
+            "status": "check_error",
+            "severity": "ok",
+            "alert": False,
+            "http_status": status_code,
+            "message": f"Trading 212 auth probe returned HTTP {status_code} (transient/rate-limited).",
+        }
 
     def pair_precision(self, symbol: str) -> Optional[PairPrecision]:
         if (sym_clean := clean_scalar_str(symbol)) is None:

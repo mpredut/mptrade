@@ -1128,6 +1128,12 @@ def _format_sre_and_fleet_section(
                 if sv.get("resource_watchdog_offenders")
                 else ""
             )
+            + (
+                "\n- Credentials & Subscription Expiry Alerts (requires human renewal; do NOT patch code or loop-restart fleet): "
+                f"{_format_compact_kv_value(sv['credentials_health_alerts'])}"
+                if sv.get("credentials_health_alerts")
+                else ""
+            )
         )
         cat = sv.get("llm_catalog_audit") if isinstance(sv.get("llm_catalog_audit"), dict) else None
         if cat:

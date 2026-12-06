@@ -13,27 +13,10 @@ if _ROOT not in sys.path:
 from botcore import add_store_true_cli_args, single_instance
 import instrument_registry as sym
 import monitororder as mo
-from notify_engine import ntfyapi as alert
 from order_executor.engine import OrderExecutorEngine
 import order_retry as oq
 import order_retry_worker as orw
 from providers.market_api import api as mkt
-
-
-def _notify_execution_auth_alert(report: dict) -> None:
-    """Deliver venue execution credential / agent-wallet expiry alerts via ntfy + email."""
-    venue = str(report.get("venue") or "venue").upper()
-    status = str(report.get("status") or "warning").upper()
-    message = str(report.get("message") or f"{venue} execution auth check reported {status}")
-    rem_days = report.get("remaining_days")
-    suffix = f" ({rem_days}d left)" if rem_days is not None else ""
-    alert.notify(
-        title=f"AUTH ALERT {venue} API wallet: {status}{suffix}",
-        body=message,
-        source="order_executor",
-        symbol=venue,
-        email=True,
-    )
 
 
 def build_default_engine(*, emit_legacy_heartbeats: bool = True) -> OrderExecutorEngine:
@@ -44,7 +27,6 @@ def build_default_engine(*, emit_legacy_heartbeats: bool = True) -> OrderExecuto
         retry_worker_mod=orw,
         monitor_mod=mo,
         symbols_fn=sym.monitored_order_symbols,
-        auth_alert_fn=_notify_execution_auth_alert,
         emit_legacy_heartbeats=emit_legacy_heartbeats,
     )
 

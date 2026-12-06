@@ -498,9 +498,13 @@ def test_step_5b1_hl_ui_manual_order_without_cloid_uses_half_percent_band(tmp_pa
     monitororder.reset_monitororder_state_for_test()
 
 
-def test_step_5b1_hl_agent_wallet_expiry_health_and_email_alert(monkeypatch) -> None:
-    """HyperliquidProvider.check_execution_auth_health detects invalid/missing/expiring keys and triggers email+ntfy."""
-    import order_executor_worker as oew
+def test_step_5b1_hl_agent_wallet_expiry_health_and_email_alert(monkeypatch, tmp_path) -> None:
+    """HyperliquidProvider.check_execution_auth_health detects invalid/missing/expiring keys via decoupled credentials monitor."""
+    from orchestratorOS.admin import monitor_credentials_health as mch
+    from orchestratorOS.lib.credentials_health import (
+        AllVenuesCredentialProbe,
+        run_credentials_health_check,
+    )
     from providers.hyperliquid_provider import HyperliquidProvider
 
     now_s = 1_796_570_000.0
@@ -564,15 +568,16 @@ def test_step_5b1_hl_agent_wallet_expiry_health_and_email_alert(monkeypatch) -> 
     assert rep_ok["status"] == "ok"
     assert rep_ok["alert"] is False
 
-    # 6. OrderExecutorEngine dispatches alert on startup cycle, throttles duplicates, and worker sends email=True
-    dispatched: list[dict] = []
-    _mock_agents([{
-        "name": "mptrade",
-        "address": "0x1ea400f6aebe6cc35544fde4b21ff8b99981e540",
-        "validUntil": int((now_s + 10.0 * 86400.0) * 1000),
-    }])
+    # 6. OrderExecutorEngine is decoupled from auth probing; monitor_credentials_health owns scheduling + email=True
+    auth_calls = 0
+
+    def _counting_check(**kw):
+        nonlocal auth_calls
+        auth_calls += 1
+        return hp.check_execution_auth_health(**kw)
+
     engine = OrderExecutorEngine(
-        mkt_api=SimpleNamespace(stop=False, providers=lambda: [hp]),
+        mkt_api=SimpleNamespace(stop=False, providers=lambda: [SimpleNamespace(name="Hyperliquid", check_execution_auth_health=_counting_check)]),
         retry_mod=SimpleNamespace(RETRY_ENABLED=False),
         retry_worker_mod=SimpleNamespace(WORKER_POLL_SEC=30.0),
         monitor_mod=SimpleNamespace(
@@ -582,17 +587,42 @@ def test_step_5b1_hl_agent_wallet_expiry_health_and_email_alert(monkeypatch) -> 
         ),
         symbols_fn=lambda: (),
         heartbeat_fn=lambda *a, **kw: None,
-        auth_alert_fn=dispatched.append,
-        auth_check_interval_sec=3600.0,
     )
     engine.run_cycle(now=now_s)
-    engine.run_cycle(now=now_s + 7200.0)  # Re-checked after 2h, but warning cooldown is 24h -> throttled!
+    assert auth_calls == 0
+
+    dispatched: list[dict] = []
+    _mock_agents([{
+        "name": "mptrade",
+        "address": "0x1ea400f6aebe6cc35544fde4b21ff8b99981e540",
+        "validUntil": int((now_s + 10.0 * 86400.0) * 1000),
+    }])
+    cfg_map = {
+        "CREDENTIALS_HEALTH_ENABLED": True,
+        "CREDENTIALS_HEALTH_INTERVAL_SEC": 3600,
+        "CREDENTIALS_EXPIRY_WARN_DAYS": 14,
+        "CREDENTIALS_EXPIRY_CRITICAL_DAYS": 3,
+        "PIA_API_BASE_URL": "https://www.privateinternetaccess.com/api/client/v2",
+    }
+    state_file = tmp_path / "statedb" / "system" / "credentials_health_state.json"
+    probe = AllVenuesCredentialProbe(providers_fn=lambda: [hp])
+    run_credentials_health_check(
+        str(tmp_path), now_ts=now_s, cfg=cfg_map, probes=[probe],
+        event_handler=dispatched.append, state_path=state_file,
+    )
+    run_credentials_health_check(
+        str(tmp_path), now_ts=now_s + 7200.0, cfg=cfg_map, probes=[probe],
+        event_handler=dispatched.append, state_path=state_file,
+    )  # Re-checked after 2h, but warning cooldown is 4*interval = 4h -> throttled!
     assert len(dispatched) == 1
-    engine.run_cycle(now=now_s + 90000.0)  # Past 24h cooldown -> alerts again!
+    run_credentials_health_check(
+        str(tmp_path), now_ts=now_s + 20000.0, cfg=cfg_map, probes=[probe],
+        event_handler=dispatched.append, state_path=state_file,
+    )  # Past warning cooldown -> alerts again!
     assert len(dispatched) == 2
 
-    with patch.object(oew.alert, "notify") as mock_notify:
-        oew._notify_execution_auth_alert(dispatched[0])
+    with patch.object(mch.ntfyapi, "notify") as mock_notify:
+        mch.dispatch_credential_health_alert(dispatched[0])
         mock_notify.assert_called_once()
         assert mock_notify.call_args.kwargs["email"] is True
         assert "HYPERLIQUID" in mock_notify.call_args.kwargs["title"]

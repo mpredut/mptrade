@@ -85,7 +85,7 @@ from cachepaths import (
     split_symbol_assets,
     symbol_quote_asset,
 )
-from credentials import CredentialProfileMissingError, kraken_credentials
+from credentials import CredentialConfigurationError, CredentialProfileMissingError, kraken_credentials
 from instrument_registry import (
     canonical_balance_asset_key,
     canonical_display_symbol,
@@ -1122,6 +1122,130 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
             "amend_id": clean_order_id(res.get("amend_id")),
             "amended_in_place": True,
         }
+
+    @staticmethod
+    def _is_kraken_auth_error(exc: Exception) -> bool:
+        low = str(exc).lower()
+        return any(
+            tok in low
+            for tok in (
+                "eapi:invalid key",
+                "eapi:invalid signature",
+                "eapi:key expired",
+                "egeneral:permission denied",
+                "http 401",
+                "http 403",
+            )
+        )
+
+    def check_execution_auth_health(
+        self,
+        *,
+        warn_days: float = 14.0,
+        critical_days: float = 3.0,
+        now_ts: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Verify configured Kraken API key profile(s) via one serialized lightweight private Balance probe."""
+        del warn_days, critical_days, now_ts
+        checked_profiles: List[str] = []
+        if self._cli is not None:
+            try:
+                self._cli.balance()
+                return {
+                    "venue": "kraken",
+                    "status": "ok",
+                    "severity": "ok",
+                    "alert": False,
+                    "checked_profiles": ["injected"],
+                }
+            except Exception as exc:  # noqa: BLE001
+                if self._is_kraken_auth_error(exc):
+                    return {
+                        "venue": "kraken",
+                        "status": "auth_failed",
+                        "severity": "critical",
+                        "alert": True,
+                        "message": (
+                            f"Kraken API authentication failed ({exc}). "
+                            "Verify API key/secret validity, expiry, and permissions in Kraken Settings -> API and kraken/.env."
+                        ),
+                    }
+                return {
+                    "venue": "kraken",
+                    "status": "check_error",
+                    "severity": "ok",
+                    "alert": False,
+                    "message": f"Kraken Balance auth probe failed transiently: {exc}",
+                }
+
+        values = env_values_map(
+            _KRAKEN_DIR,
+            (
+                "KRAKEN_API_KEY", "KRAKEN_API_SECRET",
+                "KRAKEN_API_KEY_SPARE", "KRAKEN_API_SECRET_SPARE",
+                "KRAKEN_API_KEY_BOT", "KRAKEN_API_SECRET_BOT",
+                "KRAKEN_API_KEY_TRANSFER", "KRAKEN_API_SECRET_TRANSFER",
+            ),
+        )
+        roles_to_check: List[str] = ["fleet"]
+        if (clean_scalar_str(values.get("KRAKEN_API_KEY_TRANSFER")) or "") or (
+            clean_scalar_str(values.get("KRAKEN_API_SECRET_TRANSFER")) or ""
+        ):
+            roles_to_check.append("transfer")
+
+        transient_errors: List[str] = []
+        for role in roles_to_check:
+            try:
+                creds = kraken_credentials(role, values=values)
+            except (CredentialConfigurationError, CredentialProfileMissingError) as exc:
+                return {
+                    "venue": "kraken",
+                    "profile": role,
+                    "status": "invalid_key",
+                    "severity": "critical",
+                    "alert": True,
+                    "message": (
+                        f"Kraken '{role}' credentials are missing or incomplete ({exc}). "
+                        "Verify Kraken API key/secret entries in kraken/.env."
+                    ),
+                }
+            try:
+                cli = self.build_client(creds.key, creds.secret)
+                cli.balance()
+                checked_profiles.append(creds.profile)
+            except Exception as exc:  # noqa: BLE001
+                if self._is_kraken_auth_error(exc):
+                    return {
+                        "venue": "kraken",
+                        "profile": creds.profile,
+                        "status": "auth_failed",
+                        "severity": "critical",
+                        "alert": True,
+                        "message": (
+                            f"Kraken '{creds.profile}' API key rejected ({exc}). "
+                            "Verify key expiry, permissions, and secrets in Kraken Settings -> API and kraken/.env."
+                        ),
+                    }
+                transient_errors.append(f"{creds.profile}: {exc}")
+
+        if transient_errors and not checked_profiles:
+            return {
+                "venue": "kraken",
+                "status": "check_error",
+                "severity": "ok",
+                "alert": False,
+                "message": f"Kraken auth probe transient error: {'; '.join(transient_errors)}",
+            }
+        out: dict[str, Any] = {
+            "venue": "kraken",
+            "status": "ok",
+            "severity": "ok",
+            "alert": False,
+            "checked_profiles": checked_profiles,
+        }
+        if transient_errors:
+            out["partial_check_errors"] = transient_errors
+        return out
 
     def pair_precision(self, symbol: str) -> Optional[PairPrecision]:
         try:

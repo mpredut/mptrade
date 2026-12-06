@@ -578,6 +578,156 @@ class BinanceProvider(MarketDataProvider):
         return fee_cap_quantity(available_qty, _po.PLACE_ORDER_FEE_PCT)
 
     # -- StrategyExecutor contract. --------------------------------------------
+    def check_execution_auth_health(
+        self,
+        *,
+        warn_days: float = 14.0,
+        critical_days: float = 3.0,
+        now_ts: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Verify Binance REST API key, IP whitelist, trading authority expiry, and Ed25519 WS key."""
+        eff_now = safe_pos_float(now_ts, default=None) or time.time()
+        try:
+            bapi_mod = _get_bapi()
+            client = getattr(bapi_mod, "client", None)
+        except Exception as exc:  # noqa: BLE001
+            cls_name = type(exc).__name__
+            if cls_name in ("CredentialConfigurationError", "CredentialProfileMissingError"):
+                return {
+                    "venue": "binance",
+                    "status": "invalid_key",
+                    "severity": "critical",
+                    "alert": True,
+                    "message": (
+                        f"Binance REST API credentials are missing or incomplete ({exc}). "
+                        "Verify BINANCE_API_KEY and BINANCE_API_SECRET in binance_api/.env."
+                    ),
+                }
+            return {
+                "venue": "binance",
+                "status": "check_error",
+                "severity": "ok",
+                "alert": False,
+                "message": f"Binance client initialization error: {exc}",
+            }
+        restrictions_fn = getattr(client, "get_account_api_restrictions", None)
+        if not callable(restrictions_fn):
+            return {
+                "venue": "binance",
+                "status": "check_error",
+                "severity": "ok",
+                "alert": False,
+                "message": "Binance client get_account_api_restrictions() unavailable.",
+            }
+        try:
+            info = restrictions_fn()
+        except Exception as exc:  # noqa: BLE001
+            exc_code = getattr(exc, "code", None)
+            exc_low = str(exc).lower()
+            is_auth_err = exc_code in (-2015, -2014, -2008, -1022) or any(
+                tok in exc_low
+                for tok in ("-2015", "-2014", "-2008", "-1022", "invalid api-key", "api-key format invalid", "http 401", "http 403")
+            )
+            if is_auth_err:
+                return {
+                    "venue": "binance",
+                    "status": "auth_failed",
+                    "severity": "critical",
+                    "alert": True,
+                    "message": (
+                        f"Binance API authentication or IP whitelist failed ({exc}). "
+                        "Verify BINANCE_API_KEY/BINANCE_API_SECRET in binance_api/.env and confirm PIA Dedicated IP whitelist."
+                    ),
+                }
+            return {
+                "venue": "binance",
+                "status": "check_error",
+                "severity": "ok",
+                "alert": False,
+                "message": f"Binance apiRestrictions query failed: {exc}",
+            }
+        if not isinstance(info, dict):
+            return {
+                "venue": "binance",
+                "status": "check_error",
+                "severity": "ok",
+                "alert": False,
+                "message": "Binance apiRestrictions returned non-dict payload.",
+            }
+        ip_restrict = _parse_bool_flag(info.get("ipRestrict"), False)
+        spot_raw = info.get("enableSpotAndMarginTrading")
+        spot_enabled = _parse_bool_flag(spot_raw, True) if spot_raw is not None else True
+        base_info: dict[str, Any] = {
+            "venue": "binance",
+            "ip_restrict": ip_restrict,
+            "spot_trading_enabled": spot_enabled,
+        }
+        if not spot_enabled:
+            return {
+                **base_info,
+                "status": "permission_error",
+                "severity": "critical",
+                "alert": True,
+                "message": (
+                    "Binance API key has Spot & Margin trading permission DISABLED. "
+                    "Re-enable Spot trading in Binance API Management."
+                ),
+            }
+        expiry = self.classify_credential_expiry(
+            info.get("tradingAuthorityExpirationTime"),
+            now_ts=eff_now,
+            warn_days=warn_days,
+            critical_days=critical_days,
+        )
+        if expiry is not None:
+            exp_status, exp_severity, exp_alert, remaining_days, valid_until_s = expiry
+            base_info["valid_until_ts"] = valid_until_s
+            base_info["remaining_days"] = remaining_days
+            if exp_alert:
+                if exp_status == "expired":
+                    msg = (
+                        "Binance API key trading authority has EXPIRED (90-day unrestricted-IP limit). "
+                        "Renew permissions or enable IP restriction with the PIA Dedicated IP in Binance API Management."
+                    )
+                else:
+                    msg = (
+                        f"Binance API key trading authority expires in {remaining_days:.1f} day(s) "
+                        f"(ipRestrict={ip_restrict}). Renew or restrict to the PIA Dedicated IP before trading halts."
+                    )
+                return {
+                    **base_info,
+                    "status": exp_status,
+                    "severity": exp_severity,
+                    "alert": True,
+                    "message": msg,
+                }
+        # Verify local Ed25519 WS signing key when BINANCE_API_KEY_WS is configured.
+        ws_key_ok: Optional[bool] = None
+        try:
+            creds_mod = importlib.import_module("credentials")
+            ws_api_key = clean_scalar_str(getattr(creds_mod, "api_key_ws", "")) or ""
+            if ws_api_key:
+                http_mod = importlib.import_module("core.http")
+                signing_key = http_mod._load_ed25519_signing_key()
+                ws_key_ok = signing_key is not None
+                if not ws_key_ok:
+                    return {
+                        **base_info,
+                        "ws_ed25519_ok": False,
+                        "status": "invalid_key",
+                        "severity": "critical",
+                        "alert": True,
+                        "message": (
+                            "Binance BINANCE_API_KEY_WS is configured, but keys/ed25519_private.pem could not be loaded. "
+                            "Restore or regenerate the Ed25519 User-Data WebSocket key."
+                        ),
+                    }
+        except Exception:
+            ws_key_ok = None
+        if ws_key_ok is not None:
+            base_info["ws_ed25519_ok"] = ws_key_ok
+        return {**base_info, "status": "ok", "severity": "ok", "alert": False}
+
     def pair_precision(self, symbol: str):
         try:
             rules = BinanceOrderRules.from_symbol_info(_get_bapi().client.get_symbol_info(symbol))

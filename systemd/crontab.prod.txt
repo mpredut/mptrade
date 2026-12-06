@@ -20,6 +20,8 @@ SHELL=/bin/bash
 12 */4 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.venue_fee_maintenance.lock /usr/bin/timeout 90 ./orchestratorOS/run_python.sh orchestratorOS/admin/maintain_venue_fees.py >> logs/venue_fee_maintenance.log 2>&1
 # 4-hour LLM model catalog, OAuth token/credit probe & primary-model latency recovery monitor
 18 */4 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.llm_model_monitor.lock /usr/bin/timeout 120 ./orchestratorOS/run_python.sh orchestratorOS/admin/monitor_llm_models.py >> logs/llm_model_monitor.log 2>&1
+# 6-hour read-only venue API credentials/agent-wallet & PIA VPN subscription/DIP expiry monitor
+24 */6 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.credentials_health_monitor.lock /usr/bin/timeout 90 ./orchestratorOS/run_python.sh orchestratorOS/admin/monitor_credentials_health.py >> logs/credentials_health_monitor.log 2>&1
 # Nightly technical audit + verified self-heal on the permanent auto_technical_repair thread (never trades).
 # Outer timeout budgets primary + one fallback LLM hard wait (2 * 240 * 3 + 60 = 1500s): the audit runs once
 # daily with no cadence pressure, so a fallback killed by a tight 780s cap loses the whole day's audit.

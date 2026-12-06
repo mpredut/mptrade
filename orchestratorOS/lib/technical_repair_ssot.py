@@ -80,6 +80,7 @@ from intelligence.sentiment.llm_quota_router import is_degraded_trading_model
 import notify_engine.ntfyapi as _ntfyapi
 import notify_engine.ntfypolicy as _ntfypolicy
 from orchestratorOS.agy.paths import resolve_agy_bot_bin
+from orchestratorOS.lib.credentials_health import read_degraded_credentials_summary
 from providers.intent_state import decision_has_cancel_directive, normalize_trading_decisions
 import providers.venue_metadata as _venue_metadata  # noqa: F401 -- registers venue clock probes with core.clock_sync
 from state_io import (
@@ -1114,6 +1115,14 @@ def gather_system_and_vpn_telemetry(
         pass
     if llm_cat := audit_llm_model_catalog_and_binaries(workspace_dir):
         sys_vpn["llm_catalog_audit"] = llm_cat
+    try:
+        if cred_alerts := read_degraded_credentials_summary(
+            workspace_dir,
+            read_json_fn=_resolve_repair_json_reader(),
+        ):
+            sys_vpn["credentials_health_alerts"] = cred_alerts
+    except Exception:
+        pass
     return sys_vpn
 
 

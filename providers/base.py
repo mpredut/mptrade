@@ -615,6 +615,32 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         """Return normalized pair precision and limits, or None if unavailable."""
         return None
 
+    @staticmethod
+    def classify_credential_expiry(
+        valid_until_ts: Any,
+        *,
+        now_ts: Optional[float] = None,
+        warn_days: float = 14.0,
+        critical_days: float = 3.0,
+    ) -> Optional[tuple[str, str, bool, float, float]]:
+        """Classify a Unix expiry timestamp (sec or ms) into ``(status, severity, alert, remaining_days, valid_until_s)``."""
+        raw = safe_pos_float(valid_until_ts, default=None)
+        if raw is None:
+            return None
+        eff_now = safe_pos_float(now_ts, default=None) or time.time()
+        valid_until_s = raw / 1000.0 if raw > 1e11 else raw
+        remaining_days = (valid_until_s - eff_now) / 86400.0
+        warn_d = safe_pos_float(warn_days, default=14.0) or 14.0
+        crit_d = safe_pos_float(critical_days, default=3.0) or 3.0
+        rem_round = round(remaining_days, 1)
+        if remaining_days <= 0.0:
+            return "expired", "critical", True, rem_round, valid_until_s
+        if remaining_days <= crit_d:
+            return "critical", "critical", True, rem_round, valid_until_s
+        if remaining_days <= warn_d:
+            return "expiring_soon", "warning", True, rem_round, valid_until_s
+        return "ok", "ok", False, rem_round, valid_until_s
+
     def check_execution_auth_health(
         self,
         *,

@@ -70,6 +70,7 @@ LLM_TOPIC_THREADS_FILENAME = "llm_topic_threads.json"
 NOTIFY_QUEUE_STATE_FILENAME = "notify_queue_state.json"
 NOTIFICATION_DELIVERY_STATE_FILENAME = "notification_delivery_state.json"
 OS_RESOURCES_WATCHDOG_STATE_FILENAME = "os_resources_watchdog_state.json"
+CREDENTIALS_HEALTH_STATE_FILENAME = "credentials_health_state.json"
 PRICE_WATCHER_STATE_FILENAME = "price_watcher_state.json"
 
 CACHE_ORDERBOOK_DEPTH_PREFIX = "orderbook_depth_"
@@ -412,12 +413,14 @@ STATEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
             "notify_queue.json",
             NOTIFICATION_DELIVERY_STATE_FILENAME,
             OS_RESOURCES_WATCHDOG_STATE_FILENAME,
+            CREDENTIALS_HEALTH_STATE_FILENAME,
         ),
         "prefixes": (
             "notify_queue_state.",
             "notify_queue.",
             "notification_delivery_state.",
             "os_resources_watchdog_state.",
+            "credentials_health_state.",
         ),
         "suffixes": (),
     },
