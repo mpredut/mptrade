@@ -74,6 +74,7 @@ from providers.order_ledger import (
     update_recently_closed,
 )
 from providers.order_ohlc_utils import extract_executed_qty, extract_orig_qty
+from providers.order_status_ssot import FILL_COMPLETE_QTY_RATIO
 from state_io import encode_json_payload, generation_file_lock
 from state_stores.order_retry_queue import OrderRetryQueueStore
 
@@ -481,10 +482,13 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                                 )
                                 stats["reconciled_open"] += 1
                         else:
-                            # Skip re-adopting stale open-cache entries that already completed or just closed (vid or cid/cloid).
-                            if any(
-                                tok in recently_closed
-                                for tok in closed_order_tokens(venue_key, symbol=sym_norm, vid=oid, cid=cid)
+                            # Skip re-adopting stale open-cache entries that already completed or just closed.
+                            # When a live open order carries a venue order ID (oid), only suppress if that vid
+                            # itself closed (or a prior FILLED closed the cid), never from an older failed/retried cid.
+                            vid_rc_toks = closed_order_tokens(venue_key, symbol=sym_norm, vid=oid)
+                            all_rc_toks = closed_order_tokens(venue_key, symbol=sym_norm, vid=oid, cid=cid)
+                            if any(tok in recently_closed for tok in vid_rc_toks) or any(
+                                f"filled:{tok}" in recently_closed for tok in all_rc_toks
                             ):
                                 continue
                             prior_fill = self._find_matching_fill(
@@ -642,7 +646,7 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                 if state in {OrderLedgerState.OPEN.value, OrderLedgerState.PARTIAL.value, OrderLedgerState.CANCELING.value}:
                     if symbol_absent_verified:
                         cur_fq, req_qty = safe_nonneg_float(rec.get("fq"), default=0.0) or 0.0, safe_pos_float(rec.get("qty"), default=None)
-                        if cur_fq > 0.0 and (req_qty is None or cur_fq >= req_qty * 0.9999):
+                        if cur_fq > 0.0 and (req_qty is None or cur_fq >= req_qty * FILL_COMPLETE_QTY_RATIO):
                             close_ev_type, close_reason = OrderEventType.RECONCILED_FILLED.value, "filled_and_absent_from_open"
                         else:
                             close_ev_type, close_reason = OrderEventType.RECONCILED_CANCELED.value, "absent_from_verified_open_book"

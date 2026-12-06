@@ -177,7 +177,7 @@ from providers.order_id_context import (
     resolve_order_owner,
 )
 from providers.order_ohlc_utils import extract_executed_qty, extract_remaining_qty
-from providers.order_status_ssot import NON_FILL_ORDER_STATUSES
+from providers.order_status_ssot import is_non_fill_order_status
 from providers.portfolio_state_store import resolve_kraken_trade_cache_position
 from providers.quantity import clamp_notional_to_wallet_balance, resolve_assets
 from providers.venue_fee_maintenance import build_persisted_venue_fee_resolver, read_persisted_venue_fee_spec
@@ -663,7 +663,7 @@ class AutonomousIntentGateway:
             if not extract_order_id(ord_item, default="") and not extract_client_order_id(ord_item, default=""):
                 continue
             ord_st = clean_upper_scalar(ord_item.get("status")) or ""
-            if ord_st in NON_FILL_ORDER_STATUSES:
+            if is_non_fill_order_status(ord_st):
                 continue
             actor = resolve_order_actor(ord_item, known_ai_order_ids=known_ai_oids, venue=inst_venue, symbol=inst.symbol)
             if actor not in actors:

@@ -2703,6 +2703,81 @@ def test_observe_only_3_3b_compression_and_aged_advisor_live_poc_labeling():
     assert "historical_summary(as_of -23.8m; use Sec 3 live px/POC)=" in sec1_poc
 
 
+def test_wave_c_attribution_preserves_ledger_owner_and_annual_low_uses_exec_price():
+    """Wave C: _evaluate_execution_audit_actors preserves OrderLedger owner for opaque/empty CIDs; annual low guard uses _extract_intent_exec_price."""
+    from providers.ai_attribution import _evaluate_execution_audit_actors
+    from providers.ai_survival_guard import evaluate_ai_annual_low_sell_guard
+
+    t0 = 1_796_000_000.0
+    res = _evaluate_execution_audit_actors(
+        [
+            {
+                "ts": t0 - 100.0,
+                "event": "order_terminal",
+                "venue": "hyperliquid",
+                "symbol": "HYPEUSDC",
+                "order_id": "hl-fill-1",
+                "client_order_id": "0x" + "12" * 16,
+                "owner": "tradeall",
+                "side": "BUY",
+                "status": "closed",
+                "venue_status": "FILLED",
+                "filled_qty": 2.0,
+                "price": 30.0,
+            },
+            {
+                "ts": t0 - 50.0,
+                "event": "order_terminal",
+                "venue": "t212",
+                "symbol": "NVDA_US_EQ",
+                "order_id": "t212-fill-1",
+                "client_order_id": "",
+                "owner": "assetguardian",
+                "side": "BUY",
+                "status": "closed",
+                "venue_status": "FILLED",
+                "filled_qty": 1.0,
+                "price": 150.0,
+            },
+        ],
+        known_ai_order_ids=set(),
+        cutoff_ts=t0 - 3600.0,
+        eff_now=t0,
+        scope="all",
+    )
+    assert res["by_actor"]["BOT"]["filled_orders"] == 2
+    assert "OTHER" not in res["by_actor"]
+    assert set(res["by_owner"].keys()) == {"tradeall", "assetguardian"}
+
+    # Annual low sell guard reads fill_px from history/execution_payload via _extract_intent_exec_price
+    past_buy = {
+        "intent_id": "buy-1",
+        "timestamp": t0 - 7200.0,
+        "venue": "binance",
+        "symbol": "BTCUSDC",
+        "decision": "BUY",
+        "status": "EXECUTED",
+        "fill_px": 100.0,
+        "execution_payload": {"orderId": "o-1", "status": "FILLED", "executedQty": "1.0", "avgPrice": "100.0"},
+    }
+    ok_low, reason_low, metrics_low = evaluate_ai_annual_low_sell_guard(
+        {"intent_id": "sell-1", "decision": "SELL", "symbol": "BTCUSDC", "venue": "binance", "confidence": 0.6},
+        [past_buy],
+        decision="SELL",
+        venue="binance",
+        symbol="BTCUSDC",
+        price=82.0,
+        spot_price=82.0,
+        low_52w=80.0,
+        high_52w=120.0,
+        confidence=0.6,
+        min_confidence=0.88,
+        max_pos52w_pct=15.0,
+    )
+    assert ok_low is False and "annual_low" in reason_low
+    assert metrics_low["ref_cost_px"] == pytest.approx(100.0)
+
+
 
 
 

@@ -685,6 +685,31 @@ def is_intelligence_master_off(margins: Dict[str, Any], *, require_key: bool = F
     return validate_guard_mode_cfg(margins["intelligence_guards_mode"], "intelligence_guards_mode") == "off"
 
 
+def resolve_cascaded_guard_mode(
+    margins: Mapping[str, Any],
+    *mode_keys: str,
+    include_master: bool = True,
+    optional_keys: frozenset[str] = frozenset(),
+) -> str:
+    """Validate and cascade guard modes from ``intelligence_guards_mode`` through ``mode_keys`` (off > shadow > enforce)."""
+    effective = "enforce"
+    if include_master and isinstance(margins, Mapping) and "intelligence_guards_mode" in margins:
+        master_m = validate_guard_mode_cfg(margins["intelligence_guards_mode"], "intelligence_guards_mode")
+        if master_m == "off":
+            return "off"
+        if master_m == "shadow":
+            effective = "shadow"
+    for key in mode_keys:
+        if key in optional_keys and key not in margins:
+            continue
+        k_mode = validate_guard_mode_cfg(margins[key], key)
+        if k_mode == "off":
+            return "off"
+        if k_mode == "shadow":
+            effective = "shadow"
+    return effective
+
+
 def preflight_intelligence_guard_entry(
     side: Any,
     *,
@@ -945,14 +970,13 @@ def resolve_effective_bypass_guards(
     margins: Optional[Dict[str, Any]] = None,
 ) -> set[str]:
     """Return normalized bypass guards unioning venue config, instrument config, and caller overrides."""
-    res = normalize_bypassed_guards(
-        bypass_guards=_venue_cfg(venue, "_bypass_guards", margins=margins)
-    )
-    if inst_bypass:
-        res |= normalize_bypassed_guards(bypass_guards=inst_bypass)
-    if bypass_guards:
-        res |= normalize_bypassed_guards(bypass_guards=bypass_guards)
-    return res
+    raw_tokens: list[str] = []
+    for src in (_venue_cfg(venue, "_bypass_guards", margins=margins), inst_bypass, bypass_guards):
+        if src:
+            raw_tokens.extend(BaseGuard._extract_raw_bypass_tokens(src))
+    if not raw_tokens:
+        return set()
+    return normalize_intel_bypass_with_qlimit2_subs(raw_tokens)[0]
 
 
 def _is_valid_regime_context(

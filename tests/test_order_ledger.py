@@ -2376,6 +2376,86 @@ def test_local_presubmit_defer_wait_and_deferrals_never_archive_as_exchange_reje
     assert monitororder.classify_reprice_refusal_cooldown("defer_wait") == (120.0, "market_guard")
 
 
+def test_wave_c_ledger_scaled_qty_update_recently_closed_isolation_and_replaced_status():
+    """Wave C: venue-authoritative ACKED updates scaled qty/px, retry/failed never poisons iid/cid, REPLACED maps to canceled."""
+    from providers.order_ledger import (
+        OrderEventType,
+        _normalize_terminal_venue_status,
+        apply_order_event,
+        update_recently_closed,
+    )
+    from providers.order_status_ssot import (
+        ACCEPTED_WORKING_VENUE_STATUSES,
+        NON_FILL_ORDER_STATUSES,
+        is_active_or_filled_status,
+    )
+
+    t0 = 1_796_000_000.0
+    # 1. Cross-venue working statuses and REPLACED non-fill status
+    for tok in ("LOCAL", "UNCONFIRMED", "CONFIRMED", "CANCELLING", "REPLACING", "PENDING_NEW", "PENDING_CANCEL"):
+        assert tok in ACCEPTED_WORKING_VENUE_STATUSES
+        assert is_active_or_filled_status(tok.lower()) is True
+    assert "REPLACED" in NON_FILL_ORDER_STATUSES
+    assert _normalize_terminal_venue_status("CANCELED", "REPLACED") == "REPLACED"
+
+    # 2. ACKED updates pre-scaled qty/px so full fill of scaled qty archives as FILLED (not CANCELED)
+    orders: dict[str, dict] = {}
+    closed: list[dict] = []
+    apply_order_event(
+        orders,
+        {"ev": "INTENT", "v": "binance", "sym": "HYPEUSDC", "iid": "iid-scale-1", "cid": "TA_s1", "qty": 10.0, "px": 30.0, "ts": t0},
+        closed_out=closed,
+    )
+    apply_order_event(
+        orders,
+        {"ev": "ACKED", "v": "binance", "sym": "HYPEUSDC", "iid": "iid-scale-1", "cid": "TA_s1", "vid": "vid-s1", "qty": 6.0, "px": 30.2, "vst": "NEW", "ts": t0 + 1.0},
+        closed_out=closed,
+    )
+    rec_active = next(iter(orders.values()))
+    assert rec_active["qty"] == pytest.approx(6.0)
+    assert rec_active["px"] == pytest.approx(30.2)
+    apply_order_event(
+        orders,
+        {"ev": "STATUS", "v": "binance", "sym": "HYPEUSDC", "iid": "iid-scale-1", "vid": "vid-s1", "vst": "FILLED", "fq": 6.0, "ts": t0 + 5.0},
+        closed_out=closed,
+    )
+    assert closed[-1]["state"] == "FILLED"
+
+    # 3. retry=True and un-acked REJECTED/FAILED never poison iid/cid in recently_closed, and fresh vid ACKED is accepted
+    rc = update_recently_closed(
+        {},
+        [
+            {"v": "binance", "sym": "TAOUSDC", "state": "EXPIRED", "retry": True, "vid": "vid-old", "iid": "iid-r1", "cid": "TA_r1", "closed_ts": t0},
+            {"v": "binance", "sym": "TAOUSDC", "state": "FAILED", "iid": "iid-f1", "cid": "TA_f1", "closed_ts": t0},
+        ],
+        eff_now=t0 + 1.0,
+    )
+    assert any("vid-old" in k for k in rc)
+    assert all("iid-r1" not in k and "ta_r1" not in k for k in rc)
+    assert all("iid-f1" not in k and "ta_f1" not in k for k in rc)
+
+    # Even if an iid/cid had a non-FILLED entry in recently_closed, a fresh live vid ACKED is NOT suppressed
+    rc_prior_cancel = update_recently_closed(
+        {},
+        [{"v": "binance", "sym": "TAOUSDC", "state": "CANCELED", "vid": "vid-prev", "iid": "iid-reuse", "cid": "TA_reuse", "closed_ts": t0}],
+        eff_now=t0 + 1.0,
+    )
+    orders2: dict[str, dict] = {}
+    key_new = apply_order_event(
+        orders2,
+        {"ev": "ACKED", "v": "binance", "sym": "TAOUSDC", "iid": "iid-reuse", "cid": "TA_reuse", "vid": "vid-fresh", "qty": 1.0, "vst": "NEW", "ts": t0 + 10.0},
+        recently_closed=rc_prior_cancel,
+    )
+    assert key_new is not None and orders2[key_new]["vid"] == "vid-fresh"
+
+    # 4. STATUS vst=REPLACED audit compat record emits status='canceled' (not 'open')
+    from providers.order_ledger import ledger_row_to_audit_record
+    compat = ledger_row_to_audit_record(
+        {"ev": OrderEventType.STATUS.value, "v": "t212", "sym": "NVDA_US_EQ", "vid": "t-1", "vst": "REPLACED", "ts": t0}
+    )
+    assert compat is not None and compat["event"] == "order_terminal" and compat["status"] == "canceled"
+
+
 
 
 

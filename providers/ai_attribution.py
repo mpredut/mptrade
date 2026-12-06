@@ -277,7 +277,7 @@ def _merge_audit_order_entry(dst: dict[str, Any], src: dict[str, Any]) -> None:
     if not dst:
         dst.update(src)
         return
-    for str_k in ("venue", "symbol", "order_id", "intent_id", "client_order_id", "side"):
+    for str_k in ("venue", "symbol", "order_id", "intent_id", "client_order_id", "side", "owner"):
         if not dst.get(str_k) and src.get(str_k):
             dst[str_k] = src[str_k]
     if src.get("order_type") == "MARKET":
@@ -364,6 +364,7 @@ def _evaluate_execution_audit_actors(
                 "order_id": oid,
                 "intent_id": iid,
                 "client_order_id": "",
+                "owner": "",
                 "side": "",
                 "order_type": "LIMIT",
                 "ts": ts_s,
@@ -378,6 +379,16 @@ def _evaluate_execution_audit_actors(
             entry["order_id"] = oid
         if cid := clean_order_id(rec.get("client_order_id")):
             entry["client_order_id"] = cid
+        if raw_rec_owner := (clean_scalar_str(rec.get("owner")) or "").lower():
+            if (
+                raw_rec_owner
+                not in {
+                    "unspecified", "unknown", "order_retry", "external",
+                    "market_api", "instrument", "strategy_executor", "order_retry_worker",
+                }
+                and not raw_rec_owner.startswith("alt:")
+            ):
+                entry["owner"] = raw_rec_owner
         if sd := normalize_side(rec.get("side")):
             entry["side"] = sd
         if _parse_bool_flag(rec.get("market"), False):
@@ -417,7 +428,19 @@ def _evaluate_execution_audit_actors(
             continue
         oid = entry["order_id"]
         cid = entry["client_order_id"]
-        owner = resolve_order_owner(cid) if cid else ""
+        cid_owner = resolve_order_owner(cid) if cid else ""
+        cid_owner_lc = cid_owner.lower()
+        rec_owner = entry.get("owner") or ""
+        if (
+            cid_owner
+            and cid_owner_lc not in {"unspecified", "unknown", "order_retry"}
+            and not cid_owner_lc.startswith("alt:")
+        ):
+            owner = cid_owner
+        elif rec_owner:
+            owner = rec_owner
+        else:
+            owner = cid_owner
         is_ai = (
             owner == "ai_executor"
             or resolve_order_actor(

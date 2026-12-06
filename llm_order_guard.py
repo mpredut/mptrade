@@ -44,9 +44,9 @@ from guard_hierarchy import (
     make_intel_cache_key,
     merge_guard_scale,
     preflight_intelligence_guard_entry,
+    resolve_cascaded_guard_mode,
     resolve_high_stake_min_notional_usd,
     set_regime_context_attrs,
-    validate_guard_mode_cfg,
 )
 from instrument_registry import is_equity_or_tokenized_symbol
 from intelligence.internal.guards.guard_decision import (
@@ -117,7 +117,7 @@ def evaluate_high_stake_order_guard(
         return True, "ok", 1.0
 
     skip_llm = GUARD_REGISTRY["GLLM1"].is_bypassed(bypassed) or _high_stake_guard.is_llm_guard_exempt()
-    llm_mode = validate_guard_mode_cfg(margins["llm_guard_mode"], "llm_guard_mode")
+    llm_mode = resolve_cascaded_guard_mode(margins, "llm_guard_mode")
     if skip_llm or llm_mode == "off":
         return True, "ok", 1.0
 
@@ -134,8 +134,7 @@ def evaluate_high_stake_order_guard(
         regime_context, valid_context, cache_key, entry_for_key,
         "gemini_notional", "_gemini_evaluated_notional",
     )
-    if prev_notional is None and fallback_notional is not None and not (isinstance(decisions_map, dict) and cache_key in decisions_map):
-        prev_notional = fallback_notional
+    del fallback_notional
 
     prev_notional_f = safe_pos_float(prev_notional, -1.0)
     prev_notional = prev_notional_f if prev_notional_f > 0.0 else None
@@ -286,7 +285,7 @@ def check_geopolitical_order_guards(
     if early is not None:
         return early
 
-    geo_mode = validate_guard_mode_cfg(m["geopolitical_guard_mode"], "geopolitical_guard_mode")
+    geo_mode = resolve_cascaded_guard_mode(m, "geopolitical_guard_mode")
     if geo_mode == "off":
         return True, "geopolitical_guard_off", 1.0
 

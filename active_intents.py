@@ -77,10 +77,10 @@ from providers.order_ohlc_utils import extract_executed_qty, extract_orig_qty
 from providers.order_status_ssot import (
     OPEN_WORKING_OR_EMPTY_VENUE_STATUSES,
     TERMINAL_ACTIVE_INTENT_STATUSES,
-    TERMINAL_AUDIT_VENUE_STATUSES,
-    TERMINAL_CANCEL_VENUE_STATUSES,
     classify_order_lifecycle_state,
+    is_cancel_or_expire_status,
     is_open_working_status,
+    is_terminal_audit_status,
 )
 from providers.portfolio_state_store import (
     load_venue_balances_state_dict,
@@ -180,7 +180,7 @@ def _autonomous_ai_intent_row(
     if st_up in {"PENDING", "PENDING_EXECUTION", "SUBMIT_UNKNOWN"}:
         is_active = True
     elif st_up == "EXECUTED" and not reconciled_term:
-        if ep_st not in (TERMINAL_AUDIT_VENUE_STATUSES | TERMINAL_CANCEL_VENUE_STATUSES):
+        if not is_terminal_audit_status(ep_st) and not is_cancel_or_expire_status(ep_st, include_composite=True):
             if not (order_type == "MARKET" and not ep_st and exec_qty > 0.0):
                 is_active = True
     if not is_active and not include_terminal:

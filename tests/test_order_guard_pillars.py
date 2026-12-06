@@ -2462,3 +2462,86 @@ def test_high_stake_guard_snapshot_value_avoids_sci_notation():
     assert "e" not in _format_guard_snapshot_value(0.0000001).lower()
     assert _format_guard_snapshot_value(1234.5) == "1234.5"
     assert _format_guard_snapshot_value(-0.00005) == "-0.00005"
+
+
+def test_wave_c_qlimit2_sub_bypass_preservation_master_shadow_cascade_and_llm_fallback(monkeypatch):
+    """Wave C: isolated G_QLIMIT2 sub-bypasses survive resolve_effective_bypass_guards/evaluate_profit_guard; master shadow cascades; fallback_notional cannot skip GLLM1."""
+    import guard_hierarchy as gh
+    import order_guard as og
+    import qlimit_order_guard as qog
+    import llm_order_guard as log
+    from types import SimpleNamespace
+
+    # 1. resolve_effective_bypass_guards preserves isolated parabolic_surge without bypassing weibull_exhaustion
+    eff = gh.resolve_effective_bypass_guards("binance", bypass_guards={"parabolic_surge"}, margins={})
+    assert "parabolic_surge" in eff
+    assert "weibull_exhaustion" not in eff
+    assert "g_qlimit2" not in eff
+
+    # 2. evaluate_profit_guard forwards isolated sub-bypass intact to check_intelligence_guards
+    seen_bypasses: list[set[str]] = []
+    monkeypatch.setattr(og, "check_math_profit_reference", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        og,
+        "check_intelligence_guards",
+        lambda *_a, **kw: (seen_bypasses.append(set(kw.get("bypass_guards") or ())) or (True, "ok", 1.0)),
+    )
+    verdict = og.evaluate_profit_guard(
+        SimpleNamespace(name="binance"), "BTCUSDC", "BUY", 60000.0, 0.01,
+        qty=0.1, evaluate_intelligence=True, bypass_guards={"parabolic_surge"},
+    )
+    assert verdict.allowed is True
+    assert seen_bypasses and "parabolic_surge" in seen_bypasses[0] and "g_qlimit2" not in seen_bypasses[0]
+
+    # 3. Master intelligence_guards_mode='shadow' cascades into G_QLIMIT2, External, and LLM guards
+    assert gh.resolve_cascaded_guard_mode(
+        {"intelligence_guards_mode": "shadow", "internal_guard_mode": "enforce"}, "internal_guard_mode"
+    ) == "shadow"
+    assert gh.resolve_cascaded_guard_mode(
+        {"intelligence_guards_mode": "shadow", "internal_guard_mode": "off"}, "internal_guard_mode"
+    ) == "off"
+
+    history = [(100.0, 50000.0), (200.0, 52000.0), (300.0, 65000.0)]
+    shadow_margins = {
+        **og._load_margins(),
+        "intelligence_guards_mode": "shadow",
+        "internal_guard_mode": "enforce",
+        "parabolic_surge_pct": 10.0,
+        "parabolic_pullback_pct": 2.0,
+        "weibull_exhaustion_policy": "off",
+    }
+    ok_sh, _reason_sh, scale_sh = qog.check_qlimit2_order_guards(
+        "BTCUSDC", "BUY", 65000.0, price_history=history, margins=shadow_margins, now=300.0,
+    )
+    assert ok_sh is True and scale_sh == pytest.approx(1.0)
+
+    # 4. fallback_notional without a completed gemini_notional must NOT bypass HighStakeGuard
+    hs_calls: list[float] = []
+    monkeypatch.setattr(log._high_stake_guard, "is_llm_guard_exempt", lambda: False)
+    monkeypatch.setattr(
+        log._high_stake_guard.HighStakeGuard,
+        "check",
+        lambda self, sym, side, px, qty, notional_eur=None, **_kw: (
+            hs_calls.append(float(notional_eur or 0.0))
+            or SimpleNamespace(allowed=False, brake=log.BrakeAction.HARD_VETO, suggested_scale=0.0, reason="veto", metadata={})
+        ),
+    )
+    ctx_pr = SimpleNamespace(
+        symbol="BTCUSDC", provider="binance",
+        _intelligence_decisions_by_key={("BUY", (), True): {"notional": 1000.0}},
+    )
+    ok_hs, _, _ = log.evaluate_high_stake_order_guard(
+        symbol="BTCUSDC",
+        side="BUY",
+        price=100.0,
+        qty=10.0,
+        computed_notional=1000.0,
+        regime_context=ctx_pr,
+        valid_context=True,
+        cache_key=("BUY", ()),
+        margins={**og._load_margins(), "intelligence_guards_mode": "enforce", "llm_guard_mode": "enforce", "high_stake_min_notional_usd": 700.0},
+        bypassed=set(),
+        fallback_notional=1000.0,
+        notify_on_eval=False,
+    )
+    assert ok_hs is False and hs_calls == [1000.0]

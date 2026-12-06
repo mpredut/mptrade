@@ -27,8 +27,8 @@ from guard_hierarchy import (
     GUARD_REGISTRY,
     _load_margins,
     preflight_intelligence_guard_entry,
+    resolve_cascaded_guard_mode,
     resolve_qlimit2_sub_bypasses,
-    validate_guard_mode_cfg,
 )
 from intelligence.internal.guards.exhaustion_guard import WeibullExhaustionGuard
 from intelligence.internal.guards.guard_decision import (
@@ -82,7 +82,7 @@ def check_qlimit2_order_guards(
     )
     if early is not None:
         return early
-    mode = validate_guard_mode_cfg(m["internal_guard_mode"], "internal_guard_mode")
+    mode = resolve_cascaded_guard_mode(m, "internal_guard_mode")
     if mode == "off":
         return True, "intelligence_guards_off", 1.0
 

@@ -1287,7 +1287,34 @@ def reconcile_open_intent_by_client_id(
                 return True
             if is_active_or_filled_status(chk_st, chk_fq):
                 matched_cid = (clean_scalar_str(extract_client_order_id(found, default="")) or base_cid).lower()
-                return _adopt(found, matched_cid)
+                adopted = dict(found)
+                if isinstance(st_check, dict):
+                    chk_vst = clean_upper_scalar(st_check.get("venue_status") or st_check.get("status"))
+                    if chk_vst:
+                        adopted["status"] = chk_vst
+                    if chk_fq > 0.0:
+                        adopted["executedQty"] = chk_fq
+                        adopted["filled_qty"] = chk_fq
+                    for extra_k in ("cost", "fee", "avgPrice", "avg_fill_price", "origQty"):
+                        if st_check.get(extra_k) is not None:
+                            adopted[extra_k] = st_check[extra_k]
+                else:
+                    chk_vst = clean_upper_scalar(getattr(st_check, "venue_status", None))
+                    chk_norm_st = (
+                        "FILLED"
+                        if chk_st == "closed"
+                        else (chk_vst or chk_st.upper())
+                    )
+                    if chk_norm_st:
+                        adopted["status"] = chk_norm_st
+                    if chk_fq > 0.0:
+                        adopted["executedQty"] = chk_fq
+                        adopted["filled_qty"] = chk_fq
+                    for dst_k, attr_k in (("cost", "cost"), ("fee", "fee"), ("origQty", "orig_qty")):
+                        val = getattr(st_check, attr_k, None)
+                        if val is not None and not isinstance(val, bool):
+                            adopted[dst_k] = val
+                return _adopt(adopted, matched_cid)
     return False
 
 

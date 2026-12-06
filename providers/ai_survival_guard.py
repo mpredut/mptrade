@@ -79,8 +79,8 @@ from .order_id_context import ScopedOrderIdSet
 from .order_ohlc_utils import extract_executed_qty
 from .order_status_ssot import (
     ACCEPTED_WORKING_VENUE_STATUSES,
-    NON_FILL_ORDER_STATUSES,
-    TERMINAL_CANCEL_VENUE_STATUSES,
+    is_cancel_or_expire_status,
+    is_non_fill_order_status,
 )
 from .venue_metadata import ProviderVenueMetadataMixin
 
@@ -119,7 +119,7 @@ def _is_terminal_or_stale_unfilled_intent(
     ep = it.get("execution_payload") if isinstance(it.get("execution_payload"), Mapping) else {}
     ep_st = (clean_upper_scalar(ep.get("status")) if ep else "") or ""
     ep_msg = (clean_scalar_str(ep.get("msg")) or "").lower() if ep else ""
-    if ep_st in TERMINAL_CANCEL_VENUE_STATUSES:
+    if is_cancel_or_expire_status(ep_st, include_composite=True):
         return True
     if ep_st in ACCEPTED_WORKING_VENUE_STATUSES or ep_msg == "resting" or not ep_st:
         grace = max(0.0, safe_nonneg_float(resting_grace_sec, default=_RESTING_UNFILLED_GRACE_SEC))
@@ -159,7 +159,7 @@ def _is_filled_ai_intent(it: dict[str, Any], canceled_oids: ScopedOrderIdSet) ->
         return True
     ep_st = (clean_upper_scalar(ep.get("status")) if ep else "") or ""
     ep_msg = (clean_scalar_str(ep.get("msg")) or "").lower() if ep else ""
-    if ep_st in NON_FILL_ORDER_STATUSES or ep_msg == "resting":
+    if is_non_fill_order_status(ep_st) or ep_msg == "resting":
         return False
     prim_oid = extract_intent_primary_order_id(it, default="", include_top_level=True)
     if prim_oid and canceled_oids.matches(prim_oid, venue=it.get("venue"), symbol=it.get("symbol")):
@@ -181,8 +181,11 @@ def _extract_intent_exec_price(it: dict[str, Any]) -> float:
         ep.get("avg_fill_price"),
         ep.get("avgPrice"),
         ep.get("fill_price"),
+        it.get("fill_price"),
+        it.get("avg_fill_price"),
         it.get("fill_px"),
         last_h.get("price"),
+        it.get("price"),
         it.get("limit_price"),
         it.get("requested_price"),
         it.get("reference_price"),
@@ -1229,16 +1232,7 @@ def evaluate_ai_annual_low_sell_guard(
             ):
                 continue
             it_ts = _extract_intent_exec_ts(it)
-            ep_obj = it.get("execution_payload")
-            ep_px = extract_order_price(ep_obj) if isinstance(ep_obj, Mapping) else None
-            it_px = first_pos_float(
-                it.get("fill_price"),
-                it.get("avg_fill_price"),
-                ep_px,
-                it.get("price"),
-                it.get("limit_price"),
-                default=None,
-            )
+            it_px = safe_pos_float(_extract_intent_exec_price(it), default=None)
             if it_px is not None and it_ts >= latest_buy_ts:
                 latest_buy_ts = it_ts
                 ref_cost = it_px

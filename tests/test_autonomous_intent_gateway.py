@@ -7617,3 +7617,71 @@ def test_bot_orders_are_cancelled_only_by_an_urgent_ai_stop_loss(temp_workspace)
     gw.guard_override_min_confidence = 0.0
     rec = _submit({"decision": "CANCEL", "confidence": 0.95, "cancel_order_ids": ["bot_sell_lo"]})
     assert rec["status"] == "CANCELED" and rec["canceled_order_ids"] == ["bot_sell_lo"]
+
+
+def test_wave_c_reconcile_overlays_authoritative_status_and_correlates_synthetic_iid(tmp_path):
+    """Wave C: reconcile_open_intent_by_client_id overlays st_check fill/status, and audit reconciliation matches synthetic iids via cid/oid."""
+    from providers.intent_execution import reconcile_open_intent_by_client_id
+    from providers.intent_reconciliation import reconcile_intents_from_execution_audit
+    from providers.order_ledger import OrderEventType, OrderLedgerWriter
+    from providers.strategy_executor import OrderStatus
+
+    # 1. Stale canceled `found` overridden by authoritative `order_status()` proving FILLED
+    intent = {
+        "intent_id": "intent_overlay_1",
+        "symbol": "BTCUSDC",
+        "venue": "binance",
+        "decision": "BUY",
+        "status": "PENDING_EXECUTION",
+        "history": [],
+    }
+    inst = SimpleNamespace(
+        symbol="BTCUSDC",
+        provider_name="binance",
+        _provider=SimpleNamespace(
+            reconciliation_capabilities=lambda: SimpleNamespace(lookup_by_client_order_id=True),
+        ),
+        open_orders=lambda: [],
+        order_by_client_id=lambda _cid: {"orderId": "bn-777", "clientOrderId": "AI_intent_overlay_1", "status": "CANCELED", "executedQty": "0"},
+        order_status=lambda _oid: OrderStatus("closed", 0.25, 15000.0, 1.5, "FILLED", orig_qty=0.25),
+    )
+    adopted = reconcile_open_intent_by_client_id(inst, intent, 1_796_000_000.0)
+    assert adopted is True
+    assert intent["status"] == "EXECUTED"
+    assert intent["execution_payload"]["status"] == "FILLED"
+    assert intent["execution_payload"]["executedQty"] == pytest.approx(0.25)
+    assert intent["execution_payload"]["cost"] == pytest.approx(15000.0)
+
+    # 2. Audit reconciliation correlates synthetic ledger intent_id ('recovered-...') via order_id/client_order_id
+    cdb = tmp_path / "cachedb"
+    writer = OrderLedgerWriter(cachedb_dir=str(cdb))
+    t0 = 1_796_000_000.0
+    writer.record_event(
+        OrderEventType.STATUS,
+        venue="binance",
+        symbol="ETHUSDC",
+        ts=t0 + 5.0,
+        owner="ai_executor",
+        side="BUY",
+        qty=1.0,
+        fq=1.0,
+        avg_px=3000.0,
+        iid="recovered-synthetic-99",
+        cid="AI_intent_synth_1",
+        vid="bn-synth-99",
+        vst="FILLED",
+    )
+    intents = [{
+        "intent_id": "intent_synth_1",
+        "timestamp": t0,
+        "venue": "binance",
+        "symbol": "ETHUSDC",
+        "decision": "BUY",
+        "order_type": "LIMIT",
+        "status": "EXECUTED",
+        "execution_payload": {"orderId": "bn-synth-99", "clientOrderId": "AI_intent_synth_1", "status": "NEW"},
+    }]
+    changed = reconcile_intents_from_execution_audit(intents, str(tmp_path / "audit"), cachedb_dir=str(cdb))
+    assert changed is True
+    assert intents[0]["execution_payload"]["status"] == "FILLED"
+    assert float(intents[0]["execution_payload"]["executedQty"]) == pytest.approx(1.0)

@@ -47,7 +47,6 @@ from .order_status_ssot import (
     ACCEPTED_WORKING_VENUE_STATUSES,
     OPEN_WORKING_OR_EMPTY_VENUE_STATUSES,
     RECONCILABLE_AI_INTENT_STATUSES,
-    TERMINAL_CANCEL_VENUE_STATUSES,
     is_cancel_or_expire_status,
     is_terminal_non_fill_venue_status,
 )
@@ -191,7 +190,7 @@ def _partition_intents_for_audit_reconciliation(
                     updated = True
                     continue
                 is_retry_pending = _parse_bool_flag(exec_pay.get("retry_pending"), False)
-                if not needs_ts_backfill and not is_retry_pending and cur_v_st in TERMINAL_CANCEL_VENUE_STATUSES:
+                if not needs_ts_backfill and not is_retry_pending and is_cancel_or_expire_status(cur_v_st, include_composite=True):
                     continue
                 if not needs_ts_backfill and has_fill_metrics and not is_resting_msg and cur_v_st in ("", "FILLED", "CLOSED"):
                     continue
@@ -244,6 +243,7 @@ def _scan_matching_audit_records(
         for iid_e, it_e in executed_incomplete_by_id.items()
     }
     cid_to_iid: dict[str, str] = {}
+    oid_sym_to_iid: dict[tuple[str, str, str], str] = {}
     oid_to_iid: dict[tuple[str, str], str] = {}
     oid_any_to_iid: dict[str, str] = {}
     for iid_k, it_k in (*failed_by_id.items(), *executed_incomplete_by_id.items()):
@@ -256,6 +256,7 @@ def _scan_matching_audit_records(
             for tok in all_correlatable_client_order_ids(ep_cid):
                 cid_to_iid[tok.lower()] = iid_k
         v_k = normalize_venue_name(it_k.get("venue") or it_k.get("provider_name") or it_k.get("provider")) or ""
+        sym_k_lc = (clean_scalar_str(it_k.get("symbol")) or "").lower()
         cand_oids: list[str] = []
         if ep_oid := clean_order_id(extract_order_id(ep_k, default=None)):
             cand_oids.append(ep_oid)
@@ -269,6 +270,8 @@ def _scan_matching_audit_records(
                     cand_oids.append(h_oid)
         for o_k in cand_oids:
             o_lc = o_k.lower()
+            if v_k and sym_k_lc:
+                oid_sym_to_iid[(v_k, sym_k_lc, o_lc)] = iid_k
             if v_k:
                 oid_to_iid[(v_k, o_lc)] = iid_k
             oid_any_to_iid[o_lc] = iid_k
@@ -291,16 +294,25 @@ def _scan_matching_audit_records(
     for batch in record_batches:
         for rec in batch:
             iid = _extract_intent_id(rec)
-            if not iid:
+            if not iid or (iid not in failed_by_id and iid not in executed_incomplete_by_id):
+                mapped_iid = ""
                 if rec_cid := clean_order_id(rec.get("client_order_id")):
                     for tok in (rec_cid.lower(), *all_correlatable_client_order_ids(rec_cid)):
                         if matched_iid := cid_to_iid.get(tok.lower()):
-                            iid = matched_iid
+                            mapped_iid = matched_iid
                             break
-                if not iid and (rec_oid := clean_order_id(rec.get("order_id"))):
+                if not mapped_iid and (rec_oid := clean_order_id(rec.get("order_id"))):
                     rec_v = normalize_venue_name(rec.get("venue")) or ""
+                    rec_sym_lc = (clean_scalar_str(rec.get("symbol")) or "").lower()
                     rec_oid_lc = rec_oid.lower()
-                    iid = oid_to_iid.get((rec_v, rec_oid_lc)) or oid_any_to_iid.get(rec_oid_lc) or ""
+                    mapped_iid = (
+                        (oid_sym_to_iid.get((rec_v, rec_sym_lc, rec_oid_lc)) if (rec_v and rec_sym_lc) else None)
+                        or oid_to_iid.get((rec_v, rec_oid_lc))
+                        or oid_any_to_iid.get(rec_oid_lc)
+                        or ""
+                    )
+                if mapped_iid:
+                    iid = mapped_iid
             if not iid:
                 continue
             any_audit_seen_ids.add(iid)

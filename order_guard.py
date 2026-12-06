@@ -1153,7 +1153,6 @@ def check_intelligence_guards(
         bypassed=bypassed,
         now=now,
         dur_sec=dur_sec,
-        fallback_notional=cached_notional,
         notify_on_eval=True,
     )
     if not hs_ok:
@@ -1533,7 +1532,7 @@ def evaluate_profit_guard(
     Carries ``profit_depth`` from Stage 1 into Stage 2 and returns ``suggested_scale`` explicitly so callers
     (including ``Instrument.place()`` without a ``regime_context``) never lose partial-exit scaling to a side channel.
     """
-    bypassed = normalize_bypassed_guards(bypass_guards=bypass_guards)
+    bypassed = normalize_intel_bypass_with_qlimit2_subs(bypass_guards)[0]
     if is_master_bypass(bypassed):
         return ProfitGuardVerdict(True)
 

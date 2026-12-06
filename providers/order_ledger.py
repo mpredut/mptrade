@@ -240,6 +240,18 @@ _LOCAL_PRESUBMIT_REFUSAL_TOKENS: tuple[str, ...] = (
     "filter_refused",
     "filter_unavailable",
     "symbol_rules_unavailable",
+    "invalid_order_parameters",
+    "trade_stats",
+    "opposing_cancel",
+    "opposing_order_discovery",
+    "real execution is disabled",
+    "sell-only via spot api",
+    "invalid side",
+    "invalid_retry_price_constraint",
+    "cache_permit",
+    "insufficient-free-for-stocks-buy",
+    "no_free_balance",
+    "no_free_cash",
 )
 
 
@@ -537,7 +549,7 @@ def resolve_late_closed_event_state(
         return None
     ev_fq = safe_nonneg_float(event.get("fq"), default=0.0) or 0.0
     ev_qty = safe_pos_float(event.get("qty"), default=None)
-    qty_strictly_partial = ev_fq > 0.0 and ev_qty is not None and ev_fq < ev_qty * 0.9999
+    qty_strictly_partial = ev_fq > 0.0 and ev_qty is not None and ev_fq < ev_qty * FILL_COMPLETE_QTY_RATIO
     if ev == OrderEventType.RECONCILED_PARTIAL.value:
         cand_state: Optional[str] = OrderLedgerState.PARTIAL.value
     else:
@@ -551,7 +563,7 @@ def resolve_late_closed_event_state(
             cand_state = OrderLedgerState.PARTIAL.value
     is_full_fill = (
         cand_state == OrderLedgerState.FILLED.value
-        or (ev_fq > 0.0 and ev_qty is not None and ev_fq >= ev_qty * 0.9999)
+        or (ev_fq > 0.0 and ev_qty is not None and ev_fq >= ev_qty * FILL_COMPLETE_QTY_RATIO)
     )
     if is_full_fill:
         return OrderLedgerState.FILLED.value
@@ -577,7 +589,7 @@ def _normalize_terminal_venue_status(terminal_state: str, raw_vst: Optional[str]
         OrderLedgerState.REPLACED.value,
         OrderLedgerState.REJECTED.value,
     }:
-        if vst and is_terminal_non_fill_venue_status(vst):
+        if vst and (vst == "REPLACED" or is_terminal_non_fill_venue_status(vst)):
             return vst
         return st
     if st == OrderLedgerState.FAILED.value:
@@ -640,7 +652,16 @@ def apply_order_event(
         # without ever resurrecting a closed order into the active ledger map.
         if ev in _TRAILING_NON_NEW_EVENTS and isinstance(recently_closed, dict) and recently_closed:
             ev_toks = closed_order_tokens(venue, symbol=sym, vid=vid, iid=iid, cid=cid)
-            if any(tok in recently_closed for tok in ev_toks):
+            if vid and ev in {OrderEventType.ACKED.value, OrderEventType.RECOVERED.value}:
+                # A live venue order carrying a fresh vid must not be suppressed by an older failed/canceled
+                # attempt that shared iid/cid; suppress only if this vid itself (or a prior FILLED) closed.
+                vid_toks = closed_order_tokens(venue, symbol=sym, vid=vid)
+                closed_match = any(tok in recently_closed for tok in vid_toks) or any(
+                    f"filled:{tok}" in recently_closed for tok in ev_toks
+                )
+            else:
+                closed_match = any(tok in recently_closed for tok in ev_toks)
+            if closed_match:
                 forced_terminal_state = resolve_late_closed_event_state(
                     event, ev, ev_toks=ev_toks, recently_closed=recently_closed
                 )
@@ -671,9 +692,24 @@ def apply_order_event(
         not rec.get("owner") or rec.get("owner") in _GENERIC_WRAPPER_OWNERS or rec.get("owner") == "external"
     ):
         rec["owner"] = owner
-    if (qty_f := safe_pos_float(event.get("qty"), default=None)) is not None and (ev == OrderEventType.SCALED.value or not rec.get("qty")):
+    cur_state = str(rec.get("state") or OrderLedgerState.INTENT.value)
+    _venue_qty_auth = ev in {
+        OrderEventType.SCALED.value,
+        OrderEventType.ACKED.value,
+        OrderEventType.RECOVERED.value,
+        OrderEventType.RECONCILED_OPEN.value,
+        OrderEventType.RECONCILED_PARTIAL.value,
+        OrderEventType.ORPHAN_ADOPTED.value,
+    } or (ev == OrderEventType.SUBMITTED.value and cur_state == OrderLedgerState.INTENT.value)
+    _venue_px_auth = ev in {
+        OrderEventType.ACKED.value,
+        OrderEventType.RECOVERED.value,
+        OrderEventType.RECONCILED_OPEN.value,
+        OrderEventType.ORPHAN_ADOPTED.value,
+    } or (ev == OrderEventType.SUBMITTED.value and cur_state == OrderLedgerState.INTENT.value)
+    if (qty_f := safe_pos_float(event.get("qty"), default=None)) is not None and (_venue_qty_auth or not rec.get("qty")):
         rec["qty"] = round(qty_f, 8)
-    if (px_f := safe_pos_float(event.get("px"), default=None)) is not None and not rec.get("px"):
+    if (px_f := safe_pos_float(event.get("px"), default=None)) is not None and (_venue_px_auth or not rec.get("px")):
         rec["px"] = round(px_f, 8)
     if (avg_f := safe_pos_float(event.get("avg_px"), default=None)) is not None:
         rec["avg_px"] = round(avg_f, 8)
@@ -690,7 +726,6 @@ def apply_order_event(
     if "deferred" in event:
         rec["deferred"] = _parse_bool_flag(event.get("deferred"), False)
 
-    cur_state = str(rec.get("state") or OrderLedgerState.INTENT.value)
     cur_fq = safe_nonneg_float(rec.get("fq"), default=0.0) or 0.0
     req_qty = safe_pos_float(rec.get("qty"), default=None)
     live_states = {OrderLedgerState.OPEN.value, OrderLedgerState.PARTIAL.value, OrderLedgerState.CANCELING.value}
@@ -773,14 +808,21 @@ def update_recently_closed(
         row_ts = safe_pos_float(row.get("closed_ts"), default=None) or eff_now or resolve_now_ts()
         if max_valid_ts is not None and row_ts > max_valid_ts:
             row_ts = eff_now
-        is_filled_row = clean_upper_scalar(row.get("state")) == OrderLedgerState.FILLED.value
+        row_state = clean_upper_scalar(row.get("state"))
+        is_filled_row = row_state == OrderLedgerState.FILLED.value
         has_partial_fill = (not is_filled_row) and (safe_nonneg_float(row.get("fq"), default=0.0) or 0.0) > 0.0
+        # Never poison iid/cid for retryable attempts or un-acked REJECTED/FAILED rows (without a vid),
+        # so subsequent retries or late venue recoveries on the same intent/client ID are never dropped.
+        vid_only_scope = _parse_bool_flag(row.get("retry"), False) or (
+            row_state in {OrderLedgerState.REJECTED.value, OrderLedgerState.FAILED.value}
+            and not clean_order_id(row.get("vid"))
+        )
         for tok in closed_order_tokens(
             row.get("v"),
             symbol=row.get("sym"),
             vid=row.get("vid"),
-            iid=row.get("iid"),
-            cid=row.get("cid"),
+            iid=None if vid_only_scope else row.get("iid"),
+            cid=None if vid_only_scope else row.get("cid"),
         ):
             pruned[tok] = round(max(pruned.get(tok, 0.0), row_ts), 3)
             if is_filled_row:
@@ -1170,6 +1212,8 @@ def ledger_row_to_audit_record(
             )
             if vst_out in {"FILLED", "CLOSED"}:
                 status_out = "closed"
+            elif vst_out == "REPLACED":
+                status_out = "canceled"
             elif term_bucket is not None:
                 status_out = term_bucket.lower()
             else:

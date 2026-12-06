@@ -33,7 +33,14 @@ ACCEPTED_WORKING_VENUE_STATUSES: frozenset[str] = frozenset({
     "OPEN",
     "RESTING",
     "PENDING",
+    "PENDING_NEW",
+    "PENDING_CANCEL",
     "WORKING",
+    "LOCAL",
+    "UNCONFIRMED",
+    "CONFIRMED",
+    "CANCELLING",
+    "REPLACING",
 })
 
 OPEN_WORKING_OR_EMPTY_VENUE_STATUSES: frozenset[str] = ACCEPTED_WORKING_VENUE_STATUSES | frozenset({""})
@@ -86,6 +93,7 @@ NON_FILL_ORDER_STATUSES: frozenset[str] = UNFILLED_ORDER_STATUSES | frozenset({
     "FAILED",
     "ERROR",
     "REFUSED",
+    "REPLACED",
     "CANCELED_OR_EXPIRED",
 })
 
@@ -102,8 +110,15 @@ ACTIVE_OR_FILLED_LOCAL_STATUSES: frozenset[str] = frozenset({
     "new",
     "partially_filled",
     "pending",
+    "pending_new",
+    "pending_cancel",
     "working",
     "resting",
+    "local",
+    "unconfirmed",
+    "confirmed",
+    "cancelling",
+    "replacing",
 })
 
 TERMINAL_BROKER_HISTORY_STATUSES: frozenset[str] = frozenset({

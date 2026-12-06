@@ -48,10 +48,11 @@ from .order_ohlc_utils import (
     extract_orig_qty,
 )
 from .order_status_ssot import (
+    FILL_COMPLETE_QTY_RATIO,
     RECONCILABLE_AI_INTENT_STATUSES,
-    TERMINAL_CANCEL_VENUE_STATUSES,
     UNFILLED_ORDER_STATUSES,
     format_prompt_intent_status,
+    is_cancel_or_expire_status,
 )
 
 
@@ -268,7 +269,10 @@ def _classify_intent_exec_status_and_slippage(
         fill_px,
     )
     ref_px = arrival_ref_px
-    if exec_status in ("OPEN_RESTING", "ACCEPTED", *TERMINAL_CANCEL_VENUE_STATUSES) and filled_qty <= 0:
+    if (
+        exec_status in ("OPEN_RESTING", "ACCEPTED")
+        or is_cancel_or_expire_status(exec_status, include_composite=True)
+    ) and filled_qty <= 0:
         fill_px = None
     slippage_bps: Optional[float] = None
     arrival_shortfall_bps: Optional[float] = None
@@ -431,7 +435,7 @@ def _resolve_intent_execution_details(
     if (
         matched_open is None
         and raw_intent_st == "EXECUTED"
-        and venue_st not in TERMINAL_CANCEL_VENUE_STATUSES
+        and not is_cancel_or_expire_status(venue_st, include_composite=True)
         and isinstance(recent_orders, dict)
         and symbol
     ):
@@ -501,15 +505,16 @@ def _resolve_intent_execution_details(
         and venue_st == "PARTIALLY_FILLED"
         and orig_qty is not None
         and orig_qty > 0.0
-        and filled_qty >= orig_qty * 0.9999
+        and filled_qty >= orig_qty * FILL_COMPLETE_QTY_RATIO
     ):
         venue_st = "FILLED"
     elif (
         filled_qty > 0.0
         and orig_qty is not None
         and orig_qty > 0.0
-        and filled_qty < orig_qty * 0.9999
-        and venue_st not in ("FILLED", "CLOSED", *TERMINAL_CANCEL_VENUE_STATUSES)
+        and filled_qty < orig_qty * FILL_COMPLETE_QTY_RATIO
+        and venue_st not in ("FILLED", "CLOSED")
+        and not is_cancel_or_expire_status(venue_st, include_composite=True)
     ):
         venue_st = "PARTIALLY_FILLED"
 
@@ -787,7 +792,7 @@ def build_last_cycle_execution_status(
                 or _parse_pos_epoch_s(ep.get("filled_at")) is not None
                 or _parse_pos_epoch_s(ep.get("filled_ts")) is not None
             )
-            if has_fill and ep_st not in TERMINAL_CANCEL_VENUE_STATUSES:
+            if has_fill and not is_cancel_or_expire_status(ep_st, include_composite=True):
                 for k in ("filled_at", "filled_ts", "terminal_ts", "updated_ts"):
                     if (ft := _parse_pos_epoch_s(ep.get(k))) is not None and ft <= max_valid_ts:
                         base_t = max(base_t, ft)

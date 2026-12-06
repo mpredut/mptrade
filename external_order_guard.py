@@ -32,8 +32,8 @@ from guard_hierarchy import (
     merge_guard_scale,
     preflight_intelligence_guard_entry,
     profit_release_active,
+    resolve_cascaded_guard_mode,
     resolve_effective_bypass_guards,
-    validate_guard_mode_cfg,
 )
 from intelligence.external.collectors.base_collector import (
     _READONLY_COLLECTOR_SINGLETONS,
@@ -88,11 +88,11 @@ def check_external_order_guards(
 
     sym_norm = clean_symbol_key(symbol)
 
-    ext_mode = "enforce"
-    if "external_guard_mode" in m:
-        ext_mode = validate_guard_mode_cfg(m["external_guard_mode"], "external_guard_mode")
-        if ext_mode == "off":
-            return True, "external_guards_off", 1.0
+    ext_mode = resolve_cascaded_guard_mode(
+        m, "external_guard_mode", optional_keys=frozenset({"external_guard_mode"})
+    )
+    if ext_mode == "off":
+        return True, "external_guards_off", 1.0
 
     price_f = safe_pos_float(price, 0.0)
     effective_scale, active_reason = 1.0, "ok"
@@ -118,9 +118,9 @@ def check_external_order_guards(
         snapshot_enricher=None,
     ) -> Optional[Tuple[bool, str, float]]:
         nonlocal effective_scale, active_reason
-        g_mode = validate_guard_mode_cfg(m[mode_key], mode_key)
-        if ext_mode == "shadow" and g_mode == "enforce":
-            g_mode = "shadow"
+        g_mode = resolve_cascaded_guard_mode(
+            m, "external_guard_mode", mode_key, optional_keys=frozenset({"external_guard_mode"})
+        )
         if g_mode == "off" or GUARD_REGISTRY[guard_id].is_bypassed(bypassed):
             return None
         try:
