@@ -20,6 +20,6 @@ TTL: 5d
 [CRYPTO]
 Horizon: multi-day swing; actively deploy idle cash into constructive dips/setups.
 HYPEUSDC: hold multi-day through mild underwater pullbacks; exit at a loss only on a confirmed 4h/1d breakdown.
-spre dimineata astazi 12/07/2026 prbabil pretul va scadea putin dar putin mai tarziu spre finalul ei 7-9am va incepe sa creasca(dca nu chiar mai devreme)
+spre dimineata astazi 12/07/2026 prbabil pretul BTC va scadea putin spre 4400 sau chiar mai jos dar putin mai tarziu spre finalul ei 7-9am va incepe sa creasca(dca nu chiar mai devreme)
 daca nu ai apucat sa cumperi pe scadere azi , probabil este bine sa intri si atunci mai tarziu pt ca probabil va continua sa creasca pana la 13:00
 
