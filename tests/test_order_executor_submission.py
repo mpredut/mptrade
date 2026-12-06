@@ -892,3 +892,248 @@ def test_audit_wave_b_producer_safety_guards(monkeypatch) -> None:
             "TAOUSDC", "BUY", 1.0, 0.0, kind="TRAIL_REBUY", market=False,
         )
     assert exc_ts.value.reason == "invalid_price"
+
+
+def test_step_5b4_intent_execution_and_venue_fee_maintenance_canonical_intents(monkeypatch) -> None:
+    import botcore
+    from order_executor import (
+        CrossingMode,
+        ExecutionState,
+        RetryMode,
+        build_ai_enforce_place_kwargs,
+        build_fee_reserve_order_intent_and_kwargs,
+        classify_submission_outcome,
+    )
+    from providers import intent_execution as ie
+    from providers import venue_fee_maintenance as vfm
+
+    # 1. AI enforce LIMIT (deep passive on HL -> post_only=True, module='ai_executor', no force/caller_owns_retry)
+    hl_inst = SimpleNamespace(
+        symbol="HYPEUSDC",
+        provider_name="hyperliquid",
+        _provider=SimpleNamespace(supports_post_only=lambda: True),
+    )
+    ai_lim = build_ai_enforce_place_kwargs(
+        inst=hl_inst,
+        intent={"order_ttl_sec": 7200.0},
+        intent_id="intent_hl_5b4_1",
+        client_order_id="AI_intent_hl_5b4_1",
+        decision="BUY",
+        target_qty=2.0,
+        price=59.5,
+        is_limit=True,
+        bypass_guards={"G_PROF"},
+        outcome_ctx={},
+        max_slippage_ratio=ie.AI_MARKET_MAX_SLIPPAGE_RATIO,
+    )
+    ai_lim_fallback = ie._build_ai_enforce_place_kwargs(
+        inst=hl_inst,
+        intent={"order_ttl_sec": 7200.0},
+        intent_id="intent_hl_5b4_1",
+        client_order_id="AI_intent_hl_5b4_1",
+        decision="BUY",
+        target_qty=2.0,
+        price=59.5,
+        is_limit=True,
+        bypass_guards={"G_PROF"},
+        outcome_ctx={},
+    )
+    assert ai_lim == ai_lim_fallback
+    assert ai_lim["module"] == "ai_executor"
+    assert ai_lim["smart"] is False
+    assert ai_lim["post_only"] is True
+    assert ai_lim["market"] is False
+    assert ai_lim["ttl_sec"] == pytest.approx(7200.0)
+    assert ai_lim["intent_id"] == "intent_hl_5b4_1"
+    assert "force" not in ai_lim
+    assert "caller_owns_retry" not in ai_lim
+
+    # 2. AI enforce LIMIT crossing + MARKET (slippage + smart=False) + parity with Layer-3 fallback
+    ai_cross = build_ai_enforce_place_kwargs(
+        inst=hl_inst,
+        intent={"post_only": False, "order_ttl_sec": 1800.0},
+        intent_id="intent_hl_5b4_2",
+        client_order_id="AI_intent_hl_5b4_2",
+        decision="BUY",
+        target_qty=2.0,
+        price=61.5,
+        is_limit=True,
+        bypass_guards=set(),
+        outcome_ctx={},
+        max_slippage_ratio=ie.AI_MARKET_MAX_SLIPPAGE_RATIO,
+    )
+    assert ai_cross == ie._build_ai_enforce_place_kwargs(
+        inst=hl_inst,
+        intent={"post_only": False, "order_ttl_sec": 1800.0},
+        intent_id="intent_hl_5b4_2",
+        client_order_id="AI_intent_hl_5b4_2",
+        decision="BUY",
+        target_qty=2.0,
+        price=61.5,
+        is_limit=True,
+        bypass_guards=set(),
+        outcome_ctx={},
+    )
+    assert ai_cross["post_only"] is False
+    assert ai_cross["module"] == "ai_executor"
+
+    ai_mkt = build_ai_enforce_place_kwargs(
+        inst=hl_inst,
+        intent={},
+        intent_id="intent_hl_5b4_3",
+        client_order_id="AI_intent_hl_5b4_3",
+        decision="SELL",
+        target_qty=2.0,
+        price=61.5,
+        is_limit=False,
+        bypass_guards={"all"},
+        outcome_ctx={},
+        max_slippage_ratio=ie.AI_MARKET_MAX_SLIPPAGE_RATIO,
+    )
+    assert ai_mkt == ie._build_ai_enforce_place_kwargs(
+        inst=hl_inst,
+        intent={},
+        intent_id="intent_hl_5b4_3",
+        client_order_id="AI_intent_hl_5b4_3",
+        decision="SELL",
+        target_qty=2.0,
+        price=61.5,
+        is_limit=False,
+        bypass_guards={"all"},
+        outcome_ctx={},
+    )
+    assert ai_mkt["module"] == "ai_executor"
+    assert ai_mkt["market"] is True
+    assert ai_mkt["smart"] is False
+    assert ai_mkt["slippage"] == pytest.approx(ie.AI_MARKET_MAX_SLIPPAGE_RATIO)
+    assert "force" not in ai_mkt
+    assert "caller_owns_retry" not in ai_mkt
+
+    with pytest.raises(ValueError):
+        build_ai_enforce_place_kwargs(
+            inst=hl_inst,
+            intent={},
+            intent_id="intent_bad_px",
+            client_order_id="AI_bad_px",
+            decision="BUY",
+            target_qty=1.0,
+            price=0.0,
+            is_limit=True,
+            bypass_guards=set(),
+            outcome_ctx={},
+        )
+
+    # 3. execute_enforce_intent_order with canonical builder rejects zero-fill terminal venue payload
+    seen_place_kwargs: list[dict] = []
+    alerts: list[dict] = []
+    reject_inst = SimpleNamespace(
+        symbol="HYPEUSDC",
+        provider_name="hyperliquid",
+        _provider=SimpleNamespace(supports_post_only=lambda: True),
+        place=lambda **kw: (seen_place_kwargs.append(dict(kw)), {"orderId": "hl_rej_1", "status": "MINTRADENTLREJECTED", "executedQty": "0"})[1],
+    )
+    rej_intent = {"intent_id": "intent_hl_rej", "symbol": "HYPEUSDC", "decision": "BUY", "status": "PENDING"}
+    out_rej = ie.execute_enforce_intent_order(
+        reject_inst,
+        rej_intent,
+        intent_id="intent_hl_rej",
+        decision="BUY",
+        target_qty=0.1,
+        price=60.0,
+        effective_usd=6.0,
+        guard_allowed=True,
+        guard_reason="",
+        thesis="Small probe",
+        trade_tag="[AI]",
+        now_ts=1796570000.0,
+        bypass_guards={"all"},
+        is_limit=False,
+        dispatch_notify_fn=lambda **kw: alerts.append(kw),
+        place_kwargs_builder=build_ai_enforce_place_kwargs,
+    )
+    assert out_rej["status"] == "FAILED"
+    assert "execution_payload" not in out_rej
+    assert seen_place_kwargs and seen_place_kwargs[0]["module"] == "ai_executor"
+    assert seen_place_kwargs[0]["smart"] is False
+    assert alerts and "REFUSED" in str(alerts[0].get("title") or "")
+
+    # 4. Compound terminal venue statuses classified accurately by classify_submission_outcome
+    assert classify_submission_outcome({"orderId": "1", "status": "MINTRADENTLREJECTED"}) == (
+        ExecutionState.REJECTED_PERMANENT,
+        "mintradentlrejected",
+    )
+    assert classify_submission_outcome({"orderId": "2", "status": "EXPIRED_IN_MATCH"}) == (
+        ExecutionState.EXPIRED,
+        "expired_in_match",
+    )
+
+    # 5. Venue fee maintenance -> P2_PASSIVE PASSIVE_ONLY OrderIntent + rejects REJECTED order dict
+    fee_intent, fee_kw = build_fee_reserve_order_intent_and_kwargs(
+        intent_id="fee_bn_1",
+        venue="binance",
+        symbol="BNBUSDC",
+        qty=0.05,
+        price=600.0,
+        client_order_id="FEE_BNB_1796570000",
+        ttl_sec=1800.0,
+    )
+    assert fee_intent.owner == "venue_fee_maintenance"
+    assert fee_intent.policy.crossing_mode == CrossingMode.PASSIVE_ONLY
+    assert fee_intent.policy.retry_mode == RetryMode.NONE
+    assert fee_intent.policy.allow_terminal_resubmit is False
+    assert fee_kw["module"] == "venue_fee_maintenance"
+    assert fee_kw["post_only"] is True
+    assert fee_kw["smart"] is False
+    assert fee_kw["kind"] == "fee_reserve"
+    assert fee_kw["client_order_id"] == "FEE_BNB_1796570000"
+    assert fee_kw["ttl_sec"] == pytest.approx(1800.0)
+
+    monkeypatch.setattr(botcore, "is_trade_enabled", lambda: True)
+    builder_calls = []
+
+    def _spy_fee_builder(**kw):
+        builder_calls.append(kw)
+        return build_fee_reserve_order_intent_and_kwargs(**kw)
+
+    fake_cli = SimpleNamespace(
+        get_bnb_burn_spot_margin=lambda: {"spotBNBBurn": True},
+        get_account=lambda: {"balances": [{"asset": "BNB", "free": "0.01", "locked": "0"}, {"asset": "USDC", "free": "500.0"}]},
+        get_orderbook_ticker=lambda symbol: {"symbol": symbol, "bidPrice": "600.0"},
+        get_open_orders=lambda symbol: [],
+        get_symbol_info=lambda symbol: {
+            "symbol": symbol,
+            "baseAsset": "BNB",
+            "quoteAsset": "USDC",
+            "filters": [
+                {"filterType": "LOT_SIZE", "minQty": "0.001", "stepSize": "0.001"},
+                {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+                {"filterType": "NOTIONAL", "minNotional": "5.0"},
+            ],
+        },
+        get_trade_fee=lambda **kw: [],
+    )
+    fake_place_mod = SimpleNamespace(
+        _submit_binance_order=lambda *_a, **_kw: {"orderId": "bn_rej_99", "status": "REJECTED"}
+    )
+    audit_events: list[tuple] = []
+    maintainer = vfm.BinanceFeeMaintainer(
+        client=fake_cli,
+        bapi_mod=SimpleNamespace(_cancel_and_resolve=lambda *_a, **_kw: True),
+        placeorder_mod=fake_place_mod,
+        audit=SimpleNamespace(record=lambda *a, **kw: audit_events.append((a, kw))),
+        intent_kwargs_builder=_spy_fee_builder,
+    )
+    cfg = {
+        "binance_bnb_reserve_min_usdc": 100.0,
+        "binance_bnb_reserve_target_usdc": 200.0,
+        "binance_bnb_min_free_usdc": 250.0,
+        "binance_bnb_order_stale_sec": 1800.0,
+        "kraken_idle_usdc_alert_cooldown_sec": 3600.0,
+    }
+    res_fee = maintainer.maintain(1796570000.0, {}, cfg, dry_run=False)
+    assert len(builder_calls) == 1
+    assert res_fee["topup_action"] == "submit_failed"
+    assert res_fee["retry_soon"] is True
+    assert res_fee["has_pending_bnb_order"] is False
+    assert "placed_order_id" not in res_fee
+    assert all(ev[0][0] != "submit_accepted" for ev in audit_events)

@@ -56,7 +56,7 @@ from .order_ohlc_utils import (
     extract_executed_qty,
     extract_orig_qty,
 )
-from .order_status_ssot import is_active_or_filled_status
+from .order_status_ssot import is_active_or_filled_status, is_terminal_non_fill_venue_status
 from .quantity import _floor_qty_decimals, round_provider_qty
 from .strategy_executor import OrderNotFound
 from .venue_fee_maintenance import allows_near_market_crossing
@@ -263,6 +263,81 @@ def ensure_submit_account_cache_ready(
     return False, "account_cache_not_fresh"
 
 
+def _is_zero_fill_terminal_non_fill_payload(order_res: Any) -> tuple[bool, str]:
+    """Return ``(True, venue_status)`` when a raw placement payload is terminally rejected/canceled/expired with 0 fill."""
+    if not isinstance(order_res, Mapping):
+        return False, ""
+    st_u = clean_upper_scalar(order_res.get("status")) or ""
+    if not st_u:
+        return False, ""
+    if is_terminal_non_fill_venue_status(st_u) or st_u in {"FAILED", "ERROR", "REFUSED"}:
+        filled_q = safe_nonneg_float(extract_executed_qty(order_res), default=0.0) or 0.0
+        if filled_q <= 0.0:
+            return True, st_u
+    return False, ""
+
+
+def _build_ai_enforce_place_kwargs(
+    *,
+    inst: Any,
+    intent: Mapping[str, Any],
+    intent_id: str,
+    client_order_id: str,
+    decision: str,
+    target_qty: float,
+    price: float,
+    is_limit: bool,
+    bypass_guards: Any,
+    outcome_ctx: dict[str, Any],
+    max_slippage_ratio: float = AI_MARKET_MAX_SLIPPAGE_RATIO,
+) -> dict[str, Any]:
+    """Self-contained Layer-3 parity builder for AI enforce ``Instrument.place`` kwargs.
+
+    Layer-6 callers (``orchestratorTrade.autonomous_intent_gateway``) inject the canonical
+    ``order_executor.build_ai_enforce_place_kwargs`` builder so ``providers`` stays strictly
+    acyclic with ``order_executor`` while direct Layer-3 callers preserve identical kwargs.
+    """
+    limit_flag = _parse_bool_flag(is_limit, False)
+    px_f = safe_pos_float(price, default=None)
+    if limit_flag and px_f is None:
+        raise ValueError(f"AI enforce LIMIT intent requires a positive price, got {price!r}")
+
+    ttl_s = safe_pos_float(intent.get("order_ttl_sec"), default=None) if (limit_flag and isinstance(intent, Mapping)) else None
+    prov_obj = getattr(inst, "_provider", None)
+    venue_supports_po = bool(
+        prov_obj is not None
+        and callable(getattr(prov_obj, "supports_post_only", None))
+        and _parse_bool_flag(prov_obj.supports_post_only(), False)
+    )
+    explicit_po = intent.get("post_only") if isinstance(intent, Mapping) else None
+
+    place_kwargs: dict[str, Any] = {
+        "side": decision,
+        "qty": target_qty,
+        "price": price,
+        "market": not limit_flag,
+        "smart": False,
+        "module": "ai_executor",
+        "enforce_business_minimum": False,
+        "wait_for_trend": False,
+        "intent_id": intent_id,
+        "client_order_id": client_order_id,
+        "regime_context": None,
+        "bypass_guards": bypass_guards,
+        "_outcome_context": outcome_ctx,
+    }
+    if limit_flag:
+        if explicit_po is False:
+            place_kwargs["post_only"] = False
+        elif explicit_po is True or venue_supports_po:
+            place_kwargs["post_only"] = True
+        if ttl_s is not None:
+            place_kwargs["ttl_sec"] = ttl_s
+    else:
+        place_kwargs["slippage"] = max_slippage_ratio
+    return place_kwargs
+
+
 def execute_enforce_intent_order(
     inst: Any,
     intent: dict[str, Any],
@@ -283,6 +358,7 @@ def execute_enforce_intent_order(
     log: Optional[Any] = None,
     retry_delay_sec: Optional[float] = None,
     sleep_fn: Optional[Callable[[float], Any]] = None,
+    place_kwargs_builder: Optional[Callable[..., dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Execute an enforce-mode trade intent via Instrument.place with retry on stale account cache."""
     guard_allowed = _parse_bool_flag(guard_allowed, False)
@@ -331,37 +407,24 @@ def execute_enforce_intent_order(
             except Exception:
                 pass
 
+        kwargs_builder = place_kwargs_builder if callable(place_kwargs_builder) else _build_ai_enforce_place_kwargs
         stale_cache_retries = 0
         retried_insufficient_free = False
         for _attempt in range(5):
             outcome_ctx.clear()
-            place_kwargs: dict[str, Any] = {
-                "side": decision,
-                "qty": target_qty,
-                "price": price,
-                "market": not is_limit,
-                "enforce_business_minimum": False,
-                "wait_for_trend": False,
-                "intent_id": intent_id,
-                "client_order_id": intent_cid,
-                "regime_context": None,
-                "bypass_guards": bypass_guards,
-                "_outcome_context": outcome_ctx,
-            }
-            if is_limit:
-                place_kwargs["smart"] = False
-                if intent.get("post_only") is False:
-                    place_kwargs["post_only"] = False
-                elif intent.get("post_only") is True or (
-                    (prov_obj := getattr(inst, "_provider", None)) is not None
-                    and callable(getattr(prov_obj, "supports_post_only", None))
-                    and _parse_bool_flag(prov_obj.supports_post_only(), False)
-                ):
-                    place_kwargs["post_only"] = True
-                if (ttl_s := safe_pos_float(intent.get("order_ttl_sec"), default=None)) is not None:
-                    place_kwargs["ttl_sec"] = ttl_s
-            else:
-                place_kwargs["slippage"] = AI_MARKET_MAX_SLIPPAGE_RATIO
+            place_kwargs = kwargs_builder(
+                inst=inst,
+                intent=intent,
+                intent_id=intent_id,
+                client_order_id=intent_cid,
+                decision=decision,
+                target_qty=target_qty,
+                price=price,
+                is_limit=is_limit,
+                bypass_guards=bypass_guards,
+                outcome_ctx=outcome_ctx,
+                max_slippage_ratio=AI_MARKET_MAX_SLIPPAGE_RATIO,
+            )
             order_res = inst.place(**place_kwargs)
             if order_res:
                 break
@@ -396,7 +459,8 @@ def execute_enforce_intent_order(
                     _cleanup_refused_retry_records()
                     continue
             break
-        if order_res:
+        is_term_non_fill, term_venue_st = _is_zero_fill_terminal_non_fill_payload(order_res)
+        if order_res and not is_term_non_fill:
             _cleanup_refused_retry_records()
             if log:
                 log.info(
@@ -451,7 +515,11 @@ def execute_enforce_intent_order(
                     if log:
                         log.debug("Notification failed after order execution: %s", notify_exc)
         else:
-            refusal_reason = clean_scalar_str(outcome_ctx.get("reason")) or "Instrument.place returned None"
+            refusal_reason = (
+                f"venue_status:{term_venue_st}"
+                if is_term_non_fill
+                else (clean_scalar_str(outcome_ctx.get("reason")) or "Instrument.place returned None")
+            )
             refusal_cat = clean_scalar_str(outcome_ctx.get("category")) or ""
             if log:
                 log.warning(
@@ -464,11 +532,13 @@ def execute_enforce_intent_order(
             )
 
             sub_state = clean_scalar_str(outcome_ctx.get("state")) or ""
-            extra_cat = {"category": refusal_cat} if refusal_cat else {}
+            extra_cat: dict[str, Any] = {"category": refusal_cat} if refusal_cat else {}
             if sub_state:
                 extra_cat["submission_state"] = sub_state
+            if is_term_non_fill and isinstance(order_res, Mapping):
+                extra_cat["payload"] = dict(order_res)
             _record_intent_state(intent, "FAILED", now_ts, reason=refusal_reason, **extra_cat)
-            if outcome_ctx.get("state") == "refused" or outcome_ctx.get("category") == "refused_pre_submit":
+            if is_term_non_fill or outcome_ctx.get("state") == "refused" or outcome_ctx.get("category") == "refused_pre_submit":
                 _cleanup_refused_retry_records()
     except Exception as e:
         if log:

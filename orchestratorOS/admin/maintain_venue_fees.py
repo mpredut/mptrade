@@ -25,6 +25,7 @@ disable_auto_start_websockets_default()
 
 with json_stdout_guard(__name__ == "__main__" and "--json" in sys.argv):
     from notify_engine import ntfyapi
+    from order_executor import build_fee_reserve_order_intent_and_kwargs
     from providers.venue_fee_maintenance import run_venue_fee_maintenance
     from state_io import encode_json_payload
 
@@ -85,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
             force=bool(args.force),
             dry_run=bool(args.dry_run),
             event_handler=None if args.dry_run else _dispatch_maintenance_event,
+            fee_order_intent_builder=build_fee_reserve_order_intent_and_kwargs,
         )
     if args.json:
         json_out.write(encode_json_payload(result, indent=2, sort_keys=True) + "\n")

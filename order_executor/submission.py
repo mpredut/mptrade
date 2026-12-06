@@ -11,9 +11,12 @@ from typing import Any, Optional
 
 from botcore import (
     _parse_bool_flag,
+    clean_order_id,
     clean_scalar_str,
     clean_upper_scalar,
     extract_order_id,
+    normalize_side,
+    safe_pos_float,
 )
 
 from .models import (
@@ -23,7 +26,7 @@ from .models import (
     RefusalDisposition,
     RetryMode,
 )
-from .policy import classify_refusal_disposition
+from .policy import classify_refusal_disposition, resolve_execution_policy
 
 _FILLED_VENUE_STATUSES: frozenset[str] = frozenset({
     "FILLED",
@@ -135,6 +138,13 @@ def classify_submission_outcome(
             return ExecutionState.PARTIAL, None
         if venue_status in _TERMINAL_NON_FILL_VENUE_STATES:
             return _TERMINAL_NON_FILL_VENUE_STATES[venue_status], venue_status.lower()
+        if venue_status and "PENDING" not in venue_status:
+            if venue_status == "EXPIRED_IN_MATCH" or venue_status.endswith("EXPIRED"):
+                return ExecutionState.EXPIRED, venue_status.lower()
+            if venue_status.endswith("REJECTED"):
+                return ExecutionState.REJECTED_PERMANENT, venue_status.lower()
+            if venue_status.endswith(("CANCELED", "CANCELLED", "CANCEL")):
+                return ExecutionState.CANCELED, venue_status.lower()
         return ExecutionState.OPEN, None
 
     ctx = outcome_context if isinstance(outcome_context, Mapping) else {}
@@ -181,7 +191,154 @@ def submit_order_intent(
     return order_res, state, reason
 
 
+def build_ai_enforce_place_kwargs(
+    *,
+    inst: Any,
+    intent: Mapping[str, Any],
+    intent_id: str,
+    client_order_id: str,
+    decision: str,
+    target_qty: float,
+    price: float,
+    is_limit: bool,
+    bypass_guards: Any,
+    outcome_ctx: dict[str, Any],
+    max_slippage_ratio: float = 0.005,
+) -> dict[str, Any]:
+    """Build canonical AI enforce ``Instrument.place`` kwargs from ``OrderIntent`` + ``ExecutionPolicy``.
+
+    Preserves ``Instrument.place`` pre-queue tracking (custom ``ttl_sec`` + OrderLedger recording)
+    by omitting ``caller_owns_retry``, emits ``module='ai_executor'`` and ``smart=False`` on both
+    LIMIT and MARKET orders, and keeps explicit ``market=not is_limit`` parity.
+    """
+    side_u = normalize_side(decision) or clean_upper_scalar(decision) or "BUY"
+    limit_flag = _parse_bool_flag(is_limit, False)
+    prov_name = clean_scalar_str(getattr(inst, "provider_name", None)) or "default"
+    symbol = clean_scalar_str(getattr(inst, "symbol", None)) or "UNKNOWN"
+    ttl_s = safe_pos_float(intent.get("order_ttl_sec"), default=None) if (limit_flag and isinstance(intent, Mapping)) else None
+    prov_obj = getattr(inst, "_provider", None)
+    venue_supports_po = bool(
+        prov_obj is not None
+        and callable(getattr(prov_obj, "supports_post_only", None))
+        and _parse_bool_flag(prov_obj.supports_post_only(), False)
+    )
+    explicit_po = intent.get("post_only") if isinstance(intent, Mapping) else None
+    if limit_flag:
+        if explicit_po is False:
+            crossing_allowed = True
+            emit_post_only = True
+            is_deep_passive = False
+        elif explicit_po is True or venue_supports_po:
+            crossing_allowed = False
+            emit_post_only = True
+            is_deep_passive = True
+        else:
+            crossing_allowed = False
+            emit_post_only = False
+            is_deep_passive = False
+    else:
+        crossing_allowed = False
+        emit_post_only = False
+        is_deep_passive = False
+
+    policy = resolve_execution_policy(
+        "ai_executor",
+        is_deep_passive=is_deep_passive,
+        is_forced=not limit_flag,
+        ttl_sec=ttl_s,
+    )
+    px_f = safe_pos_float(price, default=None)
+    qty_f = safe_pos_float(target_qty, default=None)
+    if isinstance(bypass_guards, str):
+        norm_bypass: frozenset[str] = frozenset({bypass_guards})
+    elif bypass_guards:
+        norm_bypass = frozenset(bypass_guards)
+    else:
+        norm_bypass = frozenset()
+
+    if limit_flag and px_f is None:
+        raise ValueError(f"AI enforce LIMIT intent requires a positive price, got {price!r}")
+
+    order_intent = OrderIntent(
+        intent_id=clean_order_id(intent_id) or clean_order_id(client_order_id) or f"ai:{side_u}:{symbol}",
+        owner="ai_executor",
+        venue=prov_name,
+        symbol=symbol,
+        side=side_u,
+        order_type="LIMIT" if limit_flag else "MARKET",
+        policy=policy,
+        qty=qty_f,
+        limit_price=px_f if limit_flag else None,
+        reference_price=px_f,
+        client_order_id=client_order_id,
+        ttl_sec=ttl_s,
+        bypass_guards=norm_bypass,
+    )
+    built = build_intent_place_kwargs(
+        order_intent,
+        crossing_allowed=crossing_allowed,
+        wait_for_trend=False,
+        include_intent_id=True,
+    )
+    built.pop("caller_owns_retry", None)
+    built.pop("force", None)
+    if (limit_flag and not emit_post_only) or (not limit_flag):
+        built.pop("post_only", None)
+
+    place_kwargs: dict[str, Any] = {
+        "side": decision,
+        "qty": target_qty,
+        "price": price,
+        "market": not limit_flag,
+        "enforce_business_minimum": False,
+        "wait_for_trend": False,
+        "intent_id": intent_id,
+        "client_order_id": client_order_id,
+        "regime_context": None,
+        "bypass_guards": bypass_guards,
+        "_outcome_context": outcome_ctx,
+    }
+    place_kwargs.update(built)
+    place_kwargs["bypass_guards"] = bypass_guards
+    if not limit_flag:
+        place_kwargs["slippage"] = max_slippage_ratio
+    return place_kwargs
+
+
+def build_fee_reserve_order_intent_and_kwargs(
+    *,
+    intent_id: str,
+    venue: str,
+    symbol: str,
+    qty: float,
+    price: float,
+    client_order_id: str,
+    ttl_sec: float,
+) -> tuple[OrderIntent, dict[str, Any]]:
+    """Build canonical ``PASSIVE_ONLY`` ``OrderIntent`` and placement kwargs for fee reserve top-ups."""
+    policy = resolve_execution_policy("venue_fee_maintenance", kind="fee_reserve", ttl_sec=ttl_sec)
+    intent = OrderIntent(
+        intent_id=intent_id,
+        owner="venue_fee_maintenance",
+        venue=venue,
+        symbol=symbol,
+        side="BUY",
+        order_type="LIMIT",
+        policy=policy,
+        qty=qty,
+        limit_price=price,
+        reference_price=price,
+        client_order_id=client_order_id,
+        kind="fee_reserve",
+        ttl_sec=ttl_sec,
+    )
+    place_kw = build_intent_place_kwargs(intent, crossing_allowed=False, include_intent_id=True)
+    return intent, place_kw
+
+
 __all__ = [
+    "build_ai_enforce_place_kwargs",
+    "build_fee_reserve_order_intent_and_kwargs",
     "build_intent_place_kwargs",
     "classify_submission_outcome",
     "submit_order_intent",

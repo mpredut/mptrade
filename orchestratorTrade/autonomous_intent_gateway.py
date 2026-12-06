@@ -137,6 +137,7 @@ from providers.nav_history_store import load_and_evaluate_nav_drawdown
 from providers.intent_reconciliation import (
     reconcile_intents_from_execution_audit,
 )
+from order_executor import build_ai_enforce_place_kwargs
 from providers.execution_audit import find_order_audit_record
 from providers.intent_execution import (
     cancel_existing_ai_open_orders,
@@ -1847,6 +1848,7 @@ class AutonomousIntentGateway:
                 is_limit=is_limit,
                 dispatch_notify_fn=self._dispatch_notify,
                 log=logger,
+                place_kwargs_builder=build_ai_enforce_place_kwargs,
             )
             intent_ref[0] = res_intent
             hist_list = res_intent.get("history")

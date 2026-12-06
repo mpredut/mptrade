@@ -42,6 +42,7 @@ from .execution_audit import ExecutionAudit, new_intent_id
 from .hyperliquid_provider import HyperliquidProvider, _call_hl_info_read
 from .kraken_provider import KrakenProvider
 from .order_ohlc_utils import extract_remaining_qty
+from .order_status_ssot import is_terminal_non_fill_venue_status
 from .quantity import BinanceOrderRules
 from .strategy_executor import SubmissionRefused
 
@@ -266,11 +267,13 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
         bapi_mod: Any = None,
         placeorder_mod: Any = None,
         audit: Optional[ExecutionAudit] = None,
+        intent_kwargs_builder: Optional[Callable[..., tuple[Any, dict[str, Any]]]] = None,
     ) -> None:
         self._client = client
         self._bapi_mod = bapi_mod
         self._placeorder_mod = placeorder_mod
         self._audit = audit
+        self._intent_kwargs_builder = intent_kwargs_builder
 
     def _resolve_deps(self) -> tuple[Any, Any, Any, ExecutionAudit]:
         bapi_mod = self._bapi_mod or importlib.import_module("binance_api.bapi")
@@ -551,6 +554,25 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                     topup_action = "trading_disabled"
                 else:
                     intent_id = new_intent_id("binance", self.BNB_SYMBOL, "fee_reserve")
+                    if callable(self._intent_kwargs_builder):
+                        _fee_intent, fee_place_kw = self._intent_kwargs_builder(
+                            intent_id=intent_id,
+                            venue="binance",
+                            symbol=self.BNB_SYMBOL,
+                            qty=qty_f,
+                            price=px_f,
+                            client_order_id=coid,
+                            ttl_sec=stale_sec,
+                        )
+                    else:
+                        fee_place_kw = {
+                            "client_order_id": coid,
+                            "kind": "fee_reserve",
+                            "post_only": True,
+                            "smart": False,
+                            "module": "venue_fee_maintenance",
+                            "ttl_sec": stale_sec,
+                        }
                     audit.record(
                         "submit_requested",
                         intent_id=intent_id,
@@ -560,8 +582,8 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                         qty=qty_f,
                         price=px_f,
                         market=False,
-                        kind="fee_reserve",
-                        client_order_id=coid,
+                        kind=str(fee_place_kw.get("kind") or "fee_reserve"),
+                        client_order_id=str(fee_place_kw.get("client_order_id") or coid),
                     )
                     try:
                         order = placeorder_mod._submit_binance_order(
@@ -570,10 +592,10 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                             qty_f,
                             price=px_f,
                             market=False,
-                            client_order_id=coid,
+                            client_order_id=str(fee_place_kw.get("client_order_id") or coid),
                             api_client=cli,
-                            kind="fee_reserve",
-                            post_only=True,
+                            kind=str(fee_place_kw.get("kind") or "fee_reserve"),
+                            post_only=_parse_bool_flag(fee_place_kw.get("post_only"), True),
                         )
                     except SubmissionRefused as ref_exc:
                         audit.record(
@@ -594,7 +616,15 @@ class BinanceFeeMaintainer(VenueFeeMaintainerBase):
                         retry_soon = True
                         order = None
 
-                    if isinstance(order, dict) and (oid := extract_order_id(order, default=None)):
+                    ord_st = clean_upper_scalar(order.get("status")) or "" if isinstance(order, dict) else ""
+                    ord_rejected_terminal = bool(
+                        ord_st and (is_terminal_non_fill_venue_status(ord_st) or ord_st in {"FAILED", "ERROR", "REFUSED"})
+                    )
+                    if (
+                        isinstance(order, dict)
+                        and not ord_rejected_terminal
+                        and (oid := extract_order_id(order, default=None))
+                    ):
                         placed_order_id = str(oid)
                         sub_px = safe_pos_float(order.get("price"), default=px_f) or px_f
                         topup_action = "placed_limit_maker"
@@ -1145,6 +1175,7 @@ def run_venue_fee_maintenance(
     maintainers: Optional[Dict[str, VenueFeeMaintainerInterface]] = None,
     event_handler: Optional[Callable[[Dict[str, Any]], None]] = None,
     now_ts: Optional[float] = None,
+    fee_order_intent_builder: Optional[Callable[..., tuple[Any, dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """Run serialized cross-venue fee hygiene and persist state atomically under FileLock."""
     cfg = load_fee_maintenance_config(cfg_map)
@@ -1215,7 +1246,10 @@ def run_venue_fee_maintenance(
                 if cls is None:
                     errors[v_key] = f"Unknown venue fee maintainer: {v_key}"
                     continue
-                inst = cls()
+                if cls is BinanceFeeMaintainer and callable(fee_order_intent_builder):
+                    inst = cls(intent_kwargs_builder=fee_order_intent_builder)
+                else:
+                    inst = cls()
             prev_v_sched = updated_sched_venues.get(v_key) if isinstance(updated_sched_venues.get(v_key), dict) else {}
             prev_v_wf = updated_workflow_venues.get(v_key) if isinstance(updated_workflow_venues.get(v_key), dict) else {}
             prev_v = {**prev_v_sched, **prev_v_wf}
