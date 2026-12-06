@@ -66,7 +66,6 @@ from state_io import (
 )
 from state_stores.order_retry_queue import OrderRetryQueueStore
 
-_ROOT = os.path.dirname(os.path.abspath(__file__))
 load_dotenv()
 
 RETRY_ENABLED = required_bool_env("RETRY_ENABLED")
@@ -94,6 +93,7 @@ if _INVALID_RETRY_CONFIG:
     raise ValueError("Invalid order-retry configuration: " + "; ".join(_INVALID_RETRY_CONFIG))
 
 POSSIBLY_SUBMITTED_REASONS = frozenset({""}) | AMBIGUOUS_SUBMIT_REASONS
+INFLIGHT_SUBMISSION_STATES: frozenset[str] = frozenset({"producer_claimed", "unknown"})
 
 
 def record_lifecycle(rec: object, default: str = "submit_pending") -> str:
@@ -112,7 +112,7 @@ def submission_requires_reconciliation(rec) -> bool:
     submission_state = (clean_scalar_str(rec.get("submission_state")) or "").lower()
     if submission_state == "refused":
         return False
-    if submission_state in {"producer_claimed", "unknown"}:
+    if submission_state in INFLIGHT_SUBMISSION_STATES:
         return True
     return (clean_scalar_str(rec.get("last_failure_reason")) or "").lower() in POSSIBLY_SUBMITTED_REASONS
 
@@ -545,7 +545,7 @@ def enqueue(
                 ):
                     claim_until = safe_float(item.get("claim_until"), default=0.0) or 0.0
                     item_sub_state = (clean_scalar_str(item.get("submission_state")) or "").lower()
-                    if claim_until <= now and item_sub_state not in {"producer_claimed", "unknown"} and not item.get("status_error"):
+                    if claim_until <= now and item_sub_state not in INFLIGHT_SUBMISSION_STATES and not item.get("status_error"):
                         existing_cid = record_client_order_id(item)
                         updated_place = dict(base_placement)
                         if existing_cid:
@@ -866,7 +866,7 @@ def _active_order_keys(r: dict) -> tuple[str, ...]:
 
 def get_accepted_order_ttl_map() -> dict:
     """Return a mapping of order_id and client_order_id to custom ttl_sec for active accepted orders."""
-    return get_accepted_order_ttl_and_owner_maps()[0]
+    return get_accepted_order_maps()[0]
 
 
 def _is_concrete_owner(owner: object) -> bool:
@@ -990,7 +990,7 @@ def get_accepted_order_ttl_and_owner_maps() -> tuple[dict, dict]:
 
 def get_accepted_order_owner_map() -> dict:
     """Return a mapping of order_id and client_order_id to logical bot owner for active accepted orders."""
-    return get_accepted_order_ttl_and_owner_maps()[1]
+    return get_accepted_order_maps()[1]
 
 
 def resolve_tracked_order_owner(
@@ -1457,7 +1457,7 @@ def resolve_accepted_order(symbol, order_id) -> bool:
                     record_lifecycle(rec, default="") == "awaiting_cancel"
                     and extract_order_id(rec.get("replaces_order_id")) == target_oid
                     and (clean_scalar_str(rec.get("submission_state")) or "").lower()
-                    not in {"producer_claimed", "unknown"}
+                    not in INFLIGHT_SUBMISSION_STATES
                 )
             )
         )
@@ -1577,7 +1577,6 @@ def discard_expired(snapshots, now=None):
     )
 
 
-_PROTECTED_SUBMISSION_STATES: frozenset[str] = frozenset({"producer_claimed", "unknown"})
 _PROTECTED_FAILURE_REASONS: frozenset[str] = frozenset({"submit_ambiguous", "response_without_order_id"})
 
 
@@ -1590,7 +1589,7 @@ def is_safe_to_supersede_record(rec: object) -> bool:
         return False
     sub_st = (clean_scalar_str(rec.get("submission_state")) or "").lower()
     fail_r = (clean_scalar_str(rec.get("last_failure_reason")) or "").lower()
-    if sub_st in _PROTECTED_SUBMISSION_STATES or fail_r in _PROTECTED_FAILURE_REASONS:
+    if sub_st in INFLIGHT_SUBMISSION_STATES or fail_r in _PROTECTED_FAILURE_REASONS:
         return False
     return True
 
@@ -1757,7 +1756,7 @@ def is_due(rec, now=None, *, poll_interval_sec=None):
         or (
             lifecycle == "awaiting_cancel"
             and (
-                rec_sub_state in {"producer_claimed", "unknown"}
+                rec_sub_state in INFLIGHT_SUBMISSION_STATES
                 or rec_kind in {"monitor_order_replace", "monitor_order_replace_market"}
                 or bool(rec.get("status_error"))
                 or resolve_record_ttl(rec) <= RETRY_INTERVAL_SEC

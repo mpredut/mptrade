@@ -46,7 +46,6 @@ from botcore import (
     safe_float,
     safe_nonneg_float,
     safe_pos_float,
-    value_diff_to_percent,
 )
 from typing import Optional, Callable, Any, Tuple
 from cachepaths import (
@@ -1052,17 +1051,15 @@ def check_intelligence_guards(
         cached_entry = raw_entry if isinstance(raw_entry, dict) else {}
         cached_res = cached_entry.get("decision")
         cached_price = cached_entry.get("price")
-        cached_notional = cached_entry.get("notional")
         cached_dur = safe_pos_float(cached_entry.get("trend_duration_seconds"), 0.0)
     elif valid_context and getattr(regime_context, "_intelligence_decision_key", cache_key) in (
         (cache_key,) if legacy_cache_key is None else (cache_key, legacy_cache_key)
     ):
         cached_res = getattr(regime_context, "_intelligence_decision", None)
         cached_price = getattr(regime_context, "_intelligence_price", None)
-        cached_notional = getattr(regime_context, "_intelligence_notional", None)
         cached_dur = safe_pos_float(getattr(regime_context, "_intelligence_trend_duration_seconds", 0.0), 0.0)
     else:
-        cached_res = cached_price = cached_notional = None
+        cached_res = cached_price = None
         cached_dur = 0.0
 
     if not (isinstance(cached_res, (tuple, list)) and len(cached_res) == 3):
@@ -1350,69 +1347,54 @@ def evaluate_math_profit_reference(
         )
         dyn_hours = dyn_window_s / 3600.0
         pos_window_ref = safe_pos_float(window_ref, default=None)
-        if pos_window_ref is None and hasattr(provider, "get_orders"):
+
+        def _fetch_dyn_window_ref() -> tuple[bool, Optional[float]]:
             try:
                 recent = provider.get_orders(symbol, opp_side, dyn_window_s)
             except (ProviderError, Exception) as exc:
                 print(f"[GUARD] {side} {symbol}: dynamic window history unavailable ({exc}) -> BLOCKED")
-                return ProfitRefVerdict(False)
+                return False, None
             if recent is None:
                 print(f"[GUARD] {side} {symbol}: dynamic window history unavailable -> BLOCKED")
-                return ProfitRefVerdict(False)
-            pos_window_ref = _resolve_window_ref_from_orders(
+                return False, None
+            return True, _resolve_window_ref_from_orders(
                 provider, symbol, side, dyn_window_s, recent, eff_mode="strict"
             )
-            if pos_window_ref is not None:
-                diff = profit_diff_pct(side, px_val, pos_window_ref)
-                if diff < prof_pct:
-                    print(
-                        f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
-                        f"found recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}%, threshold {prof_pct}%\n"
-                        f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED."
-                    )
-                    return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct)
-                print(f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
-                      f"recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}% >= {prof_pct}%. Permitted.")
-                return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
-        if pos_window_ref is not None:
-            diff = profit_diff_pct(side, px_val, pos_window_ref)
-            if diff < prof_pct:
-                if hasattr(provider, "get_orders"):
-                    try:
-                        recent = provider.get_orders(symbol, opp_side, dyn_window_s)
-                    except (ProviderError, Exception) as exc:
-                        print(f"[GUARD] {side} {symbol}: dynamic window history unavailable ({exc}) -> BLOCKED")
-                        return ProfitRefVerdict(False)
-                    if recent is None:
-                        print(f"[GUARD] {side} {symbol}: dynamic window history unavailable -> BLOCKED")
-                        return ProfitRefVerdict(False)
-                    resolved_dyn_ref = _resolve_window_ref_from_orders(
-                        provider, symbol, side, dyn_window_s, recent, eff_mode="strict"
-                    )
-                    if resolved_dyn_ref is None:
-                        print(f"[GUARD] {side} {symbol}: dynamic window ({dyn_hours:.1f}h, trend='{trend}') has no fills; "
-                              f"anchor {pos_window_ref} from older period bypassed")
-                        return ProfitRefVerdict(True)
-                    pos_window_ref = resolved_dyn_ref
-                    diff = profit_diff_pct(side, px_val, pos_window_ref)
-                elif _is_favorable_trend(side, trend):
-                    print(f"[GUARD] {side} {symbol}: dynamic mode bypassed historical {opp_side.lower()} reference "
-                          f"during confirmed {trend.upper()} trend; price {px_val} permitted")
+
+        if pos_window_ref is None and hasattr(provider, "get_orders"):
+            ok_hist, pos_window_ref = _fetch_dyn_window_ref()
+            if not ok_hist:
+                return ProfitRefVerdict(False)
+        elif pos_window_ref is not None and profit_diff_pct(side, px_val, pos_window_ref) < prof_pct:
+            if hasattr(provider, "get_orders"):
+                ok_hist, resolved_dyn_ref = _fetch_dyn_window_ref()
+                if not ok_hist:
+                    return ProfitRefVerdict(False)
+                if resolved_dyn_ref is None:
+                    print(f"[GUARD] {side} {symbol}: dynamic window ({dyn_hours:.1f}h, trend='{trend}') has no fills; "
+                          f"anchor {pos_window_ref} from older period bypassed")
                     return ProfitRefVerdict(True)
-                if diff < prof_pct:
-                    print(
-                        f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
-                        f"found recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}%, threshold {prof_pct}%\n"
-                        f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED."
-                    )
-                    return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct)
-            print(f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
-                  f"recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}% >= {prof_pct}%. Permitted.")
-            return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
-        else:
+                pos_window_ref = resolved_dyn_ref
+            elif _is_favorable_trend(side, trend):
+                print(f"[GUARD] {side} {symbol}: dynamic mode bypassed historical {opp_side.lower()} reference "
+                      f"during confirmed {trend.upper()} trend; price {px_val} permitted")
+                return ProfitRefVerdict(True)
+
+        if pos_window_ref is None:
             print(f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
                   f"has no recent {opp_side.lower()} reference; price {px_val} permitted")
             return ProfitRefVerdict(True)
+        diff = profit_diff_pct(side, px_val, pos_window_ref)
+        if diff < prof_pct:
+            print(
+                f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
+                f"found recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}%, threshold {prof_pct}%\n"
+                f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED."
+            )
+            return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct)
+        print(f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
+              f"recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}% >= {prof_pct}%. Permitted.")
+        return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
 
     if (
         (reference_mode is not None or module is not None or mode in ("average", "last", "hybrid"))
@@ -1647,30 +1629,8 @@ class MathProfitReferenceGuardEvaluator(OrderGuardEvaluatorBase):
     cls_name = "MathProfitReferenceGuardEvaluator"
     GUARD_ID = "math_profit_reference"
 
-    def evaluate(
-        self,
-        provider: Any,
-        symbol: str,
-        order_type: str,
-        price: float,
-        profit_percentage: float,
-        window_ref: Any = None,
-        *,
-        regime_context: Any = None,
-        reference_mode: Optional[str] = None,
-        module: Optional[str] = None,
-    ) -> bool:
-        return check_math_profit_reference(
-            provider,
-            symbol,
-            order_type,
-            price,
-            profit_percentage,
-            window_ref=window_ref,
-            regime_context=regime_context,
-            reference_mode=reference_mode,
-            module=module,
-        )
+    def evaluate(self, *args: Any, **kwargs: Any) -> bool:
+        return check_math_profit_reference(*args, **kwargs)
 
 
 class IntelligenceMacroSentimentGuardEvaluator(OrderGuardEvaluatorBase):
@@ -1679,30 +1639,8 @@ class IntelligenceMacroSentimentGuardEvaluator(OrderGuardEvaluatorBase):
     cls_name = "IntelligenceMacroSentimentGuardEvaluator"
     GUARD_ID = "intelligence_guards"
 
-    def evaluate(
-        self,
-        provider: Any,
-        symbol: str,
-        order_type: str,
-        price: float,
-        *,
-        regime_context: Any = None,
-        qty: Optional[float] = None,
-        notional_eur: Optional[float] = None,
-        bypass_guards: Optional[set[str]] = None,
-        profit_depth: Optional[float] = None,
-    ) -> Tuple[bool, str, float]:
-        return check_intelligence_guards(
-            provider,
-            symbol,
-            order_type,
-            price,
-            regime_context=regime_context,
-            qty=qty,
-            notional_eur=notional_eur,
-            bypass_guards=bypass_guards,
-            profit_depth=profit_depth,
-        )
+    def evaluate(self, *args: Any, **kwargs: Any) -> Tuple[bool, str, float]:
+        return check_intelligence_guards(*args, **kwargs)
 
 
 class CompositeProfitGuardEvaluator(OrderGuardEvaluatorBase):
@@ -1711,38 +1649,8 @@ class CompositeProfitGuardEvaluator(OrderGuardEvaluatorBase):
     cls_name = "CompositeProfitGuardEvaluator"
     GUARD_ID = "profit_guard"
 
-    def evaluate(
-        self,
-        provider: Any,
-        symbol: str,
-        order_type: str,
-        price: float,
-        profit_percentage: float,
-        window_ref: Any = None,
-        *,
-        regime_context: Any = None,
-        qty: Optional[float] = None,
-        notional_eur: Optional[float] = None,
-        evaluate_intelligence: bool = True,
-        bypass_guards: Optional[set[str]] = None,
-        reference_mode: Optional[str] = None,
-        module: Optional[str] = None,
-    ) -> bool:
-        return profit_guard(
-            provider,
-            symbol,
-            order_type,
-            price,
-            profit_percentage,
-            window_ref=window_ref,
-            regime_context=regime_context,
-            qty=qty,
-            notional_eur=notional_eur,
-            evaluate_intelligence=evaluate_intelligence,
-            bypass_guards=bypass_guards,
-            reference_mode=reference_mode,
-            module=module,
-        )
+    def evaluate(self, *args: Any, **kwargs: Any) -> bool:
+        return profit_guard(*args, **kwargs)
 
 
 for _og_cls in (

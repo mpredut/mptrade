@@ -341,26 +341,8 @@ class ExternalOrderGuardsEvaluator(OrderGuardEvaluatorBase):
     cls_name = "ExternalOrderGuardsEvaluator"
     GUARD_ID = "external_order_guards"
 
-    def evaluate(
-        self,
-        symbol: str,
-        side: str,
-        price: float,
-        *,
-        margins: Optional[Dict[str, Any]] = None,
-        now: Optional[float] = None,
-        bypass_guards: Optional[set[str]] = None,
-        profit_depth: Optional[float] = None,
-    ) -> Tuple[bool, str, float]:
-        return check_external_order_guards(
-            symbol,
-            side,
-            price,
-            margins=margins,
-            now=now,
-            bypass_guards=bypass_guards,
-            profit_depth=profit_depth,
-        )
+    def evaluate(self, *args: Any, **kwargs: Any) -> Tuple[bool, str, float]:
+        return check_external_order_guards(*args, **kwargs)
 
 
 OrderGuardEvaluatorFactory.register(ExternalOrderGuardsEvaluator.GUARD_ID, ExternalOrderGuardsEvaluator)

@@ -14,6 +14,7 @@ from providers.market_api import (  # Single guarded proxy (Instrument.place).
 )
 api = mkt
 from providers.order_status_ssot import (
+    PENDING_CANCEL_VENUE_STATUSES,
     is_confirmed_cancel_order_status,
     parse_venue_status_reason,
 )
@@ -495,13 +496,12 @@ def _record_replacement_success(
 
 _ORIG_GET_TTL_MAP = order_retry.get_accepted_order_ttl_map
 _ORIG_GET_OWNER_MAP = order_retry.get_accepted_order_owner_map
-_ORIG_GET_TTL_AND_OWNER_MAPS = order_retry.get_accepted_order_ttl_and_owner_maps
 
 
-def _resolve_accepted_ttl_and_owner_maps(
+def _resolve_accepted_order_maps(
     custom_ttl_map: dict | None = None,
     accepted_owner_map: dict | None = None,
-) -> tuple[dict, dict]:
+) -> tuple[dict, dict, dict]:
     if (
         custom_ttl_map is None
         and accepted_owner_map is None
@@ -509,9 +509,9 @@ def _resolve_accepted_ttl_and_owner_maps(
         and order_retry.get_accepted_order_owner_map is _ORIG_GET_OWNER_MAP
     ):
         try:
-            return order_retry.get_accepted_order_ttl_and_owner_maps()
+            return order_retry.get_accepted_order_maps()
         except Exception:
-            return {}, {}
+            return {}, {}, {}
     if custom_ttl_map is None:
         try:
             custom_ttl_map = order_retry.get_accepted_order_ttl_map()
@@ -525,30 +525,8 @@ def _resolve_accepted_ttl_and_owner_maps(
     return (
         custom_ttl_map if isinstance(custom_ttl_map, dict) else {},
         accepted_owner_map if isinstance(accepted_owner_map, dict) else {},
+        {},
     )
-
-
-_ORIG_RESOLVE_TTL_AND_OWNER_MAPS = _resolve_accepted_ttl_and_owner_maps
-
-
-def _resolve_accepted_order_maps(
-    custom_ttl_map: dict | None = None,
-    accepted_owner_map: dict | None = None,
-) -> tuple[dict, dict, dict]:
-    if (
-        custom_ttl_map is None
-        and accepted_owner_map is None
-        and _resolve_accepted_ttl_and_owner_maps is _ORIG_RESOLVE_TTL_AND_OWNER_MAPS
-        and order_retry.get_accepted_order_ttl_map is _ORIG_GET_TTL_MAP
-        and order_retry.get_accepted_order_owner_map is _ORIG_GET_OWNER_MAP
-        and order_retry.get_accepted_order_ttl_and_owner_maps is _ORIG_GET_TTL_AND_OWNER_MAPS
-    ):
-        try:
-            return order_retry.get_accepted_order_maps()
-        except Exception:
-            return {}, {}, {}
-    ttl_map, owner_map = _resolve_accepted_ttl_and_owner_maps(custom_ttl_map, accepted_owner_map)
-    return ttl_map, owner_map, {}
 
 
 def _should_notify_order_launched(owner):
@@ -856,16 +834,15 @@ def _compute_reprice_target_price(
     symbol: str,
     order_type: str,
     order_id,
-    oid_str: str,
-    cid: str,
     price,
     price_f: float,
+    init_px_f: float,
+    is_close_now: bool,
     current_price: float,
     eff_max_proc: float,
     eff_initial_max_proc: float,
     eff_reprice_offset: float,
     use_crossing: bool,
-    initial_prices: dict,
 ) -> float | None:
     """Compute a monotonic chase-toward-fill replacement price or ``None`` to keep resting.
 
@@ -873,28 +850,24 @@ def _compute_reprice_target_price(
     When ``use_crossing=True`` (low/zero taker fee premium), targets a slippage-bounded crossing
     LIMIT through spot so the order fills immediately rather than getting stranded behind a trend.
     """
-    _seed_initial_order_price(order_id, oid_str, cid, price_f, initial_prices)
-
     difference_percent = diff_percent(current_price, price)
     print(f"{order_type.capitalize()} price {price}, current price {current_price} difference: {difference_percent:.2f}% (band: {eff_max_proc:.2f}%), Order ID {order_id}")
 
-    if not order_lifecycle.is_close_to_market(
-        current_price, price, band_pct=eff_max_proc, close_fn=are_close
-    ):
+    if not is_close_now:
         return None
 
     print(f"Current price {current_price} and {order_type} price {price} are close!")
-    adverse_drift = compute_adverse_drift_pct(order_type, initial_prices[order_id], current_price)
+    adverse_drift = compute_adverse_drift_pct(order_type, init_px_f, current_price)
     if adverse_drift is None or adverse_drift > eff_initial_max_proc + 1e-9:
         drift_txt = f"{adverse_drift:.2f}%" if adverse_drift is not None else "invalid"
         print(
             f"However the adverse drift ({drift_txt} > cap {eff_initial_max_proc:.2f}% "
             f"[band {eff_max_proc:.2f}% + {order_lifecycle.NEAR_MARKET_ADVERSE_DRIFT_EXTRA_PCT:.2f}%]) "
-            f"compared with the initial price ({initial_prices[order_id]}) exceeded the ceiling. "
+            f"compared with the initial price ({init_px_f}) exceeded the ceiling. "
             "The order remains resting on book."
         )
         return None
-    print(f"Current price {current_price} and initial {order_type} price {initial_prices[order_id]} are within adverse drift cap!")
+    print(f"Current price {current_price} and initial {order_type} price {init_px_f} are within adverse drift cap!")
 
     new_price = compute_near_market_limit_price(
         order_type, current_price, eff_reprice_offset, crossing=use_crossing
@@ -977,7 +950,7 @@ def _lease_replacement_and_preflight(
         return None
     replacement_claim = claimed[0]
     claim_sub_state = (clean_scalar_str(replacement_claim.get("submission_state")) or "").lower()
-    if claim_sub_state in {"unknown", "producer_claimed"} or bool(replacement_claim.get("status_error")):
+    if claim_sub_state in order_retry.INFLIGHT_SUBMISSION_STATES or bool(replacement_claim.get("status_error")):
         # Never re-submit or delete an unreconciled in-flight/ambiguous replacement claim;
         # release it immediately for order_retry_worker reconciliation and apply cooldown.
         order_retry.complete_claim(replacement_claim, "release")
@@ -1040,6 +1013,41 @@ def _dispatch_native_or_cancel_replace(
     initial_prices: dict,
 ) -> None:
     """Execute atomic native replace when supported, else cancel + reconcile status + submit replacement."""
+    def _carry_tracking(target_cid: str | None = None) -> None:
+        _carry_over_replacement_tracking(
+            order_id=order_id,
+            oid_str=oid_str,
+            price_f=price_f,
+            client_order_id=target_cid or client_order_id,
+            symbol=symbol,
+            provider_name=provider_name,
+            initial_prices=initial_prices,
+        )
+
+    def _record_success(claim_rec: dict, order_obj: object, qty_val: float, *, market_esc: bool = False) -> None:
+        _record_replacement_success(
+            claim_rec,
+            order_obj,
+            provider_name=provider_name,
+            symbol=symbol,
+            order_type=order_type,
+            order_id=order_id,
+            oid_str=oid_str,
+            price=price,
+            price_f=price_f,
+            new_price=new_price,
+            quantity=qty_val,
+            orders=orders,
+            initial_prices=initial_prices,
+            escalate_to_market=market_esc,
+        )
+
+    def _defer_status_error(exc: Exception, msg: str, **claim_kw) -> None:
+        _carry_tracking()
+        order_retry.complete_claim(replacement_claim, "status_error", failure_reason=str(exc), **claim_kw)
+        _record_reprice_refusal_cooldown(oid_str, "cancel_status_error")
+        print(msg)
+
     native_cancel_only = False
     native_venue_rejected = False
     native_refused = False
@@ -1092,21 +1100,7 @@ def _dispatch_native_or_cancel_replace(
                 if isinstance(native_order, dict) and native_order.get("amended_in_place")
                 else (safe_pos_float(native_outcome.get("submitted_qty"), default=quantity) or quantity)
             )
-            _record_replacement_success(
-                {**replacement_claim, "qty": eff_qty},
-                native_order,
-                provider_name=provider_name,
-                symbol=symbol,
-                order_type=order_type,
-                order_id=order_id,
-                oid_str=oid_str,
-                price=price,
-                price_f=price_f,
-                new_price=new_price,
-                quantity=eff_qty,
-                orders=orders,
-                initial_prices=initial_prices,
-            )
+            _record_success({**replacement_claim, "qty": eff_qty}, native_order, eff_qty)
             return
         native_reason = clean_scalar_str(native_outcome.get("reason")) or ""
         native_refused = native_outcome.get("state") == "refused"
@@ -1114,15 +1108,7 @@ def _dispatch_native_or_cancel_replace(
             # Ambiguous native replacement without confirmed absence of the child order:
             # preserve anchor price & near-market dwell under child CIDs (including 128-bit venue CID)
             # in case the replacement landed on venue, and defer to outbox reconciliation.
-            _carry_over_replacement_tracking(
-                order_id=order_id,
-                oid_str=oid_str,
-                price_f=price_f,
-                client_order_id=client_order_id,
-                symbol=symbol,
-                provider_name=provider_name,
-                initial_prices=initial_prices,
-            )
+            _carry_tracking()
             unk_reason = native_reason or (
                 f"native_replace_lookup_error:{lookup_error}" if lookup_error else "native_replace_unknown"
             )
@@ -1156,25 +1142,11 @@ def _dispatch_native_or_cancel_replace(
             try:
                 pre_status = mkt.order_status(symbol, str(order_id))
             except Exception as exc:  # noqa: BLE001
-                _carry_over_replacement_tracking(
-                    order_id=order_id,
-                    oid_str=oid_str,
-                    price_f=price_f,
-                    client_order_id=client_order_id,
-                    symbol=symbol,
-                    provider_name=provider_name,
-                    initial_prices=initial_prices,
-                )
-                order_retry.complete_claim(
-                    replacement_claim,
-                    "status_error",
-                    failure_reason=str(exc),
-                    submission_state="refused",
-                )
-                _record_reprice_refusal_cooldown(oid_str, "cancel_status_error")
-                print(
+                _defer_status_error(
+                    exc,
                     f"The native replacement for {order_id} confirmed child absent, "
-                    f"but parent status reconciliation failed: {exc}. Deferring safely."
+                    f"but parent status reconciliation failed: {exc}. Deferring safely.",
+                    submission_state="refused",
                 )
                 return
             pre_venue_st = str(pre_status.venue_status or "").upper()
@@ -1189,16 +1161,8 @@ def _dispatch_native_or_cancel_replace(
                     "after child-absent native replace; no replacement is submitted."
                 )
                 return
-            elif pre_venue_st in {"PENDING_CANCEL", "CANCELING", "CANCELLING"}:
-                _carry_over_replacement_tracking(
-                    order_id=order_id,
-                    oid_str=oid_str,
-                    price_f=price_f,
-                    client_order_id=client_order_id,
-                    symbol=symbol,
-                    provider_name=provider_name,
-                    initial_prices=initial_prices,
-                )
+            elif pre_venue_st in PENDING_CANCEL_VENUE_STATUSES:
+                _carry_tracking()
                 order_retry.complete_claim(replacement_claim, "release", submission_state="refused")
                 print(
                     f"Order {order_id} is {pre_venue_st} after child-absent native replace; "
@@ -1252,24 +1216,12 @@ def _dispatch_native_or_cancel_replace(
         try:
             status = mkt.order_status(symbol, str(order_id))
         except Exception as exc:  # noqa: BLE001
-            _carry_over_replacement_tracking(
-                order_id=order_id,
-                oid_str=oid_str,
-                price_f=price_f,
-                client_order_id=client_order_id,
-                symbol=symbol,
-                provider_name=provider_name,
-                initial_prices=initial_prices,
-            )
-            order_retry.complete_claim(
-                replacement_claim, "status_error",
-                failure_reason=str(exc),
-                **fallback_submission_kw)
-            _record_reprice_refusal_cooldown(oid_str, "cancel_status_error")
-            print(
+            _defer_status_error(
+                exc,
                 f"The cancellation of {order_id} is ambiguous and status "
                 f"reconciliation failed: {exc}. The durable replacement "
-                "remains non-submittable and is deferred."
+                "remains non-submittable and is deferred.",
+                **fallback_submission_kw,
             )
             return
     venue_status = str(status.venue_status or "").upper()
@@ -1283,15 +1235,7 @@ def _dispatch_native_or_cancel_replace(
     if not is_confirmed_cancel_order_status(status):
         drop_unconfirmed = status.terminal or not cancel_confirmed or native_venue_rejected
         if not drop_unconfirmed:
-            _carry_over_replacement_tracking(
-                order_id=order_id,
-                oid_str=oid_str,
-                price_f=price_f,
-                client_order_id=client_order_id,
-                symbol=symbol,
-                provider_name=provider_name,
-                initial_prices=initial_prices,
-            )
+            _carry_tracking()
         order_retry.complete_claim(
             replacement_claim,
             "success" if drop_unconfirmed else "release",
@@ -1362,22 +1306,7 @@ def _dispatch_native_or_cancel_replace(
         outcome.update(state="unknown", reason=f"replacement_exception:{exc}")
 
     if new_order:
-        _record_replacement_success(
-            replacement_claim,
-            new_order,
-            provider_name=provider_name,
-            symbol=symbol,
-            order_type=order_type,
-            order_id=order_id,
-            oid_str=oid_str,
-            price=price,
-            price_f=price_f,
-            new_price=new_price,
-            quantity=quantity_rem,
-            orders=orders,
-            initial_prices=initial_prices,
-            escalate_to_market=escalate_to_market,
-        )
+        _record_success(replacement_claim, new_order, quantity_rem, market_esc=escalate_to_market)
     else:
         failure_reason = str(outcome.get("reason") or "replacement_not_accepted")
         submission_state = "refused" if outcome.get("state") == "refused" else "unknown"
@@ -1413,15 +1342,7 @@ def _dispatch_native_or_cancel_replace(
             ) or client_order_id
             # Preserve anchor price and near-market dwell clock under child client_order_id
             # (base CID for revision bumps + venue 128-bit CID) so outbox-retried replacements inherit them.
-            _carry_over_replacement_tracking(
-                order_id=order_id,
-                oid_str=oid_str,
-                price_f=price_f,
-                client_order_id=carry_cid,
-                symbol=symbol,
-                provider_name=provider_name,
-                initial_prices=initial_prices,
-            )
+            _carry_tracking(carry_cid)
             print(
                 f"The {order_type} replacement was not accepted immediately; "
                 "the persisted intent stays in the shared outbox for a retry."
@@ -1469,7 +1390,7 @@ def monitor_open_orders_by_type(
     *,
     custom_ttl_map: dict | None = None,
     accepted_owner_map: dict | None = None,
-    _cycle_maps: list[tuple[dict, dict]] | None = None,
+    _cycle_maps: list[tuple[dict, dict, dict]] | None = None,
 ):
     """Reprice eligible open orders without owning a second retry loop.
 
@@ -1694,16 +1615,15 @@ def monitor_open_orders_by_type(
                 symbol=symbol,
                 order_type=order_type,
                 order_id=order_id,
-                oid_str=oid_str,
-                cid=cid,
                 price=price,
                 price_f=price_f,
+                init_px_f=init_px_f,
+                is_close_now=is_close_now,
                 current_price=current_price,
                 eff_max_proc=near_market_band_pct,
                 eff_initial_max_proc=adverse_drift_cap_pct,
                 eff_reprice_offset=eff_reprice_offset,
                 use_crossing=use_crossing,
-                initial_prices=initial_prices,
             )
             if new_price is None:
                 continue

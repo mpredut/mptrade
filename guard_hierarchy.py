@@ -76,6 +76,22 @@ class BaseGuard(ABC):
     aliases: set[str]
     description: str
 
+    def __init__(
+        self,
+        code: str = "",
+        canonical: str = "",
+        aliases: Optional[set[str]] = None,
+        description: str = "",
+    ) -> None:
+        if code:
+            self.code = code
+        if canonical:
+            self.canonical = canonical
+        if aliases is not None:
+            self.aliases = set(aliases)
+        if description:
+            self.description = description
+
     @staticmethod
     def _extract_raw_bypass_tokens(bypassed_guards: Any) -> list[str]:
         if not bypassed_guards:
@@ -127,134 +143,31 @@ class BaseGuard(ABC):
             or bool(low.intersection(self.aliases))
         )
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "code": self.code,
-            "canonical": self.canonical,
-            "category": self.category,
-            "aliases": sorted(self.aliases),
-            "description": self.description,
-        }
-
-
-# ============================================================================
-# Category 1: Operational & Timing Guards (GO)
-# ============================================================================
 
 class OperationalGuard(BaseGuard):
     """Guards governing execution velocity, volume caps, and rate limits."""
     category = "operational"
 
 
-class DailyLimitGuard(OperationalGuard):
-    code = "GO1"
-    canonical = "daily_limit"
-    aliases = {"go1", "daily_limit"}
-    description = "Symmetric 24h filled order cap (30/24h) per symbol and side"
-
-
-# ============================================================================
-# Category 2: Trend & Momentum Guards (GT_S, GT_M, GT_L)
-# ============================================================================
-
 class TrendGuard(BaseGuard):
     """Guards governing multi-horizon trend alignment, momentum deferral, and regime gates."""
     category = "trend"
 
-
-class ShortTrendGuard(TrendGuard):
-    code = "GT_S"
-    canonical = "short_trend"
-    aliases = {"gt_s", "short_trend", "trend_short"}
-    description = "Short-term trend & momentum deferral via short_trend_manager (3.7m - 2.5h)"
-
-
-class MediumTrendGuard(TrendGuard):
-    code = "GT_M"
-    canonical = "medium_trend"
-    aliases = {"gt_m", "medium_trend", "trend_medium"}
-    description = "Medium-term trend & market regime filter (4h - 24h)"
-
-
-class LongTrendGuard(TrendGuard):
-    code = "GT_L"
-    canonical = "long_trend"
-    aliases = {"gt_l", "long_trend", "trend_long", "macro_trend"}
-    description = "Long-term macro trend validation from priceAnalysis (24h - 30 days)"
-
-
-# ============================================================================
-# Category 3: Deterministic Profit Reference Guard (G_PROF)
-# ============================================================================
 
 class ProfitGuard(BaseGuard):
     """Guards governing deterministic historical pricing profitability."""
     category = "profit"
 
 
-class MathProfitGuard(ProfitGuard):
-    code = "G_PROF"
-    canonical = "math_profit"
-    aliases = {"g_prof", "math_profit", "math_reference", "profit_margin"}
-    description = "Deterministic historical profit margin reference check"
-
-
-# ============================================================================
-# Category 4: Internal Quantitative Limit Guards (G_QLIMIT1, G_QLIMIT2)
-# ============================================================================
-
 class QuantLimitGuard(BaseGuard):
     """Guards governing internal quantitative exposure sizing, parabolic spikes, and Weibull exhaustion."""
     category = "qlimit"
 
 
-class QuantityPolicyGuard(QuantLimitGuard):
-    code = "G_QLIMIT1"
-    canonical = "quantity_policy"
-    aliases = {"g_qlimit1", "quantity_policy", "weight_limit", "weight", "weight_sizing"}
-    description = "24h cumulative risk-weighted quantity sizing via Gaussian curve and empirical T AUTO"
-
-
-class InternalQuantLimitGuard(QuantLimitGuard):
-    code = "G_QLIMIT2"
-    canonical = "internal_quant_limit"
-    aliases = {"g_qlimit2", "internal_quant_limit", "parabolic_surge", "weibull_exhaustion", "quantitative"}
-    description = "Internal quantitative per-order limits: 2h Parabolic Surge and late-tail Weibull exhaustion"
-
-
-# ============================================================================
-# Category 5: External Market Microstructure Intelligence Guards (GI_*)
-# ============================================================================
-
 class IntelligenceGuard(BaseGuard):
     """Guards evaluating external market microstructure (Orderbook, Whale OI/Flow, Funding)."""
     category = "intelligence"
 
-
-class OrderbookWallGuardSpec(IntelligenceGuard):
-    code = "GI_OBOOK"
-    canonical = "orderbook_wall"
-    aliases = {"gi_obook", "orderbook_wall", "orderbook", "obook"}
-    description = "External Microstructure: Spot Orderbook depth imbalance and Ask/Bid whale walls"
-
-
-class WhaleFlowGuardSpec(IntelligenceGuard):
-    code = "GI_WHALE"
-    canonical = "whale_flow"
-    aliases = {"gi_whale", "whale_flow", "whale_divergence", "whale"}
-    description = "External Microstructure: Whale Top-Trader L/S ratio, Taker flow, and OI cascades"
-
-
-class FundingCrowdingGuardSpec(IntelligenceGuard):
-    code = "GI_FUNDING"
-    canonical = "funding_crowding"
-    aliases = {"gi_funding", "gi_crowd", "funding_crowding", "funding", "crowd"}
-    description = "External Microstructure: Perpetual derivatives funding rate crowding"
-
-
-# ============================================================================
-# Category 6: LLM Reasoning & Macro Threat Guards (GLLM1, GLLM2, GLLM3)
-# ============================================================================
 
 class LLMGuard(BaseGuard):
     """Guards powered by LLM reasoning (live pre-trade, 3h sentiment advisor, 4.5h geopolitical)."""
@@ -264,45 +177,24 @@ class LLMGuard(BaseGuard):
         return bool("all" in low or "*" in low or _is_llm_category_bypass(low))
 
 
-class LLMHighStakeGuardSpec(LLMGuard):
-    code = "GLLM1"
-    canonical = "llm_high_stake"
-    aliases = {"gllm1", "llm_high_stake", "high_stake", "ai", "llm"}
-    description = "Live pre-trade LLM validation for high-stake orders (>= 700 USD) and post-stop re-entry"
-
-
-class LLMSentimentGuardSpec(LLMGuard):
-    code = "GLLM2"
-    canonical = "llm_sentiment"
-    aliases = {"gllm2", "llm_sentiment", "sentiment_advisor"}
-    description = "Periodic 3h LLM Macro Sentiment Advisor (Fear & Greed, Market Breadth, Crypto News)"
-
-
-class LLMGeopoliticalGuardSpec(LLMGuard):
-    code = "GLLM3"
-    canonical = "llm_geopolitical"
-    aliases = {"gllm3", "llm_geopolitical", "geopolitical"}
-    description = "Periodic 4.5h LLM Geopolitical & Energy Black Swan shock shield"
-
-
 # ============================================================================
 # SSOT Registries & Lookup Mappings
 # ============================================================================
 
 GUARD_INSTANCES: tuple[BaseGuard, ...] = (
-    DailyLimitGuard(),
-    ShortTrendGuard(),
-    MediumTrendGuard(),
-    LongTrendGuard(),
-    MathProfitGuard(),
-    QuantityPolicyGuard(),
-    InternalQuantLimitGuard(),
-    OrderbookWallGuardSpec(),
-    WhaleFlowGuardSpec(),
-    FundingCrowdingGuardSpec(),
-    LLMHighStakeGuardSpec(),
-    LLMSentimentGuardSpec(),
-    LLMGeopoliticalGuardSpec(),
+    OperationalGuard("GO1", "daily_limit", {"go1", "daily_limit"}, "Symmetric 24h filled order cap (30/24h) per symbol and side"),
+    TrendGuard("GT_S", "short_trend", {"gt_s", "short_trend", "trend_short"}, "Short-term trend & momentum deferral via short_trend_manager (3.7m - 2.5h)"),
+    TrendGuard("GT_M", "medium_trend", {"gt_m", "medium_trend", "trend_medium"}, "Medium-term trend & market regime filter (4h - 24h)"),
+    TrendGuard("GT_L", "long_trend", {"gt_l", "long_trend", "trend_long", "macro_trend"}, "Long-term macro trend validation from priceAnalysis (24h - 30 days)"),
+    ProfitGuard("G_PROF", "math_profit", {"g_prof", "math_profit", "math_reference", "profit_margin"}, "Deterministic historical profit margin reference check"),
+    QuantLimitGuard("G_QLIMIT1", "quantity_policy", {"g_qlimit1", "quantity_policy", "weight_limit", "weight", "weight_sizing"}, "24h cumulative risk-weighted quantity sizing via Gaussian curve and empirical T AUTO"),
+    QuantLimitGuard("G_QLIMIT2", "internal_quant_limit", {"g_qlimit2", "internal_quant_limit", "parabolic_surge", "weibull_exhaustion", "quantitative"}, "Internal quantitative per-order limits: 2h Parabolic Surge and late-tail Weibull exhaustion"),
+    IntelligenceGuard("GI_OBOOK", "orderbook_wall", {"gi_obook", "orderbook_wall", "orderbook", "obook"}, "External Microstructure: Spot Orderbook depth imbalance and Ask/Bid whale walls"),
+    IntelligenceGuard("GI_WHALE", "whale_flow", {"gi_whale", "whale_flow", "whale_divergence", "whale"}, "External Microstructure: Whale Top-Trader L/S ratio, Taker flow, and OI cascades"),
+    IntelligenceGuard("GI_FUNDING", "funding_crowding", {"gi_funding", "gi_crowd", "funding_crowding", "funding", "crowd"}, "External Microstructure: Perpetual derivatives funding rate crowding"),
+    LLMGuard("GLLM1", "llm_high_stake", {"gllm1", "llm_high_stake", "high_stake", "ai", "llm"}, "Live pre-trade LLM validation for high-stake orders (>= 700 USD) and post-stop re-entry"),
+    LLMGuard("GLLM2", "llm_sentiment", {"gllm2", "llm_sentiment", "sentiment_advisor"}, "Periodic 3h LLM Macro Sentiment Advisor (Fear & Greed, Market Breadth, Crypto News)"),
+    LLMGuard("GLLM3", "llm_geopolitical", {"gllm3", "llm_geopolitical", "geopolitical"}, "Periodic 4.5h LLM Geopolitical & Energy Black Swan shock shield"),
 )
 
 # Registry index keyed strictly by canonical codes (no legacy G1..G10 codes).

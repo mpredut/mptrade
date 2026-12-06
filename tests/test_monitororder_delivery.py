@@ -1025,9 +1025,10 @@ def test_monitororder_expires_ai_executor_orders_by_ttl_without_repricing():
         patch.object(monitororder.mkt, "cancel_order", side_effect=lambda sym, oid: (canceled.append((sym, oid)), True)[1]),
         patch.object(monitororder.mkt, "place", side_effect=lambda *a, **kw: placed.append((a, kw))),
         patch.object(monitororder, "_resolve_provider_name", return_value="hyperliquid"),
-        patch.object(monitororder, "_resolve_accepted_ttl_and_owner_maps", return_value=(
+        patch.object(monitororder, "_resolve_accepted_order_maps", return_value=(
             {"900123": 240.0, "900124": 3600.0},
             {"900123": "ai_executor", "900124": "ai_executor"},
+            {},
         )),
         patch.object(monitororder.order_retry, "resolve_accepted_order", return_value=None),
         patch.object(monitororder, "_notify_order_expired", side_effect=lambda *a, **kw: notified.append((a, kw))),

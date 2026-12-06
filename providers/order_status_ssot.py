@@ -28,20 +28,24 @@ class CanonicalOrderState(StringEnum):
     SUBMIT_UNKNOWN = "SUBMIT_UNKNOWN"
 
 
+PENDING_CANCEL_VENUE_STATUSES: frozenset[str] = frozenset({
+    "PENDING_CANCEL",
+    "CANCELING",
+    "CANCELLING",
+})
+
 ACCEPTED_WORKING_VENUE_STATUSES: frozenset[str] = frozenset({
     "NEW",
     "OPEN",
     "RESTING",
     "PENDING",
     "PENDING_NEW",
-    "PENDING_CANCEL",
     "WORKING",
     "LOCAL",
     "UNCONFIRMED",
     "CONFIRMED",
-    "CANCELLING",
     "REPLACING",
-})
+}) | PENDING_CANCEL_VENUE_STATUSES
 
 OPEN_WORKING_OR_EMPTY_VENUE_STATUSES: frozenset[str] = ACCEPTED_WORKING_VENUE_STATUSES | frozenset({""})
 
@@ -117,6 +121,7 @@ ACTIVE_OR_FILLED_LOCAL_STATUSES: frozenset[str] = frozenset({
     "local",
     "unconfirmed",
     "confirmed",
+    "canceling",
     "cancelling",
     "replacing",
 })
@@ -205,6 +210,7 @@ _MONOTONIC_STATUS_RANK: dict[str, int] = {
     "LOCAL": 1,
     "UNCONFIRMED": 1,
     "CONFIRMED": 1,
+    "CANCELING": 1,
     "CANCELLING": 1,
     "REPLACING": 1,
     "PARTIAL": 2,
@@ -450,9 +456,7 @@ def is_working_or_pending_venue_status(status: object) -> bool:
     v_u = _norm_upper_status(status)
     if not v_u:
         return False
-    return v_u in {"PARTIALLY_FILLED", "PENDING_CANCEL", "PENDING_NEW"} or is_open_working_status(
-        v_u, allow_empty=False
-    )
+    return v_u == "PARTIALLY_FILLED" or is_open_working_status(v_u, allow_empty=False)
 
 
 def is_filled_venue_status(status: object, *, include_resolved: bool = False) -> bool:

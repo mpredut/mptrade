@@ -9,7 +9,6 @@ one bounded lifecycle step per pass.
 from datetime import datetime
 import os
 import sys
-import time
 
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
@@ -44,9 +43,10 @@ from order_executor.policy import (
 )
 import order_retry as oq
 from providers.execution_audit import ExecutionAudit
-from providers.market_api import api as mkt, resolve_symbol_provider_name
+from providers.market_api import resolve_symbol_provider_name
 from providers.order_id_context import record_client_order_id
 from providers.order_status_ssot import (
+    PENDING_CANCEL_VENUE_STATUSES,
     is_confirmed_cancel_order_status,
     parse_venue_status_reason,
 )
@@ -425,7 +425,6 @@ def _reconcile_pending_submission(
 
 
 _AWAITING_CANCEL_UNCONFIRMED_GRACE_SEC = 60.0
-_PENDING_CANCEL_VENUE_STATUSES = frozenset({"PENDING_CANCEL", "CANCELING", "CANCELLING"})
 
 
 def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
@@ -433,7 +432,7 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
     confirmed_child_absent = False
     clear_producer_claim_if_open = False
     sub_state = (clean_scalar_str(r.get("submission_state")) or "").lower()
-    if sub_state in {"producer_claimed", "unknown"}:
+    if sub_state in oq.INFLIGHT_SUBMISSION_STATES:
         caps = _reconciliation_capabilities(mkt, symbol, provider_name)
         if caps is None:
             oq.complete_claim(
@@ -497,7 +496,7 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
             status=status.status, venue_status=venue_status, filled_qty=status.filled_qty,
         )
     else:
-        is_pending_cancel = venue_status in _PENDING_CANCEL_VENUE_STATUSES
+        is_pending_cancel = venue_status in PENDING_CANCEL_VENUE_STATUSES
         unconfirmed_since = safe_pos_float(r.get("cancel_unconfirmed_since_ts"), default=None)
         if (
             not is_pending_cancel
@@ -731,14 +730,14 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     if claim_outcome == "success":
         oq.complete_claim(r, "success", now)
         stats["terminal_failed"] += 1
-    elif claim_outcome == "deferred":
-        oq.complete_claim(
-            r, "deferred", now, failure_reason=refusal_reason, submission_state=submission_state
-        )
     else:
         oq.complete_claim(
-            r, "failure", now, failure_reason=refusal_reason, submission_state=submission_state,
-            rotate_client_order_id=rotate_cid,
+            r,
+            claim_outcome,
+            now,
+            failure_reason=refusal_reason,
+            submission_state=submission_state,
+            rotate_client_order_id=bool(rotate_cid and claim_outcome == "failure"),
         )
     repeat_pre_submit_refusal = (
         submission_state == "refused"

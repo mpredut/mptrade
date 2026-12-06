@@ -312,14 +312,6 @@ def resolve_outbox_failure_action(
     return "failure", is_venue_status_fail
 
 
-def _reprice_mode_for_owner(owner_key: str) -> RepriceMode:
-    return RepriceMode.CHASE if owner_key in REPRICEABLE_BOTS else RepriceMode.NONE
-
-
-def _qty_exempt_buy_for_owner(owner_key: str) -> bool:
-    return owner_key in QUANTITY_POLICY_EXEMPT_BUY_BOTS
-
-
 def _make_profile(
     profile_name: str,
     *,
@@ -337,10 +329,14 @@ def _make_profile(
         priority_lane=priority_lane,
         guard_profile=guard_profile,
         crossing_mode=crossing_mode,
-        reprice_mode=_reprice_mode_for_owner(profile_name) if reprice_mode is None else reprice_mode,
+        reprice_mode=(
+            (RepriceMode.CHASE if profile_name in REPRICEABLE_BOTS else RepriceMode.NONE)
+            if reprice_mode is None
+            else reprice_mode
+        ),
         retry_mode=retry_mode,
         quantity_policy_exempt_buy=(
-            _qty_exempt_buy_for_owner(profile_name)
+            (profile_name in QUANTITY_POLICY_EXEMPT_BUY_BOTS)
             if quantity_policy_exempt_buy is None
             else quantity_policy_exempt_buy
         ),

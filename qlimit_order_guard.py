@@ -20,7 +20,6 @@ from botcore import (
     clean_scalar_str,
     obj_attr,
     resolve_patched_attr,
-    safe_nonneg_float,
     safe_pos_float,
 )
 from guard_hierarchy import (
@@ -46,7 +45,6 @@ from intelligence.internal.state.survival import (
     _ORIG_RESOLVE_TREND_DURATION,
     _read_cached_price_history,
     _resolve_trend_direction,
-    get_cached_t_entry,
     resolve_cached_gaussian_horizon,
     resolve_effective_trend_duration,
 )
@@ -189,30 +187,8 @@ class QLimit2OrderGuardEvaluator(OrderGuardEvaluatorBase):
     cls_name = "QLimit2OrderGuardEvaluator"
     GUARD_ID = "qlimit2_order_guards"
 
-    def evaluate(
-        self,
-        symbol: str,
-        side: str,
-        price: float,
-        *,
-        price_history: Optional[List[Tuple[float, float]]] = None,
-        trend_duration_seconds: float = 0.0,
-        regime_context: Any = None,
-        margins: Optional[Dict[str, Any]] = None,
-        now: Optional[float] = None,
-        bypass_guards: Optional[set[str]] = None,
-    ) -> Tuple[bool, str, float]:
-        return check_qlimit2_order_guards(
-            symbol,
-            side,
-            price,
-            price_history=price_history,
-            trend_duration_seconds=trend_duration_seconds,
-            regime_context=regime_context,
-            margins=margins,
-            now=now,
-            bypass_guards=bypass_guards,
-        )
+    def evaluate(self, *args: Any, **kwargs: Any) -> Tuple[bool, str, float]:
+        return check_qlimit2_order_guards(*args, **kwargs)
 
 
 OrderGuardEvaluatorFactory.register(QLimit2OrderGuardEvaluator.GUARD_ID, QLimit2OrderGuardEvaluator)

@@ -39,12 +39,12 @@ from providers import order_id_context
 from providers.order_ohlc_utils import extract_executed_qty, resolve_market_flag
 from botcore import (
     _parse_bool_flag,
+    check_cooldown_gate,
     clean_order_id,
     clean_scalar_str,
     clean_upper_scalar,
     extract_order_id,
     is_us_rth_open,
-    lru_dict_put,
     normalize_side,
     obj_attr,
     resolve_patched_attr,
@@ -115,9 +115,6 @@ def _eval_callable_bool_gate(fn: Any, *, missing_default: bool) -> bool:
 
 def _is_aborted(cb: Any) -> bool:
     return _eval_callable_bool_gate(cb, missing_default=False)
-
-
-_SELL_FAIL_OPEN_CACHE_REASONS = STALE_ACCOUNT_CACHE_REASONS
 
 
 @dataclass(slots=True)
@@ -202,6 +199,9 @@ class Instrument:
     ``params`` is a flat mapping such as ``{"mt.gain": "9.2"}``; use ``param``
     for optional casting and defaults.
     """
+
+    _ledger_guard_block_dedup_lock = threading.Lock()
+    _ledger_guard_block_dedup: dict = {}
 
     def __init__(self, name: str, symbol: str, provider: str,
                  base: Optional[str] = None, quote: Optional[str] = None,
@@ -381,11 +381,32 @@ class Instrument:
         try:
             fn()
         except SubmissionRefused as exc:
-            if ctx.side_u == "SELL" and exc.reason in _SELL_FAIL_OPEN_CACHE_REASONS:
+            if ctx.side_u == "SELL" and exc.reason in STALE_ACCOUNT_CACHE_REASONS:
                 print(f"[{self.symbol}] SELL failing OPEN on {exc.reason} so exit is not trapped")
                 setattr(ctx, fail_open_attr, None)
             else:
                 raise
+
+    def _record_prequeued_audit(
+        self, ctx: _PlaceContext, event: str, *, include_order_meta: bool = True, **extra: Any
+    ) -> None:
+        """Emit one execution-audit record for a pre-queued outbox intent."""
+        fields: dict[str, Any] = {
+            "intent_id": ctx.prequeued_intent_id,
+            "venue": self.provider_name,
+            "symbol": self.symbol,
+            "side": ctx.side_u.lower(),
+            "qty": ctx.qty,
+        }
+        if include_order_meta:
+            fields.update(
+                price=ctx.price,
+                market=ctx.is_market,
+                kind=ctx.order_kind,
+                client_order_id=ctx.prequeued_client_order_id,
+            )
+        fields.update(extra)
+        _EXECUTION_AUDIT.record(event, **fields)
 
     def _init_and_gate_pre_pipeline(
         self,
@@ -649,14 +670,15 @@ class Instrument:
             caller=caller,
             regime_context=ctx.regime_context,
         )
+        allow_terminal_resubmit = resolve_execution_policy(
+            ctx.caller_module or "default", kind=ctx.order_kind
+        ).allow_terminal_resubmit
         is_venue_status_refusal = parse_venue_status_reason(ctx.reason) is not None
         venue_retryable_post_only = is_retryable_post_only_venue_refusal(
             ctx.reason,
             post_only=effective_post_only,
             is_market=ctx.is_market,
-            allow_resubmit=resolve_execution_policy(
-                ctx.caller_module or "default", kind=ctx.order_kind
-            ).allow_terminal_resubmit,
+            allow_resubmit=allow_terminal_resubmit,
         )
         terminal_venue_status_refusal = is_venue_status_refusal and not venue_retryable_post_only
         if ctx.order is not None and not ctx.caller_owns_retry:
@@ -676,18 +698,8 @@ class Instrument:
                             "could not be updated; the intent stays pending"
                         )
                     elif ctx.prequeued_intent_id:
-                        _EXECUTION_AUDIT.record(
-                            "submit_accepted",
-                            intent_id=ctx.prequeued_intent_id,
-                            venue=self.provider_name,
-                            symbol=self.symbol,
-                            side=ctx.side_u.lower(),
-                            qty=ctx.qty,
-                            price=ctx.price,
-                            market=ctx.is_market,
-                            kind=ctx.order_kind,
-                            client_order_id=ctx.prequeued_client_order_id,
-                            order_id=extract_order_id(ctx.order),
+                        self._record_prequeued_audit(
+                            ctx, "submit_accepted", order_id=extract_order_id(ctx.order)
                         )
             except Exception as _e:  # noqa: BLE001
                 print(f"[{self.symbol}] {ctx.side_u} tracking accepted failed: {_e}")
@@ -710,17 +722,9 @@ class Instrument:
                         audit_extra["order_id"] = ctx.venue_rejected_order_id
                     if ctx.venue_rejected_status:
                         audit_extra["venue_status"] = ctx.venue_rejected_status
-                    _EXECUTION_AUDIT.record(
+                    self._record_prequeued_audit(
+                        ctx,
                         "submit_unknown" if ctx.submit_attempted else "submit_refused",
-                        intent_id=ctx.prequeued_intent_id,
-                        venue=self.provider_name,
-                        symbol=self.symbol,
-                        side=ctx.side_u.lower(),
-                        qty=ctx.qty,
-                        price=ctx.price,
-                        market=ctx.is_market,
-                        kind=ctx.order_kind,
-                        client_order_id=ctx.prequeued_client_order_id,
                         failure_reason=ctx.reason,
                         **audit_extra,
                     )
@@ -732,9 +736,7 @@ class Instrument:
                             submission_state=claim_sub_state,
                             is_market=ctx.is_market,
                             post_only=effective_post_only,
-                            allow_post_only_retry=resolve_execution_policy(
-                                ctx.caller_module or "default", kind=ctx.order_kind
-                            ).allow_terminal_resubmit,
+                            allow_post_only_retry=allow_terminal_resubmit,
                             drop_permanent_disposition=False,
                             extra_terminal_reasons=NON_RETRYABLE_PRE_SUBMIT_REASONS,
                         )
@@ -833,20 +835,12 @@ class Instrument:
                 )
             elif ctx.retry_enqueued or ledger_iid or ledger_cid:
                 dedup_key = (str(self.provider_name), str(self.symbol), ledger_iid or ledger_cid or "", str(ctx.reason or ""))
-                now_mono = time.monotonic()
-                dedup_lock = getattr(Instrument, "_ledger_guard_block_dedup_lock", None)
-                if dedup_lock is None:
-                    dedup_lock = threading.Lock()
-                    Instrument._ledger_guard_block_dedup_lock = dedup_lock
-                should_record = False
-                with dedup_lock:
-                    dedup_map = getattr(Instrument, "_ledger_guard_block_dedup", None)
-                    if dedup_map is None:
-                        dedup_map = {}
-                        Instrument._ledger_guard_block_dedup = dedup_map
-                    if (now_mono - dedup_map.get(dedup_key, -1e9)) >= 300.0:
-                        lru_dict_put(dedup_map, dedup_key, now_mono, 512)
-                        should_record = True
+                with Instrument._ledger_guard_block_dedup_lock:
+                    if Instrument._ledger_guard_block_dedup is None:
+                        Instrument._ledger_guard_block_dedup = {}
+                    should_record = check_cooldown_gate(
+                        Instrument._ledger_guard_block_dedup, dedup_key, time.monotonic(), 300.0, 512
+                    )
                 if should_record:
                     _record_ledger(
                         OrderEventType.GUARD_BLOCKED,
@@ -1494,18 +1488,7 @@ class Instrument:
             ctx.prequeued_intent_id = clean_order_id(ctx.prequeued_claim.get("intent_id"))
 
         if ctx.prequeued_intent_id and not ctx.caller_owns_retry:
-            _EXECUTION_AUDIT.record(
-                "submit_requested",
-                intent_id=ctx.prequeued_intent_id,
-                venue=self.provider_name,
-                symbol=self.symbol,
-                side=ctx.side_u.lower(),
-                qty=ctx.qty,
-                price=ctx.price,
-                market=ctx.is_market,
-                kind=ctx.order_kind,
-                client_order_id=ctx.prequeued_client_order_id,
-            )
+            self._record_prequeued_audit(ctx, "submit_requested")
 
         ctx.permit_requested_price = None if ctx.is_market else ctx.orig_price
         if ctx.requires_permit and ctx.cache_permit is None:
@@ -1577,14 +1560,8 @@ class Instrument:
                                 ctx.prequeued_claim, ctx.qty, ctx.applied_scale
                             )
                             if ctx.prequeued_intent_id and ctx.applied_scale < 1.0:
-                                _EXECUTION_AUDIT.record(
-                                    "submit_scaled",
-                                    intent_id=ctx.prequeued_intent_id,
-                                    venue=self.provider_name,
-                                    symbol=self.symbol,
-                                    side=ctx.side_u.lower(),
-                                    qty=ctx.qty,
-                                    scale=ctx.applied_scale,
+                                self._record_prequeued_audit(
+                                    ctx, "submit_scaled", include_order_meta=False, scale=ctx.applied_scale
                                 )
 
         if ctx.reason or not self._check_abort_and_execution_gate(ctx):

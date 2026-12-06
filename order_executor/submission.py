@@ -158,11 +158,6 @@ def classify_submission_outcome(
     return _DISPOSITION_TO_EXECUTION_STATE[disposition], reason_s
 
 
-def _normalize_bypass_guards(bypass_guards: Any) -> frozenset[str]:
-    """Normalize bool, guard object, string, or iterable bypass tokens into a canonical ``frozenset``."""
-    return normalize_bypass_tokens(bypass_guards, allow_bool_all=True, coerce_objects=True)
-
-
 def build_producer_intent_and_kwargs(
     *,
     owner: str,
@@ -234,7 +229,7 @@ def build_producer_intent_and_kwargs(
         "kind": kind_s,
         "motivation": motiv_s,
         "ttl_sec": eff_ttl,
-        "bypass_guards": _normalize_bypass_guards(bypass_guards),
+        "bypass_guards": normalize_bypass_tokens(bypass_guards, allow_bool_all=True, coerce_objects=True),
     }
     if created_ts is not None:
         intent_kw["created_ts"] = created_ts

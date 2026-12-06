@@ -168,7 +168,7 @@ class OrderExecutorEngine:
             err_detail = f"symbols_fn {type(exc).__name__}: {exc}"
             print(f"[order_executor:monitor] Symbol resolution error: {exc}")
             return (), (err_detail,)
-        cycle_maps: list[tuple[dict, dict]] = []
+        cycle_maps: list[tuple[dict, dict, dict]] = []
         for symbol in monitored:
             for side in ("SELL", "BUY"):
                 try:
