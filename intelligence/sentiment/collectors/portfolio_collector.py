@@ -1704,6 +1704,9 @@ class KrakenXstocksCollector(PortfolioCacheCollectorBase):
             if bot_observe_only
             else f"kraken_bot.py (by=BOT{bot_rule_sfx})"
         )
+        xs_sell_guard_active = any(
+            v > 0.0 for v in (xs_min_profit_pct, xs_min_drop_pct, xs_min_conf, xs_cooldown_h)
+        )
         conf_clause = f", confidence >= {xs_min_conf:g}" if xs_min_conf > 0.0 else ""
         cd_clause = f"; {xs_cooldown_h:g}h sell cooldown" if xs_cooldown_h > 0.0 else ""
         crash_clause = (
@@ -1712,15 +1715,23 @@ class KrakenXstocksCollector(PortfolioCacheCollectorBase):
             if xs_crash_drop_pct > 0.0
             else ""
         )
-        active_directive = (
-            f"{primary_xpair} ({', '.join(hold_meta_parts)}): LONG-TERM INVESTMENT -- SELL-ONLY ON KRAKEN EU "
-            f"(Spot API BUY on tokenized xStocks returns EGeneral:Permission denied; API SELL is 0bps, BUT manual rebuy on Kraken carries a HEAVY re-entry commission/spread and the owner cannot re-enter quickly; "
-            f"{bot_mode_desc}). Default posture is HOLD. Sell RARELY via 0bps LIMIT (owner gets emailed automatically to rebuy manually) ONLY when: "
-            f"(A) Profit-taking: unrealized profit > +{xs_min_profit_pct:g}% above active cost basis (gateway minimum >= +{xs_min_profit_pct:g}%) AND "
-            f"HIGH-CONVICTION multi-day decline thesis (minimum 1-2+ days expected drop{conf_clause}, explicit target_px >= {xs_min_drop_pct:g}% below sell price) "
-            f"large enough to clearly overcome the heavy manual rebuy fee/spread{crash_clause}{cd_clause}. NEVER scalp on 90s/5m kinematics or shallow dips, "
-            f"and do NOT submit Kraken xStock BUY orders (use T212 {t212_sib} for US equity buys)."
-        )
+        if xs_sell_guard_active:
+            active_directive = (
+                f"{primary_xpair} ({', '.join(hold_meta_parts)}): LONG-TERM INVESTMENT -- SELL-ONLY ON KRAKEN EU "
+                f"(Spot API BUY on tokenized xStocks returns EGeneral:Permission denied; API SELL is 0bps, BUT manual rebuy on Kraken carries a HEAVY re-entry commission/spread and the owner cannot re-enter quickly; "
+                f"{bot_mode_desc}). Default posture is HOLD. Sell RARELY via 0bps LIMIT (owner gets emailed automatically to rebuy manually) ONLY when: "
+                f"(A) Profit-taking: unrealized profit > +{xs_min_profit_pct:g}% above active cost basis (gateway minimum >= +{xs_min_profit_pct:g}%) AND "
+                f"HIGH-CONVICTION multi-day decline thesis (minimum 1-2+ days expected drop{conf_clause}, explicit target_px >= {xs_min_drop_pct:g}% below sell price) "
+                f"large enough to clearly overcome the heavy manual rebuy fee/spread{crash_clause}{cd_clause}. NEVER scalp on 90s/5m kinematics or shallow dips, "
+                f"and do NOT submit Kraken xStock BUY orders (use T212 {t212_sib} for US equity buys)."
+            )
+        else:
+            active_directive = (
+                f"{primary_xpair} ({', '.join(hold_meta_parts)}): SELL-ONLY ON KRAKEN EU "
+                f"(Spot API BUY on tokenized xStocks is not supported by Kraken EU; API SELL is 0bps and triggers an automatic email alert so the owner can rebuy manually; "
+                f"{bot_mode_desc}). Evaluate SELL exits with the same technical and risk-reward criteria as any other tradable asset, "
+                f"and do NOT submit Kraken xStock BUY orders (use T212 {t212_sib} for US equity buys)."
+            )
         ipo_sym_lbl = ensure_xstock_pair(cfg_underlying) if (ipo_watch_active and cfg_underlying) else ""
         xst_summary: Dict[str, Any] = {
             "underlying": underlying,

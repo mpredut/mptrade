@@ -5311,7 +5311,9 @@ def test_tokenized_equity_longterm_sell_survival_guard_and_gateway(tmp_path):
         "autonomous_trading_xstock_sell_min_profit_pct = 6.0\n"
         "autonomous_trading_xstock_sell_min_target_drop_pct = 4.0\n"
         "autonomous_trading_xstock_sell_min_confidence = 0.90\n"
-        "autonomous_trading_xstock_sell_cooldown_hours = 24.0\n",
+        "autonomous_trading_xstock_sell_cooldown_hours = 24.0\n"
+        "autonomous_trading_xstock_sell_crash_min_target_drop_pct = 8.0\n"
+        "autonomous_trading_xstock_sell_crash_min_confidence = 0.92\n",
         encoding="utf-8",
     )
     gw = AutonomousIntentGateway(workspace_dir=str(tmp_path))
@@ -5363,6 +5365,49 @@ def test_tokenized_equity_longterm_sell_survival_guard_and_gateway(tmp_path):
     )
     assert res_crash["status"] == "EXECUTED"
     assert len(place_calls) == 1
+
+    # 9. With all xstock_sell_* thresholds disabled (=0, live config), normal SPCXxUSD SELL executes without hold gating
+    ws_norm = tmp_path / "ws_norm"
+    (ws_norm / "kraken").mkdir(parents=True, exist_ok=True)
+    (ws_norm / "kraken" / ".state_SPCXxUSD.json").write_text(
+        json.dumps({"qty": 24.47, "cost": 3300.0, "entry_price": 134.844}),
+        encoding="utf-8",
+    )
+    (ws_norm / "order_guard.conf").write_text(
+        "autonomous_trading_mode = enforce\n"
+        "autonomous_trading_min_notional_usd = 10.0\n"
+        "autonomous_trading_max_notional_usd = 2000.0\n"
+        "autonomous_trading_min_confidence = 0.85\n"
+        "autonomous_trading_notify = 0\n"
+        "autonomous_trading_xstock_sell_min_profit_pct = 0.0\n"
+        "autonomous_trading_xstock_sell_min_target_drop_pct = 0.0\n"
+        "autonomous_trading_xstock_sell_min_confidence = 0.0\n"
+        "autonomous_trading_xstock_sell_cooldown_hours = 0.0\n"
+        "autonomous_trading_xstock_sell_crash_min_target_drop_pct = 0.0\n"
+        "autonomous_trading_xstock_sell_crash_min_confidence = 0.0\n",
+        encoding="utf-8",
+    )
+    gw_norm = AutonomousIntentGateway(workspace_dir=str(ws_norm))
+    spcx_inst._provider.get_current_price.return_value = 140.0
+    res_norm = gw_norm.submit(
+        {
+            "decision": "SELL",
+            "symbol": "SPCXxUSD",
+            "venue": "kraken",
+            "order_type": "LIMIT",
+            "limit_price": 140.0,  # ordinary +3.8% profit, ordinary confidence 0.87
+            "target_px": 135.0,
+            "invalidation_px": 142.0,
+            "confidence": 0.87,
+            "urgency": "NORMAL",
+            "suggested_notional_usd": 1000.0,
+        },
+        source="auto_cryptotrade_executor",
+        max_mode="enforce",
+        instruments_map={"SPCXxUSD": spcx_inst},
+    )
+    assert res_norm["status"] == "EXECUTED"
+    assert len(place_calls) == 2
 
 
 def test_gateway_stale_cache_abort_rolls_back_prior_canceled_orders(temp_workspace):

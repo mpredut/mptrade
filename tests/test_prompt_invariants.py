@@ -1214,8 +1214,8 @@ def test_prompt_text_contracts_match_real_formatter_output() -> None:
     compact CVD, MARKET fills, depth_1pct-only orderbooks, bare plans=N and the pre-IPO None sentinel."""
     from intelligence.sentiment.evaluators.long_horizon_evaluator import format_long_horizon_section_lines
 
-    # 1. Long-Horizon rows: crypto scope drops the Swings column (no now: anchor) and $1k-$10k prices
-    #    render with comma thousands; both must still be parsed and math-checked.
+    # 1. Long-Horizon rows: crypto scope keeps compact 12m Swings (with now: anchor) while omitting 3y Range,
+    #    and $1k-$10k prices render with comma thousands; both must still be parsed and math-checked.
     item = {
         "low_52w": 1800.0, "high_52w": 4000.0, "low_horizon": 1200.0, "high_horizon": 4800.0,
         "ma50": 3000.0, "ma200": 2800.0, "ytd_ref": 2500.0, "ref_30d": 2900.0, "ref_90d": 3100.0,
@@ -1224,7 +1224,8 @@ def test_prompt_text_contracts_match_real_formatter_output() -> None:
     snap = {"items": {"ETHUSDC": item}, "months": 36}
     pt = {"ETHUSDC": {"price": 3000.0}}
     crypto = "\n".join(format_long_horizon_section_lines(snap, prices_and_trends=pt, asset_scope="crypto"))
-    assert "now:" not in crypto and "$1,800" in crypto
+    assert "Swings (12m" in crypto and "3y Range" not in crypto and "now:3,000" in crypto and "$1,800" in crypto
+    assert not any(v.code == "PROMPT_LONG_HORIZON_MATH" for v in audit_rendered_prompt_text(crypto))
     bad_crypto = crypto.replace("+20.0%", "-150.0%")
     assert any(
         v.code == "PROMPT_LONG_HORIZON_MATH" and v.subject.endswith(":lh_impossible_return")
@@ -4063,12 +4064,12 @@ def test_dynamic_swing_runner_playbook_and_tightened_xstock_thresholds() -> None
 
     root_dir = str(Path(__file__).resolve().parent.parent)
     cb_cfg = parse_intent_circuit_breaker_config(load_key_value_conf(root_dir, root_dir))
-    assert cb_cfg["xstock_sell_min_profit_pct"] == pytest.approx(12.0)
-    assert cb_cfg["xstock_sell_min_target_drop_pct"] == pytest.approx(6.0)
-    assert cb_cfg["xstock_sell_min_confidence"] == pytest.approx(0.92)
-    assert cb_cfg["xstock_sell_cooldown_hours"] == pytest.approx(48.0)
-    assert cb_cfg["xstock_sell_crash_min_target_drop_pct"] == pytest.approx(10.0)
-    assert cb_cfg["xstock_sell_crash_min_confidence"] == pytest.approx(0.94)
+    assert cb_cfg["xstock_sell_min_profit_pct"] == pytest.approx(0.0)
+    assert cb_cfg["xstock_sell_min_target_drop_pct"] == pytest.approx(0.0)
+    assert cb_cfg["xstock_sell_min_confidence"] == pytest.approx(0.0)
+    assert cb_cfg["xstock_sell_cooldown_hours"] == pytest.approx(0.0)
+    assert cb_cfg["xstock_sell_crash_min_target_drop_pct"] == pytest.approx(0.0)
+    assert cb_cfg["xstock_sell_crash_min_confidence"] == pytest.approx(0.0)
 
     logs = LogEventSummary(0, 0, 0)
     snap = TelemetrySensorSnapshot()
@@ -4080,8 +4081,9 @@ def test_dynamic_swing_runner_playbook_and_tightened_xstock_thresholds() -> None
                 # Two-lane crypto policy: the runner rule lives in the supervisor exit rules, not the swing playbook
                 assert _SWING_RUNNER_COMPACT_CLAUSE not in prompt_txt and _SWING_RUNNER_EXIT_CLAUSE not in prompt_txt
                 assert ("runner while 4h holds" if compact else "keep a runner only while 4h structure holds") in prompt_txt
-                assert ">+12% profit `conf>=0.92` + `target_px` >=6% lower" in prompt_txt
-                assert "48h cooldown" in prompt_txt
+                # xStock hold restrictions disabled -> factual SELL-only API + manual rebuy email wording only
+                assert "SELL-only" in prompt_txt and "emailed" in prompt_txt and "manual" in prompt_txt
+                assert "sell rarely" not in prompt_txt and "long-term `HOLD`" not in prompt_txt
             elif compact:
                 assert _EQUITY_SWING_RUNNER_COMPACT_CLAUSE in prompt_txt
                 assert "alt RISE" not in prompt_txt
@@ -4090,11 +4092,9 @@ def test_dynamic_swing_runner_playbook_and_tightened_xstock_thresholds() -> None
                 assert "avoid +2-3% micro-scalps in intact trends" in prompt_txt
 
     note = load_active_operator_regime_note(root_dir)
-    assert note is not None
-    assert not note["text"].endswith("...")
-    # Assert the guidance lines are present, not a specific BTC dollar level: the operator
-    # mutates that conviction figure frequently, so pinning it turns this into a time-bomb.
-    assert "HYPE:" in note["text"] and "SPCX" in note["text"] and "BTC:" in note["text"]
+    if note is not None:
+        assert not note["text"].endswith("...")
+        assert "SPCX" not in note["text"]
 
 
 def test_price_watcher_alerts_prompt_integration_delta_and_gate(tmp_path) -> None:

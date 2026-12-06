@@ -18499,12 +18499,39 @@ def test_cycle5_equity_ob_proxy_symmetry_xstock_prompt_parity_and_invariant_rege
     assert snap_nvda.ask_depth_usd > 62_500.0
     assert 0.50 <= snap_nvda.imbalance_ratio <= 0.72
 
-    # 2. Kraken xStock Path (A) min profit (+12%), drop (>=6%), confidence (0.92) & 48h cooldown surfaced in full/compact prompts and directive
+    # 2. Kraken xStock default config (0 thresholds) treats SELL normally (SELL-only API + email note, no long-term HOLD),
+    # while explicit non-zero order_guard.conf thresholds still surface Path (A) profit/drop/confidence/cooldown clauses.
     empty_logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
     crypto_full = build_supervisor_prompt(TelemetrySensorSnapshot(), empty_logs, topic_spec("auto_cryptotrade_executor"), compact_rules=False)
     crypto_comp = build_supervisor_prompt(TelemetrySensorSnapshot(), empty_logs, topic_spec("auto_cryptotrade_executor"), compact_rules=True)
-    assert ">+12% profit `conf>=0.92`" in crypto_full
-    assert ">+12% profit `conf>=0.92`" in crypto_comp
+    assert "SELL-only" in crypto_full and "emailed" in crypto_full and "sell rarely" not in crypto_full
+    assert "SELL-only" in crypto_comp and "emailed" in crypto_comp and "sell rarely" not in crypto_comp
+
+    ws_xs_norm = tmp_path / "ws_xs_norm"
+    k_dir_n = ws_xs_norm / "kraken"
+    c_dir_n = ws_xs_norm / "cachedb"
+    k_dir_n.mkdir(parents=True)
+    (c_dir_n / "account").mkdir(parents=True)
+    (k_dir_n / "config.env").write_text("XSTOCK_BOT_OBSERVE_ONLY=true\nXSTOCK_ACTIVE_PAIRS=SPCXxUSD:134.84\n", encoding="utf-8")
+    (k_dir_n / ".xstock_state.json").write_text(
+        json.dumps({"known_assets": {"SPCXx.T": 12.0}, "pair": "SPCXxUSD"}),
+        encoding="utf-8",
+    )
+    (ws_xs_norm / "order_guard.conf").write_text(
+        "autonomous_trading_xstock_sell_min_profit_pct = 0.0\n"
+        "autonomous_trading_xstock_sell_min_target_drop_pct = 0.0\n"
+        "autonomous_trading_xstock_sell_min_confidence = 0.0\n"
+        "autonomous_trading_xstock_sell_cooldown_hours = 0.0\n",
+        encoding="utf-8",
+    )
+    xs_norm = KrakenXstocksCollector(start_sync=False).collect(
+        str(c_dir_n), kraken_dir=str(k_dir_n), prices_and_trends={"SPCXxUSD": {"price": 128.0}}
+    )
+    assert xs_norm is not None
+    assert "SELL-ONLY ON KRAKEN EU" in xs_norm["active_swing_directive"]
+    assert "automatic email alert" in xs_norm["active_swing_directive"]
+    assert "LONG-TERM INVESTMENT" not in xs_norm["active_swing_directive"]
+    assert "Sell RARELY" not in xs_norm["active_swing_directive"]
 
     ws_xs = tmp_path / "ws_xs"
     k_dir = ws_xs / "kraken"

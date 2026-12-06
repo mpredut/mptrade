@@ -22,4 +22,3 @@ TTL: 5d
 Operator preferences (temporary context, no fixed price targets):
 Horizon: multi-day swing; comfortable actively deploying idle cash into constructive dips and setups rather than staying parked in cash.
 HYPEUSDC (Hyperliquid): prefer holding multi-day through underwater drawdowns rather than cutting at a loss; only exit HYPE at a loss on a severe, confirmed breakdown.
-SPCXxUSD: Kraken SELL-only xStock with high manual rebuy cost; long-term hold.

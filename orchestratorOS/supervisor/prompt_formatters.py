@@ -925,6 +925,9 @@ def build_supervisor_prompt(
         deep_cap_h=deep_cap_h,
     )
     xs_target_lbl = "tokenized xStocks"
+    xs_sell_guard_active = any(
+        v > 0.0 for v in (xs_min_profit_pct, xs_min_drop_pct, xs_min_conf, xs_cd_h)
+    )
     if spec.can_trade:
         target_desc, xs_target_lbl = _build_dynamic_target_desc(is_equities)
         xs_conf_sfx = f" `conf>={xs_min_conf:g}`" if xs_min_conf > 0 else ""
@@ -934,14 +937,17 @@ def build_supervisor_prompt(
             else ""
         )
         xs_cd_sfx = f"; {xs_cd_h:g}h cooldown" if xs_cd_h > 0 else ""
-        xs_exception_sfx = (
-            ""
-            if is_equities
-            else (
+        if is_equities:
+            xs_exception_sfx = ""
+        elif xs_sell_guard_active:
+            xs_exception_sfx = (
                 f" (EXCEPTION: SELL-only Kraken {xs_target_lbl} = long-term `HOLD`, heavy manual rebuy fee; "
                 f"sell rarely on >+{xs_min_profit_pct:g}% profit{xs_conf_sfx} + `target_px` >={xs_min_drop_pct:g}% lower{xs_crash_sfx}{xs_cd_sfx}; emailed)"
             )
-        )
+        else:
+            xs_exception_sfx = (
+                f" (Kraken {xs_target_lbl}: SELL-only via API -- no automated BUY; owner gets emailed on SELL to rebuy manually)"
+            )
         venue_schema = scope_spec.venue_schema
         venue_list_desc = scope_spec.venue_list_desc
         ex_sym = scope_spec.example_symbol
@@ -1035,11 +1041,12 @@ def build_supervisor_prompt(
             f"Cost basis (`avg_cost`, `lifo_avg`, `open_lifo_lots`) is informational, NEVER a constraint on 2-way {'equities' if is_equities else 'pairs'}: avoid +2-3% micro-scalps in intact trends (trim 30-50% + hold runner; up to 100%/{max_usd:g} USD on swing extension or breakdown, even at breakeven or below cost basis){xs_exception_sfx}.\n"
             + dip_flow_rule
         )
+        xs_rubric_sfx = "/xStock" if xs_sell_guard_active else ""
         conf_rubric = (
             f"`0.85-0.87`=valid, `0.88-0.91`=regime+structure+flow, `>={override_conf:g}`=very sure "
-            "[BUY profit-gate override/freeing bot inventory/xStock]"
+            f"[BUY profit-gate override/freeing bot inventory{xs_rubric_sfx}]"
             if crypto_lanes
-            else "`0.85-0.87`=valid, `0.88-0.91`=multi-TF+flow, `>=0.92`=extreme [MARKET/xStock/Pos52w<=20% loss SELL]"
+            else f"`0.85-0.87`=valid, `0.88-0.91`=multi-TF+flow, `>=0.92`=extreme [MARKET{xs_rubric_sfx}/Pos52w<=20% loss SELL]"
         )
         tasks.append(
             f"{len(tasks) + 1}. Formulate symmetric autonomous trading decisions across {target_desc}:\n"
@@ -1085,14 +1092,15 @@ def build_supervisor_prompt(
             else ""
         )
         compact_cd_sfx = f"; {xs_cd_h:g}h cooldown" if xs_cd_h > 0 else ""
-        compact_xs_sfx = (
-            ""
-            if is_equities
-            else (
+        if is_equities:
+            compact_xs_sfx = ""
+        elif xs_sell_guard_active:
+            compact_xs_sfx = (
                 f"; SELL-only Kraken {xs_target_lbl}=HOLD: "
                 f"sell rarely on >+{xs_min_profit_pct:g}% profit{compact_conf_sfx} + `target_px` >={xs_min_drop_pct:g}% lower{compact_crash_sfx}{compact_cd_sfx}"
             )
-        )
+        else:
+            compact_xs_sfx = f"; Kraken {xs_target_lbl}=SELL-only API (emailed on SELL for manual rebuy)"
         compact_exec_desc = (
             "spot DAY-validity LIMIT execution (unfilled expire at RTH close), active open-order management"
             if is_equities

@@ -2040,3 +2040,104 @@ def test_conditional_12m_ascii_charts_and_annual_low_anti_panic_prompt() -> None
     assert audit_rendered_prompt_text(warm) == []
     marker = "LIVE TELEMETRY SNAPSHOT:\n"
     assert len(warm.split(marker, 1)[0]) < len(cold.split(marker, 1)[0]) * 0.35
+
+
+def test_crypto_12m_swings_and_flat_cash_buy_support_charts() -> None:
+    """Verify crypto Section 2 exposes 12m ZigZag swings and conditional 12m charts attach for flat cash-BUY support zones."""
+    from datetime import datetime, timedelta, timezone
+
+    from intelligence.sentiment.evaluators.long_horizon_evaluator import (
+        evaluate_symbol_long_horizon,
+        extract_conditional_12m_chart_fingerprint,
+        format_conditional_12m_ascii_charts,
+        format_long_horizon_section_lines,
+    )
+    from intelligence.sentiment.evaluators.prompt_invariants_evaluator import audit_rendered_prompt_text
+
+    t0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc).timestamp()
+    start = datetime(2025, 12, 1, tzinfo=timezone.utc)
+
+    def _series(vals: list[float]) -> list[list[float]]:
+        out = []
+        for idx, c in enumerate(vals):
+            ts_ms = (start + timedelta(days=idx)).timestamp() * 1000.0
+            out.append([ts_ms, c * 0.998, c * 1.005, c * 0.995, c, 1000.0])
+        return out
+
+    # HYPE-shaped 12m series: Dec low 22 -> Feb 38 -> Mar 26 -> Jun 77 -> Aug 51.08 -> Sep 98 -> Dec pullback to 54.60
+    hype_closes = (
+        [22.2 + i * 0.25 for i in range(65)]
+        + [38.4 - i * 0.42 for i in range(30)]
+        + [25.6 + i * 0.57 for i in range(90)]
+        + [77.0 - i * 0.43 for i in range(60)]
+        + [51.08 + i * 1.34 for i in range(35)]
+        + [98.0 - i * 0.48 for i in range(90)]
+    )
+    btc_closes = [95000.0 - i * 140.0 for i in range(340)] + [40800.0] * 30
+    tao_closes = [150.0 + i * 0.55 for i in range(340)] + [330.0] * 30
+    spcx_closes = [200.0 - i * 0.28 for i in range(340)] + [108.0] * 30
+
+    lh_snap = {
+        "months": 36,
+        "horizon_label": "3y",
+        "items": {
+            "BTCUSDC": evaluate_symbol_long_horizon("BTCUSDC", _series(btc_closes), months=36, now_ts=t0),
+            "HYPEUSDC": evaluate_symbol_long_horizon("HYPEUSDC", _series(hype_closes), months=36, now_ts=t0),
+            "TAOUSDC": evaluate_symbol_long_horizon("TAOUSDC", _series(tao_closes), months=36, now_ts=t0),
+            "SPCXxUSD": evaluate_symbol_long_horizon("SPCXxUSD", _series(spcx_closes), months=36, now_ts=t0),
+        },
+    }
+    prices = {
+        "BTCUSDC": {"price": 40800.0},
+        "HYPEUSDC": {"price": 54.60},
+        "TAOUSDC": {"price": 330.0},
+        "SPCXxUSD": {"price": 108.0},
+    }
+
+    # 1. Section 2 crypto table exposes compact 12m swings (including HYPE's Aug ~$51 low) without 3y Range
+    tbl = "\n".join(format_long_horizon_section_lines(lh_snap, prices_and_trends=prices, asset_scope="crypto"))
+    assert "Swings (12m, YY-MM:px)" in tbl
+    assert "3y Range" not in tbl
+    assert "HYPEUSDC" in tbl and "now:54.60" in tbl and "26-08:" in tbl
+    assert audit_rendered_prompt_text(tbl) == []
+
+    # 2. All-cash portfolio ($5,000 deployable cash, empty tradable_positions) attaches flat cash_buy charts for:
+    #    - BTCUSDC (Pos52w <= 25%)
+    #    - HYPEUSDC (Pos52w ~ 43% > 25%, BUT within 10% above prior confirmed 12m swing low ~$51.08!)
+    #    While skipping mid-range TAOUSDC and SELL-only SPCXxUSD.
+    ps_cash = {
+        "tradable_positions": [],
+        "venue_quote_cash": {
+            "binance:USDC": {"venue": "binance", "asset": "USDC", "free_usd": 3000.0},
+            "hyperliquid:USDC": {"venue": "hyperliquid", "asset": "USDC", "free_usd": 2000.0},
+        },
+    }
+    cash_chart_txt = "\n".join(
+        format_conditional_12m_ascii_charts(lh_snap, portfolio_summary=ps_cash, prices_and_trends=prices, asset_scope="crypto")
+    )
+    assert "[BTCUSDC | cash_buy, Pos52w=" in cash_chart_txt
+    assert "[HYPEUSDC | cash_buy, near_12m_low=" in cash_chart_txt
+    assert "[TAOUSDC |" not in cash_chart_txt
+    assert "[SPCXxUSD |" not in cash_chart_txt
+
+    fp = extract_conditional_12m_chart_fingerprint(lh_snap, portfolio_summary=ps_cash, prices_and_trends=prices, asset_scope="crypto")
+    fp_by_sym = {sym: kinds for sym, kinds, _ in fp}
+    assert "cash_pos52w" in fp_by_sym["BTCUSDC"]
+    assert "cash_near_12m_low" in fp_by_sym["HYPEUSDC"]
+
+    # 3. Held at-risk positions ALWAYS sort ahead of flat cash_buy candidates
+    ps_held_plus_cash = {
+        "tradable_positions": [
+            {"venue": "binance", "symbol": "TAOUSDC", "free_base": 5.0, "value_usd": 1650.0, "price": 330.0, "avg_cost_px": 360.0},
+        ],
+        "portfolio_risk_engine": {"global_free_cash_usd": 5000.0},
+    }
+    fp_pri = extract_conditional_12m_chart_fingerprint(
+        lh_snap, portfolio_summary=ps_held_plus_cash, prices_and_trends=prices, asset_scope="crypto"
+    )
+    assert fp_pri[0][0] == "TAOUSDC" and "underwater" in fp_pri[0][1]
+    assert {sym for sym, _, _ in fp_pri} == {"TAOUSDC", "BTCUSDC", "HYPEUSDC"}
+
+    # 4. Zero deployable cash suppresses flat cash_buy charts
+    ps_no_cash = {"tradable_positions": [], "portfolio_risk_engine": {"global_free_cash_usd": 0.0}}
+    assert format_conditional_12m_ascii_charts(lh_snap, portfolio_summary=ps_no_cash, prices_and_trends=prices, asset_scope="crypto") == []
