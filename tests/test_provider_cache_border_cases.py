@@ -1839,7 +1839,7 @@ def test_botcore_reexport_sync_t212_check_market_and_shadow_env_border_cases(
     monkeypatch.setenv("ENV_FILE", "   ")
     resolved_env, resolved_cfg = kraken_shadow._resolve_runtime_paths()
     assert resolved_env == kraken_shadow.DEFAULT_ENV
-    assert resolved_cfg.endswith("kraken/config.env")
+    assert resolved_cfg.endswith("kraken/kraken_bot.conf")
 
     monkeypatch.setattr(monitor_night, "ROOT", "/srv/mptrade")
     monkeypatch.setattr(
@@ -8280,10 +8280,10 @@ def test_wave47_order_gateway_guards_registry_and_retry_scalar_border_cases(monk
 
     ws_dir = tmp_path / "ws_disc"
     (ws_dir / "hyperliquid").mkdir(parents=True)
-    atomic_write_text(str(ws_dir / "hyperliquid" / "config.env"), "HL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=none\n")
+    atomic_write_text(str(ws_dir / "hyperliquid" / "hl_bot.conf"), "HL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=none\n")
     assert ireg.discover_hyperliquid_spot(str(ws_dir)) == [("HYPEUSDC", "HYPE", "USDC")]
     (ws_dir / "212trading").mkdir(parents=True)
-    atomic_write_text(str(ws_dir / "212trading" / "config.nvda.env"), "T212_TICKER=null\nSTRAT_PAIR=NVDA_US_EQ\n")
+    atomic_write_text(str(ws_dir / "212trading" / "t212_bot.conf"), "[nvda]\nenabled = yes\nT212_TICKER = null\nSTRAT_PAIR = NVDA_US_EQ\n")
     assert ireg.discover_t212_equities(str(ws_dir)) == [("T212_NVDA", "NVDA_US_EQ", "NVDA_US_EQ", "USD")]
     assert ireg.has_workspace_instrument_sources("null") is False
     discovered = ireg.discover_tradable_specs(

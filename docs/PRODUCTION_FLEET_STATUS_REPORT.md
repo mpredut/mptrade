@@ -25,7 +25,7 @@ All shared-engine bots across Kraken and Hyperliquid are operating with zero dow
 - **Empirical Finding:** Both forward shadow runs and historical walk-forward backtests demonstrated that tight stop-losses (12.0% - 18.0%) in spot DCA represent the single largest drag on performance:
   - **Shadow Live Reference:** `current` (no stop-loss) achieved **+26.67% net return** (9.44% maxDD).
   - **Stop-Loss Control:** `rev_sl125` (12.5% stop-loss) dropped to **+16.53% net return** (a severe **-10.14 percentage point penalty**), crystallizing bottom sell-offs right before recovery.
-- **Resolution:** Stop-loss is defaulted to `0.0%` (disabled) in active production configs (`kraken/config.env` and `hyperliquid/config.env`), while retaining the parameter API as an emergency catastrophic backstop if explicitly requested.
+- **Resolution:** Stop-loss is defaulted to `0.0%` (disabled) in active production configs (`kraken/kraken_bot.conf` and `hyperliquid/hl_bot.conf`), while retaining the parameter API as an emergency catastrophic backstop if explicitly requested.
 
 ### 2.3 Harmonization of Strategy Orthogonality (Conflicts #1, #2, #3)
 1. **Conflict #1 (Profit Ratchet vs Parabolic Surge Guard):**

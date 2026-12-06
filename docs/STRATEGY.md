@@ -37,7 +37,7 @@ last `MT_GUARD_WINDOW_DAYS` (default **12**) days (`min(sell)` for a BUY, `max(b
 used to be 14 — an old sell blocked re-entry after a crash (the TAO incident, June 2026); reduced to 12.
 
 ## Trailing — crash breaker plus re-buy
-`binance_api/trailing_stop.py` and `kraken/trailing_stop.py` (configured in `*/trailing.conf`):
+`binance_api/trailing_stop.py`, `kraken/trailing_stop.py`, and `hyperliquid/trailing_stop.py` (configured in `*/trailing_stop.conf`):
 - **Breaker:** sells the FREE balance if the price falls from its peak (BTC ~-22% / -20% / Kraken -15%),
   with `force=True`; it does NOT touch positions locked in TP orders. Recommended UNCONDITIONALLY on
   trend (so protection is never blocked by a misread trend).
@@ -64,7 +64,7 @@ Consolidated in [`strategies/position_exit_manager.py`](file:///home/predut/mptr
   - **Post-TP / Sale:** In bull trends, tracks peak and awaits healthy pullback; in sideways ranges, demands a discount drop below the last sale price.
 
 
-## T212 (`212trading/t212_bot.py` — one process, one thread per `config.*.env`)
+## T212 (`212trading/t212_bot.py` — one process, one thread per enabled section in `t212_bot.conf`)
 - **Profit guard** (SPCX, NVDA): it sells ONLY at a profit (TP); `STRAT_STOP_LOSS_PCT=30` is the
   catastrophe net only; it buys ONLY below the last sale (the re-entry guard). It does not sell at a
   normal loss (the accepted risk: capital locked up during a decline, exiting at a loss only at -30%).

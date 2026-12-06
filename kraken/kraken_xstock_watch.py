@@ -697,7 +697,7 @@ def maybe_start_bot(st: dict, alloc_price: float, desktop: bool) -> None:
             notify(title="\u26a0 xStock: set XSTOCK_ALLOC_PRICE",
                    body=f"The allocation {allocated['asset']} is in the account and the pair "
                         f"{pair} is listed, but I do not know the allocation price. "
-                        f"Set XSTOCK_ALLOC_PRICE in config.env so I can start the bot automatically.",
+                        f"Set XSTOCK_ALLOC_PRICE in kraken_bot.conf so I can start the bot automatically.",
                    source="xstock-watch", desktop=desktop)
         return
     if _bot_alive(st.get("bot_pid")):
@@ -804,7 +804,7 @@ def run_trial(client: KrakenClient, desktop: bool) -> int:
 
 
 def main() -> int:
-    load_env_stack(os.path.join(_HERE, ".env"))
+    load_env_stack(os.path.join(_HERE, ".env"), "kraken_bot.conf")
 
     ap = argparse.ArgumentParser(description="xStocks allocation watcher (Kraken).")
     add_once_status_cli_args(

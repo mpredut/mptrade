@@ -16,7 +16,7 @@ from strategies import spot_engine as strat
 from tests.conftest import TempDirTestCase, make_spot_live_test_params
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_CONFIG_ENV = parse_dotenv(os.path.join(ROOT, "kraken", "config.env"))
+_CONFIG_ENV = parse_dotenv(os.path.join(ROOT, "kraken", "kraken_bot.conf"))
 
 
 def _strategy(*, state=None, **param_overrides):

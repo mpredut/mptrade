@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Trading212 walk-forward baseline over the live engine and Yahoo OHLC.
 
-The configuration comes straight from ``212trading/config.<profile>.env``. The runner
+The configuration comes straight from ``212trading/t212_bot.conf``. The runner
 optimises no parameters and never contacts the Trading212 order API.
 """
 
@@ -19,7 +19,7 @@ T212_DIR = ROOT / "212trading"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from botcore import _parse_bool_flag, exact_nonneg_int, parse_dotenv, safe_pos_float  # noqa: E402
+from botcore import _parse_bool_flag, exact_nonneg_int, parse_ini_section, safe_pos_float  # noqa: E402
 from state_io import atomic_write_json  # noqa: E402
 from offline.backtests.datasets import (  # noqa: E402
     dataset_metadata,
@@ -93,7 +93,7 @@ def fx_quote(currency: str) -> tuple[str, bool]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag, default_val, help_text in (
-        ("--profile", "nvda", "config.<profile>.env"),
+        ("--profile", "nvda", "section in 212trading/t212_bot.conf"),
         ("--range", "2y", "range Yahoo: 60d, 1y, 2y etc."),
         ("--interval", "1d", "interval Yahoo: 5m, 1h, 1d"),
     ):
@@ -123,10 +123,18 @@ def main(argv: list[str] | None = None) -> int:
         range_tok = _validate_safe_token(args.range, "--range")
         interval_tok = _validate_safe_token(args.interval, "--interval")
         interval_minutes = parse_interval_minutes(interval_tok)
-        config_path = T212_DIR / f"config.{profile_tok}.env"
+        config_path = T212_DIR / "t212_bot.conf"
         if not config_path.exists():
-            parser.error(f"non-existent profile: {config_path}")
-        config = parse_dotenv(str(config_path))
+            parser.error(f"non-existent T212 config: {config_path}")
+        try:
+            config = parse_ini_section(
+                config_path,
+                profile_tok,
+                defaults_section="strategy_defaults",
+                exclude_keys=frozenset({"enabled"}),
+            )
+        except KeyError:
+            parser.error(f"non-existent profile {profile_tok!r} in {config_path}")
         params = StratParams.from_env(config)
         symbol = str(config.get("YAHOO_SYMBOL") or params.yahoo_sym or "").strip().upper()
         if not symbol:

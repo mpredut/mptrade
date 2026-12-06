@@ -39,14 +39,14 @@ changes the venue, not the strategy's rules.
 
 ## Configuration and precedence
 
-The launcher loads `hyperliquid/.env` first, then `hyperliquid/config.env`, and values
+The launcher loads `hyperliquid/.env` first, then `hyperliquid/hl_bot.conf`, and values
 already defined are not overwritten. Therefore:
 
 ```text
-local .env (runtime)  >  versioned config.env  >  the defaults in the code
+local .env (runtime)  >  versioned hl_bot.conf  >  the defaults in the code
 ```
 
-`config.env` and the local overrides now describe the long-term TP5 profile. At the check of
+`hl_bot.conf` and the local overrides now describe the long-term TP5 profile. At the check of
 21 August 2026, the effective non-sensitive parameters were:
 
 ```text
@@ -58,7 +58,7 @@ With `STRAT_MAX_DCA_BUYS=10`, the maximum exposure is `1,000 + 10x600 = 7,000 US
 nominal 10,000 cap. The operational snapshot had ~1,023.68 USDC free and zero orders;
 activation requires at least 7,000 USDC, 7,200 recommended.
 
-Do not infer the live configuration by reading `config.env` alone. For diagnosis, load the
+Do not infer the live configuration by reading `hl_bot.conf` alone. For diagnosis, load the
 files in the same order as the launcher and print only the non-sensitive keys. Never commit
 `.env` and never print the agent-wallet key.
 

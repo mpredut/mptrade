@@ -23,7 +23,8 @@ if str(ROOT) not in sys.path:
 
 from botcore import (
     load_ini_config,
-    parse_dotenv,
+    load_layered_env_config,
+    parse_ini_profiles,
     parse_procs_manifest,
     _parse_bool_flag,
 )
@@ -61,13 +62,7 @@ class Owner:
 
 def _env(*paths: Path) -> dict[str, str]:
     """Later paths have higher priority; values are never reported."""
-    result: dict[str, str] = {}
-    for path in paths:
-        try:
-            result.update(parse_dotenv(str(path)))
-        except OSError:
-            pass
-    return result
+    return load_layered_env_config(*paths)
 
 
 _NON_ALNUM_UPPER_RE = re.compile(r"[^A-Z0-9]+")
@@ -206,9 +201,10 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
 
     root_env = _env(root / "config.env", root / ".env", root / "binance_api" / ".env")
     trade_settings = _env(root / "config.txt")
-    kraken_env = _env(root / "kraken" / "config.env", root / "kraken" / ".env")
-    hl_env = _env(root / "hyperliquid" / "config.env", root / "hyperliquid" / ".env")
-    t212_env = _env(root / "212trading" / "runtime.env", root / "212trading" / ".env")
+    kraken_env = _env(root / "kraken" / "kraken_bot.conf", root / "kraken" / ".env")
+    hl_env = _env(root / "hyperliquid" / "hl_bot.conf", root / "hyperliquid" / ".env")
+    t212_conf = root / "212trading" / "t212_bot.conf"
+    t212_env = _env(t212_conf, root / "212trading" / ".env")
 
     kraken_pair = kraken_env.get("KRAKEN_PAIR", "HYPEUSD").split("#", 1)[0].strip()
     kraken_ref = _account_ref(kraken_env, "kraken", "kraken-spot-dca")
@@ -222,7 +218,7 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
             _parse_bool_flag(kraken_env.get("STRAT_EXECUTE"))
             and not _parse_bool_flag(kraken_env.get("KRAKEN_BOT_OBSERVE_ONLY"))
         ),
-        source="kraken/config.env", commands=commands,
+        source="kraken/kraken_bot.conf", commands=commands,
     ))
 
     dn_pair = hl_env.get("HL_COIN", "HYPE").strip() or "HYPE"
@@ -234,7 +230,7 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
         pattern="dn_bot.py$",
         configured="dn_bot.py$" in patterns,
         enabled=_parse_bool_flag(hl_env.get("STRAT_EXECUTE")),
-        source="hyperliquid/config.env", commands=commands,
+        source="hyperliquid/hl_bot.conf", commands=commands,
     ))
 
     hl_token = (
@@ -318,9 +314,7 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
 
     t212_pattern = "t212_bot.py"
     t212_configured = t212_pattern in patterns
-    for path in sorted((root / "212trading").glob("config.*.env")):
-        profile = path.name[len("config."):-len(".env")]
-        profile_env = _env(path)
+    for profile, profile_env in parse_ini_profiles(t212_conf, only_enabled=True):
         symbol = profile_env.get("T212_TICKER", profile).split("#", 1)[0].strip()
         owners.append(_record(
             owner_id=f"t212:{profile}", venue="t212",
@@ -332,7 +326,7 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
                 and _parse_bool_flag(profile_env.get("STRAT_EXECUTE"))
                 and not _parse_bool_flag(profile_env.get("T212_BOT_OBSERVE_ONLY"))
             ),
-            source=f"212trading/{path.name}", commands=commands,
+            source=f"212trading/t212_bot.conf[{profile}]", commands=commands,
         ))
 
     role_instruments = _fleet_role_instruments(root)
@@ -384,9 +378,14 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
         process = f"{rel_dir}/trailing_stop.py"
         owner_id = f"{venue}-trailing"
         env = venue_envs.get(venue, {})
-        t_conf_path = root / rel_dir / "trailing.conf"
+        t_conf_name = caps.trailing_config_filename or "trailing_stop.conf"
+        t_conf_path = root / rel_dir / t_conf_name
         t_conf_raw = _env(t_conf_path)
-        t_env = _env(root / rel_dir / "config.env", t_conf_path, root / rel_dir / ".env", root / ".env")
+        t_layers: list[Path] = []
+        if caps.bot_config_filename:
+            t_layers.append(root / rel_dir / caps.bot_config_filename)
+        t_layers.extend((t_conf_path, root / rel_dir / ".env", root / ".env"))
+        t_env = _env(*t_layers)
         enabled_key = next(
             (k for k in t_conf_raw if k.endswith("TRAILING_ENABLED")),
             next((k for k in t_env if k.endswith("TRAILING_ENABLED")), "TRAILING_ENABLED"),
@@ -409,7 +408,7 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
             pattern=process,
             configured=process in patterns,
             enabled=enabled,
-            source=f"{rel_dir}/trailing.conf" if t_conf_path.exists() else process,
+            source=f"{rel_dir}/{t_conf_name}" if t_conf_path.exists() else process,
             commands=commands,
         ))
 

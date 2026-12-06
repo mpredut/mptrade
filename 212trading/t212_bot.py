@@ -3,15 +3,15 @@
 t212_bot.py -- UNIFIED Trading 212 bot: ONE process, multiple assets.
 
 Replaces `ipo.py --profile X`, which used one process per asset. It discovers every
-config.<asset>.env file and starts one THREAD for each:
+enabled equity section in `t212_bot.conf` and starts one THREAD for each:
   * ISOLATED: one asset's error cannot terminate the others; it catches and retries;
   * ONE T212 client with shared throttling reduces rate-limit 429 responses;
-  * each asset's configuration comes from a FILE rather than the command line.
+  * all shared defaults and per-equity overrides live in `t212_bot.conf`.
 
-Add an asset by creating config.<asset>.env, without new code/process/cron entries.
-Remove one by renaming the file, for example config.nvda.env.off.
+Add an asset by adding a `[<asset>]` section to `t212_bot.conf`, without new code/process/cron entries.
+Disable one by setting `enabled = no` inside its section.
 
-  python3 t212_bot.py                # run every config.*.env; REAL if STRAT_EXECUTE=true
+  python3 t212_bot.py                # run every enabled section in t212_bot.conf; REAL if STRAT_EXECUTE=true
   python3 t212_bot.py --paper        # force safe PAPER mode for all assets
   python3 t212_bot.py --only nvda    # run one asset for debugging
   python3 t212_bot.py --skip-wait    # bypass launch waiting and start directly
@@ -20,7 +20,6 @@ Remove one by renaming the file, for example config.nvda.env.off.
 from __future__ import annotations
 
 import argparse
-import glob
 import os
 import signal
 import sys
@@ -37,7 +36,6 @@ from botcore import (  # noqa: E402
     ensure_local_module_priority,
     log,
     optional_env,
-    parse_dotenv,
     required_bool_env,
     required_env,
     required_float_env,
@@ -49,7 +47,14 @@ ensure_local_module_priority(_HERE, "ipo_common", "listing_watcher", "strategy",
 from cachepaths import clean_symbol_key  # noqa: E402
 from credentials import t212_credentials  # noqa: E402
 from instrument_registry import disabled_registry_symbols  # noqa: E402
-from ipo_common import build_t212_client_from_env, load_t212_environment, notify, parse_t212_cli_args  # noqa: E402
+from ipo_common import (  # noqa: E402
+    build_t212_client_from_env,
+    discover_t212_profiles,
+    load_t212_environment,
+    notify,
+    parse_t212_cli_args,
+    t212_config_path,
+)
 from listing_watcher import verify_instrument_isin, wait_for_launch  # noqa: E402
 from providers.order_ohlc_utils import format_strategy_execution_mode  # noqa: E402
 from strategy import StratParams, Strategy  # noqa: E402
@@ -58,34 +63,28 @@ from t212_client import T212Client  # noqa: E402
 STOP = threading.Event()
 
 
-def discover_assets(cfg_dir: str) -> list[tuple[str, str]]:
-    """Return sorted config.<asset>.env files as [(name, path), ...].
-    config.nvda.env -> ('nvda', '.../config.nvda.env')."""
-    out = []
-    for p in sorted(glob.glob(os.path.join(glob.escape(cfg_dir), "config.*.env"))):
-        name = os.path.basename(p)[len("config."):-len(".env")]
-        out.append((name, p))
-    return out
+def discover_assets(cfg_dir: str) -> list[tuple[str, dict[str, str]]]:
+    """Return sorted enabled equity sections from ``t212_bot.conf`` as ``[(name, cfg), ...]``."""
+    return discover_t212_profiles(cfg_dir, only_enabled=True)
 
 
 def filter_enabled_assets(
-    assets: list[tuple[str, str]], *, workspace_dir: str | None = None
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    assets: list[tuple[str, dict[str, str]]], *, workspace_dir: str | None = None
+) -> tuple[list[tuple[str, dict[str, str]]], list[tuple[str, str]]]:
     """Split discovered T212 config assets into (enabled, skipped_disabled) using instruments.conf SSOT."""
     ws_dir = workspace_dir or _ROOT_DIR
     disabled_syms = disabled_registry_symbols(ws_dir)
     if not disabled_syms:
         return list(assets), []
-    enabled_out: list[tuple[str, str]] = []
+    enabled_out: list[tuple[str, dict[str, str]]] = []
     skipped_out: list[tuple[str, str]] = []
-    for name, path in assets:
-        cfg = parse_dotenv(path)
+    for name, cfg in assets:
         ticker = (optional_env("T212_TICKER", "", env=cfg) or "").strip().upper()
         ticker_k = clean_symbol_key(ticker) if ticker else ""
         if ticker and (ticker in disabled_syms or (ticker_k and ticker_k in disabled_syms)):
             skipped_out.append((name, ticker))
         else:
-            enabled_out.append((name, path))
+            enabled_out.append((name, cfg))
     return enabled_out, skipped_out
 
 
@@ -146,8 +145,8 @@ def _build_t212_heartbeat_state(threads: list[threading.Thread]) -> tuple[list[s
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Unified T212 bot: one process, multiple assets (config.*.env).")
-    ap.add_argument("--only", metavar="NAME", help="Run only the asset with this name (config.NAME.env)")
+    ap = argparse.ArgumentParser(description="Unified T212 bot: one process, multiple assets (t212_bot.conf).")
+    ap.add_argument("--only", metavar="NAME", help="Run only the asset section with this name in t212_bot.conf")
     add_paper_skip_wait_cli_args(
         ap,
         paper_help="Force PAPER on all of them (a safe test)",
@@ -158,24 +157,23 @@ def main() -> int:
     if not args.list:
         single_instance("t212_bot")   # one instance prevents duplicate trading
 
-    load_t212_environment(args.env_file)
     cfg_dir = os.path.dirname(args.env_file) or _HERE
+    load_t212_environment(args.env_file, config_file=t212_config_path(cfg_dir))
     assets = discover_assets(cfg_dir)
     if args.only:
         only_cf = args.only.strip().casefold()
-        assets = [(n, p) for (n, p) in assets if n.casefold() == only_cf]
+        assets = [(n, c) for (n, c) in assets if n.casefold() == only_cf]
     else:
         assets, skipped_disabled = filter_enabled_assets(assets, workspace_dir=_ROOT_DIR)
         for skipped_name, skipped_ticker in skipped_disabled:
             log(f"  - [{skipped_name}] {skipped_ticker} disabled in instruments.conf -- skipping")
     if not assets:
-        log(f"! no enabled config.*.env found in {cfg_dir}" + (f" for '{args.only}'" if args.only else ""))
+        log(f"! no enabled equity profiles found in {t212_config_path(cfg_dir)}" + (f" for '{args.only}'" if args.only else ""))
         return 1
 
     if args.list:
         log(f"=== {len(assets)} assets ===")
-        for n, p in assets:
-            c = parse_dotenv(p)
+        for n, c in assets:
             real = bool_env("STRAT_EXECUTE", False, env=c) and not args.paper
             on = bool_env("STRAT_ENABLED", False, env=c)
             log(f"  {n:<8} {optional_env('T212_TICKER', '?', env=c):<14} "
@@ -191,10 +189,9 @@ def main() -> int:
     STOP.clear()
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
     threads = []
-    for name, path in assets:
+    for name, cfg in assets:
         if STOP.is_set():
             break
-        cfg = parse_dotenv(path)
         if "STRAT_ENABLED" in cfg and not bool_env("STRAT_ENABLED", True, env=cfg):
             log(f"  ! [{name}] STRAT_ENABLED!=true -- skipping (t212_bot only runs strategies)")
             continue

@@ -57,7 +57,7 @@ DATA_DIR = os.path.join(ROOT, "offline", "results", "kraken_continuous_grid", "d
 DEFAULT_OUT_DIR = os.path.join(ROOT, "offline", "results", "surge_sweep")
 ASSETS = ["HYPE", "TAO", "ADA", "BTC", "ETH"]
 
-DEFAULT_CONFIG = Path(ROOT) / "kraken" / "config.env"
+DEFAULT_CONFIG = Path(ROOT) / "kraken" / "kraken_bot.conf"
 
 
 def load_base_params(config_path: str | Path) -> strat.StratParams:

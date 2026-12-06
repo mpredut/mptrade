@@ -191,14 +191,14 @@ monitortrades.py|x||MT|||fleet
 """)
     _write_inv(root, "config.txt", "trade_enabled=true\n")
     _write_inv(root, "config.env", "BINANCE_ACCOUNT_REF=binance-main\n")
-    _write_inv(root, "kraken/config.env", """
+    _write_inv(root, "kraken/kraken_bot.conf", """
 KRAKEN_PAIR=HYPEUSD
 STRAT_EXECUTE=true
 KRAKEN_ACCOUNT_REF=kraken-main
 """)
     _write_inv(root, "kraken/.env", "KRAKEN_LIVE_ORDERS=true\n")
-    _write_inv(root, "kraken/trailing.conf", "KRAKEN_TRAILING_ENABLED=true\n")
-    _write_inv(root, "hyperliquid/config.env", """
+    _write_inv(root, "kraken/trailing_stop.conf", "KRAKEN_TRAILING_ENABLED=true\n")
+    _write_inv(root, "hyperliquid/hl_bot.conf", """
 HL_COIN=HYPE
 HL_SPOT_TOKEN=HYPE
 STRAT_EXECUTE=true
@@ -221,7 +221,7 @@ quote=USDC
 enabled=no
 mt.gain=9
 """)
-    _write_inv(root, "binance_api/trailing.conf", "TRAILING_ENABLED=false\n")
+    _write_inv(root, "binance_api/trailing_stop.conf", "TRAILING_ENABLED=false\n")
     return root
 
 
@@ -1190,6 +1190,35 @@ def test_pre_commit_gate_runs_all_deterministic_checks_and_blocks_violations(tmp
         )
         == 0
     )
+
+
+def test_venue_configs_follow_strict_1to1_module_naming_and_no_legacy_fragments():
+    """Every venue bot/trailing config must map 1:1 to `<module_stem>.conf` with zero stray legacy files."""
+    from botcore import env_value, parse_ini_profiles
+    from cachepaths import VENUE_CAPABILITIES
+
+    for venue, caps in VENUE_CAPABILITIES.items():
+        vdir = ROOT / caps.code_dir
+        assert vdir.is_dir(), f"Missing venue code dir for {venue}: {vdir}"
+        for cfg_name in (caps.bot_config_filename, caps.trailing_config_filename):
+            if not cfg_name:
+                continue
+            cfg_path = vdir / cfg_name
+            mod_path = vdir / f"{Path(cfg_name).stem}.py"
+            assert cfg_path.is_file(), f"Missing 1:1 config for {venue}: {cfg_path}"
+            assert mod_path.is_file(), f"Config {cfg_path} does not match a 1:1 Python module {mod_path}"
+        for forbidden in ("config.env", "runtime.env", "trailing.conf"):
+            assert not (vdir / forbidden).exists(), f"Legacy venue config must not exist: {vdir / forbidden}"
+        assert not list(vdir.glob("config.*.env*")), f"Legacy split config.*.env files remain in {vdir}"
+
+    t212_conf = ROOT / "212trading" / "t212_bot.conf"
+    enabled_names = [name for name, _ in parse_ini_profiles(t212_conf, only_enabled=True)]
+    all_names = [name for name, _ in parse_ini_profiles(t212_conf, only_enabled=False)]
+    assert enabled_names == ["nvda", "rgnt", "spcx"]
+    assert "ant" in all_names and "ant" not in enabled_names
+    assert env_value(ROOT / "212trading", "T212_ENV") == "live"
+    assert env_value(ROOT / "212trading", "STRAT_TAKEPROFIT_PCT") is None
+
 
 
 

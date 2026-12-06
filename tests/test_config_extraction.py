@@ -321,7 +321,10 @@ class TestModuleSpecifics(unittest.TestCase):
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILES = {venue: parse_dotenv(str(ROOT / venue / "config.env")) for venue in ("kraken", "hyperliquid")}
+PROFILES = {
+    "kraken": parse_dotenv(str(ROOT / "kraken" / "kraken_bot.conf")),
+    "hyperliquid": parse_dotenv(str(ROOT / "hyperliquid" / "hl_bot.conf")),
+}
 REQUIRED_KEYS = sorted(
     key for key in PROFILES["kraken"] if key.startswith("STRAT_") and key != "STRAT_EXECUTE"
 ) + ["STRATEGY_MODE", "SHADOW_K_REENTRY"]
@@ -406,11 +409,11 @@ def test_versioned_profiles_preserve_effective_values_and_environment():
 
 
 def test_versioned_profile_is_isolated_from_the_calling_environment():
-    config = (ROOT / "hyperliquid/config.env").read_text()
+    config = (ROOT / "hyperliquid/hl_bot.conf").read_text()
     with patch.dict(os.environ, STRAT_ENTRY="999999"), patch(
             "offline.runners.spot_profile_review.subprocess.run",
             return_value=SimpleNamespace(stdout=config)):
-        params = revision_params("test:hyperliquid/config.env")
+        params = revision_params("test:hyperliquid/hl_bot.conf")
         assert params.entry_amount == 350
         assert os.environ["STRAT_ENTRY"] == "999999"
 
@@ -437,7 +440,7 @@ def test_sweep_uses_selected_profile_not_cwd_or_shell(tmp_path, monkeypatch):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("STRAT_ENTRY", "999999")
-    params = sweep.load_base_params(ROOT / "hyperliquid/config.env")
+    params = sweep.load_base_params(ROOT / "hyperliquid/hl_bot.conf")
     assert Path(sweep.ROOT) == ROOT
     assert params == StratParams.from_env(PROFILES["hyperliquid"])
     assert os.environ["STRAT_ENTRY"] == "999999"
@@ -480,7 +483,7 @@ def test_sweep_refuses_missing_datasets(tmp_path, monkeypatch):
 @pytest.mark.parametrize("fail_control", [False, True])
 def test_sweep_report_is_complete_and_records_effective_policy(tmp_path, monkeypatch, fail_control):
 
-    profile = ROOT / "hyperliquid/config.env"
+    profile = ROOT / "hyperliquid/hl_bot.conf"
     params = sweep.load_base_params(profile)
     candidates = sweep.build_candidate_grid(params)[:2]
     (tmp_path / "TEST_240m.csv").touch()

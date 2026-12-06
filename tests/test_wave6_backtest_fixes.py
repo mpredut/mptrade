@@ -248,12 +248,12 @@ def test_wave6a_t212_and_kraken_backtest_isolation_and_replay_guards(monkeypatch
     monkeypatch.setenv("STRAT_TAKEPROFIT_PCT", "999.0")
     monkeypatch.setenv("STRAT_TP_LADDER", "99:100")
 
-    layered = load_layered_env_config(ROOT / "kraken" / "config.env", ROOT / "nonexistent.env")
+    layered = load_layered_env_config(ROOT / "kraken" / "kraken_bot.conf", ROOT / "nonexistent.env")
     assert layered["STRAT_TAKEPROFIT_PCT"] != "999.0"
 
     iso_cfg = t212_bt._load_isolated_t212_cfg(
         str(ROOT / "212trading" / ".env"),
-        profile_file=str(ROOT / "212trading" / "config.nvda.env"),
+        profile="nvda",
     )
     assert iso_cfg.get("STRAT_TAKEPROFIT_PCT") != "999.0"
     assert os.environ.get("YAHOO_SYMBOL") != "NVDA"

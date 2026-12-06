@@ -55,10 +55,7 @@ WAVE10_PY_FILES = (
 )
 
 WAVE10_TEXT_FILES = (
-    "212trading/config.ant.env.off",
-    "212trading/config.nvda.env",
-    "212trading/config.rgnt.env",
-    "212trading/config.spcx.env",
+    "212trading/t212_bot.conf",
     "offline/research/kraken_continuous_grid/run_all.sh",
     "offline/runners/README.md",
 )

@@ -2,7 +2,7 @@
 
 > **Document Status:** Active Canonical Architecture Guide  
 > **Last Updated:** October 2026  
-> **Target Subsystems:** `strategies/spot_engine.py` (canonical, alias `strategies/spot_dca.py`), `strategies/spot_rules.py` (alias `strategies/spot_dca_rules.py`), `kraken/config.env`, `hyperliquid/config.env`, `tradeall.py`
+> **Target Subsystems:** `strategies/spot_engine.py` (canonical, alias `strategies/spot_dca.py`), `strategies/spot_rules.py` (alias `strategies/spot_dca_rules.py`), `kraken/kraken_bot.conf`, `hyperliquid/hl_bot.conf`, `tradeall.py`
 
 ---
 
@@ -23,7 +23,7 @@ The automated trading fleet employs a modular, shared execution engine for spot 
 ## 2. Configuration Scoping: Decoupled by Design
 
 A fundamental architectural question:  
-*If a strategy is enabled or disabled in `kraken/config.env`, does it concurrently change on Hyperliquid?*
+*If a strategy is enabled or disabled in `kraken/kraken_bot.conf`, does it concurrently change on Hyperliquid?*
 
 ### **NO. Venue configurations are strictly isolated and decoupled.**
 
@@ -39,10 +39,10 @@ A fundamental architectural question:
    │        Kraken Bots        │                 │      Hyperliquid Bot      │
    │    (kraken_bot.py)        │                 │       (hl_bot.py)         │
    ├───────────────────────────┤                 ├───────────────────────────┤
-   │ Config: kraken/config.env │                 │ Config: hyperliquid/      │
-   │ State:  kraken/.state_*.  │                 │         config.env        │
-   │         json              │                 │ State:  hyperliquid/      │
-   │ Pairs:  HYPE, TAO, ADA    │                 │         .state_HYPE.json  │
+   │ Config: kraken/           │                 │ Config: hyperliquid/      │
+   │         kraken_bot.conf   │                 │         hl_bot.conf       │
+   │ State:  kraken/.state_*.  │                 │ State:  hyperliquid/      │
+   │         json              │                 │         .state_HYPE.json  │
    └───────────────────────────┘                 └───────────────────────────┘
 ```
 
@@ -52,8 +52,8 @@ A fundamental architectural question:
 3. **Risk Containment:** Parameter tuning or testing on one exchange does not unexpectedly alter the risk posture or order generation on another exchange.
 
 ### How to Manage Settings:
-- **Independent Control (Default):** Modify [`kraken/config.env`](file:///home/predut/mptrade/kraken/config.env) to affect only Kraken pairs, or [`hyperliquid/config.env`](file:///home/predut/mptrade/hyperliquid/config.env) to affect only Hyperliquid.
-- **Synchronous Activation:** When you want identical behavior across both venues (e.g. enabling `STRAT_SURGE_GUARD=true`), set the parameter in **both** `kraken/config.env` and `hyperliquid/config.env`.
+- **Independent Control (Default):** Modify [`kraken/kraken_bot.conf`](file:///home/predut/mptrade/kraken/kraken_bot.conf) to affect only Kraken pairs, or [`hyperliquid/hl_bot.conf`](file:///home/predut/mptrade/hyperliquid/hl_bot.conf) to affect only Hyperliquid.
+- **Synchronous Activation:** When you want identical behavior across both venues (e.g. enabling `STRAT_SURGE_GUARD=true`), set the parameter in **both** `kraken/kraken_bot.conf` and `hyperliquid/hl_bot.conf`.
 
 ---
 

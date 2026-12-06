@@ -161,9 +161,9 @@ os.environ["MPTRADE_STATEDB_DIR"] = _statedb_tmp.name
 _t212_cfg_tmp = tempfile.TemporaryDirectory(
     prefix="mptrade-tests-t212-cfg-",
 )
-_tracked_t212_runtime_env = Path(_botcore_init._REPO_ROOT) / "212trading" / "runtime.env"
-if _tracked_t212_runtime_env.is_file():
-    shutil.copyfile(_tracked_t212_runtime_env, Path(_t212_cfg_tmp.name) / "runtime.env")
+_tracked_t212_bot_conf = Path(_botcore_init._REPO_ROOT) / "212trading" / "t212_bot.conf"
+if _tracked_t212_bot_conf.is_file():
+    shutil.copyfile(_tracked_t212_bot_conf, Path(_t212_cfg_tmp.name) / "t212_bot.conf")
 from providers import market_api as _mkt_mod, t212_provider as _t212_prov_mod  # noqa: E402
 import credentials as _credentials_init  # noqa: E402
 import monitortrades as _mt_init  # noqa: E402

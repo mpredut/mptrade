@@ -136,7 +136,7 @@ def test_spot_profile_review_historical_backfill_and_subbar_scaling(
     monkeypatch.setattr(spr, "DEFAULT_DATASET", ds_csv)
     monkeypatch.setattr(spr, "DEFAULT_MANIFEST", manifest_p)
 
-    rep = spr.review(str(ROOT / "hyperliquid" / "config.env"), str(legacy_env), 1000.0)
+    rep = spr.review(str(ROOT / "hyperliquid" / "hl_bot.conf"), str(legacy_env), 1000.0)
     prev_sp = rep["profiles"]["previous"]["strategy_params"]
     assert prev_sp["check_minutes"] == pytest.approx(240.0)
     assert prev_sp["tp_stagnation_max_sec"] > 1080.0
@@ -300,7 +300,7 @@ def test_sweeps_hybrid_reentry_and_cli_backtest_validators(
     assert exc_css.value.code == 1
 
     # 2. run_deep_surge_sweep preserves unscaled profile in load_base_params and scales 240m sub-bar timeouts per slice
-    surge_base = rdss.load_base_params(ROOT / "kraken" / "config.env")
+    surge_base = rdss.load_base_params(ROOT / "kraken" / "kraken_bot.conf")
     assert surge_base.check_minutes == pytest.approx(2.0)
     scaled_surge = rdss.prepare_spot_interval_params(surge_base, 240.0)
     assert scaled_surge.check_minutes == pytest.approx(240.0)

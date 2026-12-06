@@ -12,6 +12,7 @@ import time as _time
 
 from cachepaths import (
     _parse_bool_flag,
+    all_venue_bot_config_filenames,
     clean_nonempty_str,
     exact_int,
     exact_nonneg_int,
@@ -19,6 +20,7 @@ from cachepaths import (
     safe_float,
     safe_nonneg_float,
     safe_pos_float,
+    venue_bot_config_filename,
 )
 from core.lock import log as _default_log
 from core.math_coercion import _UNSET, lru_dict_put
@@ -96,6 +98,21 @@ def parse_dotenv_line(raw: str, *, strict: bool = False) -> tuple[str, str] | No
     return key, _strip_env_value_quotes_and_comment(val)
 
 
+def _has_ini_sections(raw_text: str) -> bool:
+    """Return True when ``raw_text`` declares INI ``[section]`` headers."""
+    for raw in raw_text.splitlines():
+        s = raw.strip()
+        if not s or s.startswith(("#", ";")):
+            continue
+        return s.startswith("[") and s.endswith("]") and len(s) > 2
+    return False
+
+
+def resolve_dir_config_name(folder: str | os.PathLike) -> str:
+    """Return the canonical versioned config filename for ``folder`` (venue 1:1 bot ``.conf`` or root ``config.env``)."""
+    return venue_bot_config_filename(folder) or "config.env"
+
+
 def _dotenv_pairs(path: str | os.PathLike, *, strict: bool = False) -> tuple[list[tuple[str, str]], bool]:
     """Parse shared dotenv syntax once and report whether the file was read successfully."""
     if not path or isinstance(path, bool) or not isinstance(path, (str, os.PathLike)):
@@ -110,6 +127,37 @@ def _dotenv_pairs(path: str | os.PathLike, *, strict: bool = False) -> tuple[lis
     except OSError as e:
         _eff_log(f"  ! cannot read {path}: {e}")
         return [], False
+
+
+def _runtime_pairs(path: str | os.PathLike, *, strict: bool = False) -> tuple[list[tuple[str, str]], bool]:
+    """Parse ``KEY=VALUE`` pairs from a flat dotenv/conf file or the ``[runtime]`` section of a sectioned INI file."""
+    if not path or isinstance(path, bool) or not isinstance(path, (str, os.PathLike)):
+        return [], False
+    p_str = os.fspath(path)
+    if not p_str or not os.path.exists(p_str):
+        return [], False
+    try:
+        raw_text = _state_io.read_text_file(p_str)
+    except OSError as e:
+        _eff_log(f"  ! cannot read {path}: {e}")
+        return [], False
+    if _has_ini_sections(raw_text):
+        try:
+            cp = load_ini_config(p_str, must_exist=True, inline_comments=True, preserve_case=True)
+        except Exception as e:
+            _eff_log(f"  ! cannot parse INI {path}: {e}")
+            return [], False
+        sec_map = {sec.casefold(): sec for sec in cp.sections()}
+        runtime_sec = sec_map.get("runtime")
+        if runtime_sec is None:
+            return [], True
+        return [
+            (k.strip(), _strip_env_value_quotes_and_comment(v))
+            for k, v in cp.items(runtime_sec)
+            if k.strip()
+        ], True
+    pairs = [parsed for raw in raw_text.splitlines() if (parsed := parse_dotenv_line(raw, strict=strict)) is not None]
+    return pairs, True
 
 
 def _log_dotenv_loaded_once(path: str, *, override: bool = False) -> None:
@@ -143,7 +191,7 @@ def load_dotenv(path: str | os.PathLike | None = None, override: bool = False) -
     root_cfg = _eff_root_config_path()
     target = root_cfg if path is None else os.fspath(path)
     override = _parse_bool_flag(override, False)
-    pairs, loaded = _dotenv_pairs(target)
+    pairs, loaded = _runtime_pairs(target)
     if not loaded:
         return
     is_root = os.path.abspath(target) == os.path.abspath(root_cfg)
@@ -155,7 +203,7 @@ def load_dotenv(path: str | os.PathLike | None = None, override: bool = False) -
 
 def load_env_stack(
     env_file: str | os.PathLike | None = None,
-    config_name: str | os.PathLike = "config.env",
+    config_name: str | os.PathLike | None = None,
     override: bool = False,
 ) -> None:
     """Load secrets/overrides and the adjacent versioned configuration."""
@@ -163,18 +211,19 @@ def load_env_stack(
     override = _parse_bool_flag(override, False)
     eff_env = os.path.join(_REPO_ROOT, ".env") if env_file is None else os.fspath(env_file)
     env_path = os.path.abspath(eff_env)
-    cfg_str = os.fspath(config_name) if config_name else "config.env"
+    env_dir = os.path.dirname(env_path)
+    cfg_str = os.fspath(config_name) if config_name else resolve_dir_config_name(env_dir)
     cfg_path = (
         os.path.abspath(cfg_str)
         if (os.path.isabs(cfg_str) or os.path.dirname(cfg_str))
-        else os.path.join(os.path.dirname(env_path), cfg_str)
+        else os.path.join(env_dir, cfg_str)
     )
 
     unmodified_root_keys = {k for k in tuple(_ROOT_CONFIG_KEYS) if _is_unmodified_root_key(k)}
     protected = set() if override else (set(os.environ.keys()) - unmodified_root_keys)
 
     for path, is_root_cfg in ((cfg_path, os.path.abspath(cfg_path) == os.path.abspath(root_cfg)), (env_path, False)):
-        pairs, loaded = _dotenv_pairs(path)
+        pairs, loaded = _runtime_pairs(path)
         if loaded:
             for key, value in pairs:
                 if key and key not in protected:
@@ -194,7 +243,8 @@ def load_root_config(*, include_secrets: bool = False, override: bool = False) -
 def load_shadow_environment(env_path: str, config_path: str | None = None) -> None:
     """Load a shadow runner with the same environment precedence as its live bot."""
     env_abs = os.path.abspath(env_path)
-    cfg_abs = os.path.abspath(config_path or os.path.join(os.path.dirname(env_abs), "config.env"))
+    env_dir = os.path.dirname(env_abs)
+    cfg_abs = os.path.abspath(config_path or os.path.join(env_dir, resolve_dir_config_name(env_dir)))
     load_env_stack(env_abs, cfg_abs)
 
 
@@ -245,19 +295,23 @@ def parse_dotenv(
 
 
 def load_env_file_defaults(env_path: str | os.PathLike) -> dict[str, str]:
-    """Parse an env file and set non-STRAT_* keys in os.environ via setdefault."""
-    parsed: dict[str, str] = parse_dotenv(env_path, upper_keys=True)  # type: ignore[assignment]
+    """Parse a flat env file or INI ``[runtime]`` section and set non-STRAT_* keys in ``os.environ`` via setdefault."""
+    pairs, _ = _runtime_pairs(env_path)
+    parsed: dict[str, str] = {k.upper(): v for k, v in pairs if k}
     for key_u, val in parsed.items():
         if not key_u.startswith("STRAT_"):
             os.environ.setdefault(key_u, val)
     return parsed
 
 
+_DEFAULT_KV_CONF_FILENAMES: tuple[str, ...] = ("order_guard.conf", "config.env", ".env")
+
+
 def load_key_value_conf(
     workspace_dir: str | os.PathLike = _REPO_ROOT,
     root_dir: str | os.PathLike = _REPO_ROOT,
     *,
-    filenames: tuple[str, ...] = ("order_guard.conf", "config.env", ".env"),
+    filenames: tuple[str, ...] = _DEFAULT_KV_CONF_FILENAMES,
     lower_values: bool = False,
 ) -> dict[str, str]:
     """Load key=value settings from ``filenames`` (``root_dir`` overlaid by ``workspace_dir``)."""
@@ -267,9 +321,26 @@ def load_key_value_conf(
     search_dirs = [eff_root]
     if ws_str and os.path.abspath(ws_str) != os.path.abspath(eff_root):
         search_dirs.append(ws_str)
+    use_default = tuple(filenames) == _DEFAULT_KV_CONF_FILENAMES
     for base_dir in search_dirs:
-        for fname in filenames:
-            for k_l, v_s in parse_dotenv(os.path.join(base_dir, fname), lower_keys=True).items():
+        if use_default:
+            venue_conf = venue_bot_config_filename(base_dir)
+            dir_list: list[str] = ["order_guard.conf"]
+            if venue_conf:
+                dir_list.append(venue_conf)
+            for other_vc in all_venue_bot_config_filenames():
+                if other_vc not in dir_list:
+                    dir_list.append(other_vc)
+            dir_list.extend(("config.env", ".env"))
+            dir_files: tuple[str, ...] = tuple(dir_list)
+        else:
+            dir_files = filenames
+        for fname in dir_files:
+            pairs, loaded = _runtime_pairs(os.path.join(base_dir, fname))
+            if not loaded:
+                continue
+            for k_raw, v_s in pairs:
+                k_l = k_raw.lower()
                 val_str = str(v_s).strip().strip("\"'")
                 conf[k_l] = val_str.lower() if lower_values else str(v_s)
     return conf
@@ -288,7 +359,9 @@ def load_layered_env_config(
             continue
         p_str = os.fspath(path_val)
         if p_str and os.path.exists(p_str):
-            cfg_out.update(dict(parse_dotenv(p_str)))
+            pairs, loaded = _runtime_pairs(p_str)
+            if loaded:
+                cfg_out.update(dict(pairs))
     if override_all_env:
         cfg_out.update(os.environ)
         return cfg_out
@@ -304,16 +377,18 @@ def load_isolated_venue_cfg(
     *,
     config_path: str | os.PathLike[str] | None = None,
     env_path: str | os.PathLike[str] | None = None,
+    config_name: str | None = None,
     override_prefixes: tuple[str, ...] | list[str] = (),
     fallback_prefixes: tuple[str, ...] | list[str] = (),
 ) -> dict[str, str]:
-    """Load a venue folder's config.env + .env into an isolated dict without mutating os.environ."""
+    """Load a venue folder's canonical bot config + ``.env`` into an isolated dict without mutating ``os.environ``."""
     base_dir = os.fspath(venue_dir)
     resolved_env = os.fspath(env_path) if env_path is not None else os.path.join(base_dir, ".env")
+    cfg_dir = os.path.dirname(resolved_env) or base_dir
     resolved_cfg = (
         os.fspath(config_path)
         if config_path is not None
-        else os.path.join(os.path.dirname(resolved_env) or base_dir, "config.env")
+        else os.path.join(cfg_dir, config_name or resolve_dir_config_name(cfg_dir))
     )
     return load_layered_env_config(
         resolved_cfg,
@@ -332,6 +407,7 @@ def bind_isolated_venue_cfg_loader(
     fallback_prefixes: tuple[str, ...] | list[str] = (),
     *,
     dir_kwarg: str | None = None,
+    config_name: str | None = None,
 ):
     """Return a venue-specific isolated config loader bound to ``default_dir`` and ``override_prefixes``."""
     ov_tuple, fb_tuple = tuple(override_prefixes), tuple(fallback_prefixes)
@@ -356,6 +432,7 @@ def bind_isolated_venue_cfg_loader(
             resolved_dir,  # type: ignore[arg-type]
             config_path=config_path,
             env_path=env_path,
+            config_name=config_name,
             override_prefixes=ov_tuple,
             fallback_prefixes=fb_tuple,
         )
@@ -363,16 +440,19 @@ def bind_isolated_venue_cfg_loader(
     return _loader
 
 
-_INI_CONFIG_CACHE: dict[str, tuple[tuple[int, int, bool], configparser.ConfigParser]] = (
+_INI_CONFIG_CACHE: dict[str, tuple[tuple[int, int, bool, bool], configparser.ConfigParser]] = (
     globals().get("_INI_CONFIG_CACHE") or {}
 )
 _INI_CONFIG_LOCK = globals().get("_INI_CONFIG_LOCK") or threading.RLock()
 
 
-def empty_ini_config(*, inline_comments: bool = True) -> configparser.ConfigParser:
+def empty_ini_config(*, inline_comments: bool = True, preserve_case: bool = False) -> configparser.ConfigParser:
     """Create an empty ``ConfigParser(interpolation=None)`` with canonical inline comment handling."""
     prefixes = ("#", ";") if inline_comments else ()
-    return configparser.ConfigParser(interpolation=None, inline_comment_prefixes=prefixes)
+    cp = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=prefixes)
+    if preserve_case:
+        cp.optionxform = str  # type: ignore[assignment]
+    return cp
 
 
 def read_config_text(path: str | os.PathLike) -> str:
@@ -383,7 +463,11 @@ def read_config_text(path: str | os.PathLike) -> str:
 
 
 def load_ini_config(
-    path: str | os.PathLike, *, must_exist: bool = True, inline_comments: bool = True
+    path: str | os.PathLike,
+    *,
+    must_exist: bool = True,
+    inline_comments: bool = True,
+    preserve_case: bool = False,
 ) -> configparser.ConfigParser:
     """Load and cache an INI ``.conf`` file by ``(mtime_ns, size)`` using ``ConfigParser(interpolation=None)``."""
     if isinstance(path, bool) or not isinstance(path, (str, os.PathLike)) or not str(path).strip():
@@ -392,17 +476,112 @@ def load_ini_config(
     if not os.path.exists(abs_path):
         if must_exist:
             raise FileNotFoundError(f"Missing mandatory configuration file: {path}")
-        return empty_ini_config(inline_comments=inline_comments)
+        return empty_ini_config(inline_comments=inline_comments, preserve_case=preserve_case)
     st = os.stat(abs_path)
-    sig = (st.st_mtime_ns, st.st_size, bool(inline_comments))
+    sig = (st.st_mtime_ns, st.st_size, bool(inline_comments), bool(preserve_case))
     with _INI_CONFIG_LOCK:
         cached = _INI_CONFIG_CACHE.get(abs_path)
         if cached is not None and cached[0] == sig:
             return cached[1]
-        cp = empty_ini_config(inline_comments=inline_comments)
+        cp = empty_ini_config(inline_comments=inline_comments, preserve_case=preserve_case)
         cp.read_string(_state_io.read_text_file(abs_path))
         lru_dict_put(_INI_CONFIG_CACHE, abs_path, (sig, cp), 64)
         return cp
+
+
+def parse_ini_section(
+    path: str | os.PathLike,
+    section: str,
+    *,
+    defaults_section: str | None = None,
+    exclude_keys: frozenset[str] = frozenset(),
+    upper_keys: bool = False,
+) -> dict[str, str]:
+    """Read one INI section (optionally overlaid on ``defaults_section``) into a plain dict."""
+    cp = load_ini_config(path, must_exist=True, inline_comments=True, preserve_case=True)
+    sec_map = {sec.casefold(): sec for sec in cp.sections()}
+    target_cf = str(section or "").strip().casefold()
+    matched = sec_map.get(target_cf)
+    if matched is None:
+        raise KeyError(f"Unknown section {section!r} in {path}")
+    excluded_cf = {k.casefold() for k in exclude_keys}
+    merged: dict[str, str] = {}
+    if defaults_section:
+        def_matched = sec_map.get(defaults_section.strip().casefold())
+        if def_matched is not None and def_matched != matched:
+            for k, v in cp.items(def_matched):
+                k_clean = k.strip()
+                if k_clean and k_clean.casefold() not in excluded_cf:
+                    merged[k_clean.upper() if upper_keys else k_clean] = _strip_env_value_quotes_and_comment(v)
+    for k, v in cp.items(matched):
+        k_clean = k.strip()
+        if k_clean and k_clean.casefold() not in excluded_cf:
+            merged[k_clean.upper() if upper_keys else k_clean] = _strip_env_value_quotes_and_comment(v)
+    return merged
+
+
+def parse_ini_profiles(
+    path: str | os.PathLike,
+    *,
+    defaults_section: str = "strategy_defaults",
+    runtime_section: str = "runtime",
+    only_enabled: bool = True,
+    upper_keys: bool = False,
+) -> list[tuple[str, dict[str, str]]]:
+    """Return sorted ``[(profile_name, resolved_cfg), ...]`` from a multi-profile INI ``.conf`` file."""
+    cp = load_ini_config(path, must_exist=False, inline_comments=True, preserve_case=True)
+    reserved_cf = {defaults_section.strip().casefold(), runtime_section.strip().casefold()}
+    sec_map = {sec.casefold(): sec for sec in cp.sections()}
+    def_matched = sec_map.get(defaults_section.strip().casefold())
+    base_defaults: dict[str, str] = {}
+    if def_matched is not None:
+        for k, v in cp.items(def_matched):
+            k_clean = k.strip()
+            if k_clean and k_clean.casefold() != "enabled":
+                base_defaults[k_clean.upper() if upper_keys else k_clean] = _strip_env_value_quotes_and_comment(v)
+    out: list[tuple[str, dict[str, str]]] = []
+    for sec in sorted(cp.sections(), key=lambda s: s.casefold()):
+        if sec.casefold() in reserved_cf:
+            continue
+        sec_items = list(cp.items(sec))
+        enabled_raw = next((v for k, v in sec_items if k.strip().casefold() == "enabled"), None)
+        if only_enabled and enabled_raw is not None and not _parse_bool_flag(enabled_raw, True):
+            continue
+        merged = dict(base_defaults)
+        for k, v in sec_items:
+            k_clean = k.strip()
+            if k_clean and k_clean.casefold() != "enabled":
+                merged[k_clean.upper() if upper_keys else k_clean] = _strip_env_value_quotes_and_comment(v)
+        out.append((sec.strip().lower(), merged))
+    return out
+
+
+def load_ini_section_env(
+    path: str | os.PathLike,
+    section: str,
+    *,
+    defaults_section: str | None = None,
+    exclude_keys: frozenset[str] = frozenset(),
+    override: bool = False,
+) -> bool:
+    """Load an INI section into ``os.environ`` without overwriting explicit process or secret values."""
+    if not path or isinstance(path, bool) or not isinstance(path, (str, os.PathLike)):
+        return False
+    p_str = os.fspath(path)
+    if not p_str or not os.path.exists(p_str):
+        return False
+    override = _parse_bool_flag(override, False)
+    parsed = parse_ini_section(
+        p_str,
+        section,
+        defaults_section=defaults_section,
+        exclude_keys=exclude_keys,
+    )
+    for key, value in parsed.items():
+        if key and (override or key not in os.environ or _is_unmodified_root_key(key)):
+            _set_dotenv_env_key(key, value, is_root=False)
+    _log_dotenv_loaded_once(f"{p_str}[{section}]", override=bool(override))
+    return True
 
 
 def conf_or_override(conf: dict[str, str], key: str, override: object = None) -> object:
@@ -534,17 +713,28 @@ def optional_env(key: str, default: str | dict | None = "", env: dict | None = N
 
 
 def env_value(folder: str | os.PathLike, key: str) -> str | None:
-    """Read one key from ``.env``/``config.env``/``runtime.env`` in ``folder`` without mutating ``os.environ``."""
+    """Read one key from ``.env``, the folder's canonical bot ``.conf``, or ``config.env`` without mutating ``os.environ``."""
     if isinstance(folder, os.PathLike):
         folder = os.fspath(folder)
     if not isinstance(folder, str) or not folder.strip() or not isinstance(key, str) or not key.strip():
         return None
-    for fname in (".env", "config.env", "runtime.env"):
+    primary_conf = venue_bot_config_filename(folder)
+    candidates: list[str] = [".env"]
+    if primary_conf:
+        candidates.append(primary_conf)
+    candidates.append("config.env")
+    for venue_conf in all_venue_bot_config_filenames():
+        if venue_conf not in candidates:
+            candidates.append(venue_conf)
+    for fname in candidates:
         path = os.path.join(folder, fname)
         if not os.path.exists(path):
             continue
         try:
-            parsed = parse_dotenv(path)
+            pairs, loaded = _runtime_pairs(path)
+            if not loaded:
+                continue
+            parsed = dict(pairs)
             if key in parsed:
                 return str(parsed[key]).strip() or None
         except Exception:
@@ -736,11 +926,15 @@ def load_cli_env_stack(
     env_flag: str = "--env-file",
     env_var: str = "ENV_FILE",
     load_fn: object = None,
+    config_name: str | os.PathLike | None = None,
 ) -> str:
     """Resolve ``--env-file`` / ``ENV_FILE`` relative to ``script_file`` and load its environment stack."""
     env_file = resolve_cli_env_path(script_file, argv, env_flag=env_flag, env_var=env_var)
     eff_load = load_fn if callable(load_fn) else load_env_stack
-    eff_load(env_file)
+    if config_name is not None:
+        eff_load(env_file, config_name)
+    else:
+        eff_load(env_file)
     return env_file
 
 
@@ -1013,6 +1207,10 @@ class Config:
     bind_isolated_venue_cfg_loader = staticmethod(bind_isolated_venue_cfg_loader)
     empty_ini_config = staticmethod(empty_ini_config)
     load_ini_config = staticmethod(load_ini_config)
+    load_ini_section_env = staticmethod(load_ini_section_env)
+    parse_ini_profiles = staticmethod(parse_ini_profiles)
+    parse_ini_section = staticmethod(parse_ini_section)
+    resolve_dir_config_name = staticmethod(resolve_dir_config_name)
     conf_or_override = staticmethod(conf_or_override)
     parse_notify_enabled_flag = staticmethod(parse_notify_enabled_flag)
     pos_float_env = staticmethod(pos_float_env)

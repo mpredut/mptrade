@@ -705,7 +705,7 @@ class _XStockBase(TempDirTestCase):
         path = os.path.join(self.tmp, "xstock_state.json")
         self.state_path = path
         os.environ["XSTOCK_STATE_FILE"] = path
-        os.environ.update(parse_dotenv(os.path.join(_KRAKEN_DIR, "config.env")))
+        os.environ.update(parse_dotenv(os.path.join(_KRAKEN_DIR, "kraken_bot.conf")))
         self.alerts: list[str] = []
         self._xw_notify = xw.notify
         self._st_notify = _xstock_strategy.notify
@@ -875,7 +875,7 @@ class TestAdoption(_XStockBase):
 
     def setUp(self):
         super().setUp()
-        os.environ.update(parse_dotenv(os.path.join(_KRAKEN_DIR, "config.env")))
+        os.environ.update(parse_dotenv(os.path.join(_KRAKEN_DIR, "kraken_bot.conf")))
         os.environ["STRAT_ADOPT_COST"] = "200"
         sp = _xstock_strategy.state_path_for(self.PAIR)
         if os.path.exists(sp):
@@ -1141,7 +1141,7 @@ def test_kraken_tokenized_asset_routing_and_spv_pair_matching(monkeypatch):
 
 def test_xstock_watch_ledger_alloc_price_and_regex_target_sync():
     import re
-    cfg = parse_dotenv(os.path.join(_KRAKEN_DIR, "config.env"))
+    cfg = parse_dotenv(os.path.join(_KRAKEN_DIR, "kraken_bot.conf"))
     # Live config disables both pending IPO regex and retired secondary active-pair bot supervision.
     assert cfg.get("XSTOCK_REGEX", "") == ""
     assert cfg.get("XSTOCK_ACTIVE_PAIRS", "") == ""
@@ -1218,7 +1218,7 @@ def test_spot_engine_hybrid_tranche_plus_trailing_and_zero_reentry(tmp_path):
     sp = _xstock_strategy.state_path_for(pair, str(tmp_path))
     if os.path.exists(sp):
         os.remove(sp)
-    cfg = parse_dotenv(os.path.join(_KRAKEN_DIR, "config.env"))
+    cfg = parse_dotenv(os.path.join(_KRAKEN_DIR, "kraken_bot.conf"))
     env_merged = dict(cfg)
     for src, dst in (
         ("XSTOCK_BOT_ENTRY", "STRAT_ENTRY"),
@@ -1681,7 +1681,7 @@ def test_antx_ipo_post_exit_dust_reconcile_zero_known_assets_and_sell_sweep(tmp_
     # 3. KrakenXstocksCollector drops <$1 priced dust while keeping pre-IPO unlisted holdings; XSTOCK_ZERO_FEE caps max_buy at 0
     krk_dir = tmp_path / "krk_cfg"
     krk_dir.mkdir(parents=True, exist_ok=True)
-    (krk_dir / "config.env").write_text(
+    (krk_dir / "kraken_bot.conf").write_text(
         "XSTOCK_YAHOO=ANT\nXSTOCK_ACTIVE_PAIRS=SPCXxUSD:141.75\nXSTOCK_REGEX=^ANTx\n",
         encoding="utf-8",
     )
@@ -1820,7 +1820,7 @@ def test_antx_ipo_post_exit_dust_reconcile_zero_known_assets_and_sell_sweep(tmp_
     assert st_sell_only.s["ipo_matured"] is False
     assert st_sell_only.s["orders"] == []
 
-    (krk_dir / "config.env").write_text(
+    (krk_dir / "kraken_bot.conf").write_text(
         "XSTOCK_YAHOO=ANT\nXSTOCK_ACTIVE_PAIRS=SPCXxUSD:141.75\nXSTOCK_REGEX=^ANTx\n"
         "XSTOCK_BOT_TP_PCT=9.0\nXSTOCK_BOT_TP_TRAIL_PCT=3.0\nXSTOCK_BOT_DCA_DROP_PCT=3.0\nXSTOCK_BOT_MAX_DCA_BUYS=0\n",
         encoding="utf-8",
@@ -1838,7 +1838,7 @@ def test_subiect2_kraken_bots_retired_and_trade_cache_ssot_cost_basis(tmp_path, 
     """Verify Subiect 2 end-to-end:
     1. Live procs.conf retires both kraken_bot.py (Kraken-HYPE) and kraken_xstock_watch.py (xStock-watch),
        while preserving kraken/trailing_stop.py (Kraken-trailing).
-    2. Live kraken/config.env keeps XSTOCK_ACTIVE_PAIRS and XSTOCK_REGEX empty and ownership_inventory has zero conflicts.
+    2. Live kraken/kraken_bot.conf keeps XSTOCK_ACTIVE_PAIRS and XSTOCK_REGEX empty and ownership_inventory has zero conflicts.
     3. providers.quantity.resolve_kraken_trade_cache_position accurately reconstructs live SPCXxUSD cost basis
        even with pre-window prior-cycle sells and immediately updates average cost upon a new manual rebuy.
     4. AutonomousIntentGateway, KrakenXstocksCollector, and verify_tools/portfolio_snapshot all resolve live
@@ -1880,7 +1880,7 @@ def test_subiect2_kraken_bots_retired_and_trade_cache_ssot_cost_basis(tmp_path, 
     (cdir / "state").mkdir(parents=True, exist_ok=True)
     kdir = ws / "kraken"
     kdir.mkdir(parents=True, exist_ok=True)
-    (kdir / "config.env").write_text(
+    (kdir / "kraken_bot.conf").write_text(
         "XSTOCK_REGEX=\nXSTOCK_YAHOO=\nXSTOCK_ACTIVE_PAIRS=\nXSTOCK_BOT_OBSERVE_ONLY=true\n",
         encoding="utf-8",
     )

@@ -383,7 +383,7 @@ def write_financial_report_artifacts(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=KRAKEN_DIR / ".env")
-    parser.add_argument("--config-file", type=Path, default=KRAKEN_DIR / "config.env")
+    parser.add_argument("--config-file", type=Path, default=KRAKEN_DIR / "kraken_bot.conf")
     add_financial_benchmark_common_args(parser)
     parser.add_argument("--name", default="base_v2_live")
     args = add_path_cli_args(parser, "--params-report", "--compare-to", "--verify").parse_args(argv)

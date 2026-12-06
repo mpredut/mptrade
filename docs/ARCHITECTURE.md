@@ -163,7 +163,7 @@ line-for-line across the two `trailing_stop.py` files, so it moved into
   It survives a restart (the peak is not reset).
 - **`item_isolation`** (the error model, a genuine difference): Binance `True` = a try per coin plus
   always saving; Kraken `False` = one try for the whole tick, with no save on error.
-- **Config**: `*/trailing.conf` — `(KRAKEN_)TRAILING_ENABLED` means LIVE (dry run by default), `_REBUY_*`,
+- **Config**: `*/trailing_stop.conf` — `(KRAKEN_)TRAILING_ENABLED` means LIVE (dry run by default), `_REBUY_*`,
   `_MIN_PROFIT_PCT`; the thresholds and `CHECK_SECONDS` are in the code (Binance 60s, Kraken 120s).
   **Notification**: Kraken calls `notify()` (ntfy plus email, `source=kraken-trail`) on sell and rebuy;
   **Binance does NOT notify** (only the `trail_b.log` log, which is block-buffered, so confirm through

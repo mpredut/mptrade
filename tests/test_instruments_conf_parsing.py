@@ -310,18 +310,20 @@ def test_current_execution_policy_is_preserved(tmp_path):
     assert "T212_AMD" not in tradable_eq
     assert "T212_ANT" not in tradable_eq
 
-    # Even if kraken/config.env, hyperliquid/config.env, or 212trading/config.*.env exist for symbols
+    # Even if kraken/kraken_bot.conf, hyperliquid/hl_bot.conf, or 212trading/t212_bot.conf exist for symbols
     # disabled via enabled = no in instruments.conf, discover_tradable_specs and t212_bot must honor instruments.conf.
     ws_krk = tmp_path / "kraken"
     ws_krk.mkdir(parents=True, exist_ok=True)
-    (ws_krk / "config.env").write_text("KRAKEN_CACHE_PAIRS=HYPEUSD,TAOUSD,ADAUSD\n", encoding="utf-8")
+    (ws_krk / "kraken_bot.conf").write_text("KRAKEN_CACHE_PAIRS=HYPEUSD,TAOUSD,ADAUSD\n", encoding="utf-8")
     ws_hl = tmp_path / "hyperliquid"
     ws_hl.mkdir(parents=True, exist_ok=True)
-    (ws_hl / "config.env").write_text("HL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=HYPE\n", encoding="utf-8")
+    (ws_hl / "hl_bot.conf").write_text("HL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=HYPE\n", encoding="utf-8")
     ws_t212 = tmp_path / "212trading"
     ws_t212.mkdir(parents=True, exist_ok=True)
-    (ws_t212 / "config.nvda.env").write_text("T212_TICKER=NVDA_US_EQ\n", encoding="utf-8")
-    (ws_t212 / "config.spcx.env").write_text("T212_TICKER=SPCX_US_EQ\n", encoding="utf-8")
+    (ws_t212 / "t212_bot.conf").write_text(
+        "[nvda]\nenabled = yes\nT212_TICKER = NVDA_US_EQ\n\n[spcx]\nenabled = yes\nT212_TICKER = SPCX_US_EQ\n",
+        encoding="utf-8",
+    )
     raw_inst_txt = (ROOT / "instruments.conf").read_text(encoding="utf-8")
     (tmp_path / "instruments.conf").write_text(raw_inst_txt, encoding="utf-8")
     ws_tradable = registry.discover_tradable_specs(str(tmp_path), asset_scope="crypto")
@@ -351,10 +353,12 @@ def test_current_execution_policy_is_preserved(tmp_path):
     ws_dis = tmp_path / "ws_disabled"
     ws_dis.mkdir(parents=True, exist_ok=True)
     (ws_dis / "hyperliquid").mkdir(parents=True, exist_ok=True)
-    (ws_dis / "hyperliquid" / "config.env").write_text("HL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=HYPE\n", encoding="utf-8")
+    (ws_dis / "hyperliquid" / "hl_bot.conf").write_text("HL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=HYPE\n", encoding="utf-8")
     (ws_dis / "212trading").mkdir(parents=True, exist_ok=True)
-    (ws_dis / "212trading" / "config.nvda.env").write_text("T212_TICKER=NVDA_US_EQ\n", encoding="utf-8")
-    (ws_dis / "212trading" / "config.spcx.env").write_text("T212_TICKER=SPCX_US_EQ\n", encoding="utf-8")
+    (ws_dis / "212trading" / "t212_bot.conf").write_text(
+        "[nvda]\nenabled = yes\nT212_TICKER = NVDA_US_EQ\n\n[spcx]\nenabled = yes\nT212_TICKER = SPCX_US_EQ\n",
+        encoding="utf-8",
+    )
     (ws_dis / "instruments.conf").write_text(dis_txt, encoding="utf-8")
     ws_crypto_dis = registry.discover_tradable_specs(str(ws_dis), asset_scope="crypto")
     assert "HYPERLIQUID_HYPE" not in ws_crypto_dis

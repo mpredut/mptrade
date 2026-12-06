@@ -25,7 +25,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from botcore import parse_nonneg_cli_int
+from botcore import load_ini_config, parse_nonneg_cli_int
 from core.config import load_key_value_conf
 from instrument_registry import load_registry
 from state_io import parse_json_payload, read_bytes_file, read_text_file
@@ -220,6 +220,7 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
         check_runtime_fallbacks = sorted(rel_set & OPERATIONAL_THRESHOLD_RUNTIME_FILES)
         check_instruments = "instruments.conf" in rel_set
         check_order_guard_conf = "order_guard.conf" in rel_set
+        check_t212_bot_conf = "212trading/t212_bot.conf" in rel_set
     else:
         tracked = _git_ls_files(root)
         all_rels = tracked if tracked is not None else [
@@ -233,6 +234,7 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
         )
         check_instruments = (root / "instruments.conf").is_file()
         check_order_guard_conf = (root / "order_guard.conf").is_file()
+        check_t212_bot_conf = (root / "212trading" / "t212_bot.conf").is_file()
 
     for rel_s in json_targets:
         raw = read_text_file(str(root / rel_s), default=None)
@@ -303,6 +305,17 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
                 violations.append("order_guard.conf: missing required key 'default'")
         except Exception as exc:
             violations.append(f"order_guard.conf: failed to parse key=value conf ({exc})")
+
+    if check_t212_bot_conf and (root / "212trading" / "t212_bot.conf").is_file():
+        t212_conf = root / "212trading" / "t212_bot.conf"
+        try:
+            cp = load_ini_config(t212_conf, must_exist=True, inline_comments=True, preserve_case=True)
+            sec_cf = {s.casefold() for s in cp.sections()}
+            for req_sec in ("runtime", "strategy_defaults"):
+                if req_sec not in sec_cf:
+                    violations.append(f"212trading/t212_bot.conf: missing required [{req_sec}] section")
+        except Exception as exc:
+            violations.append(f"212trading/t212_bot.conf: invalid INI syntax ({exc})")
 
     return violations
 

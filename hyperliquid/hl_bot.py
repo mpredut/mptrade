@@ -53,7 +53,7 @@ def state_dir_for(dry_run: bool) -> str:
 def main() -> int:
     # Load configuration before CLI defaults and PAPER/REAL calculation. `.env` wins
     # because load_dotenv does not override already defined variables.
-    env_file = load_cli_env_stack(__file__, load_fn=load_env_stack)
+    env_file = load_cli_env_stack(__file__, load_fn=load_env_stack, config_name="hl_bot.conf")
     # Fill shared notification/SMTP/global gaps from repository root without overwriting venue keys.
     load_env_stack()
 

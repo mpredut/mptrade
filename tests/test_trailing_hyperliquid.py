@@ -186,7 +186,7 @@ class TestHyperliquidTrailing(TrailingTestBase):
         self.assertTrue(issubclass(HyperliquidTrailing, StrategyExecutorTrailingAdapter))
         prov = FakeHLProvider(price=50.0, total=20.0)
         ts = self._adapter(prov, enabled=None)
-        # hyperliquid/trailing.conf ships with HL_TRAILING_ENABLED=false by default
+        # hyperliquid/trailing_stop.conf ships with HL_TRAILING_ENABLED=false by default
         self.assertFalse(ts.enabled)
         ts.check_once()
         prov.price = 35.0
@@ -368,7 +368,7 @@ def test_dynamic_trailing_venue_derivation_across_intents_telemetry_and_ownershi
     assert "bybit" in by_venue
     assert by_venue["bybit"]["SOL"]["peak"] == pytest.approx(180.0)
 
-    # 3. ownership_inventory derives hyperliquid-trailing dynamically from instruments.conf + trailing.conf
+    # 3. ownership_inventory derives hyperliquid-trailing dynamically from instruments.conf + trailing_stop.conf
     (tmp_path / "procs.conf").write_text(
         "hyperliquid/trailing_stop.py|$ROOT|python3 hyperliquid/trailing_stop.py|HL-trailing|cachedb/HL-trailing.heartbeat|900|bot\n",
         encoding="utf-8",
@@ -390,8 +390,8 @@ def test_dynamic_trailing_venue_derivation_across_intents_telemetry_and_ownershi
     )
     hl_dir = tmp_path / "hyperliquid"
     hl_dir.mkdir(parents=True, exist_ok=True)
-    (hl_dir / "config.env").write_text("HL_SPOT_TOKEN=HYPE\nHL_LIVE_ORDERS=true\n", encoding="utf-8")
-    (hl_dir / "trailing.conf").write_text("HL_TRAILING_ENABLED=true\n", encoding="utf-8")
+    (hl_dir / "hl_bot.conf").write_text("HL_SPOT_TOKEN=HYPE\nHL_LIVE_ORDERS=true\n", encoding="utf-8")
+    (hl_dir / "trailing_stop.conf").write_text("HL_TRAILING_ENABLED=true\n", encoding="utf-8")
 
     owners = oi.build_inventory(tmp_path, commands=["python3 hyperliquid/trailing_stop.py"])
     hl_tr = next(o for o in owners if o.owner_id == "hyperliquid-trailing")

@@ -9,7 +9,7 @@ T212_DIR = os.path.join(ROOT, "212trading")
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from botcore import parse_dotenv, safe_pos_float
+from botcore import parse_ini_section, safe_pos_float
 from offline.backtests.evaluation import load_venue_replay_module
 from offline.research.hybrid_reentry.harness import (
     evaluate_asset,
@@ -92,12 +92,17 @@ def main():
             continue
         print(f"Evaluating {symbol} ({len(ohlc)} daily bars)...", flush=True)
 
-        profile_path = os.path.join(T212_DIR, f"config.{symbol.lower()}.env")
-        if not os.path.isfile(profile_path):
-            raise FileNotFoundError(f"Missing T212 profile configuration for {symbol}: {profile_path}")
+        t212_conf = os.path.join(T212_DIR, "t212_bot.conf")
+        if not os.path.isfile(t212_conf):
+            raise FileNotFoundError(f"Missing T212 profile configuration: {t212_conf}")
         cfg = {
             **BASE_CONFIG,
-            **parse_dotenv(profile_path),
+            **parse_ini_section(
+                t212_conf,
+                symbol.lower(),
+                defaults_section="strategy_defaults",
+                exclude_keys=frozenset({"enabled"}),
+            ),
             "YAHOO_SYMBOL": symbol,
             "STRAT_CURRENCY": "USD",
             "STRAT_DCA_TREND_GATE_PCT": "0",

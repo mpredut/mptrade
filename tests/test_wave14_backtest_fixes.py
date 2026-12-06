@@ -403,11 +403,9 @@ def test_cli_tokens_fee_bounds_and_walk_forward_compare_guards(
     with pytest.raises(ValueError, match="fee_pct_per_leg"):
         wfc._build_venue_evaluator("kraken", {"fee_pct_per_leg": 100.0, "strategy_params": {}})
     t212_params = dataclasses.asdict(twf.StratParams.from_env(
-        bt_eval.parse_dotenv(str(ROOT / "212trading/config.nvda.env"))
-        if hasattr(bt_eval, "parse_dotenv")
-        else T212_BT._load_isolated_t212_cfg(
+        T212_BT._load_isolated_t212_cfg(
             str(ROOT / "212trading/.env"),
-            profile_file=str(ROOT / "212trading/config.nvda.env"),
+            profile="nvda",
         )
     ))
     with pytest.raises(ValueError, match="usd_per_unit"):

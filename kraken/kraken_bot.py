@@ -57,7 +57,7 @@ from credentials import kraken_credentials  # noqa: E402
 
 
 def main() -> int:
-    env_file = load_cli_env_stack(__file__, load_fn=load_env_stack)
+    env_file = load_cli_env_stack(__file__, load_fn=load_env_stack, config_name="kraken_bot.conf")
     # Fill shared notification/SMTP/global gaps from repository root without overwriting venue keys.
     load_env_stack()
     poll_seconds = required_int_env("KRAKEN_BOT_POLL_SEC")

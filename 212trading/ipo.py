@@ -29,7 +29,6 @@ Commands:
 from __future__ import annotations
 
 import argparse
-import glob
 import os
 import sys
 
@@ -60,7 +59,14 @@ ensure_local_module_priority(
 
 from cachepaths import canonical_base_asset  # noqa: E402
 from credentials import t212_credentials  # noqa: E402
-from ipo_common import build_t212_client_from_env, load_t212_environment, notify, now_str  # noqa: E402
+from ipo_common import (  # noqa: E402
+    build_t212_client_from_env,
+    discover_t212_profiles,
+    load_t212_environment,
+    notify,
+    now_str,
+    t212_config_path,
+)
 from listing_watcher import verify_instrument_isin, wait_for_launch  # noqa: E402
 from order_manager import place_order_with_retry, resolve_quantity  # noqa: E402
 from strategy import StratParams, Strategy  # noqa: E402
@@ -73,22 +79,19 @@ from t212_client import T212Client  # noqa: E402
 def main() -> int:
     env_file = resolve_cli_env_path(__file__, sys.argv)
     profile = resolve_cli_arg(sys.argv, ("--profile", "-p"), optional_env("IPO_PROFILE") or None)
-    profile_file = None
-    if profile:                                            # versioned per-profile config: config.<profile>.env
-        cfg_dir = os.path.dirname(env_file) or "."
-        cfg = os.path.join(cfg_dir, f"config.{profile}.env")
-        if not os.path.exists(cfg):
-            avail = sorted(os.path.basename(p)[7:-4]
-                           for p in glob.glob(os.path.join(glob.escape(cfg_dir), "config.*.env")))
-            log(f"! unknown profile '{profile}' (is missing {cfg})")
-            log(f"  available profiles: {', '.join(avail) or '(none)'}")
+    cfg_dir = os.path.dirname(env_file) or "."
+    conf_file = t212_config_path(cfg_dir)
+    if profile:
+        avail_all = [name for name, _ in discover_t212_profiles(config_file=conf_file, only_enabled=False)]
+        if profile.strip().casefold() not in {a.casefold() for a in avail_all}:
+            log(f"! unknown profile '{profile}' (not found in {conf_file})")
+            log(f"  available profiles: {', '.join(avail_all) or '(none)'}")
             return 2
-        profile_file = cfg
-    load_t212_environment(env_file, profile_file=profile_file)
+    load_t212_environment(env_file, profile=profile, config_file=conf_file)
 
     ap = argparse.ArgumentParser(description="Generic T212 watcher and auto-trader.")
     ap.add_argument("--profile", "-p",     required=True, metavar="NAME",
-                    help="REQUIRED: the config profile -> it loads config.<NAME>.env (e.g. spcx, nvda)")
+                    help="REQUIRED: equity section in t212_bot.conf (e.g. spcx, nvda)")
     ap.add_argument("--env-file",          default=env_file)
     ap.add_argument("--symbol",            metavar="T212_TICKER",
                     help="Override the instrument (otherwise T212_TICKER from .env)")

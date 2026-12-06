@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Walk-forward baseline for the live Hyperliquid perpetual configuration, without optimization.
 
-Loads the production configuration (hyperliquid/config.env), runs the faithful replay
+Loads the production configuration (hyperliquid/hl_bot.conf), runs the faithful replay
 engine from hyperliquid/replay.py across rolling time windows without data leakage or
 shuffling, and validates metrics against the canonical contract.
 """
@@ -79,7 +79,7 @@ StratParams = _hl_replay.StratParams
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", default=str(HL_DIR / ".env"))
-    parser.add_argument("--config-file", default=str(HL_DIR / "config.env"))
+    parser.add_argument("--config-file", default=str(HL_DIR / "hl_bot.conf"))
     parser.add_argument("--coin", help="defaults to HL_COIN from live config")
     parser.add_argument("--direction", choices=["long", "short"], help="defaults to HL_DIRECTION")
     parser.add_argument(

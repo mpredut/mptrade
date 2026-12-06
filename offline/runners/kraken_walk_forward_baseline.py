@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Walk-forward baseline for the live Kraken configuration, without optimisation.
 
-It loads the same configuration as the bot (.env then config.env), runs the faithful
+It loads the same configuration as the bot (.env then kraken_bot.conf), runs the faithful
 engine from kraken/replay.py over time windows without shuffling, and keeps the
 exact dataset used together with its hash. Each segment starts with a clean
 state; TEST is the out-of-sample report, TRAIN/VALIDATION are only regime
@@ -74,7 +74,7 @@ def evaluate_walk_forward(records: list[dict], params: StratParams, *, fee_pct: 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", default=str(KRAKEN_DIR / ".env"))
-    parser.add_argument("--config-file", default=str(KRAKEN_DIR / "config.env"))
+    parser.add_argument("--config-file", default=str(KRAKEN_DIR / "kraken_bot.conf"))
     parser.add_argument("--pair", help="defaults to KRAKEN_PAIR from the live configuration")
     add_walk_forward_cli_args(
         parser,
@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args, execution = parse_walk_forward_cli_args(parser, argv)
 
-    # The same order as kraken_bot.py: .env takes priority, config.env fills in the rest.
+    # The same order as kraken_bot.py: .env takes priority, kraken_bot.conf fills in the rest.
     try:
         cfg = load_isolated_kraken_cfg(
             KRAKEN_DIR,

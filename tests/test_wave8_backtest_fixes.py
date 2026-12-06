@@ -183,7 +183,7 @@ def test_t212_replay_final_bar_exit_fx_clamp_and_subbar_timeout_scaling() -> Non
     """Verify T212 replay settles final-bar market exits, clamps FX-drifted limit buys, and scales timeouts."""
     cfg = _T212_BT._load_isolated_t212_cfg(
         str(ROOT / "212trading" / ".env"),
-        profile_file=str(ROOT / "212trading" / "config.nvda.env"),
+        profile="nvda",
     )
     cfg.update({
         "STRAT_CURRENCY": "USD",

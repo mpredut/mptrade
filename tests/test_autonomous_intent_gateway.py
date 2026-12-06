@@ -440,7 +440,7 @@ def test_load_tradable_instruments_includes_kraken_cache_pairs(temp_workspace):
     ws, _ = temp_workspace
     krk_dir = os.path.join(ws, "kraken")
     os.makedirs(krk_dir, exist_ok=True)
-    with open(os.path.join(krk_dir, "config.env"), "w", encoding="utf-8") as f:
+    with open(os.path.join(krk_dir, "kraken_bot.conf"), "w", encoding="utf-8") as f:
         f.write("KRAKEN_CACHE_PAIRS=HYPEUSD,TAOUSD,ADAUSD\n")
 
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb")
@@ -595,17 +595,23 @@ def test_load_tradable_instruments_discovers_hyperliquid_and_rth_gated_t212(temp
     ws, _ = temp_workspace
     hl_dir = os.path.join(ws, "hyperliquid")
     os.makedirs(hl_dir, exist_ok=True)
-    with open(os.path.join(hl_dir, "config.env"), "w", encoding="utf-8") as f:
+    with open(os.path.join(hl_dir, "hl_bot.conf"), "w", encoding="utf-8") as f:
         f.write("HL_MAINNET=true\nHL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=HYPE\n")
 
     t212_dir = os.path.join(ws, "212trading")
     os.makedirs(t212_dir, exist_ok=True)
-    with open(os.path.join(t212_dir, "runtime.env"), "w", encoding="utf-8") as f:
-        f.write("T212_LIVE_ORDERS=true\nT212_ORDER_VALIDITY=DAY\n")
-    with open(os.path.join(t212_dir, "config.spcx.env"), "w", encoding="utf-8") as f:
-        f.write("T212_TICKER=SPCX_US_EQ\n")
-    with open(os.path.join(t212_dir, "config.nvda.env"), "w", encoding="utf-8") as f:
-        f.write("STRAT_PAIR=NVDA_US_EQ\n")
+    with open(os.path.join(t212_dir, "t212_bot.conf"), "w", encoding="utf-8") as f:
+        f.write(
+            "[runtime]\n"
+            "T212_LIVE_ORDERS = true\n"
+            "T212_ORDER_VALIDITY = DAY\n\n"
+            "[spcx]\n"
+            "enabled = yes\n"
+            "T212_TICKER = SPCX_US_EQ\n\n"
+            "[nvda]\n"
+            "enabled = yes\n"
+            "STRAT_PAIR = NVDA_US_EQ\n"
+        )
 
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="shadow")
 

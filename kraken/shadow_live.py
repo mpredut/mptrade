@@ -6,7 +6,7 @@ decisions as live Strategy.step over the SAME live OHLC downloaded from Kraken, 
 comparative paper P&L. This forward-tests the PRODUCTION configuration against shadow
 candidates preregistered from research before risking real money:
 
-  - current: exact LIVE configuration loaded from .env and then config.env; reference
+  - current: exact LIVE configuration loaded from .env and then kraken_bot.conf; reference
   - pre0923: the live configuration before the 23 Sep 2026 promotion (TP 5%, no DCA
     spacing growth, fixed 3% trail, no regime gate, no profit floor, 12.5% stop); the
     control that tells whether that promotion helps going forward
@@ -95,7 +95,7 @@ def _resolve_runtime_paths(
     config_path: str | None = None,
 ) -> tuple[str, str]:
     resolved_env = env_path or optional_env("ENV_FILE") or DEFAULT_ENV
-    resolved_cfg = config_path or os.path.join(os.path.dirname(resolved_env) or ".", "config.env")
+    resolved_cfg = config_path or os.path.join(os.path.dirname(resolved_env) or ".", "kraken_bot.conf")
     return resolved_env, resolved_cfg
 
 
@@ -400,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--interval", type=parse_cli_int, default=240, help="minutes per bar; the live configuration needs 240")
     ap.add_argument("--fee", type=parse_cli_float, default=0.26, help="fee per leg %%")
-    ap.add_argument("--pair", default=None, help="KRAKEN_PAIR from .env/config.env by default")
+    ap.add_argument("--pair", default=None, help="KRAKEN_PAIR from .env/kraken_bot.conf by default")
     ap.add_argument("--loop", type=parse_cli_float, default=0.0, help="minutes between runs (0=single shot)")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)

@@ -10817,7 +10817,7 @@ def test_prompt_audit_15_full_telemetry_and_clarity_fixes(tmp_path, monkeypatch)
     # 6. KrakenXstocksCollector separates SPCXx.T holding from XSTOCK_YAHOO=ANT (ignoring dust AAPLx.T and normalizing SPCXXUSD)
     krk_dir = tmp_path / "kraken"
     krk_dir.mkdir(parents=True, exist_ok=True)
-    (krk_dir / "config.env").write_text("XSTOCK_YAHOO=ANT\nXSTOCK_ALLOC_PRICE=141.75\n", encoding="utf-8")
+    (krk_dir / "kraken_bot.conf").write_text("XSTOCK_YAHOO=ANT\nXSTOCK_ALLOC_PRICE=141.75\n", encoding="utf-8")
     (krk_dir / "xstock_state.json").write_text(
         json.dumps({"known_assets": {"AAPLx.T": 2e-06, "SPCXx.T": 15.74655}}), encoding="utf-8"
     )
@@ -11322,7 +11322,7 @@ def test_item_2_3_kraken_xstocks_active_pairs_dynamic_directive_and_ipo_isolatio
 
     krk_dir = tmp_path / "kraken"
     krk_dir.mkdir(parents=True, exist_ok=True)
-    (krk_dir / "config.env").write_text(
+    (krk_dir / "kraken_bot.conf").write_text(
         "XSTOCK_YAHOO=ANT\n"
         "XSTOCK_ALLOC_PRICE=0\n"
         "XSTOCK_ACTIVE_PAIRS=SPCXxUSD:141.75\n"
@@ -12666,7 +12666,7 @@ def test_telemetry_audit_7_fixes_stale_ob_kinematics_rvol_us_open_ant_realized_l
     assert "ANTxUSD" not in all_syms
     assert is_equity_symbol("ANT_US_EQ") is True
     eq_tradable = discover_tradable_specs(asset_scope="equities", include_closed_rth=True)
-    assert "T212_ANT" not in eq_tradable  # Non-tradable (config.ant.env.off + ai.tradable=no): price/bellwether telemetry only
+    assert "T212_ANT" not in eq_tradable  # Non-tradable (t212_bot.conf [ant] enabled=no + ai.tradable=no): price/bellwether telemetry only
     assert "T212_SPCX" in eq_tradable
     assert resolve_instrument_spec("ANT_US_EQ", "t212", load_registry()) is None
     cmc_ant = build_cross_market_context(
@@ -17172,7 +17172,7 @@ def test_disabled_registry_symbols_xstock_longterm_cost_and_partial_24h_vp(tmp_p
 
     # 2. KrakenXstocksCollector prefers live active cycle cost ($134.844) over static alloc ($141.75),
     # reflects OBSERVE_ONLY + dynamic order_guard.conf 6% threshold, and isolates dormant IPO fields when XSTOCK_REGEX/XSTOCK_YAHOO are empty
-    (krk_dir / "config.env").write_text(
+    (krk_dir / "kraken_bot.conf").write_text(
         "XSTOCK_REGEX=\nXSTOCK_YAHOO=\nXSTOCK_ACTIVE_PAIRS=SPCXxUSD:141.75\nXSTOCK_BOT_OBSERVE_ONLY=true\n"
         "XSTOCK_BOT_TP_PCT=9.0\nXSTOCK_TP_ALERT_PCT=10\nXSTOCK_TP2_ALERT_PCT=16\nXSTOCK_SL_ALERT_PCT=12\n",
         encoding="utf-8",
@@ -18512,7 +18512,7 @@ def test_cycle5_equity_ob_proxy_symmetry_xstock_prompt_parity_and_invariant_rege
     c_dir_n = ws_xs_norm / "cachedb"
     k_dir_n.mkdir(parents=True)
     (c_dir_n / "account").mkdir(parents=True)
-    (k_dir_n / "config.env").write_text("XSTOCK_BOT_OBSERVE_ONLY=true\nXSTOCK_ACTIVE_PAIRS=SPCXxUSD:134.84\n", encoding="utf-8")
+    (k_dir_n / "kraken_bot.conf").write_text("XSTOCK_BOT_OBSERVE_ONLY=true\nXSTOCK_ACTIVE_PAIRS=SPCXxUSD:134.84\n", encoding="utf-8")
     (k_dir_n / ".xstock_state.json").write_text(
         json.dumps({"known_assets": {"SPCXx.T": 12.0}, "pair": "SPCXxUSD"}),
         encoding="utf-8",
@@ -18538,7 +18538,7 @@ def test_cycle5_equity_ob_proxy_symmetry_xstock_prompt_parity_and_invariant_rege
     c_dir = ws_xs / "cachedb"
     k_dir.mkdir(parents=True)
     (c_dir / "account").mkdir(parents=True)
-    (k_dir / "config.env").write_text("XSTOCK_BOT_OBSERVE_ONLY=true\nXSTOCK_ACTIVE_PAIRS=SPCXxUSD:134.84\n", encoding="utf-8")
+    (k_dir / "kraken_bot.conf").write_text("XSTOCK_BOT_OBSERVE_ONLY=true\nXSTOCK_ACTIVE_PAIRS=SPCXxUSD:134.84\n", encoding="utf-8")
     (k_dir / ".xstock_state.json").write_text(
         json.dumps({"known_assets": {"SPCXx.T": 12.0}, "pair": "SPCXxUSD"}),
         encoding="utf-8",

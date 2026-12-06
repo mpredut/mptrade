@@ -625,15 +625,15 @@ def test_venue_env_stack_overrides_root_config_env(tmp_path, monkeypatch):
 def test_root_config_defines_no_venue_key():
     root_dir = str(ROOT)
     root_keys = set(botcore.parse_dotenv(os.path.join(root_dir, "config.env")))
-    for venue in ("kraken", "hyperliquid"):
-        venue_keys = set(botcore.parse_dotenv(os.path.join(root_dir, venue, "config.env")))
+    for venue, cfg_name in (("kraken", "kraken_bot.conf"), ("hyperliquid", "hl_bot.conf")):
+        venue_keys = set(botcore.parse_dotenv(os.path.join(root_dir, venue, cfg_name)))
         assert sorted(root_keys & venue_keys) == [], f"Conflict for {venue}"
 
 
 def test_venue_strategy_survives_root_config_loaded_first():
     root_dir = str(ROOT)
-    for venue in ("kraken", "hyperliquid"):
-        venue_cfg = botcore.parse_dotenv(os.path.join(root_dir, venue, "config.env"))
+    for venue, cfg_name in (("kraken", "kraken_bot.conf"), ("hyperliquid", "hl_bot.conf")):
+        venue_cfg = botcore.parse_dotenv(os.path.join(root_dir, venue, cfg_name))
         with patch.dict(os.environ, {}, clear=True):
             botcore.load_dotenv(os.path.join(root_dir, "config.env"))
             botcore.load_env_stack(os.path.join(root_dir, venue, ".env.absent-for-test"))

@@ -390,7 +390,7 @@ def test_wave7c_backtests_and_runners_contracts(tmp_path):
 
     # spot_profile_review.revision_params supports local .env path
     env_file = tmp_path / "local_spot.env"
-    cfg_src = read_text_file(ROOT / "kraken" / "config.env")
+    cfg_src = read_text_file(ROOT / "kraken" / "kraken_bot.conf")
     atomic_write_text(env_file, cfg_src)
     loaded_params = revision_params(str(env_file))
     assert loaded_params.entry_amount >= 0.0

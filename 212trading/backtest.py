@@ -243,11 +243,8 @@ def main() -> int:
         interval_tok = validate_bt_cli_token(args.interval, "--interval")
     except ValueError as exc:
         return print_bt_cli_error(exc)
-    cfg_file = os.path.join(T212_DIR, f"config.{profile}.env")
-    if not os.path.exists(cfg_file):
-        return print_bt_cli_error(f"profile config not found: {cfg_file}")
     try:
-        cfg = _load_isolated_t212_cfg(os.path.join(T212_DIR, ".env"), profile_file=cfg_file)
+        cfg = _load_isolated_t212_cfg(os.path.join(T212_DIR, ".env"), profile=profile)
         budget = args.budget if args.budget is not None else required_float_env("STRAT_MAX_BUDGET", cfg)
         entry_pct = float_env("STRAT_ENTRY_PCT", cfg)
         dca_pct = float_env("STRAT_DCA_PCT", cfg)

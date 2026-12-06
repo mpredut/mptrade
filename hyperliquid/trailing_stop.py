@@ -5,9 +5,9 @@ trailing_stop.py (Hyperliquid) -- crash circuit breaker for Hyperliquid spot hol
 Thin Hyperliquid venue entrypoint backed by the shared
 ``trailing_core.StrategyExecutorTrailingAdapter`` and ``TrailingCore`` state machine.
 Configuration lives in ``instruments.conf`` (provider=hyperliquid, role.trailing=yes)
-and ``hyperliquid/trailing.conf``.
+and ``hyperliquid/trailing_stop.conf``.
 
-  python3 trailing_stop.py          # loop (enabled/dry-run in trailing.conf)
+  python3 trailing_stop.py          # loop (enabled/dry-run in trailing_stop.conf)
   python3 trailing_stop.py --once   # one check
   python3 trailing_stop.py --status # current peaks and thresholds
 """
@@ -58,8 +58,8 @@ CACHE_TREND = cache_path(CACHE_SHORT_TREND_FILENAME)
 
 # Match launch order used by Hyperliquid bots: real env, secrets, versioned policy,
 # then dedicated trailing policy layer.
-load_env_stack(os.path.join(_HERE, ".env"))
-load_dotenv(os.path.join(_HERE, "trailing.conf"))
+load_env_stack(os.path.join(_HERE, ".env"), "hl_bot.conf")
+load_dotenv(os.path.join(_HERE, "trailing_stop.conf"))
 load_env_stack()
 
 DEFAULT_TRAIL_PCT = required_float_env("HL_TRAILING_DEFAULT_PCT")

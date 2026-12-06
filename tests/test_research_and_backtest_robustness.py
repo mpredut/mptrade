@@ -1095,9 +1095,9 @@ def test_ui_mirror_hot_reload_and_research_sweep_guards(tmp_path, monkeypatch):
     assert cache_orig.exists()
 
     # 9. spot_profile_review.revision_params filters None values from dotenv_values
-    cfg_text = (spr.ROOT / "hyperliquid/config.env").read_text(encoding="utf-8") + "\nUNVALUED_KEY\n"
+    cfg_text = (spr.ROOT / "hyperliquid/hl_bot.conf").read_text(encoding="utf-8") + "\nUNVALUED_KEY\n"
     with patch.object(spr.subprocess, "run", return_value=SimpleNamespace(stdout=cfg_text)):
-        rp = spr.revision_params("HEAD:hyperliquid/config.env")
+        rp = spr.revision_params("HEAD:hyperliquid/hl_bot.conf")
         assert rp.entry_amount > 0
 
     # 10. assess_decision_evidence, calibrate_execution_events, walk_forward.run_compare, tradeall_observe, drawprices
@@ -1330,11 +1330,11 @@ def test_glob_escape_bracket_paths_and_export_env_parsing(tmp_path):
 
     t212_dir = bracket_dir / "212trading"
     t212_dir.mkdir(parents=True, exist_ok=True)
-    (t212_dir / "config.nvda.env").write_text("export T212_TICKER=NVDA_US_EQ\n", encoding="utf-8")
+    (t212_dir / "t212_bot.conf").write_text("[nvda]\nenabled = yes\nT212_TICKER = NVDA_US_EQ\n", encoding="utf-8")
     eqs = discover_t212_equities(str(bracket_dir))
     assert ("T212_NVDA", "NVDA_US_EQ", "NVDA_US_EQ", "USD") in eqs
 
-    (kr_dir / "config.env").write_text('export KRAKEN_CACHE_PAIRS="SOLUSD,ATOMUSD"\n', encoding="utf-8")
+    (kr_dir / "kraken_bot.conf").write_text('export KRAKEN_CACHE_PAIRS="SOLUSD,ATOMUSD"\n', encoding="utf-8")
     kr_pairs = discover_kraken_cache_pairs(str(bracket_dir))
     assert ("SOLUSD", "SOL", "USD") in kr_pairs
 
@@ -1475,14 +1475,14 @@ def test_provider_env_value_and_order_price_validation(tmp_path):
     except ProviderError:
         pass
 
-    # 4. T212Provider._signed_qty rejects non-positive quantities, and _client resolves runtime.env pacing
+    # 4. T212Provider._signed_qty rejects non-positive quantities, and _client resolves t212_bot.conf [runtime] pacing
     try:
         T212Provider._signed_qty("BUY", -1.0)
         raise AssertionError("Expected ProviderError for negative T212 quantity")
     except ProviderError:
         pass
-    (cfg_dir / "runtime.env").write_text(
-        "T212_ENV=demo\nT212_MIN_GAP_SEC=0.3\nT212_PORTFOLIO_TTL_SEC=6.0\nT212_ORDER_MIN_GAP_SEC=2.1\n",
+    (cfg_dir / "t212_bot.conf").write_text(
+        "[runtime]\nT212_ENV = demo\nT212_MIN_GAP_SEC = 0.3\nT212_PORTFOLIO_TTL_SEC = 6.0\nT212_ORDER_MIN_GAP_SEC = 2.1\n",
         encoding="utf-8",
     )
     (cfg_dir / ".env").write_text("T212_API_KEY=k1\nT212_API_SECRET=s1\n", encoding="utf-8")

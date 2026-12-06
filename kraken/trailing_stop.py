@@ -5,9 +5,9 @@ trailing_stop.py (Kraken) -- crash circuit breaker for Kraken spot holdings.
 Thin Kraken venue entrypoint backed by the shared
 ``trailing_core.StrategyExecutorTrailingAdapter`` and ``TrailingCore`` state machine.
 Configuration lives in ``instruments.conf`` (provider=kraken, role.trailing=yes)
-and ``kraken/trailing.conf``. See ``tests/test_trailing_kraken.py``.
+and ``kraken/trailing_stop.conf``. See ``tests/test_trailing_kraken.py``.
 
-  python3 trailing_stop.py        # loop (enabled in trailing.conf)
+  python3 trailing_stop.py        # loop (enabled in trailing_stop.conf)
   python3 trailing_stop.py --once # one check
   python3 trailing_stop.py --status
 """
@@ -60,8 +60,8 @@ CACHE_TREND = cache_path(CACHE_SHORT_TREND_FILENAME)
 
 # Match launch order used by every Kraken process: real env, secrets, versioned policy,
 # then dedicated trailing policy layer.
-load_env_stack(os.path.join(_HERE, ".env"))
-load_dotenv(os.path.join(_HERE, "trailing.conf"))
+load_env_stack(os.path.join(_HERE, ".env"), "kraken_bot.conf")
+load_dotenv(os.path.join(_HERE, "trailing_stop.conf"))
 load_env_stack()
 
 DEFAULT_TRAIL_PCT = required_float_env("KRAKEN_TRAILING_DEFAULT_PCT")

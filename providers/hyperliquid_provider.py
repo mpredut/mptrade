@@ -160,7 +160,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
     _USES_BARE_BASE_ORDER_SYMBOLS = True
     _ALLOWS_AI_MARKET_EXECUTION = True
     _STRATEGY_HEARTBEAT_NAME = "HL-bot"
-    _RUNTIME_ENV_RELPATH = ("hyperliquid", "config.env")
+    _RUNTIME_ENV_RELPATH = ("hyperliquid", "hl_bot.conf")
     _LIVE_ORDERS_ENV = _LIVE_ENV
     _LIVE_ORDERS_DIR_ATTR = "_HL_DIR"
     _LIVE_ORDERS_EXEC_READS_DIR = False

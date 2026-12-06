@@ -1390,6 +1390,8 @@ class VenueCapabilities:
     has_legacy_default_roles: bool = False
     runtime_state_dir: str = ""
     code_dir: str = ""
+    bot_config_filename: str = ""
+    trailing_config_filename: str = ""
     order_coordination: str = "market-api"
     trailing_coordination: str = "free-balance-only"
     shared_account_ref_for_trailing: bool = False
@@ -1406,6 +1408,7 @@ VENUE_CAPABILITIES: dict[str, VenueCapabilities] = {
         has_legacy_default_roles=True,
         runtime_state_dir="cachedb",
         code_dir="binance_api",
+        trailing_config_filename="trailing_stop.conf",
         order_coordination="binance-order-pipeline",
         trailing_coordination="binance-order-pipeline",
         shared_account_ref_for_trailing=True,
@@ -1413,14 +1416,19 @@ VENUE_CAPABILITIES: dict[str, VenueCapabilities] = {
     "kraken": VenueCapabilities(
         runtime_state_dir="kraken",
         code_dir="kraken",
+        bot_config_filename="kraken_bot.conf",
+        trailing_config_filename="trailing_stop.conf",
     ),
     "hyperliquid": VenueCapabilities(
         runtime_state_dir="hyperliquid",
         code_dir="hyperliquid",
+        bot_config_filename="hl_bot.conf",
+        trailing_config_filename="trailing_stop.conf",
     ),
     "t212": VenueCapabilities(
         runtime_state_dir="212trading",
         code_dir="212trading",
+        bot_config_filename="t212_bot.conf",
     ),
 }
 _DEFAULT_VENUE_CAPABILITIES = VenueCapabilities()
@@ -1680,6 +1688,58 @@ def venue_capabilities(venue: object) -> VenueCapabilities:
     """Return declarative SSOT capabilities for ``venue``."""
     v_norm = normalize_venue_name(venue, default="") or ""
     return VENUE_CAPABILITIES.get(v_norm, _DEFAULT_VENUE_CAPABILITIES)
+
+
+_VENUE_CODE_DIR_INDEX: dict[str, VenueCapabilities] = {
+    caps.code_dir: caps for caps in VENUE_CAPABILITIES.values() if caps.code_dir
+}
+
+
+def venue_bot_config_filename(folder_or_venue: object) -> str:
+    """Return the canonical 1:1 bot config filename for a venue name or code directory, or ``''``."""
+    if isinstance(folder_or_venue, bool) or folder_or_venue is None:
+        return ""
+    if isinstance(folder_or_venue, os.PathLike):
+        raw = os.fspath(folder_or_venue)
+    elif isinstance(folder_or_venue, str):
+        raw = folder_or_venue
+    else:
+        return ""
+    clean = raw.strip()
+    if not clean:
+        return ""
+    base = os.path.basename(os.path.normpath(clean))
+    if base in _VENUE_CODE_DIR_INDEX:
+        return _VENUE_CODE_DIR_INDEX[base].bot_config_filename
+    return venue_capabilities(clean).bot_config_filename
+
+
+def venue_trailing_config_filename(folder_or_venue: object) -> str:
+    """Return the canonical 1:1 trailing-stop config filename for a venue name or code directory, or ``''``."""
+    if isinstance(folder_or_venue, bool) or folder_or_venue is None:
+        return ""
+    if isinstance(folder_or_venue, os.PathLike):
+        raw = os.fspath(folder_or_venue)
+    elif isinstance(folder_or_venue, str):
+        raw = folder_or_venue
+    else:
+        return ""
+    clean = raw.strip()
+    if not clean:
+        return ""
+    base = os.path.basename(os.path.normpath(clean))
+    if base in _VENUE_CODE_DIR_INDEX:
+        return _VENUE_CODE_DIR_INDEX[base].trailing_config_filename
+    return venue_capabilities(clean).trailing_config_filename
+
+
+def all_venue_bot_config_filenames() -> tuple[str, ...]:
+    """Return all distinct canonical 1:1 per-venue bot config filenames."""
+    return tuple(dict.fromkeys(
+        caps.bot_config_filename
+        for caps in VENUE_CAPABILITIES.values()
+        if caps.bot_config_filename
+    ))
 
 
 def uses_cycle_state_files(venue: object) -> bool:

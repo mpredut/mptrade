@@ -6,7 +6,6 @@ the file explicitly; long-running processes adopt configuration at restart.
 """
 import configparser
 from dataclasses import dataclass, replace
-import glob
 import os
 from pathlib import Path
 import re
@@ -23,6 +22,7 @@ from botcore import (
     lru_dict_put,
     normalize_side,
     parse_dotenv,
+    parse_ini_profiles,
     read_config_text,
     register_module_aliases,
     resolve_us_equity_session_state,
@@ -915,7 +915,7 @@ def binance_symbols(path=None):
 
 def discover_kraken_cache_pairs(workspace_dir: str) -> list[tuple[str, str, str]]:
     """Read KRAKEN_TRADABLE_PAIRS (or fallback KRAKEN_CACHE_PAIRS / instruments.conf), excluding read-only xStocks."""
-    kv = parse_dotenv(os.path.join(workspace_dir, "kraken", "config.env"), upper_keys=True)
+    kv = parse_dotenv(os.path.join(workspace_dir, "kraken", "kraken_bot.conf"), upper_keys=True)
     raw_pairs = clean_scalar_str(kv.get("KRAKEN_TRADABLE_PAIRS")) or clean_scalar_str(kv.get("KRAKEN_CACHE_PAIRS")) or ""
     if not raw_pairs:
         ws_inst_conf = os.path.join(workspace_dir, "instruments.conf")
@@ -938,8 +938,8 @@ def discover_kraken_cache_pairs(workspace_dir: str) -> list[tuple[str, str, str]
 
 
 def discover_hyperliquid_spot(workspace_dir: str) -> list[tuple[str, str, str]]:
-    """Read hyperliquid/config.env to include live Hyperliquid spot pairs (e.g. HYPEUSDC)."""
-    cfg_path = os.path.join(workspace_dir, "hyperliquid", "config.env")
+    """Read hyperliquid/hl_bot.conf to include live Hyperliquid spot pairs (e.g. HYPEUSDC)."""
+    cfg_path = os.path.join(workspace_dir, "hyperliquid", "hl_bot.conf")
     if not os.path.exists(cfg_path):
         return []
     kv = parse_dotenv(cfg_path, upper_keys=True)
@@ -950,14 +950,13 @@ def discover_hyperliquid_spot(workspace_dir: str) -> list[tuple[str, str, str]]:
 
 
 def discover_t212_equities(workspace_dir: str) -> list[tuple[str, str, str, str]]:
-    """Read 212trading/config.*.env to discover configured Trading212 equity tickers."""
-    t212_dir = os.path.join(workspace_dir, "212trading")
-    if not os.path.isdir(t212_dir):
+    """Read enabled equity sections from 212trading/t212_bot.conf to discover Trading212 tickers."""
+    t212_conf = os.path.join(workspace_dir, "212trading", "t212_bot.conf")
+    if not os.path.isfile(t212_conf):
         return []
     out: list[tuple[str, str, str, str]] = []
     seen: set[str] = set()
-    for cfg_path in sorted(glob.glob(os.path.join(glob.escape(t212_dir), "config.*.env"))):
-        kv = parse_dotenv(cfg_path, upper_keys=True)
+    for _profile, kv in parse_ini_profiles(t212_conf, only_enabled=True, upper_keys=True):
         ticker = clean_upper_scalar(kv.get("T212_TICKER")) or clean_upper_scalar(kv.get("STRAT_PAIR")) or ""
         if ticker and ticker not in seen:
             seen.add(ticker)
@@ -974,8 +973,8 @@ def has_workspace_instrument_sources(
     scope_norm = (clean_scalar_str(asset_scope) or "all").lower()
     return bool(
         os.path.exists(os.path.join(ws_dir, "instruments.conf"))
-        or os.path.exists(os.path.join(ws_dir, "kraken", "config.env"))
-        or os.path.exists(os.path.join(ws_dir, "hyperliquid", "config.env"))
+        or os.path.exists(os.path.join(ws_dir, "kraken", "kraken_bot.conf"))
+        or os.path.exists(os.path.join(ws_dir, "hyperliquid", "hl_bot.conf"))
         or (scope_norm in ("all", "equities") and os.path.isdir(os.path.join(ws_dir, "212trading")))
     )
 

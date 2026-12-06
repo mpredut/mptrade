@@ -329,7 +329,7 @@ class RiskAdjustedPromotionGateTest(TempDirTestCase):
 
         for bad_cash in (0, -100, float("nan"), float("inf"), True):
             with self.assertRaisesRegex(ValueError, "cash must be a finite positive number"):
-                review("HEAD:kraken/config.env", "HEAD:kraken/config.env", bad_cash)
+                review("HEAD:kraken/kraken_bot.conf", "HEAD:kraken/kraken_bot.conf", bad_cash)
 
     def test_median_profit_factor_includes_zero_loss_winning_folds_and_negative_base_defensive_gate(self):
         win_fold_1 = _window("w1", 3.0, 2.0, 0.5, 117.0)

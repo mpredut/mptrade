@@ -276,7 +276,7 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
 
     @classmethod
     def resolve_cache_daemon_config(cls) -> dict:
-        """Resolve validated Kraken trade-cache daemon configuration from instruments.conf and kraken/config.env."""
+        """Resolve validated Kraken trade-cache daemon configuration from instruments.conf and kraken/kraken_bot.conf."""
         cfg, values, req_pos_float = cls._resolve_base_cache_daemon_config(
             _KRAKEN_DIR, venue_key="kraken", venue_label="Kraken", env_prefix="KRAKEN_CACHE",
             symbols_env_key="KRAKEN_CACHE_PAIRS", symbols_out_key="pairs", cache_filename=CACHE_KRAKEN_TRADE_FILENAME,

@@ -1923,7 +1923,7 @@ def test_kraken_tradable_pairs_xstocks_and_hyperliquid_long_state_symmetry(tmp_p
     t212_dir = tmp_path / "212trading"
     t212_dir.mkdir(parents=True, exist_ok=True)
 
-    (kraken_dir / "config.env").write_text(
+    (kraken_dir / "kraken_bot.conf").write_text(
         "KRAKEN_PAIR=HYPEUSD\n"
         "KRAKEN_CACHE_PAIRS=HYPEUSD,TAOUSD,ADAUSD\n"
         "KRAKEN_TRADABLE_PAIRS=HYPEUSD\n"
@@ -5108,7 +5108,7 @@ def test_iteration35_kraken_xstock_discovery_filter_and_external_guard_aliases(t
     # 1. discover_kraken_cache_pairs excludes read-only Kraken xStocks (.T / X.T)
     kr_dir = tmp_path / "kraken"
     kr_dir.mkdir(parents=True, exist_ok=True)
-    (kr_dir / "config.env").write_text(
+    (kr_dir / "kraken_bot.conf").write_text(
         "KRAKEN_CACHE_PAIRS=TAOUSD,SPCXx.T/USD,NVDAX.TUSD,XBTUSD\n",
         encoding="utf-8",
     )
@@ -7355,10 +7355,10 @@ def test_top_of_hour_open_orders_cache_recovery_and_false_canceled_guard(tmp_pat
         ("binance", "TAOUSDC", "SELL", "OPEN_RESTING"),
     ]
 
-    # 6. enrich_24h_and_microstructure seeds HYPEUSDC from hyperliquid/config.env even if inst_by_sym is empty
+    # 6. enrich_24h_and_microstructure seeds HYPEUSDC from hyperliquid/hl_bot.conf even if inst_by_sym is empty
     hl_dir = tmp_path / "hyperliquid"
     hl_dir.mkdir(parents=True, exist_ok=True)
-    (hl_dir / "config.env").write_text("HL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=HYPE\n", encoding="utf-8")
+    (hl_dir / "hl_bot.conf").write_text("HL_LIVE_ORDERS=true\nHL_SPOT_TOKEN=HYPE\n", encoding="utf-8")
     pt_hl = {"HYPEUSD": {"price": 84.33, "trend": 0, "growth_coefficient": 0.0}}
     micro_hl: dict = {}
     enrich_24h_and_microstructure(str(tmp_path), str(tmp_path), pt_hl, micro_hl, {}, {}, now_ts)

@@ -75,8 +75,8 @@ from cachepaths import resolve_venue_trailing_state_path  # noqa: E402
 DEFAULT_STATE = resolve_venue_trailing_state_path("binance", resolve_subdir=True)
 
 
-# Load KEY=VALUE configuration from trailing.conf into the environment; external values override it.
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "trailing.conf"))
+# Load KEY=VALUE configuration from trailing_stop.conf into the environment; external values override it.
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "trailing_stop.conf"))
 
 # A WIDE THRESHOLD is a CRASH CIRCUIT BREAKER, not a profit tool.
 # Walk-forward out-of-sample analysis on a real 291-day feed showed that tight

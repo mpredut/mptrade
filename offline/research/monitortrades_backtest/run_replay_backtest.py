@@ -110,16 +110,16 @@ def _resolve_symbol_meta(symbol: str) -> tuple[str, float]:
 
 _TRAILING_POLICY_CACHE: dict[str, tuple[float, bool, float]] = {}
 _VENUE_TRAILING_CONF = {
-    "binance": ("binance_api/trailing.conf", "TRAILING_"),
-    "kraken": ("kraken/trailing.conf", "KRAKEN_TRAILING_"),
-    "hyperliquid": ("hyperliquid/trailing.conf", "HL_TRAILING_"),
+    "binance": ("binance_api/trailing_stop.conf", "TRAILING_"),
+    "kraken": ("kraken/trailing_stop.conf", "KRAKEN_TRAILING_"),
+    "hyperliquid": ("hyperliquid/trailing_stop.conf", "HL_TRAILING_"),
 }
 
 
 def _resolve_trailing_policy(symbol: str) -> tuple[float, bool, float]:
     """(min_profit_pct, sell_skip_if_trend_up, sell_trend_defer_max_sec) from the symbol venue's
-    canonical trailing.conf, so the replay mirrors the live trailing warm-up/deferral policy.
-    Venues without a trailing.conf get (0, False, 0): trailing active immediately, no deferral."""
+    canonical trailing_stop.conf, so the replay mirrors the live trailing warm-up/deferral policy.
+    Venues without a trailing_stop.conf get (0, False, 0): trailing active immediately, no deferral."""
     spec = _resolve_symbol_spec(symbol)
     venue = str(getattr(spec, "provider", "") or "").strip().lower() if spec is not None else ""
     if venue not in _TRAILING_POLICY_CACHE:

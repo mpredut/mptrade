@@ -17,14 +17,19 @@ from botcore import (  # noqa: E402
     ET,
     _parse_bool_flag,
     load_dotenv,
+    load_ini_section_env,
     load_layered_env_config,
     load_local_module,
+    parse_ini_profiles,
+    parse_ini_section,
     required_env,
     required_float_env,
 )
 from notify_engine.ntfyapi import bind_notify  # noqa: E402
 
 notify = bind_notify(("SYMBOL_LABEL", "YAHOO_SYMBOL"), "STOCK")
+T212_CONFIG_FILENAME = "t212_bot.conf"
+_PROFILE_EXCLUDE_KEYS = frozenset({"enabled"})
 
 
 def load_t212_market_data():
@@ -33,15 +38,50 @@ def load_t212_market_data():
     return load_local_module(here, "market_data", module_key="t212_market_data", register=False)
 
 
-def t212_env_layer_paths(env_file: str, *, profile_file: str | None = None) -> list[str]:
+def t212_config_path(cfg_dir: str | None = None) -> str:
+    """Return the canonical 1:1 path to ``212trading/t212_bot.conf``."""
+    base_dir = cfg_dir or os.path.dirname(os.path.abspath(__file__))
+    return os.path.abspath(os.path.join(base_dir, T212_CONFIG_FILENAME))
+
+
+def t212_env_layer_paths(env_file: str, *, config_file: str | None = None) -> list[str]:
     """Return canonical T212 environment layer paths in precedence order."""
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.dirname(here)
-    layers = [os.path.abspath(env_file), os.path.join(root, ".env")]
-    if profile_file:
-        layers.append(os.path.abspath(profile_file))
-    layers.append(os.path.join(here, "runtime.env"))
-    return layers
+    conf_path = os.path.abspath(config_file) if config_file else t212_config_path(here)
+    return [os.path.abspath(env_file), os.path.join(root, ".env"), conf_path]
+
+
+def load_t212_profile_cfg(
+    profile: str,
+    *,
+    cfg_dir: str | None = None,
+    config_file: str | None = None,
+) -> dict[str, str]:
+    """Return the resolved strategy configuration dict for one equity profile in ``t212_bot.conf``."""
+    conf_path = os.path.abspath(config_file) if config_file else t212_config_path(cfg_dir)
+    return parse_ini_section(
+        conf_path,
+        profile,
+        defaults_section="strategy_defaults",
+        exclude_keys=_PROFILE_EXCLUDE_KEYS,
+    )
+
+
+def discover_t212_profiles(
+    cfg_dir: str | None = None,
+    *,
+    config_file: str | None = None,
+    only_enabled: bool = True,
+) -> list[tuple[str, dict[str, str]]]:
+    """Return sorted ``[(profile_name, resolved_cfg), ...]`` from ``t212_bot.conf``."""
+    conf_path = os.path.abspath(config_file) if config_file else t212_config_path(cfg_dir)
+    return parse_ini_profiles(
+        conf_path,
+        defaults_section="strategy_defaults",
+        runtime_section="runtime",
+        only_enabled=only_enabled,
+    )
 
 
 def add_t212_env_file_arg(parser, default_dir: str | None = None) -> None:
@@ -56,23 +96,53 @@ def parse_t212_cli_args(parser, default_dir: str | None = None):
     return parser.parse_args()
 
 
-def load_t212_environment(env_file: str, *, profile_file: str | None = None) -> None:
+def load_t212_environment(
+    env_file: str,
+    *,
+    profile: str | None = None,
+    config_file: str | None = None,
+) -> None:
     """Load T212 configuration using one explicit precedence policy.
 
     Existing process values win, followed by T212 secrets, shared repository
-    secrets, an optional instrument profile, and versioned runtime policy.
-    ``load_dotenv`` keeps the first value, so later layers only fill gaps.
+    secrets, an optional equity profile section from ``t212_bot.conf``, and
+    the ``[runtime]`` section of ``t212_bot.conf``. ``load_dotenv`` keeps the
+    first value, so later layers only fill gaps.
     """
-    for path in t212_env_layer_paths(env_file, profile_file=profile_file):
-        load_dotenv(path)
+    env_path, root_env_path, conf_path = t212_env_layer_paths(env_file, config_file=config_file)
+    load_dotenv(env_path)
+    load_dotenv(root_env_path)
+    if profile:
+        load_ini_section_env(
+            conf_path,
+            profile,
+            defaults_section="strategy_defaults",
+            exclude_keys=_PROFILE_EXCLUDE_KEYS,
+        )
+    load_dotenv(conf_path)
 
 
-def load_isolated_t212_cfg(env_file: str, *, profile_file: str | None = None) -> dict[str, str]:
-    """Load T212 environment layers into an isolated dict without mutating ``os.environ``."""
-    return load_layered_env_config(
-        *reversed(t212_env_layer_paths(env_file, profile_file=profile_file)),
-        override_prefixes=("T212_", "YAHOO_"),
+def load_isolated_t212_cfg(
+    env_file: str,
+    *,
+    profile: str | None = None,
+    config_file: str | None = None,
+) -> dict[str, str]:
+    """Load T212 runtime, optional profile section, and secrets into an isolated dict without mutating ``os.environ``."""
+    env_path, root_env_path, conf_path = t212_env_layer_paths(env_file, config_file=config_file)
+    cfg: dict[str, str] = {}
+    if os.path.exists(conf_path):
+        cfg.update(load_layered_env_config(conf_path))
+        if profile:
+            cfg.update(load_t212_profile_cfg(profile, config_file=conf_path))
+    cfg.update(
+        load_layered_env_config(
+            root_env_path,
+            env_path,
+            override_prefixes=("T212_", "YAHOO_"),
+        )
     )
+    return cfg
 
 
 def now_str() -> str:

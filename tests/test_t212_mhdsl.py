@@ -48,18 +48,24 @@ def _params(**overrides):
 
 def test_t212_environment_uses_one_documented_layer_order(monkeypatch, tmp_path):
     calls = []
+    sec_calls = []
     monkeypatch.setattr(ipo_common, "load_dotenv", calls.append)
+    monkeypatch.setattr(
+        ipo_common,
+        "load_ini_section_env",
+        lambda path, section, **_kw: sec_calls.append((path, section)),
+    )
     env_file = tmp_path / ".env"
-    profile_file = tmp_path / "config.asset.env"
+    conf_file = tmp_path / "t212_bot.conf"
 
-    ipo_common.load_t212_environment(str(env_file), profile_file=str(profile_file))
+    ipo_common.load_t212_environment(str(env_file), profile="nvda", config_file=str(conf_file))
 
     assert calls == [
         os.path.abspath(env_file),
         str(ROOT / ".env"),
-        os.path.abspath(profile_file),
-        str(T212_DIR / "runtime.env"),
+        os.path.abspath(conf_file),
     ]
+    assert sec_calls == [(os.path.abspath(conf_file), "nvda")]
 
 
 def test_t212_launchers_use_the_shared_environment_loader():
@@ -75,20 +81,31 @@ def test_t212_environment_precedence_is_effective(monkeypatch, tmp_path):
     (root / ".env").write_text("LAYER=shared\nSHARED_ONLY=yes\n", encoding="utf-8")
     secrets = t212 / ".env"
     secrets.write_text("LAYER=t212\nT212_ONLY=yes\n", encoding="utf-8")
-    profile = t212 / "config.asset.env"
-    profile.write_text("LAYER=profile\nPROFILE_ONLY=yes\n", encoding="utf-8")
-    (t212 / "runtime.env").write_text("LAYER=runtime\nRUNTIME_ONLY=yes\n", encoding="utf-8")
+    conf = t212 / "t212_bot.conf"
+    conf.write_text(
+        "[runtime]\n"
+        "LAYER = runtime\n"
+        "RUNTIME_ONLY = yes\n\n"
+        "[strategy_defaults]\n"
+        "DEFAULT_ONLY = yes\n\n"
+        "[asset]\n"
+        "enabled = yes\n"
+        "LAYER = profile\n"
+        "PROFILE_ONLY = yes\n",
+        encoding="utf-8",
+    )
 
     with monkeypatch.context() as context:
         context.setattr(ipo_common, "__file__", str(t212 / "ipo_common.py"))
         context.setenv("LAYER", "process")
-        for key in ("SHARED_ONLY", "T212_ONLY", "PROFILE_ONLY", "RUNTIME_ONLY"):
+        for key in ("SHARED_ONLY", "T212_ONLY", "PROFILE_ONLY", "DEFAULT_ONLY", "RUNTIME_ONLY"):
             context.delenv(key, raising=False)
-        ipo_common.load_t212_environment(str(secrets), profile_file=str(profile))
+        ipo_common.load_t212_environment(str(secrets), profile="asset", config_file=str(conf))
         assert os.environ["LAYER"] == "process"
         assert os.environ["T212_ONLY"] == "yes"
         assert os.environ["SHARED_ONLY"] == "yes"
         assert os.environ["PROFILE_ONLY"] == "yes"
+        assert os.environ["DEFAULT_ONLY"] == "yes"
         assert os.environ["RUNTIME_ONLY"] == "yes"
 
 
@@ -753,8 +770,15 @@ class TestParamsIsolation(TempDirTestCase):
 
 class TestDiscover(TempDirTestCase):
     def test_it_finds_the_active_configs(self):
-        for n in ("nvda", "spcx", "rgnt"):
-            open(os.path.join(self.tmp, f"config.{n}.env"), "w").close()
+        with open(os.path.join(self.tmp, "t212_bot.conf"), "w", encoding="utf-8") as fh:
+            fh.write(
+                "[runtime]\nT212_ENV = demo\n\n"
+                "[strategy_defaults]\nPOLL_SECONDS = 60\n\n"
+                "[nvda]\nenabled = yes\n\n"
+                "[spcx]\nenabled = yes\n\n"
+                "[rgnt]\nenabled = yes\n\n"
+                "[ant]\nenabled = no\n"
+            )
         open(os.path.join(self.tmp, ".env"), "w").close()
         names = [n for n, _ in t212_bot.discover_assets(self.tmp)]
         self.assertEqual(names, ["nvda", "rgnt", "spcx"])
@@ -1592,10 +1616,8 @@ def test_t212_heartbeat_state_never_masks_dead_asset_threads():
 
 def test_t212_bot_main_reports_degraded_on_partial_thread_exit_and_error_on_total_exit(tmp_path, monkeypatch):
     """Cross-check: t212_bot.main emits forced degraded heartbeat when one asset exits and returns 1 if all exit."""
-    nvda_env = tmp_path / "config.nvda.env"
-    spcx_env = tmp_path / "config.spcx.env"
-    nvda_env.write_text("T212_TICKER=NVDA_US_EQ\n", encoding="utf-8")
-    spcx_env.write_text("T212_TICKER=SPCX_US_EQ\n", encoding="utf-8")
+    nvda_cfg = {"T212_TICKER": "NVDA_US_EQ"}
+    spcx_cfg = {"T212_TICKER": "SPCX_US_EQ"}
 
     heartbeats: list[dict] = []
     release_nvda = t212_bot.threading.Event()
@@ -1624,8 +1646,8 @@ def test_t212_bot_main_reports_degraded_on_partial_thread_exit_and_error_on_tota
         list=False, only=None, paper=True, skip_wait=True, env_file=str(tmp_path / ".env"),
     ))
     monkeypatch.setattr(t212_bot, "single_instance", lambda _name: None)
-    monkeypatch.setattr(t212_bot, "load_t212_environment", lambda _f: None)
-    monkeypatch.setattr(t212_bot, "discover_assets", lambda _d: [("nvda", str(nvda_env)), ("spcx", str(spcx_env))])
+    monkeypatch.setattr(t212_bot, "load_t212_environment", lambda _f, **_kw: None)
+    monkeypatch.setattr(t212_bot, "discover_assets", lambda _d: [("nvda", nvda_cfg), ("spcx", spcx_cfg)])
     monkeypatch.setattr(t212_bot, "filter_enabled_assets", lambda assets, **_kw: (assets, []))
     monkeypatch.setattr(t212_bot, "build_t212_client_from_env", lambda *_a, **_kw: SimpleNamespace(list_instruments=lambda: []))
     monkeypatch.setattr(t212_bot, "run_asset", _fake_run_asset)
@@ -1651,10 +1673,8 @@ def test_pass36_t212_bot_skips_strat_enabled_false_without_false_degraded_heartb
     t212_bot.main must skip configs with explicit STRAT_ENABLED=false before spawning threads so
     healthy sibling assets are never reported as degraded/dead_assets, and exit 0 when all configs are off.
     """
-    nvda_env = tmp_path / "config.nvda.env"
-    ant_env = tmp_path / "config.ant.env"
-    nvda_env.write_text("T212_TICKER=NVDA_US_EQ\nSTRAT_ENABLED=true\n", encoding="utf-8")
-    ant_env.write_text("T212_TICKER=ANT_US_EQ\nSTRAT_ENABLED=false\n", encoding="utf-8")
+    nvda_cfg = {"T212_TICKER": "NVDA_US_EQ", "STRAT_ENABLED": "true"}
+    ant_cfg = {"T212_TICKER": "ANT_US_EQ", "STRAT_ENABLED": "false"}
 
     started: list[str] = []
     heartbeats: list[dict] = []
@@ -1672,8 +1692,8 @@ def test_pass36_t212_bot_skips_strat_enabled_false_without_false_degraded_heartb
         list=False, only=None, paper=True, skip_wait=True, env_file=str(tmp_path / ".env"),
     ))
     monkeypatch.setattr(t212_bot, "single_instance", lambda _name: None)
-    monkeypatch.setattr(t212_bot, "load_t212_environment", lambda _f: None)
-    monkeypatch.setattr(t212_bot, "discover_assets", lambda _d: [("nvda", str(nvda_env)), ("ant", str(ant_env))])
+    monkeypatch.setattr(t212_bot, "load_t212_environment", lambda _f, **_kw: None)
+    monkeypatch.setattr(t212_bot, "discover_assets", lambda _d: [("nvda", nvda_cfg), ("ant", ant_cfg)])
     monkeypatch.setattr(t212_bot, "filter_enabled_assets", lambda assets, **_kw: (assets, []))
     monkeypatch.setattr(t212_bot, "build_t212_client_from_env", lambda *_a, **_kw: SimpleNamespace(list_instruments=lambda: []))
     monkeypatch.setattr(t212_bot, "run_asset", _fake_run_asset)
@@ -1691,7 +1711,7 @@ def test_pass36_t212_bot_skips_strat_enabled_false_without_false_degraded_heartb
     # All configs STRAT_ENABLED=false -> exits 0 cleanly without error heartbeat
     started.clear()
     heartbeats.clear()
-    monkeypatch.setattr(t212_bot, "discover_assets", lambda _d: [("ant", str(ant_env))])
+    monkeypatch.setattr(t212_bot, "discover_assets", lambda _d: [("ant", ant_cfg)])
     rc_all_off = t212_bot.main()
     assert rc_all_off == 0
     assert started == []

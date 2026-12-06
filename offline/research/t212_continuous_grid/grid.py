@@ -5,7 +5,7 @@ The live engine (212trading/strategy.py) through 212trading/replay.py, on Yahoo 
 1h since Oct 2023 (Yahoo range=730d, ~3 years) and 1d over ~10 years, one continuous run per dataset
 (state carries across cycles, as live) plus fresh-state 90-day windows on 1h bars.
 
-Each live profile (config.nvda/spcx/rgnt.env) runs on its own asset and on a basket of
+Each live profile (212trading/t212_bot.conf [nvda]/[spcx]/[rgnt]) runs on its own asset and on a basket of
 US stocks/ETFs, to separate what is specific to one chart from what generalises.
 
 Harness-only variant FLAGS["peak"]: after a take-profit, ratchet last_sell_price up to the
@@ -18,7 +18,7 @@ from multiprocessing import Pool
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
-from botcore import lru_dict_put, optional_env, parse_dotenv, safe_float, safe_pos_float  # noqa: E402
+from botcore import lru_dict_put, optional_env, parse_ini_section, safe_float, safe_pos_float  # noqa: E402
 EXP = optional_env("GRID_OUT") or os.path.join(REPO, "offline", "results", "t212_continuous_grid")
 DATA = os.path.join(EXP, "data")
 OUT = os.path.join(EXP, "results.jsonl")
@@ -47,8 +47,11 @@ def _step(self, price, *args, **kwargs):
     return _orig_step(self, price, *args, **kwargs)
 
 
-PROFILES = {p: parse_dotenv(os.path.join(REPO, "212trading", f"config.{p}.env"))
-            for p in ("nvda", "spcx", "rgnt")}
+_T212_CONF = os.path.join(REPO, "212trading", "t212_bot.conf")
+PROFILES = {
+    p: parse_ini_section(_T212_CONF, p, defaults_section="strategy_defaults", exclude_keys=frozenset({"enabled"}))
+    for p in ("nvda", "spcx", "rgnt")
+}
 HOME = {"nvda": "NVDA", "spcx": "SPCX", "rgnt": "RGNT"}
 
 VARIANTS = {

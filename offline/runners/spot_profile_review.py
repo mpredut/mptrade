@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare two fixed spot profiles on the same finite cash account, offline only.
 
-Example: python -m offline.runners.spot_profile_review --baseline bc40dd7:hyperliquid/config.env
-  --candidate 1eaa0ef:hyperliquid/config.env --cash 1107 --output /tmp/spot-review.json
+Example: python -m offline.runners.spot_profile_review --baseline bc40dd7:hyperliquid/hl_bot.conf
+  --candidate 1eaa0ef:hyperliquid/hl_bot.conf --cash 1107 --output /tmp/spot-review.json
 The account value is an explicit scenario, not a verified production balance.
 """
 from __future__ import annotations
@@ -104,7 +104,7 @@ def revision_params(spec: str) -> StratParams:
     except ValueError:
         if not any(k in env for k in ("STRAT_ENTRY", "STRAT_ENTRY_PCT", "STRAT_MAX_BUDGET", "STRAT_TOTAL_BUDGET")):
             raise
-        schema_path = ROOT / "hyperliquid" / "config.env"
+        schema_path = ROOT / "hyperliquid" / "hl_bot.conf"
         base_env: dict[str, str] = {}
         if schema_path.is_file():
             for line in read_text_file(schema_path).splitlines():

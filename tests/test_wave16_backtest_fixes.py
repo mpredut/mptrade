@@ -236,7 +236,7 @@ def test_t212_fetch_missing_only_and_cached_fallback_usable_total(
 
 def test_deep_surge_sweep_unscaled_profile_load_and_scaled_slice_replay(monkeypatch: pytest.MonkeyPatch) -> None:
     """run_deep_surge_sweep keeps load_base_params unscaled while scaling 240m sub-bar timeouts per slice."""
-    hl_params = rdss.load_base_params(ROOT / "hyperliquid/config.env")
+    hl_params = rdss.load_base_params(ROOT / "hyperliquid/hl_bot.conf")
     assert hl_params.check_minutes == pytest.approx(1.0)
 
     seen_params: list[strat.StratParams] = []

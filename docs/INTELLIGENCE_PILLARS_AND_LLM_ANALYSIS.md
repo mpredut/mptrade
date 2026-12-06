@@ -162,5 +162,5 @@ llm_timeout_sec=120.0                 # Maximum timeout for LLM response
 llm_fallback=allow                    # Fail-open safety policy on LLM timeout
 
 # GT_S: Short Trend Guard (5m) - Mandatory across modules (cannot be disabled via bypass_guards)
-# The 7-minute (420s) uptrend deferral timer lives in Trailing Stop (trailing.conf: sell_trend_defer_max_sec)
+# The 7-minute (420s) uptrend deferral timer lives in Trailing Stop (trailing_stop.conf: sell_trend_defer_max_sec)
 ```
