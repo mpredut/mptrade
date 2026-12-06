@@ -22,7 +22,7 @@ from botcore import (  # noqa: E402
     TOPIC_SPECS,
     _parse_bool_flag,
     exact_nonneg_int,
-    load_dotenv,
+    load_env_stack,
     optional_env,
     parse_nonneg_cli_float,
     parse_nonneg_cli_int,
@@ -34,7 +34,7 @@ from botcore import (  # noqa: E402
     split_csv,
 )
 
-load_dotenv()
+load_env_stack()
 
 from orchestratorOS.agy.paths import resolve_bot_cli_base, resolve_ui_cli_base  # noqa: E402
 from orchestratorOS.agy.summary_store import (  # noqa: E402

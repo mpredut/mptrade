@@ -24,6 +24,7 @@ import botcore
 from botcore import (
     add_store_true_cli_args,
     disable_auto_start_websockets_default,
+    json_stdout_guard,
     now_str,
     split_csv,
 )
@@ -31,9 +32,10 @@ from botcore import (
 # Never spawn exchange WebSocket threads during an out-of-band read-only cron health probe.
 disable_auto_start_websockets_default()
 
-from notify_engine import ntfyapi
-from orchestratorOS.lib.credentials_health import run_credentials_health_check
-from state_io import encode_json_payload
+with json_stdout_guard(__name__ == "__main__" and "--json" in sys.argv):
+    from notify_engine import ntfyapi
+    from orchestratorOS.lib.credentials_health import run_credentials_health_check
+    from state_io import encode_json_payload
 
 
 def dispatch_credential_health_alert(report: Mapping[str, Any]) -> None:
@@ -70,19 +72,20 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    botcore.load_env_stack()
     args = build_cli_parser().parse_args(argv)
     targets = list(split_csv(args.target, lower=True)) if args.target else None
     handler = None if (args.dry_run or args.no_notify) else dispatch_credential_health_alert
-    result = run_credentials_health_check(
-        ROOT_DIR,
-        targets=targets,
-        force=bool(args.force),
-        dry_run=bool(args.dry_run),
-        event_handler=handler,
-    )
+    with json_stdout_guard(bool(args.json)) as json_out:
+        botcore.load_env_stack()
+        result = run_credentials_health_check(
+            ROOT_DIR,
+            targets=targets,
+            force=bool(args.force),
+            dry_run=bool(args.dry_run),
+            event_handler=handler,
+        )
     if args.json:
-        sys.stdout.write(encode_json_payload(result, indent=2, sort_keys=True) + "\n")
+        json_out.write(encode_json_payload(result, indent=2, sort_keys=True) + "\n")
     else:
         status = result.get("status")
         if status != "not_due" or args.force or args.dry_run:

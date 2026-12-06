@@ -1,6 +1,7 @@
 """core/lock.py -- Canonical logging and cross-process flock primitives."""
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime, timezone
 import fcntl
 import os
@@ -28,6 +29,17 @@ _HAVE_FCNTL = True
 def log(msg: str) -> None:
     with _LOG_LOCK:
         print(f"[{datetime.now(timezone.utc).astimezone(BUCHAREST):%H:%M:%S}] {msg}", flush=True)
+
+
+@contextlib.contextmanager
+def json_stdout_guard(enabled: bool = True):
+    """When ``enabled``, route diagnostic stdout prints to stderr and yield the clean JSON stdout stream."""
+    out = sys.stdout
+    if not _parse_bool_flag(enabled, False):
+        yield out
+        return
+    with contextlib.redirect_stdout(sys.stderr):
+        yield out
 
 
 def now_str() -> str:

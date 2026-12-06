@@ -20230,7 +20230,7 @@ def test_monitor_llm_models_provider_status_schema_and_explicit_qwen_override(tm
     fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     fake_bin.chmod(0o755)
 
-    monkeypatch.setattr(monitor_llm_models, "load_dotenv", lambda *_a, **_k: None)
+    monkeypatch.setattr(monitor_llm_models, "load_env_stack", lambda *_a, **_k: None)
     monkeypatch.setenv("QWEN_CLI_BIN", str(fake_bin))
     monkeypatch.setenv("QWEN_CLI_MODELS", "qwen4-max,qwen3.8-max")
     monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "auto_cryptotrade_executor")

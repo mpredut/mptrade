@@ -10,19 +10,27 @@ import os
 from dataclasses import dataclass
 from collections.abc import Mapping, Sequence
 
-from botcore import clean_non_bool_str as _clean_cred_val, load_dotenv, secret_env
+from botcore import clean_non_bool_str as _clean_cred_val, load_layered_env_config, secret_env
 
 _ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 BINANCE_ENV_PATH = os.path.join(_ROOT_DIR, "binance_api", ".env")
-# Load Binance venue secrets from binance_api/.env first (symmetric with kraken/.env,
-# 212trading/.env, hyperliquid/.env), falling back to root .env for legacy/global keys.
-load_dotenv(BINANCE_ENV_PATH)
-load_dotenv(os.path.join(_ROOT_DIR, ".env"))
+ROOT_ENV_PATH = os.path.join(_ROOT_DIR, ".env")
 
-api_key = secret_env("BINANCE_API_KEY", "") or ""
-api_secret = secret_env("BINANCE_API_SECRET", "") or ""
+
+def _load_binance_env_map() -> dict[str, str]:
+    """Resolve Binance credentials without mutating ``os.environ`` (root .env < binance_api/.env < os.environ)."""
+    return load_layered_env_config(
+        ROOT_ENV_PATH,
+        BINANCE_ENV_PATH,
+        override_prefixes=("BINANCE_API_",),
+    )
+
+
+_BINANCE_INIT_ENV = _load_binance_env_map()
+api_key = secret_env("BINANCE_API_KEY", "", env=_BINANCE_INIT_ENV) or ""
+api_secret = secret_env("BINANCE_API_SECRET", "", env=_BINANCE_INIT_ENV) or ""
 # The Ed25519 stream key is distinct from the HMAC REST credential.
-api_key_ws = secret_env("BINANCE_API_KEY_WS", "") or ""
+api_key_ws = secret_env("BINANCE_API_KEY_WS", "", env=_BINANCE_INIT_ENV) or ""
 
 
 if not isinstance(globals().get("CredentialConfigurationError"), type) or not issubclass(
@@ -98,7 +106,8 @@ def kraken_credentials(role: str, *, values=None) -> CredentialPair:
 
 def binance_credentials(*, values=None) -> CredentialPair:
     """Resolve the Binance REST API key/secret pair (canonical source: ``binance_api/.env``)."""
-    return resolve_credential_pair((("Binance", "BINANCE_API_KEY", "BINANCE_API_SECRET"),), values=values)
+    eff_values = _load_binance_env_map() if values is None else values
+    return resolve_credential_pair((("Binance", "BINANCE_API_KEY", "BINANCE_API_SECRET"),), values=eff_values)
 
 
 def t212_credentials(*, values=None) -> CredentialPair:

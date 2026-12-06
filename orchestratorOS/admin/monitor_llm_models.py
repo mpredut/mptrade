@@ -21,7 +21,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from botcore import add_store_true_cli_args, load_dotenv, safe_float
+from botcore import add_store_true_cli_args, load_env_stack, safe_float
 from intelligence.sentiment.llm_client import LlmClient
 from intelligence.sentiment.llm_quota_router import (
     AGY_TRANSPORT_NAME,
@@ -39,7 +39,7 @@ def run_llm_model_monitor(
     notify: bool = True,
 ) -> dict[str, Any]:
     """Run one 4-hour multi-transport LLM quota/token/model check and restore healthy latency-demoted models."""
-    load_dotenv()
+    load_env_stack()
     monitor_interval_sec = resolve_latency_demotion_ttl_sec()
     # Audit catalog FIRST so `agy-bot models` refreshes the 1-hour OAuth token before live quota probing.
     catalog_audit = audit_llm_model_catalog_and_binaries(

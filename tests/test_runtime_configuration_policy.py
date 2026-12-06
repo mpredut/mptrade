@@ -37,7 +37,8 @@ def test_market_alerts_and_hyperliquid_provider_use_shared_env_stack():
     provider = (ROOT / "providers/hyperliquid_provider.py").read_text(encoding="utf-8")
     assert "load_env_stack(" in market
     assert "from dotenv import" not in market
-    assert "load_env_stack(" in provider
+    assert "load_isolated_venue_cfg(" in provider
+    assert "load_env_stack(" not in provider
     assert 'load_dotenv(os.path.join(_HL_DIR' not in provider
 
 

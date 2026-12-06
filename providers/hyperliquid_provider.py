@@ -25,8 +25,10 @@ import time
 from typing import Any, List, Optional, Sequence
 
 from botcore import (
+    bool_env,
     clean_scalar_str,
     clean_upper_scalar,
+    clone_process_env,
     ClosedPriceSeries,
     exact_nonneg_int,
     exact_pos_int,
@@ -36,7 +38,7 @@ from botcore import (
     extract_order_side,
     extract_timestamp_ms,
     is_env_defined,
-    load_env_stack,
+    load_isolated_venue_cfg,
     load_local_module,
     normalize_epoch_sec,
     normalize_side,
@@ -207,10 +209,29 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         self._client_tried = client is not None  # Avoid endless retries when the SDK is absent.
         self._spot_pair: Optional[str] = None  # Memoized, for example '@107'.
         self._env_loaded = False
+        self._venue_env: dict[str, str] = {}
 
     @property
     def name(self) -> str:
         return "Hyperliquid"
+
+    def _hl_env_map(self) -> dict[str, str]:
+        """Return isolated Hyperliquid config/secrets overlaid by explicit process env (os.environ wins)."""
+        proc_env = clone_process_env()
+        venue_env = getattr(self, "_venue_env", None)
+        if not isinstance(venue_env, dict) or not venue_env:
+            return proc_env
+        merged = dict(venue_env)
+        merged.update(proc_env)
+        return merged
+
+    def execution_enabled(self) -> bool:
+        """Return whether this provider may create a real order (os.environ then isolated hyperliquid env)."""
+        live_override = getattr(self, "_live_enabled", None)
+        if live_override is not None:
+            return _parse_bool_flag(live_override, False)
+        self._before_execution_enabled_check()
+        return bool_env(_LIVE_ENV, env=self._hl_env_map())
 
     def _before_execution_enabled_check(self) -> None:
         if (
@@ -234,34 +255,35 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
 
     # -- Lazy infrastructure. --------------------------------------------------
     def _load_env(self) -> None:
-        """Load Hyperliquid keys and address once without overwriting environment."""
+        """Load Hyperliquid keys and config into an isolated dict without mutating global ``os.environ``."""
         if self._env_loaded:
             return
         self._env_loaded = True
         try:
-            load_env_stack(os.path.join(_HL_DIR, ".env"))
+            self._venue_env = load_isolated_venue_cfg(_HL_DIR)
         except Exception as e:  # noqa: BLE001 -- Without env files, use public data only.
             print(f"[HL] _load_env failed: {e}")
 
     @staticmethod
-    def _env_account_address(client=None) -> Optional[str]:
-        """Resolve ``HL_ACCOUNT_ADDRESS`` from the environment (or an injected client fallback)."""
-        return clean_scalar_str(optional_env("HL_ACCOUNT_ADDRESS")) or (
+    def _env_account_address(client=None, *, env: Optional[dict[str, str]] = None) -> Optional[str]:
+        """Resolve ``HL_ACCOUNT_ADDRESS`` from ``env``/environment (or an injected client fallback)."""
+        return clean_scalar_str(optional_env("HL_ACCOUNT_ADDRESS", env=env)) or (
             clean_scalar_str(getattr(client, "account_address", None)) if client is not None else None
         )
 
     def _new_client(self, secret_key=None):
         """Build one consistently configured SDK client for reads or signing."""
         HLClient = _hl_client_module().HLClient
+        hl_env = self._hl_env_map()
         try:
-            mainnet = required_bool_env("HL_MAINNET")
+            mainnet = required_bool_env("HL_MAINNET", hl_env)
         except ValueError as exc:
             raise ProviderError(
                 "HL_MAINNET is mandatory and must be exactly true or false"
             ) from exc
         return HLClient(
             secret_key=secret_key,
-            account_address=self._env_account_address(),
+            account_address=self._env_account_address(env=hl_env),
             mainnet=mainnet,
         )
 
@@ -346,9 +368,9 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         had_common = "common" in sys.modules
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                load_env_stack(os.path.join(_HL_DIR, ".env"))
+                self._load_env()
                 HLClient = _hl_client_module().HLClient
-                addr = self._env_account_address()
+                addr = self._env_account_address(env=self._hl_env_map())
                 c = HLClient.public(account_address=addr, mainnet=True)
                 ss = c.info.spot_user_state(addr)
                 mid = safe_float(c.spot_mid(c.resolve_spot_pair(coin)), 0.0)
@@ -403,7 +425,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         if (c := self._hl()) is None:
             return None
         try:
-            addr = self._env_account_address()
+            addr = self._env_account_address(env=self._hl_env_map())
             if not addr:
                 return None
             user_state = _call_hl_info_read(c.info.spot_user_state, addr)
@@ -445,7 +467,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         if (c := self._hl()) is None:
             return None
         try:
-            addr = self._env_account_address()
+            addr = self._env_account_address(env=self._hl_env_map())
             if not addr:
                 return None
             user_state = _call_hl_info_read(c.info.spot_user_state, addr)
@@ -495,10 +517,11 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         c, pair = cp
         addr = None
         if _parse_bool_flag(require_addr, False):
+            hl_env = self._hl_env_map()
             addr = (
-                self._env_account_address(c)
+                self._env_account_address(c, env=hl_env)
                 if _parse_bool_flag(pass_client_to_addr, False)
-                else self._env_account_address()
+                else self._env_account_address(env=hl_env)
             )
             if not addr:
                 raise ProviderError(f"{ctx}: HL_ACCOUNT_ADDRESS missing")
@@ -898,7 +921,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
     # get_current_price and free_balance already satisfy the contract.
     def _signer(self):
         """Return a signing client or raise ProviderError when its key is absent."""
-        secret = secret_env("HL_SECRET_KEY")
+        secret = secret_env("HL_SECRET_KEY", env=self._hl_env_map())
         if not secret:
             raise ProviderError("HL_SECRET_KEY missing - HL orders cannot be signed")
         return self._new_client(secret)
@@ -932,7 +955,11 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         exch = getattr(signer, "exchange", None)
         wallet = getattr(exch, "wallet", None)
         signer_addr = clean_scalar_str(getattr(wallet, "address", None)) or ""
-        acct_addr = clean_scalar_str(getattr(exch, "account_address", None)) or self._env_account_address() or ""
+        acct_addr = (
+            clean_scalar_str(getattr(exch, "account_address", None))
+            or self._env_account_address(env=self._hl_env_map())
+            or ""
+        )
         if not signer_addr or not acct_addr:
             return {
                 "venue": "hyperliquid",
@@ -1322,7 +1349,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
     def order_by_client_id(self, symbol: str, client_order_id: str):
         """Recover a Hyperliquid spot order by CLOID when supported by the SDK."""
         self.validate_symbol(symbol)
-        c, pair, addr = self._hl(), self._pair(), self._env_account_address()
+        c, pair, addr = self._hl(), self._pair(), self._env_account_address(env=self._hl_env_map())
         if c is None or pair is None or not addr:
             raise ProviderError(
                 "order_by_client_id: client/pair/address unavailable")

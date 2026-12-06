@@ -30,6 +30,7 @@ from botcore import (
     add_store_true_cli_args,
     clean_json_value,
     evaluate_heartbeat_files_freshness,
+    json_stdout_guard,
     load_key_value_conf,
     parse_pos_cli_float,
     parse_procs_manifest,
@@ -38,13 +39,14 @@ from botcore import (
     safe_pos_int,
     _parse_bool_flag,
 )
-from cachepaths import resolve_cachedb_filepath
-from state_io import encode_json_payload, read_json_recovering, save_json_state
-from orchestratorOS.lib.technical_repair_ssot import (
-    gather_basic_os_resources,
-    gather_system_and_vpn_telemetry,
-    summarize_fleet_sensor_status,
-)
+with json_stdout_guard(__name__ == "__main__" and "--once" in sys.argv):
+    from cachepaths import resolve_cachedb_filepath
+    from state_io import encode_json_payload, read_json_recovering, save_json_state
+    from orchestratorOS.lib.technical_repair_ssot import (
+        gather_basic_os_resources,
+        gather_system_and_vpn_telemetry,
+        summarize_fleet_sensor_status,
+    )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("fleet_health_monitor")
@@ -284,8 +286,9 @@ def main() -> None:
 
     monitor = FleetHealthMonitor()
     if args.once:
-        rep = monitor.run_cycle(persist=True)
-        sys.stdout.write(encode_json_payload(asdict(rep), indent=2) + "\n")
+        with json_stdout_guard(True) as json_out:
+            rep = monitor.run_cycle(persist=True)
+        json_out.write(encode_json_payload(asdict(rep), indent=2) + "\n")
     else:
         monitor.loop(interval_seconds=args.interval)
 

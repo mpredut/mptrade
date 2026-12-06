@@ -453,7 +453,10 @@ def test_coordinator_persistence_cooldown_recovery_and_passive_sre_visibility(tm
 
 
 def test_monitor_credentials_health_cli_main_json(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(mch.botcore, "load_env_stack", lambda: None)
+    def _noisy_env_load():
+        print("[18:00:00]   .env loaded from /tmp/config.env")
+
+    monkeypatch.setattr(mch.botcore, "load_env_stack", _noisy_env_load)
     monkeypatch.setattr(
         mch,
         "run_credentials_health_check",
@@ -467,6 +470,38 @@ def test_monitor_credentials_health_cli_main_json(monkeypatch, capsys) -> None:
     )
     rc = mch.main(["--dry-run", "--json"])
     assert rc == 0
-    out = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
     assert out["status"] == "ok"
     assert out["targets"]["hyperliquid"]["remaining_days"] == 175.0
+    assert ".env loaded from /tmp/config.env" in captured.err
+
+
+def test_hyperliquid_provider_loads_venue_env_isolated_without_mutating_os_environ(tmp_path, monkeypatch) -> None:
+    import os
+    from providers import hyperliquid_provider as hp_mod
+    from providers.hyperliquid_provider import HyperliquidProvider
+
+    hl_dir = tmp_path / "hyperliquid"
+    hl_dir.mkdir()
+    (hl_dir / "config.env").write_text("HL_MAINNET=true\nSTRAT_TEST_LEAK_KEY=should_not_leak\n", encoding="utf-8")
+    (hl_dir / ".env").write_text(
+        "HL_ACCOUNT_ADDRESS=0xBf48fd0c624c1ab06FDc87F919C0A9108bD90233\n"
+        "HL_LIVE_ORDERS=true\n"
+        "NTFY_TOPIC=hl_private_topic\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hp_mod, "_HL_DIR", str(hl_dir))
+    for k in ("HL_MAINNET", "HL_ACCOUNT_ADDRESS", "HL_LIVE_ORDERS", "STRAT_TEST_LEAK_KEY"):
+        monkeypatch.delenv(k, raising=False)
+
+    prov = HyperliquidProvider()
+    prov._load_env()
+    assert prov._hl_env_map()["HL_MAINNET"] == "true"
+    assert prov._env_account_address(env=prov._hl_env_map()) == "0xBf48fd0c624c1ab06FDc87F919C0A9108bD90233"
+    assert prov.execution_enabled() is True
+    # Global os.environ must NOT be polluted by venue config.env/.env
+    assert "STRAT_TEST_LEAK_KEY" not in os.environ
+    assert "HL_ACCOUNT_ADDRESS" not in os.environ
+    assert "HL_LIVE_ORDERS" not in os.environ
+    assert os.environ.get("NTFY_TOPIC") != "hl_private_topic"

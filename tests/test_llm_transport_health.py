@@ -412,7 +412,7 @@ def test_agy_probe_reads_iso_expiry_and_monitor_audits_before_probing(qwen_prima
 
     # Monitor must call catalog audit (which refreshes agy-bot OAuth token) BEFORE probe_live_model_quota.
     call_order: list[str] = []
-    monkeypatch.setattr(monitor_llm_models, "load_dotenv", lambda *_a, **_k: None)
+    monkeypatch.setattr(monitor_llm_models, "load_env_stack", lambda *_a, **_k: None)
     monkeypatch.setattr(
         monitor_llm_models,
         "audit_llm_model_catalog_and_binaries",

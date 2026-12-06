@@ -13,13 +13,20 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 import botcore
-from botcore import add_store_true_cli_args, disable_auto_start_websockets_default, now_str, split_csv
+from botcore import (
+    add_store_true_cli_args,
+    disable_auto_start_websockets_default,
+    json_stdout_guard,
+    now_str,
+    split_csv,
+)
 
 disable_auto_start_websockets_default()
 
-from notify_engine import ntfyapi
-from providers.venue_fee_maintenance import run_venue_fee_maintenance
-from state_io import encode_json_payload
+with json_stdout_guard(__name__ == "__main__" and "--json" in sys.argv):
+    from notify_engine import ntfyapi
+    from providers.venue_fee_maintenance import run_venue_fee_maintenance
+    from state_io import encode_json_payload
 
 
 def _dispatch_maintenance_event(ev: Dict[str, Any]) -> None:
@@ -69,17 +76,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    botcore.load_env_stack()
     args = build_cli_parser().parse_args(argv)
     venues = list(split_csv(args.venue, lower=True)) if args.venue else None
-    result = run_venue_fee_maintenance(
-        venues=venues,
-        force=bool(args.force),
-        dry_run=bool(args.dry_run),
-        event_handler=None if args.dry_run else _dispatch_maintenance_event,
-    )
+    with json_stdout_guard(bool(args.json)) as json_out:
+        botcore.load_env_stack()
+        result = run_venue_fee_maintenance(
+            venues=venues,
+            force=bool(args.force),
+            dry_run=bool(args.dry_run),
+            event_handler=None if args.dry_run else _dispatch_maintenance_event,
+        )
     if args.json:
-        sys.stdout.write(encode_json_payload(result, indent=2, sort_keys=True) + "\n")
+        json_out.write(encode_json_payload(result, indent=2, sort_keys=True) + "\n")
     else:
         status = result.get("status")
         if status != "not_due" or args.force:

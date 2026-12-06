@@ -70,6 +70,7 @@ from core.lock import (  # noqa: E402
     _HAVE_FCNTL,
     _LOCKS,
     _LOG_LOCK,
+    json_stdout_guard,
     log,
     now_str,
     single_instance,
