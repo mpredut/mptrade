@@ -7162,6 +7162,11 @@ def test_ai_guard_lane_and_symbol_risk_budget_pure():
 
 
 def _lane_intent(side, *, conf, px, usd=1000.0, **extra):
+    plan_defaults = (
+        {"invalidation_px": round(px * 0.96, 2), "target_px": round(px * 1.08, 2)}
+        if str(side).upper() == "BUY"
+        else {}
+    )
     return {
         "id": f"lane_{side.lower()}_{int(conf * 100)}_{int(px)}_{len(extra)}",
         "decision": side,
@@ -7173,6 +7178,7 @@ def _lane_intent(side, *, conf, px, usd=1000.0, **extra):
         "suggested_notional_usd": usd,
         "status": "PENDING",
         "thesis": "lane test",
+        **plan_defaults,
         **extra,
     }
 
@@ -7535,6 +7541,7 @@ def test_risk_budget_does_not_count_the_resting_bids_an_ai_buy_replaces(temp_wor
     with nav, patch.object(gw, "_dispatch_notify", return_value=True):
         rec = gw.submit(
             {"decision": "BUY", "symbol": "TAOUSDC", "venue": "binance", "order_type": "LIMIT", "limit_price": 140.1,
+             "invalidation_px": 134.0, "target_px": 152.0,
              "suggested_notional_usd": 400.0, "confidence": 0.95, "cancel_order_ids": ["733775933"]},
             source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"TAOUSDC": inst},
         )
@@ -7586,7 +7593,14 @@ def test_bot_orders_are_cancelled_only_by_an_urgent_ai_stop_loss(temp_workspace)
     assert "canceled_prior_open_orders" not in rec and rec["bot_cancel_denied"] == ["bot_sell_hi", "bot_sell_lo"]
 
     # A BUY never touches a bot bid, even a lower and very sure one
-    buy = {"decision": "BUY", "order_type": "LIMIT", "suggested_notional_usd": 300.0, "cancel_bot_open_orders": True}
+    buy = {
+        "decision": "BUY",
+        "order_type": "LIMIT",
+        "invalidation_px": 75000.0,
+        "target_px": 84000.0,
+        "suggested_notional_usd": 300.0,
+        "cancel_bot_open_orders": True,
+    }
     rec = _submit({**buy, "limit_price": 78000.0, "confidence": 0.95})
     assert rec["status"] == "EXECUTED" and "canceled_prior_open_orders" not in rec
     assert rec["bot_cancel_denied"] == ["bot_buy_hi", "bot_buy_lo"]
@@ -7702,3 +7716,529 @@ def test_audit_submit_unknown_reason_placeholder_falls_back_to_failure_reason():
         assert _apply_failed_intent_audit_record(intent, rec) is True
         assert intent["status"] == "SUBMIT_UNKNOWN"
         assert intent["execution_payload"]["reason"] == "http_timeout"
+
+
+def test_p1_audit_regressions_budget_partial_fill_invalid_plan_gate_read_and_retry_filter(
+    temp_workspace, tmp_path, monkeypatch
+):
+    """End-to-end regressions for all 5 P1 execution & risk audit findings:
+    1. replace_open_orders=True + cancel_order_ids credits only the explicitly targeted orders that get canceled.
+    2. Risk budget uses remaining qty for partially filled resting/replaced BUY orders and fails closed on open_orders() errors.
+    3. BUY intents with geometrically invalid target_px or invalidation_px are rejected (incl. override lane), not stripped.
+    4. G_PROF history read failures propagate as gate_unavailable through real Instrument.probe_entry_gates (fail-closed BUY at conf=0.93).
+    5. Targeted cancel with a missing ID keeps unrelated retry records and enforces target ID + actor + side per record.
+    """
+    import order_guard
+    import order_retry
+    from instrument import Instrument
+    from providers.ohlc_utils import ProviderError
+
+    ws, _ = temp_workspace
+
+    # --- 1. Budget credit aligns with cancel_order_ids when replace_open_orders=True ---
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+    gw.risk_budget_nav_pct = 45.0
+    inst = _make_mock_inst(symbol="BTCUSDC", price=50000.0, free_balance=5000.0, place_return={"orderId": "new_1", "status": "NEW"})
+    inst.probe_entry_gates.return_value = None
+    inst.orders.return_value = [{"orderId": "f_high", "side": "BUY", "price": "52000", "executedQty": "0.001", "time": 1}]
+    inst.open_orders.return_value = [
+        {"orderId": "ai_300", "clientOrderId": "AI_ord_300", "side": "BUY", "price": "50000", "origQty": "0.006", "executedQty": "0"},
+        {"orderId": "ai_700", "clientOrderId": "AI_ord_700", "side": "BUY", "price": "50000", "origQty": "0.014", "executedQty": "0"},
+    ]
+    nav_1000 = patch(
+        "orchestratorTrade.autonomous_intent_gateway.load_and_evaluate_nav_drawdown",
+        return_value={"current_nav_usd": 1000.0},
+    )
+    with nav_1000, patch.object(gw, "_dispatch_notify", return_value=True):
+        rec1 = gw.submit(
+            {
+                "decision": "BUY",
+                "symbol": "BTCUSDC",
+                "venue": "binance",
+                "order_type": "LIMIT",
+                "limit_price": 49900.0,
+                "invalidation_px": 48000.0,
+                "target_px": 53000.0,
+                "suggested_notional_usd": 800.0,
+                "confidence": 0.88,
+                "replace_open_orders": True,
+                "cancel_order_ids": ["ai_300"],
+                "thesis": "swap only ai_300",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"BTCUSDC": inst},
+        )
+    assert rec1["status"] == "EXECUTED"
+    assert rec1["clamped_notional_usd"] == pytest.approx(300.0)
+    assert rec1["canceled_prior_open_orders"] == ["ai_300"]
+    inst.cancel_order.assert_called_once_with("ai_300")
+
+    # --- 2. Partial fill remaining qty & fail-closed open_orders() read ---
+    partial_fill = [{"orderId": "pf_1", "side": "BUY", "price": "50000", "executedQty": "0.002", "time": 1}]
+    partial_open = [
+        {"orderId": "pf_1", "clientOrderId": "AI_pf_1", "side": "BUY", "price": "50000", "origQty": "0.02", "executedQty": "0.002"}
+    ]
+    b_partial = order_guard.compute_symbol_risk_budget(partial_fill, partial_open, 49500.0, 1000.0, 45.0)
+    assert b_partial["used_usd"] == pytest.approx(1000.0)  # $100 filled + $900 remaining, not $100 + $100
+    assert b_partial["left_usd"] == 0.0
+    mostly_filled = [{"orderId": "pf_2", "side": "BUY", "price": "50000", "origQty": "0.02", "executedQty": "0.018"}]
+    b_rep = order_guard.compute_symbol_risk_budget(
+        [{"orderId": "pf_2", "side": "BUY", "price": "50000", "executedQty": "0.018", "time": 1}],
+        [],
+        49500.0,
+        1000.0,
+        45.0,
+        replaced_buys=mostly_filled,
+    )
+    assert b_rep["replaced_usd"] == pytest.approx(100.0) and b_rep["left_usd"] == pytest.approx(100.0)
+
+    inst2 = _make_mock_inst(symbol="BTCUSDC", price=49500.0, free_balance=5000.0, place_return={"orderId": "bad", "status": "NEW"})
+    inst2.probe_entry_gates.return_value = None
+    inst2.orders.return_value = partial_fill
+    inst2.open_orders.return_value = partial_open
+    with nav_1000, patch.object(gw, "_dispatch_notify", return_value=True):
+        rec2a = gw.submit(
+            {
+                "decision": "BUY",
+                "symbol": "BTCUSDC",
+                "venue": "binance",
+                "order_type": "LIMIT",
+                "limit_price": 49500.0,
+                "invalidation_px": 47500.0,
+                "target_px": 53000.0,
+                "suggested_notional_usd": 250.0,
+                "confidence": 0.88,
+                "thesis": "partial fill exposure test",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"BTCUSDC": inst2},
+        )
+    assert rec2a["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec2a["circuit_breaker_reason"].startswith("ai_risk_budget_exhausted(")
+    inst2.place.assert_not_called()
+
+    inst2.open_orders.side_effect = RuntimeError("venue timeout")
+    with nav_1000, patch.object(gw, "_dispatch_notify", return_value=True):
+        rec2b = gw.submit(
+            {
+                "decision": "BUY",
+                "symbol": "BTCUSDC",
+                "venue": "binance",
+                "order_type": "LIMIT",
+                "limit_price": 49500.0,
+                "invalidation_px": 47500.0,
+                "target_px": 53000.0,
+                "suggested_notional_usd": 250.0,
+                "confidence": 0.88,
+                "thesis": "failed open_orders scan test",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"BTCUSDC": inst2},
+        )
+    assert rec2b["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec2b["circuit_breaker_reason"] == "ai_risk_budget_unavailable(BTCUSDC@binance)"
+    inst2.place.assert_not_called()
+
+    # --- 3. BUY with invalid target_px or invalidation_px is rejected (incl. override lane) ---
+    inst3 = _make_mock_inst(symbol="BTCUSDC", price=49900.0, free_balance=5000.0, place_return={"orderId": "o3", "status": "NEW"})
+    inst3.probe_entry_gates.return_value = "profit_guard"
+    inst3.orders.return_value = []
+    inst3.open_orders.return_value = []
+    nav_100k = patch(
+        "orchestratorTrade.autonomous_intent_gateway.load_and_evaluate_nav_drawdown",
+        return_value={"current_nav_usd": 100000.0},
+    )
+    for bad_plan in (
+        {"limit_price": 49900.0, "target_px": 49800.0, "confidence": 0.95},
+        {"limit_price": 49900.0, "invalidation_px": 49950.0, "target_px": 52000.0, "confidence": 0.88},
+        {"order_type": "MARKET", "invalidation_px": 49950.0, "target_px": 52000.0, "confidence": 0.95},
+    ):
+        with nav_100k, patch.object(gw, "_dispatch_notify", return_value=True):
+            rec3 = gw.submit(
+                {
+                    "decision": "BUY",
+                    "symbol": "BTCUSDC",
+                    "venue": "binance",
+                    "order_type": bad_plan.get("order_type", "LIMIT"),
+                    "suggested_notional_usd": 300.0,
+                    "thesis": "invalid plan test",
+                    **bad_plan,
+                },
+                source="auto_cryptotrade_executor",
+                max_mode="enforce",
+                instruments_map={"BTCUSDC": inst3},
+            )
+        assert rec3["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+        assert "ai_invalid_trade_plan" in rec3["circuit_breaker_reason"]
+    inst3.place.assert_not_called()
+
+    # --- 4. Real Instrument.probe_entry_gates preserves history failure as gate_unavailable ---
+    class _BrokenHistoryProvider:
+        name = "binance"
+
+        def validate_symbol(self, symbol):
+            return None
+
+        def get_orders(self, symbol, side, since_s):
+            raise ProviderError("history backend down")
+
+        def get_current_price(self, symbol):
+            return 50000.0
+
+        def free_balance(self, asset):
+            return 5000.0 if asset == "USDC" else 1.0
+
+        def open_orders(self, symbol):
+            return []
+
+    broken_prov = _BrokenHistoryProvider()
+    real_inst = Instrument(
+        name="BINANCE_BTC",
+        symbol="BTCUSDC",
+        provider="binance",
+        base="BTC",
+        quote="USDC",
+        api=SimpleNamespace(provider_by_name=lambda _name=None: broken_prov),
+    )
+    with patch.object(real_inst, "_short_trend_defers", return_value=False), \
+         patch.object(order_guard, "get_profit_guard_mode_cfg", return_value="dynamic"):
+        assert real_inst.probe_entry_gates("BUY", 49900.0, spot_price=50000.0) == "gate_unavailable"
+        assert real_inst.probe_entry_gates("SELL", 50100.0, spot_price=50000.0) == "gate_unavailable"
+        with patch.object(broken_prov, "get_orders", return_value=None):
+            assert real_inst.probe_entry_gates("BUY", 49900.0, spot_price=50000.0) == "gate_unavailable"
+        with nav_100k, patch.object(gw, "_dispatch_notify", return_value=True), \
+             patch.object(real_inst, "orders", return_value=[]), \
+             patch.object(real_inst, "place", return_value={"orderId": "should_not_run", "status": "NEW"}) as mock_place:
+            rec4_buy = gw.process_intent(
+                _lane_intent("BUY", conf=0.93, px=49900.0, usd=300.0),
+                instruments_map={"BTCUSDC": real_inst},
+            )
+            assert rec4_buy["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+            assert "gate_unavailable" in rec4_buy["circuit_breaker_reason"]
+            mock_place.assert_not_called()
+
+            rec4_sell = gw.process_intent(
+                _lane_intent("SELL", conf=0.93, px=50100.0, usd=300.0),
+                instruments_map={"BTCUSDC": real_inst},
+            )
+            assert rec4_sell["status"] == "EXECUTED"
+            assert rec4_sell["guard_lane"] == "gate_read_failure"
+            mock_place.assert_called_once()
+
+    # --- 5. Targeted cancel with missing ID preserves unrelated retry records and enforces side/actor per record ---
+    q_path = str(tmp_path / "order_retry_p1.jsonl")
+    monkeypatch.setattr(order_retry, "QUEUE_FILE", q_path)
+    monkeypatch.setattr(order_retry, "resolve_queue_filepath", lambda p=None: q_path)
+    seed_records = [
+        {"id": "rec_bot_buy", "symbol": "BTCUSDC", "provider_name": "binance", "side": "BUY", "lifecycle": "submit_pending", "order_id": "o_bot_buy", "prefix": "TO", "qty": 0.01, "price": 49000.0, "created_at": 1.0, "next_retry_at": 2.0, "expires_at": 9999999999.0},
+        {"id": "rec_bot_sell", "symbol": "BTCUSDC", "provider_name": "binance", "side": "SELL", "lifecycle": "submit_pending", "order_id": "o_bot_sell", "prefix": "TO", "qty": 0.01, "price": 52000.0, "created_at": 1.0, "next_retry_at": 2.0, "expires_at": 9999999999.0},
+        {"id": "rec_ai_buy", "symbol": "BTCUSDC", "provider_name": "binance", "side": "BUY", "lifecycle": "submit_pending", "order_id": "o_ai_buy", "prefix": "AI", "place_kwargs": {"client_order_id": "AI_buy_1"}, "qty": 0.01, "price": 48500.0, "created_at": 1.0, "next_retry_at": 2.0, "expires_at": 9999999999.0},
+        {"id": "rec_bot_buy_hit", "symbol": "BTCUSDC", "provider_name": "binance", "side": "BUY", "lifecycle": "awaiting_cancel", "replaces_order_id": "missing_999", "replaces_original_qty": 0.01, "prefix": "MO", "qty": 0.01, "price": 48000.0, "created_at": 1.0, "next_retry_at": 2.0, "expires_at": 9999999999.0},
+        {"id": "rec_bot_sell_hit", "symbol": "BTCUSDC", "provider_name": "binance", "side": "SELL", "lifecycle": "awaiting_cancel", "replaces_order_id": "missing_999", "replaces_original_qty": 0.01, "prefix": "MO", "qty": 0.01, "price": 51000.0, "created_at": 1.0, "next_retry_at": 2.0, "expires_at": 9999999999.0},
+    ]
+    with open(q_path, "w", encoding="utf-8") as fh:
+        for r in seed_records:
+            fh.write(json.dumps(r) + "\n")
+
+    inst5 = SimpleNamespace(
+        symbol="BTCUSDC",
+        base="BTC",
+        quote="USDC",
+        provider_name="binance",
+        _provider=SimpleNamespace(
+            name="binance",
+            get_current_price=lambda _s: 50000.0,
+            free_balance=lambda _a: 1.0,
+        ),
+        open_orders=lambda: [],
+        cancel_order=lambda _oid: True,
+        order_status=lambda _oid: None,
+        orders=lambda _side, _win: [],
+        probe_entry_gates=lambda *_a, **_kw: None,
+        place=lambda **_kw: {"orderId": "sl_5", "status": "NEW"},
+    )
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        rec5 = gw.submit(
+            {
+                "decision": "SELL",
+                "symbol": "BTCUSDC",
+                "venue": "binance",
+                "order_type": "LIMIT",
+                "limit_price": 49900.0,
+                "suggested_notional_usd": 300.0,
+                "confidence": 0.95,
+                "urgency": "HIGH",
+                "cancel_order_ids": ["missing_999"],
+                "thesis": "urgent stop-loss with missing target id",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"BTCUSDC": inst5},
+        )
+    assert rec5["status"] == "EXECUTED"
+    remaining_ids = {r["id"] for r in order_retry.load_all()}
+    assert remaining_ids == {"rec_bot_buy", "rec_bot_sell", "rec_ai_buy", "rec_bot_buy_hit"}
+
+
+def test_p1_followup_post_cancel_budget_credit_mandatory_crypto_buy_plan_and_venue_scoped_cancel(
+    temp_workspace, tmp_path, monkeypatch
+):
+    """End-to-end regressions for the 3 follow-up P1 findings:
+    1. Post-cancel risk budget credits ONLY the confirmed canceled remaining notional (handles partial fill before cancel,
+       cancel response reporting partial fill, and order disappearing between reads without cancel).
+    2. Crypto AI BUYs reject null/omitted, 0, and non-numeric ('unknown') target_px / invalidation_px on both guarded
+       and override lanes, and prompt JSON schema examples show numeric levels matching limit_price.
+    3. Confirmed CANCEL resolves accepted/awaiting_cancel trackers scoped by venue (no Binance->Hyperliquid cross-venue
+       wipe or bogus CANCELED audit event), and a failed open_orders scan aborts without discarding targeted retry records.
+    """
+    from providers.execution_audit import ExecutionAudit
+
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+    gw.risk_budget_nav_pct = 45.0
+
+    nav_1000 = patch(
+        "orchestratorTrade.autonomous_intent_gateway.load_and_evaluate_nav_drawdown",
+        return_value={"current_nav_usd": 1000.0},
+    )
+
+    # --- 1A. Partial fill between pre-cancel budget read ($300) and cancel scan ($100) clamps new BUY to $100 ---
+    # open_orders() call order: (1) dup check, (2) pre-cancel risk budget, (3) cancel scan, (4) post-cancel risk budget
+    open_seq_1a = [
+        [{"orderId": "ai_300", "clientOrderId": "AI_ord_300", "side": "BUY", "price": "50000", "origQty": "0.006", "executedQty": "0"}],
+        [{"orderId": "ai_300", "clientOrderId": "AI_ord_300", "side": "BUY", "price": "50000", "origQty": "0.006", "executedQty": "0"}],
+        [{"orderId": "ai_300", "clientOrderId": "AI_ord_300", "side": "BUY", "price": "50000", "origQty": "0.006", "executedQty": "0.004"}],
+        [],
+    ]
+    inst_1a = _make_mock_inst(symbol="BTCUSDC", price=50000.0, free_balance=5000.0, place_return={"orderId": "new_1a", "status": "NEW"})
+    inst_1a.probe_entry_gates.return_value = None
+    inst_1a.orders.return_value = [{"orderId": "f_over", "side": "BUY", "price": "52000", "executedQty": "0.01", "time": 1}]
+    inst_1a.open_orders.side_effect = lambda: list(open_seq_1a.pop(0)) if open_seq_1a else []
+    with nav_1000, patch.object(gw, "_dispatch_notify", return_value=True):
+        rec_1a = gw.submit(
+            {
+                "decision": "BUY",
+                "symbol": "BTCUSDC",
+                "venue": "binance",
+                "order_type": "LIMIT",
+                "limit_price": 49900.0,
+                "invalidation_px": 48000.0,
+                "target_px": 53000.0,
+                "suggested_notional_usd": 300.0,
+                "confidence": 0.88,
+                "replace_open_orders": True,
+                "thesis": "partial fill between reads probe",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"BTCUSDC": inst_1a},
+        )
+    assert rec_1a["status"] == "EXECUTED"
+    assert rec_1a["clamped_notional_usd"] == pytest.approx(100.0)
+    assert inst_1a.place.call_args.kwargs["qty"] == pytest.approx(100.0 / 49900.0)
+
+    # --- 1B. Old order disappears between pre-cancel read and cancel scan -> ZERO credit, BLOCKED, no place/cancel ---
+    open_seq_1b = [
+        [{"orderId": "ai_gone", "clientOrderId": "AI_ord_gone", "side": "BUY", "price": "50000", "origQty": "0.006", "executedQty": "0"}],
+        [{"orderId": "ai_gone", "clientOrderId": "AI_ord_gone", "side": "BUY", "price": "50000", "origQty": "0.006", "executedQty": "0"}],
+        [],
+        [],
+    ]
+    inst_1b = _make_mock_inst(symbol="BTCUSDC", price=50000.0, free_balance=5000.0, place_return={"orderId": "bad_1b", "status": "NEW"})
+    inst_1b.probe_entry_gates.return_value = None
+    inst_1b.orders.return_value = [{"orderId": "f_over", "side": "BUY", "price": "52000", "executedQty": "0.01", "time": 1}]
+    inst_1b.open_orders.side_effect = lambda: list(open_seq_1b.pop(0)) if open_seq_1b else []
+    with nav_1000, patch.object(gw, "_dispatch_notify", return_value=True):
+        rec_1b = gw.submit(
+            {
+                "decision": "BUY",
+                "symbol": "BTCUSDC",
+                "venue": "binance",
+                "order_type": "LIMIT",
+                "limit_price": 49800.0,
+                "invalidation_px": 48000.0,
+                "target_px": 53000.0,
+                "suggested_notional_usd": 300.0,
+                "confidence": 0.88,
+                "replace_open_orders": True,
+                "thesis": "disappeared order probe",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"BTCUSDC": inst_1b},
+        )
+    assert rec_1b["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec_1b["circuit_breaker_reason"].startswith("ai_risk_budget_exhausted(")
+    inst_1b.cancel_order.assert_not_called()
+    inst_1b.place.assert_not_called()
+
+    # --- 1C. Cancel response dict reporting updated executedQty also tightens confirmed credit ($300 -> $100) ---
+    open_seq_1c = [
+        [{"orderId": "ai_resp", "clientOrderId": "AI_ord_resp", "side": "BUY", "price": "50000", "origQty": "0.006", "executedQty": "0"}],
+        [{"orderId": "ai_resp", "clientOrderId": "AI_ord_resp", "side": "BUY", "price": "50000", "origQty": "0.006", "executedQty": "0"}],
+        [{"orderId": "ai_resp", "clientOrderId": "AI_ord_resp", "side": "BUY", "price": "50000", "origQty": "0.006", "executedQty": "0"}],
+        [],
+    ]
+    inst_1c = _make_mock_inst(symbol="BTCUSDC", price=50000.0, free_balance=5000.0, place_return={"orderId": "new_1c", "status": "NEW"})
+    inst_1c.probe_entry_gates.return_value = None
+    inst_1c.orders.return_value = [{"orderId": "f_over", "side": "BUY", "price": "52000", "executedQty": "0.01", "time": 1}]
+    inst_1c.open_orders.side_effect = lambda: list(open_seq_1c.pop(0)) if open_seq_1c else []
+    inst_1c.cancel_order.return_value = {
+        "orderId": "ai_resp",
+        "origQty": "0.006",
+        "executedQty": "0.004",
+        "status": "CANCELED",
+    }
+    with nav_1000, patch.object(gw, "_dispatch_notify", return_value=True):
+        rec_1c = gw.submit(
+            {
+                "decision": "BUY",
+                "symbol": "BTCUSDC",
+                "venue": "binance",
+                "order_type": "LIMIT",
+                "limit_price": 49700.0,
+                "invalidation_px": 48000.0,
+                "target_px": 53000.0,
+                "suggested_notional_usd": 300.0,
+                "confidence": 0.88,
+                "replace_open_orders": True,
+                "thesis": "cancel response partial fill probe",
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"BTCUSDC": inst_1c},
+        )
+    assert rec_1c["status"] == "EXECUTED"
+    assert rec_1c["clamped_notional_usd"] == pytest.approx(100.0)
+
+    # --- 2. Override-lane crypto BUYs with null/missing, target_px=0, or invalidation_px='unknown' are all rejected ---
+    inst_2 = _make_mock_inst(symbol="BTCUSDC", price=50000.0, free_balance=5000.0, place_return={"orderId": "bad_2", "status": "NEW"})
+    inst_2.probe_entry_gates.return_value = "profit_guard"
+    inst_2.orders.return_value = []
+    inst_2.open_orders.return_value = []
+    nav_100k = patch(
+        "orchestratorTrade.autonomous_intent_gateway.load_and_evaluate_nav_drawdown",
+        return_value={"current_nav_usd": 100000.0},
+    )
+    for bad_levels, expected_prefix in (
+        ({"invalidation_px": None, "target_px": None}, "ai_missing_trade_plan"),
+        ({"invalidation_px": 48000.0, "target_px": 0}, "ai_invalid_trade_plan"),
+        ({"invalidation_px": "unknown", "target_px": 54000.0}, "ai_invalid_trade_plan"),
+        ({"invalidation_px": None, "target_px": 54000.0}, "ai_missing_trade_plan"),
+    ):
+        with nav_100k, patch.object(gw, "_dispatch_notify", return_value=True):
+            rec_2 = gw.submit(
+                {
+                    "decision": "BUY",
+                    "symbol": "BTCUSDC",
+                    "venue": "binance",
+                    "order_type": "LIMIT",
+                    "limit_price": 49900.0,
+                    "suggested_notional_usd": 300.0,
+                    "confidence": 0.95,
+                    "thesis": "override missing/malformed plan probe",
+                    **bad_levels,
+                },
+                source="auto_cryptotrade_executor",
+                max_mode="enforce",
+                instruments_map={"BTCUSDC": inst_2},
+            )
+        assert rec_2["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+        assert rec_2["circuit_breaker_reason"].startswith(expected_prefix)
+    inst_2.place.assert_not_called()
+
+    # Prompt schema examples show numeric invalidation_px & target_px matching limit_price (not null)
+    p_crypto = build_supervisor_prompt(
+        SimpleNamespace(),
+        LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0),
+        topic_spec("auto_cryptotrade_executor"),
+    )
+    assert '"invalidation_px": 57800.0, "target_px": 62500.0' in p_crypto
+    assert '"invalidation_px": null' not in p_crypto
+    p_eq = build_supervisor_prompt(
+        SimpleNamespace(),
+        LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0),
+        topic_spec("auto_sharetrade_executor"),
+    )
+    assert '"invalidation_px": 144.0, "target_px": 162.0' in p_eq
+
+    # --- 3A. Cross-venue cancel BTCUSDC/42 on Binance must NOT delete Hyperliquid records or audit HL CANCELED ---
+    q_path = str(tmp_path / "order_retry_p1_followup.jsonl")
+    monkeypatch.setattr(order_retry, "QUEUE_FILE", q_path)
+    monkeypatch.setattr(order_retry, "resolve_queue_filepath", lambda p=None: q_path)
+    audit_events: list[dict] = []
+
+    class _SpyAudit:
+        def record(self, event, **fields):
+            audit_events.append({"event": event, **fields})
+
+    monkeypatch.setattr(order_retry, "ExecutionAudit", _SpyAudit)
+    cross_venue_records = [
+        {"id": "bn_acc_42", "symbol": "BTCUSDC", "provider_name": "binance", "side": "BUY", "lifecycle": "accepted", "order_id": "42", "qty": 0.01, "price": 50000.0, "created_at": 1.0},
+        {"id": "hl_acc_42", "symbol": "BTCUSDC", "provider_name": "hyperliquid", "side": "BUY", "lifecycle": "accepted", "order_id": "42", "qty": 0.01, "price": 50000.0, "created_at": 1.0},
+        {"id": "hl_wait_42", "symbol": "BTCUSDC", "provider_name": "hyperliquid", "side": "BUY", "lifecycle": "awaiting_cancel", "replaces_order_id": "42", "replaces_original_qty": 0.01, "qty": 0.01, "price": 49500.0, "created_at": 1.0},
+    ]
+    with open(q_path, "w", encoding="utf-8") as fh:
+        for r in cross_venue_records:
+            fh.write(json.dumps(r) + "\n")
+
+    inst_bn_42 = SimpleNamespace(
+        symbol="BTCUSDC",
+        base="BTC",
+        quote="USDC",
+        provider_name="binance",
+        open_orders=lambda: [{"orderId": "42", "clientOrderId": "AI_bn_42", "side": "BUY", "price": "50000", "origQty": "0.01"}],
+        cancel_order=lambda _oid: True,
+        order_status=lambda _oid: None,
+    )
+    canceled_bn = cancel_existing_ai_open_orders(inst_bn_42, "BUY", target_order_ids=["42"])
+    assert canceled_bn == ["42"]
+    remaining_3a = {r["id"] for r in order_retry.load_all()}
+    assert remaining_3a == {"hl_acc_42", "hl_wait_42"}
+    assert len(audit_events) == 1
+    assert audit_events[0]["venue"] == "binance" and audit_events[0]["venue_status"] == "CANCELED"
+
+    # --- 3B. Failed open_orders scan aborts replacement WITHOUT discarding targeted retry record ---
+    retry_rec_3b = {
+        "id": "bn_retry_target",
+        "symbol": "BTCUSDC",
+        "provider_name": "binance",
+        "side": "BUY",
+        "lifecycle": "submit_pending",
+        "order_id": "target_777",
+        "prefix": "AI",
+        "place_kwargs": {"client_order_id": "AI_target_777"},
+        "qty": 0.01,
+        "price": 49000.0,
+        "created_at": 1.0,
+        "next_retry_at": 2.0,
+        "expires_at": 9999999999.0,
+    }
+    with open(q_path, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(retry_rec_3b) + "\n")
+
+    inst_scan_fail = SimpleNamespace(
+        symbol="BTCUSDC",
+        base="BTC",
+        quote="USDC",
+        provider_name="binance",
+        open_orders=lambda: (_ for _ in ()).throw(RuntimeError("open_orders timeout")),
+        cancel_order=lambda _oid: True,
+        order_status=lambda _oid: None,
+    )
+    scan_errs: list[str] = []
+    canceled_fail = cancel_existing_ai_open_orders(
+        inst_scan_fail,
+        "BUY",
+        target_order_ids=["target_777"],
+        scan_errors=scan_errs,
+    )
+    assert canceled_fail == []
+    assert scan_errs and "open_orders timeout" in scan_errs[0]
+    assert [r["id"] for r in order_retry.load_all()] == ["bn_retry_target"]
+

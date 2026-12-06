@@ -172,8 +172,10 @@ from providers.intent_telemetry import (
 )
 from providers.order_id_context import (
     ScopedOrderIdSet,
+    evaluate_order_cancel_policy,
     extract_client_order_id,
     is_unresolved_order_owner,
+    normalize_cancel_target_ids,
     resolve_order_actor,
     resolve_order_owner,
 )
@@ -524,12 +526,16 @@ class AutonomousIntentGateway:
         venue: str = "",
         confidence: float = 0.0,
         all_intents: Optional[List[Dict[str, Any]]] = None,
+        replaced_buys_override: Optional[List[Dict[str, Any]]] = None,
+        exclude_open_order_ids: Optional[set[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Per-symbol 24h add budget from every buyer's fills, resting bids and the live unified NAV (None = unavailable).
 
         Resting BUY orders the intent replaces are not counted as used: its explicit ``cancel_order_ids``, its own
         bids under ``replace_open_orders`` and bot bids under ``cancel_bot_open_orders``; a bot/operator order
-        only when the replace-only rule lets this intent preempt it.
+        only when the replace-only rule lets this intent preempt it. When ``replaced_buys_override`` is provided
+        (post-cancel confirmation), only those confirmed canceled BUY snapshots are credited and
+        ``exclude_open_order_ids`` are excluded from resting open orders to avoid stale-cache double-counting.
         """
         try:
             raw_open = inst.open_orders()
@@ -544,35 +550,47 @@ class AutonomousIntentGateway:
                 o for o in raw_open
                 if isinstance(o, dict) and normalize_side(extract_order_side(o)) == "BUY"
             ]
-            replaced_buys: List[Dict[str, Any]] = []
-            if isinstance(intent, dict) and open_buys:
-                named = set(extract_intent_cancel_order_ids(intent))
-                named_lc = {x.lower() for x in named}
-                own = _parse_bool_flag(intent.get("replace_open_orders"), False)
-                bots = _parse_bool_flag(intent.get("cancel_bot_open_orders"), False)
-                may_preempt = self._build_non_ai_cancel_filter(symbol, venue, "BUY", price, confidence, "NORMAL")
-                # Venues that rewrite the client order ID (Hyperliquid, Kraken) identify an AI order by its order ID.
-                known_ai_oids = collect_known_ai_order_ids(all_intents or [], venue=venue, symbol=symbol)
-                for o in open_buys:
-                    oid_s = str(extract_order_id(o, default="") or "")
-                    coid_s = str(extract_client_order_id(o, default="") or "")
-                    if not (oid_s or coid_s):
-                        continue
-                    is_ai = resolve_order_actor(o, known_ai_order_ids=known_ai_oids, venue=venue, symbol=symbol) == "AI"
-                    if named:
-                        # Mirrors cancel_existing_ai_open_orders: explicit cancel_order_ids narrows cancellation to listed IDs only.
-                        is_named = bool(
-                            (oid_s and oid_s.lower() in named_lc) or (coid_s and coid_s.lower() in named_lc)
-                        )
-                        if not is_named:
+            if replaced_buys_override is not None:
+                excl_lc = {x.lower() for x in (exclude_open_order_ids or set()) if x}
+                replaced_buys = [
+                    o for o in replaced_buys_override
+                    if isinstance(o, dict) and normalize_side(extract_order_side(o)) == "BUY"
+                ]
+                remaining_open_buys = [
+                    o for o in open_buys
+                    if not (
+                        ((oid_s := extract_order_id(o, default="") or "") and oid_s.lower() in excl_lc)
+                        or ((coid_s := extract_client_order_id(o, default="") or "") and coid_s.lower() in excl_lc)
+                    )
+                ]
+            else:
+                replaced_buys = []
+                if isinstance(intent, dict) and open_buys:
+                    named_lc = normalize_cancel_target_ids(extract_intent_cancel_order_ids(intent))
+                    own = _parse_bool_flag(intent.get("replace_open_orders"), False)
+                    bots = _parse_bool_flag(intent.get("cancel_bot_open_orders"), False)
+                    may_preempt = self._build_non_ai_cancel_filter(symbol, venue, "BUY", price, confidence, "NORMAL")
+                    # Venues that rewrite the client order ID (Hyperliquid, Kraken) identify an AI order by its order ID.
+                    known_ai_oids = collect_known_ai_order_ids(all_intents or [], venue=venue, symbol=symbol)
+                    for o in open_buys:
+                        oid_s = extract_order_id(o, default="") or ""
+                        coid_s = extract_client_order_id(o, default="") or ""
+                        if not (oid_s or coid_s):
                             continue
-                        if is_ai or (may_preempt is None or may_preempt(o, "BUY")):
+                        is_ai = resolve_order_actor(o, known_ai_order_ids=known_ai_oids, venue=venue, symbol=symbol) == "AI"
+                        allowed, _, _ = evaluate_order_cancel_policy(
+                            o,
+                            order_side="BUY",
+                            candidate_refs=(oid_s, coid_s),
+                            is_ai_order=is_ai,
+                            targeted_lc=named_lc or None,
+                            allow_ai=bool(named_lc) or own,
+                            include_bot_orders=bool(named_lc) or bots,
+                            non_ai_cancel_filter=may_preempt,
+                        )
+                        if allowed:
                             replaced_buys.append(o)
-                    elif is_ai:
-                        if own:
-                            replaced_buys.append(o)
-                    elif bots and (may_preempt is None or may_preempt(o, "BUY")):
-                        replaced_buys.append(o)
+                remaining_open_buys = [o for o in open_buys if not any(o is r for r in replaced_buys)]
             filled_buys = inst.orders("BUY", 86400.0)
             if not isinstance(filled_buys, (list, tuple)):
                 logger.warning(
@@ -586,7 +604,7 @@ class AutonomousIntentGateway:
             ).get("current_nav_usd")
             return compute_symbol_risk_budget(
                 filled_buys,
-                [o for o in open_buys if not any(o is r for r in replaced_buys)],
+                remaining_open_buys,
                 price,
                 nav_usd,
                 getattr(self, "risk_budget_nav_pct", DEFAULT_RISK_BUDGET_NAV_PCT),
@@ -1303,6 +1321,7 @@ class AutonomousIntentGateway:
             target_ev_fee_mult=getattr(self, "target_ev_fee_mult", DEFAULT_TARGET_EV_FEE_MULT),
             min_target_rr=getattr(self, "min_target_rr", DEFAULT_MIN_TARGET_RR),
             round_trip_fee_bps=live_rt_fee_bps,
+            require_buy_plan=bool(decision == "BUY" and self._is_guard_lane_scope(symbol, venue)),
         )
         if not ev_allowed:
             return _block(ev_reason, ev_metrics)
@@ -1737,7 +1756,7 @@ class AutonomousIntentGateway:
             default_reason=f"intent {intent_id} aborted",
         ) as preempt_tx:
             if mode == "enforce" and (replace_open or cancel_bot_open or bool(target_oids)):
-                ok_cancel, _ = self._cancel_prior_orders_or_abort(
+                ok_cancel, canceled_prior_ids = self._cancel_prior_orders_or_abort(
                     inst,
                     intent,
                     intent_id=intent_id,
@@ -1757,6 +1776,76 @@ class AutonomousIntentGateway:
                     # _cancel_prior_orders_or_abort already rolled back canceled_order_snapshots.
                     preempt_tx.commit()
                     return intent
+                if (
+                    not dup_oid
+                    and decision == "BUY"
+                    and getattr(self, "risk_budget_nav_pct", DEFAULT_RISK_BUDGET_NAV_PCT) > 0.0
+                    and self._is_crypto_pair(symbol, venue)
+                ):
+                    confirmed_canceled_buys = [
+                        o for o in preempt_tx.canceled_orders
+                        if isinstance(o, dict) and normalize_side(extract_order_side(o)) == "BUY"
+                    ]
+                    confirmed_ids_lc: set[str] = {str(cid).lower() for cid in canceled_prior_ids if cid}
+                    for snap in preempt_tx.canceled_orders:
+                        if not isinstance(snap, dict):
+                            continue
+                        if s_oid := extract_order_id(snap, default=""):
+                            confirmed_ids_lc.add(s_oid.lower())
+                        if s_coid := extract_client_order_id(snap, default=""):
+                            confirmed_ids_lc.add(s_coid.lower())
+                    confirmed_budget = self._resolve_symbol_risk_budget(
+                        inst,
+                        price,
+                        now,
+                        symbol=symbol,
+                        venue=venue,
+                        confidence=confidence,
+                        all_intents=all_intents,
+                        replaced_buys_override=confirmed_canceled_buys,
+                        exclude_open_order_ids=confirmed_ids_lc,
+                    )
+                    lanes_on_post = self._is_guard_lane_scope(symbol, venue)
+                    post_ok, post_usd, post_reason, post_metrics = evaluate_ai_guard_lane(
+                        decision=decision,
+                        symbol=symbol,
+                        venue=venue,
+                        confidence=confidence,
+                        gate_reason=intent.get("guard_gate_reason") if lanes_on_post else None,
+                        effective_usd=effective_usd,
+                        min_notional_usd=self.min_notional_usd,
+                        override_min_confidence=(
+                            getattr(self, "guard_override_min_confidence", DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE)
+                            if lanes_on_post
+                            else 0.0
+                        ),
+                        risk_budget=confirmed_budget,
+                        risk_budget_required=True,
+                    )
+                    if not post_ok:
+                        preempt_tx.set_reason(f"intent {intent_id} {post_reason}")
+                        return self._block_by_circuit_breaker(
+                            inst,
+                            intent,
+                            mode=mode,
+                            decision=decision,
+                            price=price,
+                            effective_usd=effective_usd,
+                            confidence=confidence,
+                            thesis=thesis,
+                            trade_tag=trade_tag,
+                            now_ts=now,
+                            is_limit=is_limit,
+                            reason_str=post_reason,
+                            metrics_dict=post_metrics,
+                        )
+                    if post_reason and post_usd < effective_usd:
+                        logger.info(
+                            "[LLM TRADER] Re-clamped %s %s notional post-cancel from $%.2f to $%.2f (%s).",
+                            decision, inst.symbol, effective_usd, post_usd, post_reason,
+                        )
+                        effective_usd = post_usd
+                        intent["risk_budget_clamped"] = post_reason
             if dup_oid:
                 preempt_tx.commit()
                 return self._record_duplicate_open_order_skip(

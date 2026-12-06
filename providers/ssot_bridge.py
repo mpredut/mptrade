@@ -395,12 +395,27 @@ class ProviderSsotBridgeMixin:
         return res if isinstance(res, dict) else {}
 
     @classmethod
-    def resolve_accepted_retry_order(cls, symbol: str, order_id: Any) -> Any:
-        """Resolve an accepted retry-outbox order via bound ``order_retry`` hook."""
+    def resolve_accepted_retry_order(
+        cls, symbol: str, order_id: Any, *, provider_name: Any = None
+    ) -> Any:
+        """Resolve an accepted retry-outbox order via bound ``order_retry`` hook (venue-scoped when given)."""
+        prov = None if provider_name is None or hasattr(provider_name, "_mock_name") else provider_name
         if callable(patched := cls._patched_mdp_attr("resolve_accepted_retry_order")):
+            if prov is not None:
+                try:
+                    return patched(symbol, order_id, provider_name=prov)
+                except TypeError:
+                    pass
             return patched(symbol, order_id)
         fn = cls._resolve_order_retry_hook("resolve_accepted_order", "_retry_resolve_accepted_order_fn")
-        return fn(symbol, order_id) if callable(fn) else None
+        if not callable(fn):
+            return None
+        if prov is not None:
+            try:
+                return fn(symbol, order_id, provider_name=prov)
+            except TypeError:
+                pass
+        return fn(symbol, order_id)
 
     @classmethod
     def resolve_unfilled_order_cancel_grace_sec(cls) -> float:

@@ -368,6 +368,12 @@ _INVALIDATION_PX_KEYS: tuple[str, ...] = ("invalidation_px", "invalidation_price
 _TARGET_PX_KEYS: tuple[str, ...] = ("target_px", "take_profit_px", "tp_px")
 _INVALID_INVALIDATION_PX_KEY = "invalid_invalidation_px"
 _INVALID_TARGET_PX_KEY = "invalid_target_px"
+_ALL_TRADE_PLAN_PX_KEYS: tuple[str, ...] = (
+    *_INVALIDATION_PX_KEYS,
+    _INVALID_INVALIDATION_PX_KEY,
+    *_TARGET_PX_KEYS,
+    _INVALID_TARGET_PX_KEY,
+)
 _HORIZON_MAX_HOURS: float = 720.0
 
 
@@ -406,15 +412,75 @@ def _parse_optional_plan_px(data: dict[str, Any], keys: tuple[str, ...]) -> Opti
     return None
 
 
+def _extract_raw_plan_value(data: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    """Return a positive finite float if valid, a JSON-safe scalar if supplied but malformed, or None if absent."""
+    first_bad: Any = None
+    for pk in keys:
+        if pk not in data:
+            continue
+        raw_v = data.get(pk)
+        if raw_v is None:
+            continue
+        if isinstance(raw_v, bool):
+            if first_bad is None:
+                first_bad = "true" if raw_v else "false"
+            continue
+        cleaned = _CURRENCY_STRIP_RE.sub("", raw_v).strip() if isinstance(raw_v, str) else raw_v
+        if isinstance(cleaned, str) and not cleaned:
+            continue
+        val = safe_pos_float(cleaned, None)
+        if val is not None:
+            return round(val, 8)
+        if first_bad is None:
+            num_val = safe_float(cleaned, None)
+            if num_val is not None:
+                first_bad = round(num_val, 8)
+            else:
+                s = str(raw_v).strip()
+                first_bad = s[:64] if s else type(raw_v).__name__
+    return first_bad
+
+
+def has_intent_trade_plan_keys(data: Any) -> bool:
+    """Return True when ``data`` carries any trade-plan invalidation or target price field."""
+    return isinstance(data, dict) and any(k in data for k in _ALL_TRADE_PLAN_PX_KEYS)
+
+
 def extract_raw_intent_trade_plan_levels(
     data: dict[str, Any],
-) -> tuple[Optional[float], Optional[float]]:
-    """Extract raw positive ``(invalidation_px, target_px)`` without dropping geometrically invalid levels."""
+) -> tuple[Any, Any]:
+    """Extract raw supplied ``(invalidation_px, target_px)`` without dropping geometrically or syntactically invalid values."""
     if not isinstance(data, dict):
         return None, None
-    inv_px = _parse_optional_plan_px(data, (*_INVALIDATION_PX_KEYS, _INVALID_INVALIDATION_PX_KEY))
-    tgt_px = _parse_optional_plan_px(data, (*_TARGET_PX_KEYS, _INVALID_TARGET_PX_KEY))
+    inv_px = _extract_raw_plan_value(data, (*_INVALIDATION_PX_KEYS, _INVALID_INVALIDATION_PX_KEY))
+    tgt_px = _extract_raw_plan_value(data, (*_TARGET_PX_KEYS, _INVALID_TARGET_PX_KEY))
     return inv_px, tgt_px
+
+
+def resolve_intent_trade_plan_levels(
+    data: dict[str, Any],
+    *,
+    side: str = "",
+    ref_price: Optional[float] = None,
+) -> tuple[Optional[float], Optional[float], Any, Any]:
+    """Return ``(valid_inv_px, valid_tgt_px, raw_inv_px, raw_tgt_px)`` evaluated against ``ref_price``."""
+    eff_side = normalize_side(side) or extract_intent_side(data)
+    raw_inv, raw_tgt = extract_raw_intent_trade_plan_levels(data)
+    if raw_inv is None and raw_tgt is None:
+        return None, None, None, None
+    probe = dict(data)
+    if isinstance(raw_inv, (int, float)) and not isinstance(raw_inv, bool) and raw_inv > 0.0:
+        probe["invalidation_px"] = raw_inv
+    else:
+        for pk in _INVALIDATION_PX_KEYS:
+            probe.pop(pk, None)
+    if isinstance(raw_tgt, (int, float)) and not isinstance(raw_tgt, bool) and raw_tgt > 0.0:
+        probe["target_px"] = raw_tgt
+    else:
+        for pk in _TARGET_PX_KEYS:
+            probe.pop(pk, None)
+    inv_px, tgt_px = extract_intent_trade_plan_levels(probe, side=eff_side, ref_price=ref_price)
+    return inv_px, tgt_px, raw_inv, raw_tgt
 
 
 def sync_intent_trade_plan_levels(
@@ -423,35 +489,24 @@ def sync_intent_trade_plan_levels(
     *,
     side: str = "",
     ref_price: Optional[float] = None,
-) -> tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+) -> tuple[Optional[float], Optional[float], Any, Any]:
     """Validate trade-plan levels against ``ref_price``, retaining invalid supplied levels for the EV/R:R guard."""
     eff_side = normalize_side(side) or extract_intent_side(source)
-    raw_inv, raw_tgt = extract_raw_intent_trade_plan_levels(source)
-    probe = dict(source)
-    if raw_inv is not None:
-        probe["invalidation_px"] = raw_inv
-    if raw_tgt is not None:
-        probe["target_px"] = raw_tgt
-    inv_px, tgt_px = extract_intent_trade_plan_levels(probe, side=eff_side, ref_price=ref_price)
+    inv_px, tgt_px, raw_inv, raw_tgt = resolve_intent_trade_plan_levels(source, side=eff_side, ref_price=ref_price)
     keep_invalid = eff_side in ("BUY", "SELL")
-    if inv_px is not None:
-        target["invalidation_px"] = inv_px
-        target.pop(_INVALID_INVALIDATION_PX_KEY, None)
-    else:
-        target.pop("invalidation_px", None)
-        if keep_invalid and raw_inv is not None:
-            target[_INVALID_INVALIDATION_PX_KEY] = raw_inv
+    for valid_key, invalid_key, valid_val, raw_val in (
+        ("invalidation_px", _INVALID_INVALIDATION_PX_KEY, inv_px, raw_inv),
+        ("target_px", _INVALID_TARGET_PX_KEY, tgt_px, raw_tgt),
+    ):
+        if valid_val is not None:
+            target[valid_key] = valid_val
+            target.pop(invalid_key, None)
         else:
-            target.pop(_INVALID_INVALIDATION_PX_KEY, None)
-    if tgt_px is not None:
-        target["target_px"] = tgt_px
-        target.pop(_INVALID_TARGET_PX_KEY, None)
-    else:
-        target.pop("target_px", None)
-        if keep_invalid and raw_tgt is not None:
-            target[_INVALID_TARGET_PX_KEY] = raw_tgt
-        else:
-            target.pop(_INVALID_TARGET_PX_KEY, None)
+            target.pop(valid_key, None)
+            if keep_invalid and raw_val is not None:
+                target[invalid_key] = raw_val
+            else:
+                target.pop(invalid_key, None)
     return inv_px, tgt_px, raw_inv, raw_tgt
 
 
@@ -1131,6 +1186,8 @@ __all__ = [
     "extract_intent_trade_plan_levels",
     "extract_raw_intent_trade_plan_levels",
     "extract_intent_ttl_sec",
+    "has_intent_trade_plan_keys",
+    "resolve_intent_trade_plan_levels",
     "sync_intent_trade_plan_levels",
     "generate_unique_intent_id",
     "has_explicit_market_order_type",

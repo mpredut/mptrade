@@ -10,7 +10,7 @@ import re
 import sys
 import threading
 import time
-from typing import Any, Iterable, Optional, Union
+from typing import Any, Callable, Iterable, Optional, Union
 
 from botcore import (
     _first_mapped,
@@ -834,3 +834,51 @@ def all_correlatable_client_order_ids(identifier: Any) -> set[str]:
         if exec_cid := derive_executor_intent_client_order_id(venue_key, raw):
             out.add(exec_cid.lower())
     return out
+
+
+def normalize_cancel_target_ids(target_order_ids: Optional[Iterable[Any]]) -> Optional[set[str]]:
+    """Return lowercase target IDs when ``target_order_ids`` is given, or ``None`` for untargeted cancels."""
+    if target_order_ids is None:
+        return None
+    out: set[str] = set()
+    for item in target_order_ids:
+        if item is None or isinstance(item, bool):
+            continue
+        if oid := clean_order_id(item):
+            out.add(oid.lower())
+    return out
+
+
+def evaluate_order_cancel_policy(
+    order: Optional[dict[str, Any]],
+    *,
+    order_side: str,
+    candidate_refs: Iterable[Any],
+    is_ai_order: bool,
+    targeted_lc: Optional[set[str]] = None,
+    allow_ai: bool = True,
+    include_bot_orders: bool = False,
+    non_ai_cancel_filter: Optional[Callable[[Optional[dict[str, Any]], str], bool]] = None,
+) -> tuple[bool, str, set[str]]:
+    """Single SSOT deciding whether an open order or retry record may be canceled or credited as replaced.
+
+    Returns ``(allowed, reason, matched_refs_lc)`` where ``reason`` is one of
+    ``""`` (allowed), ``"target_mismatch"``, ``"ai_excluded"``, ``"bot_excluded"``, or ``"preempt_denied"``.
+    """
+    matched_lc: set[str] = set()
+    if targeted_lc is not None:
+        refs_lc = {
+            cid.lower()
+            for ref in candidate_refs
+            if ref is not None and not isinstance(ref, bool) and (cid := clean_order_id(ref))
+        }
+        matched_lc = refs_lc & targeted_lc
+        if not matched_lc:
+            return False, "target_mismatch", matched_lc
+    if is_ai_order:
+        return (True, "", matched_lc) if allow_ai else (False, "ai_excluded", matched_lc)
+    if not include_bot_orders:
+        return False, "bot_excluded", matched_lc
+    if callable(non_ai_cancel_filter) and not non_ai_cancel_filter(order, order_side):
+        return False, "preempt_denied", matched_lc
+    return True, "", matched_lc

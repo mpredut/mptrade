@@ -187,7 +187,7 @@ def get_open_orders(order_type, symbol, *, strict=False, allowed_owners=None):
 def _cancel_and_resolve(symbol, order_id) -> bool:
     if cancel_order(symbol, order_id):
         try:
-            ProviderSsotBridgeMixin.resolve_accepted_retry_order(symbol, order_id)
+            ProviderSsotBridgeMixin.resolve_accepted_retry_order(symbol, order_id, provider_name="binance")
         except Exception:
             pass
         return True

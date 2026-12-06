@@ -1157,11 +1157,29 @@ _TERMINAL_RESET_KEYS = (
 )
 
 
+def _provider_matches_filter(rec: dict, want_prov: str) -> bool:
+    """Return True when ``rec`` belongs to ``want_prov`` (or either side is unspecified for legacy records)."""
+    if not want_prov:
+        return True
+    rec_prov = normalize_venue_name(clean_scalar_str(rec.get("provider_name")), default="")
+    return not rec_prov or rec_prov == want_prov
+
+
 def _without_superseded_accepted(
-    items: list, replaced_symbol: str | None, replaced_order_id: str | None, *, keep_id=None
+    items: list,
+    replaced_symbol: str | None,
+    replaced_order_id: str | None,
+    *,
+    keep_id=None,
+    provider_name=None,
 ) -> list:
     if not (replaced_symbol and replaced_order_id):
         return items
+    want_prov = (
+        normalize_venue_name(clean_scalar_str(provider_name), default="")
+        if provider_name is not None and not isinstance(provider_name, bool)
+        else ""
+    )
     return [
         item for item in items
         if item.get("id") == keep_id
@@ -1169,6 +1187,7 @@ def _without_superseded_accepted(
             record_lifecycle(item, default="") == "accepted"
             and _canonical_queue_symbol(item.get("symbol")) == replaced_symbol
             and extract_order_id(item.get("order_id"), default="") == replaced_order_id
+            and _provider_matches_filter(item, want_prov)
         )
     ]
 
@@ -1230,7 +1249,12 @@ def complete_claim(
                         rec["submit_status"] = str(order.get("status"))
                     _append_order_history(rec, observed_at=now)
                     if rep_oid := extract_order_id(rec.get("replaces_order_id")):
-                        superseded_target = (_canonical_queue_symbol(rec.get("symbol")), rep_oid, rec.get("id"))
+                        superseded_target = (
+                            _canonical_queue_symbol(rec.get("symbol")),
+                            rep_oid,
+                            rec.get("id"),
+                            rec.get("provider_name"),
+                        )
                 else:
                     rec["last_failure_reason"] = "response_without_order_id"
                     rec["attempts"] = max(
@@ -1326,7 +1350,11 @@ def complete_claim(
         if changed:
             if superseded_target is not None:
                 remaining = _without_superseded_accepted(
-                    remaining, superseded_target[0], superseded_target[1], keep_id=superseded_target[2]
+                    remaining,
+                    superseded_target[0],
+                    superseded_target[1],
+                    keep_id=superseded_target[2],
+                    provider_name=superseded_target[3],
                 )
             _write_nolock(remaining)
     return changed
@@ -1378,6 +1406,7 @@ def activate_claimed_replacement(claimed, qty, now=None, *, rotate_client_order_
     result = None
     replaced_order_id = None
     replaced_symbol = None
+    replaced_provider = None
     with _locked_queue() as existing:
         for index, rec in enumerate(existing):
             if not _matches_exact_claim(
@@ -1391,6 +1420,7 @@ def activate_claimed_replacement(claimed, qty, now=None, *, rotate_client_order_
                 break
             replaced_order_id = extract_order_id(rec.get("replaces_order_id"), default="")
             replaced_symbol = _canonical_queue_symbol(rec.get("symbol"))
+            replaced_provider = rec.get("provider_name")
             if qty <= max(1e-12, current_qty * 1e-9):
                 existing.pop(index)
                 result = "resolved"
@@ -1412,7 +1442,9 @@ def activate_claimed_replacement(claimed, qty, now=None, *, rotate_client_order_
                 result = "activated"
             break
         if result is not None:
-            existing = _without_superseded_accepted(existing, replaced_symbol, replaced_order_id)
+            existing = _without_superseded_accepted(
+                existing, replaced_symbol, replaced_order_id, provider_name=replaced_provider
+            )
             _write_nolock(existing)
     return result
 
@@ -1437,17 +1469,23 @@ def record_outbox_audit(audit, record: dict, event: str, *, default_symbol: str 
     )
 
 
-def resolve_accepted_order(symbol, order_id) -> bool:
-    """Remove an ``accepted`` tracker after intentional external cancellation."""
-    if isinstance(symbol, bool) or isinstance(order_id, bool):
+def resolve_accepted_order(symbol, order_id, *, provider_name=None) -> bool:
+    """Remove an ``accepted`` tracker after intentional external cancellation (venue-scoped when ``provider_name`` is given)."""
+    if isinstance(symbol, bool) or isinstance(order_id, bool) or isinstance(provider_name, bool):
         return False
     target_sym = _canonical_queue_symbol(symbol)
     target_oid = extract_order_id(order_id)
     if not target_sym or not target_oid:
         return False
+    want_prov = (
+        normalize_venue_name(clean_scalar_str(provider_name), default="")
+        if provider_name is not None
+        else ""
+    )
     removed_records = _remove_matching_locked(
         lambda rec: (
             _canonical_queue_symbol(rec.get("symbol")) == target_sym
+            and _provider_matches_filter(rec, want_prov)
             and (
                 (
                     record_lifecycle(rec, default="") == "accepted"
@@ -1861,11 +1899,7 @@ def discard_superseded_symbol_records(
         return []
     canceled_set = _clean_id_set(canceled_ids)
     ai_oids = _clean_id_set(ai_order_ids)
-    targeted_lc: Optional[set[str]] = (
-        {tid.lower() for tid in _clean_id_set(target_order_ids)}
-        if target_order_ids is not None
-        else None
-    )
+    targeted_lc = rc.normalize_cancel_target_ids(target_order_ids)
 
     def _matches_superseded(rec: object) -> bool:
         if not isinstance(rec, dict) or _canonical_queue_symbol(rec.get("symbol")) != sym_str:
@@ -1873,10 +1907,8 @@ def discard_superseded_symbol_records(
         rec_id = clean_order_id(rec.get("id"))
         if not rec_id:
             return False
-        if want_prov:
-            rec_prov = normalize_venue_name(clean_scalar_str(rec.get("provider_name")), default="")
-            if rec_prov and rec_prov != want_prov:
-                return False
+        if not _provider_matches_filter(rec, want_prov):
+            return False
         rec_oid = clean_order_id(rec.get("order_id")) or ""
         if rec_oid and rec_oid in canceled_set:
             return True
@@ -1886,28 +1918,23 @@ def discard_superseded_symbol_records(
         if not any_side_b and rec_side != want_side_u:
             return False
         rec_cid = record_client_order_id(rec) or ""
-        if targeted_lc is not None:
-            rec_rep_oid = extract_order_id(rec.get("replaces_order_id"), default="") or ""
-            rec_refs_lc = {
-                ref.lower()
-                for ref in (rec_id, rec_oid, rec_cid, rec_rep_oid)
-                if ref
-            }
-            if not (rec_refs_lc & targeted_lc):
-                return False
         rec_probe = {
             "orderId": rec_oid,
             "clientOrderId": rec_cid or clean_order_id(rec.get("prefix")) or "",
             "intent_id": clean_order_id(rec.get("intent_id")) or "",
         }
         is_ai_rec = rc.resolve_order_actor(rec_probe, ai_oids, venue=want_prov or None, symbol=sym_str) == "AI"
-        if is_ai_rec:
-            return not only_bots_b
-        if not include_bots_b:
-            return False
-        if callable(non_ai_cancel_filter) and not non_ai_cancel_filter(rec, rec_side):
-            return False
-        return True
+        allowed, _, _ = rc.evaluate_order_cancel_policy(
+            rec,
+            order_side=rec_side,
+            candidate_refs=(rec_id, rec_oid, rec_cid, extract_order_id(rec.get("replaces_order_id"), default="")),
+            is_ai_order=is_ai_rec,
+            targeted_lc=targeted_lc,
+            allow_ai=not only_bots_b,
+            include_bot_orders=include_bots_b,
+            non_ai_cancel_filter=non_ai_cancel_filter,
+        )
+        return allowed
 
     removed = _remove_matching_locked(_matches_superseded)
     return [rid for rec in removed if (rid := clean_order_id(rec.get("id")))]

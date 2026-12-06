@@ -345,7 +345,7 @@ class TestMonitororderProtectsOtherBots(TempDirTestCase):
              patch.object(ta, "_fire_order", return_value={"orderId": 10574512957}):
             order_ids = ta.track_and_place_order("BUY", "BTCUSDC", 1, 82125.73, 82207.94)
             mock_cancel.assert_called_once_with("BTCUSDC", "10574289378", provider_name="binance")
-            mock_resolve.assert_called_once_with("BTCUSDC", "10574289378")
+            mock_resolve.assert_called_once_with("BTCUSDC", "10574289378", provider_name="binance")
             self.assertEqual(order_ids, [10574512957])
 
     def test_cancel_open_recent_and_opposite_orders_resolve_accepted_retry_tracker(self):
@@ -356,11 +356,11 @@ class TestMonitororderProtectsOtherBots(TempDirTestCase):
              patch.object(bapi, "cancel_order", return_value=True), \
              patch.object(oq, "resolve_accepted_order") as mock_resolve:
             bapi.cancel_open_orders("BUY", "BTCUSDC")
-            mock_resolve.assert_called_once_with("BTCUSDC", "9001")
+            mock_resolve.assert_called_once_with("BTCUSDC", "9001", provider_name="binance")
 
             mock_resolve.reset_mock()
             bp.cancel_opposite_orders("BUY", "BTCUSDC", requested_price=85000.0)
-            mock_resolve.assert_called_once_with("BTCUSDC", "9001")
+            mock_resolve.assert_called_once_with("BTCUSDC", "9001", provider_name="binance")
 
 # ============================================================================
 # Domain Regressions & Input Hygiene (Targeted Validation)
@@ -502,13 +502,13 @@ def test_market_api_open_order_scoping_and_expired_cancel_across_venues():
     with patch.object(MarketDataProvider, "resolve_accepted_retry_order") as mock_resolve:
         facade.cancel_expired_orders("BUY", "SOL/USD", 600.0, allowed_owners={"tradeall"})
         assert prov.canceled == [("SOL/USD", "K-101")]
-        mock_resolve.assert_called_once_with("SOL/USD", "K-101")
+        mock_resolve.assert_called_once_with("SOL/USD", "K-101", provider_name="Kraken")
 
         prov.canceled.clear()
         mock_resolve.reset_mock()
         facade.cancel_open_orders("BUY", "SOL/USD", allowed_owners={"rtrade"})
         assert prov.canceled == [("SOL/USD", "K-102")]
-        mock_resolve.assert_called_once_with("SOL/USD", "K-102")
+        mock_resolve.assert_called_once_with("SOL/USD", "K-102", provider_name="Kraken")
 
     assert len(facade.get_trade_orders("BUY", "SOL/USD", 3600.0)) == 1
 

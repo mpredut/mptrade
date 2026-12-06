@@ -10125,7 +10125,7 @@ def test_proposal4a_structured_trade_plans_3c_memory_and_delta_gate_trigger():
         LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0),
         topic_spec("auto_cryptotrade_executor"),
     )
-    assert '"invalidation_px": null, "target_px": null' in p_full
+    assert '"invalidation_px": 57800.0, "target_px": 62500.0' in p_full
     assert len(p_full) < 9000
     assert len(p_full.split()) < 1150
 

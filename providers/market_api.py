@@ -708,7 +708,15 @@ class MarketApi:
             print(f"Error canceling order {order_id}: {exc}")
             return False
         try:
-            MarketDataProvider.resolve_accepted_retry_order(symbol, order_id)
+            eff_prov = clean_scalar_str(provider_name)
+            if eff_prov is None:
+                try:
+                    eff_prov = clean_scalar_str(
+                        getattr(self._provider_explicit_or_routed(symbol, provider_name=provider_name), "name", None)
+                    )
+                except Exception:
+                    eff_prov = None
+            MarketDataProvider.resolve_accepted_retry_order(symbol, order_id, provider_name=eff_prov)
         except Exception:
             pass
         return True

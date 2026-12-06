@@ -65,8 +65,8 @@ from .intent_state import (
     extract_intent_side,
     extract_intent_timestamp_s,
     extract_intent_trade_plan_levels,
-    extract_raw_intent_trade_plan_levels,
     parse_pos_epoch_s,
+    resolve_intent_trade_plan_levels,
     symbols_match_intent_scope_and_quote,
 )
 from .intent_telemetry import (
@@ -770,11 +770,15 @@ def evaluate_ai_target_ev_guard(
     target_ev_fee_mult: float = DEFAULT_TARGET_EV_FEE_MULT,
     min_target_rr: float = DEFAULT_MIN_TARGET_RR,
     round_trip_fee_bps: Optional[float] = None,
+    require_buy_plan: bool = False,
 ) -> tuple[bool, str, dict[str, Any]]:
-    """Pure 4B-1 guard blocking BUY entries and ``urgency='NORMAL'`` SELL intents whose explicit ``target_px`` has negative net EV or poor R:R.
+    """Pure 4B-1 guard blocking BUY entries and ``urgency='NORMAL'`` SELL intents whose trade plan is missing, invalid, negative-EV, or poor R:R.
 
     Returns ``(allowed, reason, metrics)``.
-    - Never blocks intents without an explicit ``target_px`` (e.g. defensive exits or open-ended holds).
+    - Rejects any explicitly supplied malformed (``0``, negative, non-numeric) or geometrically invalid
+      ``target_px`` / ``invalidation_px`` on both BUY and non-HIGH SELL intents.
+    - When ``require_buy_plan=True``, requires both valid numeric ``target_px`` and ``invalidation_px``
+      on BUY entries so EV and R:R cannot be bypassed by omitting either field.
     - Bypasses only defensive ``SELL`` exits with ``urgency == 'HIGH'``; all ``BUY`` entries
       (including momentum/breakout entries) must satisfy both positive-EV and ``min_target_rr`` floors.
     - Blocks when gross distance from entry ``price`` to ``target_px`` is strictly below
@@ -783,7 +787,7 @@ def evaluate_ai_target_ev_guard(
     """
     mult = safe_nonneg_float(target_ev_fee_mult, default=DEFAULT_TARGET_EV_FEE_MULT)
     min_rr = safe_nonneg_float(min_target_rr, default=DEFAULT_MIN_TARGET_RR)
-    if mult <= 0.0 and min_rr <= 0.0:
+    if mult <= 0.0 and min_rr <= 0.0 and not _parse_bool_flag(require_buy_plan, False):
         return True, "", {}
     side = normalize_side(decision) or extract_intent_side(intent)
     if side not in ("BUY", "SELL"):
@@ -794,25 +798,33 @@ def evaluate_ai_target_ev_guard(
     eff_px = safe_pos_float(price, default=0.0) or 0.0
     if eff_px <= 0.0:
         return True, "", {}
-    raw_inv_px, raw_tgt_px = extract_raw_intent_trade_plan_levels(intent)
-    probe_intent = dict(intent)
-    if raw_inv_px is not None:
-        probe_intent["invalidation_px"] = raw_inv_px
-    if raw_tgt_px is not None:
-        probe_intent["target_px"] = raw_tgt_px
-    inv_px, tgt_px = extract_intent_trade_plan_levels(probe_intent, side=side, ref_price=eff_px)
+    inv_px, tgt_px, raw_inv_px, raw_tgt_px = resolve_intent_trade_plan_levels(intent, side=side, ref_price=eff_px)
+
+    def _fmt_raw(val: Any) -> str:
+        return f"{val:g}" if isinstance(val, (int, float)) and not isinstance(val, bool) else str(val)
+
     if raw_tgt_px is not None and tgt_px is None:
         return (
             False,
-            f"ai_invalid_trade_plan({symbol}@{venue}:target={raw_tgt_px:g} invalid for {side}@{eff_px:g})",
+            f"ai_invalid_trade_plan({symbol}@{venue}:target={_fmt_raw(raw_tgt_px)} invalid for {side}@{eff_px:g})",
             {"target_px": raw_tgt_px, "entry_price": eff_px},
         )
     if raw_inv_px is not None and inv_px is None:
         return (
             False,
-            f"ai_invalid_trade_plan({symbol}@{venue}:invalidation={raw_inv_px:g} invalid for {side}@{eff_px:g})",
+            f"ai_invalid_trade_plan({symbol}@{venue}:invalidation={_fmt_raw(raw_inv_px)} invalid for {side}@{eff_px:g})",
             {"invalidation_px": raw_inv_px, "entry_price": eff_px},
         )
+    if _parse_bool_flag(require_buy_plan, False) and side == "BUY":
+        missing_fields = [
+            fld for fld, val in (("target_px", tgt_px), ("invalidation_px", inv_px)) if val is None
+        ]
+        if missing_fields:
+            return (
+                False,
+                f"ai_missing_trade_plan({symbol}@{venue}:missing={','.join(missing_fields)} for BUY@{eff_px:g})",
+                {"missing_fields": missing_fields, "entry_price": eff_px},
+            )
     if tgt_px is None:
         return True, "", {}
     order_type = extract_intent_order_type(intent)

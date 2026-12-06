@@ -585,7 +585,10 @@ def _expire_open_order_if_ttl_exceeded(
                     return True, age_sec, effective_ttl
                 _clear_initial_order_price(initial_prices, order_id, oid_str)
                 try:
-                    order_retry.resolve_accepted_order(symbol, oid_str)
+                    try:
+                        order_retry.resolve_accepted_order(symbol, oid_str, provider_name=venue)
+                    except TypeError:
+                        order_retry.resolve_accepted_order(symbol, oid_str)
                 except Exception:
                     pass
                 print(f"[MONITORORDER] \U0001f6d1 Successfully canceled expired order {order_id}")

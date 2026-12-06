@@ -1102,8 +1102,16 @@ def preempt_lower_priority_open_orders(
                 f"for {caller_bot} balance unlock."
             )
             if callable(resolve_retry_fn):
+                prov_attr = getattr(inst_or_provider, "provider_name", None) or getattr(inst_or_provider, "name", None)
+                prov_clean = None if hasattr(prov_attr, "_mock_name") else clean_scalar_str(prov_attr)
                 try:
-                    resolve_retry_fn(sym_str, oid)
+                    if prov_clean is not None:
+                        try:
+                            resolve_retry_fn(sym_str, oid, provider_name=prov_clean)
+                        except TypeError:
+                            resolve_retry_fn(sym_str, oid)
+                    else:
+                        resolve_retry_fn(sym_str, oid)
                 except Exception:
                     pass
         except Exception as exc:

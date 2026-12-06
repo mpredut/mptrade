@@ -1469,6 +1469,36 @@ def check_math_profit_reference(
 _ORIG_CHECK_MATH_PROFIT_REFERENCE = check_math_profit_reference
 
 
+def resolve_math_profit_reference_verdict(
+    provider,
+    symbol: str,
+    order_type: str,
+    price: float,
+    profit_percentage: float,
+    window_ref=None,
+    *,
+    regime_context=None,
+    reference_mode: Optional[str] = None,
+    module: Optional[str] = None,
+) -> ProfitRefVerdict:
+    """Return a structured ``ProfitRefVerdict`` while honoring ``check_math_profit_reference`` monkeypatches."""
+    cm_kwargs: dict[str, Any] = {"window_ref": window_ref, "regime_context": regime_context}
+    if reference_mode is not None:
+        cm_kwargs["reference_mode"] = reference_mode
+    if module is not None:
+        cm_kwargs["module"] = module
+    if check_math_profit_reference is _ORIG_CHECK_MATH_PROFIT_REFERENCE:
+        return evaluate_math_profit_reference(
+            provider, symbol, order_type, price, profit_percentage, **cm_kwargs
+        )
+    allowed = bool(
+        check_math_profit_reference(
+            provider, symbol, order_type, price, profit_percentage, **cm_kwargs
+        )
+    )
+    return ProfitRefVerdict(allowed, reason=None if allowed else "profit_guard")
+
+
 def unpack_daily_limit_result(
     limit_result: Any, default_reason: str = "daily_limit"
 ) -> Tuple[bool, Optional[str]]:
@@ -1530,25 +1560,20 @@ def evaluate_profit_guard(
     # Stage 1: Deterministic Mathematical Reference Check (G_PROF)
     profit_depth: Optional[float] = None
     if not GUARD_REGISTRY["G_PROF"].is_bypassed(bypassed):
-        cm_kwargs = dict(window_ref=window_ref, regime_context=regime_context)
-        if reference_mode is not None:
-            cm_kwargs["reference_mode"] = reference_mode
-        if module is not None:
-            cm_kwargs["module"] = module
-        if check_math_profit_reference is _ORIG_CHECK_MATH_PROFIT_REFERENCE:
-            ref_verdict = evaluate_math_profit_reference(
-                provider, symbol, order_type, price, profit_percentage,
-                **cm_kwargs,
-            )
-            if not ref_verdict.allowed:
-                return ProfitGuardVerdict(False, reason="profit_guard", profit_depth=ref_verdict.profit_depth)
-            profit_depth = ref_verdict.profit_depth
-        else:
-            if not check_math_profit_reference(
-                provider, symbol, order_type, price, profit_percentage,
-                **cm_kwargs,
-            ):
-                return ProfitGuardVerdict(False, reason="profit_guard")
+        ref_verdict = resolve_math_profit_reference_verdict(
+            provider,
+            symbol,
+            order_type,
+            price,
+            profit_percentage,
+            window_ref=window_ref,
+            regime_context=regime_context,
+            reference_mode=reference_mode,
+            module=module,
+        )
+        if not ref_verdict.allowed:
+            return ProfitGuardVerdict(False, reason="profit_guard", profit_depth=ref_verdict.profit_depth)
+        profit_depth = ref_verdict.profit_depth
 
     has_valid_qty = safe_pos_float(qty, 0.0) > 0.0
     has_valid_notional = safe_pos_float(notional_eur, 0.0) > 0.0

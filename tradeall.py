@@ -458,7 +458,11 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
                     failed_cancels.append(order_id)
                     continue
                 try:
-                    order_retry.resolve_accepted_order(symbol, order_id)
+                    p_name = _provider_kw(symbol).get("provider_name")
+                    try:
+                        order_retry.resolve_accepted_order(symbol, order_id, provider_name=p_name)
+                    except TypeError:
+                        order_retry.resolve_accepted_order(symbol, order_id)
                 except Exception:
                     pass
             except Exception as _e:
@@ -481,7 +485,11 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
                 )
                 if already_gone:
                     try:
-                        order_retry.resolve_accepted_order(symbol, order_id)
+                        p_name = _provider_kw(symbol).get("provider_name")
+                        try:
+                            order_retry.resolve_accepted_order(symbol, order_id, provider_name=p_name)
+                        except TypeError:
+                            order_retry.resolve_accepted_order(symbol, order_id)
                     except Exception:
                         pass
                 else:

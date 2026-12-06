@@ -41,9 +41,9 @@ from .intent_state import (
     extract_intent_horizon_hours,
     extract_intent_limit_price,
     extract_intent_order_type,
-    extract_intent_trade_plan_levels,
     extract_intent_ttl_sec,
     has_explicit_market_order_type,
+    has_intent_trade_plan_keys,
     intent_venue_client_order_ids,
     is_non_fiat_btc_quote_instrument,
     normalize_intent_fields,
@@ -51,12 +51,14 @@ from .intent_state import (
     sync_intent_trade_plan_levels,
 )
 from .order_id_context import (
+    evaluate_order_cancel_policy,
     extract_client_order_id,
     resolve_order_actor,
 )
 from .order_ohlc_utils import (
     extract_executed_qty,
     extract_orig_qty,
+    extract_remaining_qty,
 )
 from .order_status_ssot import (
     STALE_ACCOUNT_CACHE_REASONS,
@@ -577,6 +579,42 @@ def _missing_target_order_blocks_replacement(
     return is_active_or_filled_status(st_lc, raw_fq)
 
 
+def _merge_cancel_response_into_snapshot(
+    raw_oo: dict[str, Any], cancel_res: Any
+) -> dict[str, Any]:
+    """Overlay confirmed fill/remaining quantities from a venue cancel response onto the open-order snapshot."""
+    snap = dict(raw_oo)
+    if not isinstance(cancel_res, dict) or hasattr(cancel_res, "_mock_name"):
+        return snap
+    prior_rem = extract_remaining_qty(snap, default=0.0) or 0.0
+    prior_orig = extract_orig_qty(snap, default=0.0) or 0.0
+    res_has_rem = any(
+        k in cancel_res and cancel_res.get(k) is not None
+        for k in ("remainingQty", "remaining_qty", "leavesQty", "leaves_qty")
+    )
+    res_has_exec = any(
+        k in cancel_res and cancel_res.get(k) is not None
+        for k in ("executedQty", "executed_qty", "cumQty", "cum_qty", "filled_qty", "filledQty", "vol_exec", "filledQuantity")
+    )
+    if res_has_rem:
+        res_rem = extract_remaining_qty(cancel_res, default=None)
+        if res_rem is not None and (prior_rem <= 0.0 or res_rem < prior_rem):
+            snap["remainingQty"] = res_rem
+            if prior_orig > 0.0:
+                snap["executedQty"] = max(0.0, prior_orig - res_rem)
+    elif res_has_exec:
+        res_exec = extract_executed_qty(cancel_res, default=0.0) or 0.0
+        res_orig = extract_orig_qty(cancel_res, default=0.0) or prior_orig
+        prior_exec = extract_executed_qty(snap, default=0.0) or 0.0
+        if res_orig > 0.0 and res_exec > prior_exec:
+            snap["origQty"] = res_orig
+            snap["executedQty"] = res_exec
+            for rk in ("remainingQty", "remaining_qty", "leavesQty", "leaves_qty"):
+                if rk in snap:
+                    snap[rk] = max(0.0, res_orig - res_exec)
+    return snap
+
+
 def cancel_existing_ai_open_orders(
     inst: Any,
     side: str,
@@ -642,9 +680,11 @@ def cancel_existing_ai_open_orders(
     ai_oids = collect_known_ai_order_ids(
         intents, known_ai_order_ids, venue=inst_venue, symbol=inst_sym
     )
+    scan_failed = False
     try:
         raw_open = open_fn()
     except Exception as e:
+        scan_failed = True
         if scan_errors is not None:
             scan_errors.append(str(e) or type(e).__name__)
         if log:
@@ -658,6 +698,7 @@ def cancel_existing_ai_open_orders(
                 refs.add(p_val.lower())
         return refs
 
+    any_cancel_failed = False
     matched_targets_lc: set[str] = set()
     seen_cancel_refs: set[str] = set()
     pending_cancels: list[tuple[str, bool, str, dict[str, Any]]] = []
@@ -668,56 +709,54 @@ def cancel_existing_ai_open_orders(
             continue
         is_ai_order = resolve_order_actor(oo, ai_oids, venue=inst_venue, symbol=inst_sym) == "AI"
         cancel_ref = str(oid or coid or "")
-        preempt_denied = bool(
-            not is_ai_order
-            and non_ai_cancel_filter is not None
-            and not non_ai_cancel_filter(oo, oo_side or side)
+        eff_oo_side = oo_side or side
+        allowed, deny_reason, hit_lc = evaluate_order_cancel_policy(
+            oo,
+            order_side=eff_oo_side,
+            candidate_refs=(oid, coid),
+            is_ai_order=is_ai_order,
+            targeted_lc=targeted_lc if targeted is not None else None,
+            allow_ai=not only_bots,
+            include_bot_orders=include_bots,
+            non_ai_cancel_filter=non_ai_cancel_filter,
         )
-        if targeted is not None:
-            oid_hit = bool(oid and (str(oid) in targeted or str(oid).lower() in targeted_lc))
-            coid_hit = bool(coid and (str(coid) in targeted or str(coid).lower() in targeted_lc))
-            if not (oid_hit or coid_hit):
+        if hit_lc:
+            matched_targets_lc.update(hit_lc)
+        if not allowed:
+            if deny_reason == "target_mismatch":
                 parent_refs = _explicit_parent_refs_lc(oo)
                 if (
                     include_bots
                     and not is_ai_order
-                    and not preempt_denied
                     and parent_refs
                     and (parent_refs & targeted_lc)
                     and cancel_ref
+                    and (non_ai_cancel_filter is None or non_ai_cancel_filter(oo, eff_oo_side))
                 ):
-                    linked_replacement_cancels.append((cancel_ref, False, oo_side or side, oo, parent_refs))
-                continue
-            if oid_hit:
-                matched_targets_lc.add(str(oid).lower())
-            if coid_hit:
-                matched_targets_lc.add(str(coid).lower())
-        if preempt_denied:
-            if include_bots and denied_order_ids is not None and cancel_ref and cancel_ref not in denied_order_ids:
-                denied_order_ids.append(cancel_ref)
-            if include_bots:
-                continue
-        if is_ai_order and only_bots:
-            if targeted is not None and failed_order_ids is not None:
-                failed_order_ids.append(cancel_ref or "<missing_order_id>")
-            continue
-        if not is_ai_order and not include_bots:
-            if targeted is not None and failed_order_ids is not None:
-                failed_order_ids.append(cancel_ref or "<missing_order_id>")
+                    linked_replacement_cancels.append((cancel_ref, False, eff_oo_side, oo, parent_refs))
+            elif deny_reason == "preempt_denied":
+                if denied_order_ids is not None and cancel_ref and cancel_ref not in denied_order_ids:
+                    denied_order_ids.append(cancel_ref)
+            elif targeted is not None:
+                any_cancel_failed = True
+                if failed_order_ids is not None:
+                    failed_order_ids.append(cancel_ref or "<missing_order_id>")
             continue
         if not cancel_ref:
+            any_cancel_failed = True
             if failed_order_ids is not None:
                 failed_order_ids.append("<missing_order_id>")
             continue
         if cancel_ref in seen_cancel_refs:
             continue
         seen_cancel_refs.add(cancel_ref)
-        pending_cancels.append((cancel_ref, is_ai_order, oo_side or side, oo))
+        pending_cancels.append((cancel_ref, is_ai_order, eff_oo_side, oo))
 
     if (
         targeted
         and _parse_bool_flag(verify_not_filled, default=False)
         and failed_order_ids is not None
+        and not scan_failed
         and not scan_errors
     ):
         for t_oid in sorted(targeted):
@@ -726,6 +765,7 @@ def cancel_existing_ai_open_orders(
             if _missing_target_order_blocks_replacement(
                 inst, t_oid, want_side=want_side, fail_closed_on_error=True
             ):
+                any_cancel_failed = True
                 failed_order_ids.append(t_oid)
                 if log:
                     log.warning(
@@ -751,7 +791,9 @@ def cancel_existing_ai_open_orders(
 
     for cancel_ref, is_ai_order, eff_oo_side, raw_oo in pending_cancels:
         try:
-            if cancel_fn(cancel_ref) is False:
+            cancel_res = cancel_fn(cancel_ref)
+            if cancel_res is False:
+                any_cancel_failed = True
                 if failed_order_ids is not None:
                     failed_order_ids.append(cancel_ref)
                 if log:
@@ -762,7 +804,7 @@ def cancel_existing_ai_open_orders(
                 continue
             canceled_ids.append(cancel_ref)
             if canceled_orders_out is not None and isinstance(raw_oo, dict):
-                snap_oo = dict(raw_oo)
+                snap_oo = _merge_cancel_response_into_snapshot(raw_oo, cancel_res)
                 if is_ai_order and "actor" not in snap_oo:
                     snap_oo["actor"] = "AI"
                 canceled_orders_out.append(snap_oo)
@@ -775,6 +817,7 @@ def cancel_existing_ai_open_orders(
                     getattr(inst, "symbol", ""),
                 )
         except Exception as ce:
+            any_cancel_failed = True
             if failed_order_ids is not None:
                 failed_order_ids.append(cancel_ref)
             if log:
@@ -788,17 +831,18 @@ def cancel_existing_ai_open_orders(
     )
     if sym_str and not hasattr(raw_inst_sym, "_mock_name"):
         try:
-            if targeted is not None:
-                for cid_done in canceled_ids:
-                    MarketDataProvider.resolve_accepted_retry_order(sym_str, cid_done)
             raw_prov = getattr(inst, "provider_name", None)
             prov_arg = None if hasattr(raw_prov, "_mock_name") else clean_scalar_str(raw_prov)
+            for cid_done in canceled_ids:
+                MarketDataProvider.resolve_accepted_retry_order(
+                    sym_str, cid_done, provider_name=prov_arg
+                )
             unmatched_targets = (
                 [t for t in targeted if t.lower() not in matched_targets_lc and t not in excluded]
                 if targeted is not None
                 else None
             )
-            if targeted is None or unmatched_targets:
+            if not scan_failed and not any_cancel_failed and (targeted is None or unmatched_targets):
                 to_discard = MarketDataProvider.discard_superseded_symbol_retry_records(
                     sym_str,
                     want_side,
@@ -1119,19 +1163,7 @@ def preflight_intent_and_resolve_price(
         return False, intent_id, decision, symbol, venue, confidence, inst, effective_usd, price, is_limit
 
     intent["requested_price"] = round(price, 8)
-    if any(
-        k in intent
-        for k in (
-            "invalidation_px",
-            "invalidation_price",
-            "stop_loss_px",
-            "invalid_invalidation_px",
-            "target_px",
-            "take_profit_px",
-            "tp_px",
-            "invalid_target_px",
-        )
-    ):
+    if has_intent_trade_plan_keys(intent):
         sync_intent_trade_plan_levels(intent, intent, side=decision, ref_price=price)
     return True, intent_id, decision, symbol, venue, confidence, inst, effective_usd, price, is_limit
 

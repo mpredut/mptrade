@@ -1094,8 +1094,8 @@ def build_supervisor_prompt(
                 compact=False,
             )
             limit_px_hint = (
-                "Set numeric `limit_price` for `LIMIT` (`null` only for `MARKET`), "
-                "plus numeric `invalidation_px`, `target_px`, optional `horizon_h` on BUY/SELL."
+                "Set numeric `limit_price` (`null` only for `MARKET`), "
+                "required numeric `invalidation_px` & `target_px` on BUY, optional `horizon_h`."
             )
         else:
             conf_rubric = (
@@ -1111,8 +1111,8 @@ def build_supervisor_prompt(
                 xs_exception_sfx=xs_exception_sfx,
             )
             limit_px_hint = (
-                "Set numeric `limit_price` for `LIMIT` (`null` only for `MARKET`), "
-                "plus numeric `invalidation_px`, `target_px`, optional `horizon_h` on BUY/SELL."
+                "Set numeric `limit_price` (`null` only for `MARKET`), "
+                "required numeric `invalidation_px` & `target_px` on BUY, optional `horizon_h`."
             )
         tasks.append(
             f"{len(tasks) + 1}. Formulate symmetric autonomous trading decisions across {target_desc}:\n"
@@ -1128,10 +1128,12 @@ def build_supervisor_prompt(
         order_type_schema = '"LIMIT"' if is_equities else ('"LIMIT" | "MARKET"' if mkt_min_conf > 0.0 else '"LIMIT"')
         ttl_schema_field = "" if is_equities else '"ttl_min": null, '
         ex_limit_px = "150.5" if is_equities else "59200.0"
+        ex_inv_px = "144.0" if is_equities else "57800.0"
+        ex_tgt_px = "162.0" if is_equities else "62500.0"
         schema.append(
             f'  "market_trading_decisions": [{{"decision": "BUY" | "SELL" | "CANCEL" | "HOLD", "symbol": {ex_sym}, '
             f'"venue": {venue_schema}, "order_type": {order_type_schema}, "limit_price": {ex_limit_px}, {ttl_schema_field}'
-            f'"invalidation_px": null, "target_px": null, "horizon_h": null, '
+            f'"invalidation_px": {ex_inv_px}, "target_px": {ex_tgt_px}, "horizon_h": null, '
             f'"replace_open_orders": false, "cancel_bot_open_orders": false, "cancel_order_ids": [], '
             f'"confidence": 0.90, "suggested_notional_usd": 1000.0, "urgency": "NORMAL" | "HIGH", "thesis": "concise English rationale"}}]'
         )
