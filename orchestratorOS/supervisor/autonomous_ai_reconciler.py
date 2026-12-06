@@ -31,6 +31,7 @@ from botcore import (
     _parse_bool_flag,
     bool_env,
     canonical_topic_key,
+    clean_scalar_str,
     disable_auto_start_websockets_default,
     first_epoch_sec,
     float_env,
@@ -64,6 +65,8 @@ from intelligence.sentiment.llm_quota_router import (
     is_external_transport_model,
     resolve_configured_openai_compat_model,
     resolve_crypto_executor_model_override,
+    resolve_primary_rotation_config,
+    resolve_primary_rotation_model,
     resolve_topic_primary_route,
     resolve_transport_extreme_model,
 )
@@ -372,6 +375,7 @@ class AutonomousAIReconciler:
         wake_reason: Optional[str] = None,
         prev_eval_ts: Optional[float] = None,
         prev_temporal_anchor: Optional[Dict[str, Any]] = None,
+        prev_model_used: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Feeds topic-appropriate telemetry to Gemini; the topic spec bounds both prompt scope and side effects."""
         spec = topic_spec(topic_key)
@@ -459,108 +463,135 @@ class AutonomousAIReconciler:
             and not topic_env_override
             and not getattr(self.gemini_auditor, "_explicit_model", False)
         ):
-            primary_route = resolve_topic_primary_route(resolved_topic)
-            if (
-                not ui_turn_pending
-                and primary_route.is_external
-                and primary_route.transport_ready
-                and primary_route.model
-            ):
-                ext_extreme = (
-                    resolve_transport_extreme_model(primary_route.transport)
-                    if effective_extreme
-                    else ""
+            rot_model: Optional[str] = None
+            rot_reason = ""
+            if not ui_turn_pending:
+                rot_slots, rot_hours, rot_sticky = resolve_primary_rotation_config()
+                if len(rot_slots) >= 2:
+                    q_snap_rot = self._load_cached_quota_snapshot()
+                    rot_model, rot_reason = resolve_primary_rotation_model(
+                        q_snap_rot,
+                        rotation_models=rot_slots,
+                        block_hours=rot_hours,
+                        sticky_active_trade=rot_sticky,
+                        now_ts=eff_now_iter,
+                        asset_scope=getattr(spec, "asset_scope", "all"),
+                        prev_model_used=clean_scalar_str(prev_model_used) or "",
+                        portfolio_summary=getattr(sensors, "portfolio_summary", None),
+                        escalate_extreme=effective_extreme,
+                    )
+            if rot_model:
+                model_override = rot_model
+                allow_cli_fallback = is_external_transport_model(rot_model)
+                logger.info(
+                    "[%s] Primary rotation selected %s (%s).",
+                    resolved_topic,
+                    rot_model,
+                    rot_reason,
                 )
-                model_override = ext_extreme or primary_route.model
-                allow_cli_fallback = True
-                if ext_extreme:
-                    logger.info(
-                        "[%s] Escalating extreme-stakes catalyst to %s (%s_primary with agy fallback).",
-                        resolved_topic,
-                        model_override,
-                        primary_route.transport,
-                    )
-                else:
-                    logger.info(
-                        "[%s] Primary routing cycle to %s (%s_primary with agy fallback).",
-                        resolved_topic,
-                        model_override,
-                        primary_route.transport,
-                    )
             else:
-                if ui_turn_pending and primary_route.is_external and primary_route.model:
-                    logger.info(
-                        "[%s] Bypassing stateless primary route %s for pending Web UI user turn; routing to stateful agy thread.",
-                        resolved_topic,
-                        primary_route.model,
-                    )
-                high_model = (optional_env("LLM_HIGH_STAKE_MODEL", "") or "").strip()
-                xhigh_model = derive_xhigh_model_from_high(
-                    high_model,
-                    optional_env("LLM_XHIGH_STAKE_MODEL", ""),
-                )
-                oai_compat_model = "" if ui_turn_pending else resolve_configured_openai_compat_model()
-                q_snap = self._load_cached_quota_snapshot()
-                model_override, route_reason = resolve_crypto_executor_model_override(
-                    q_snap,
-                    high_model=high_model,
-                    default_model=str(getattr(self.gemini_auditor, "model", "") or ""),
-                    fallback_models=getattr(self.gemini_auditor, "fallback_models", ()) or (),
-                    escalate_high_effort=effective_escalate or effective_extreme,
-                    urgent_escalation=effective_urgent or effective_extreme,
-                    xhigh_model=xhigh_model,
-                    escalate_xhigh=effective_extreme,
-                    openai_compat_model=oai_compat_model,
-                )
-                if ui_turn_pending and not model_override and primary_route.is_external:
-                    stateful_candidates = (
-                        str(getattr(spec, "preferred_model", "") or "").strip(),
-                        str(getattr(self.gemini_auditor, "model", "") or "").strip(),
-                        *(str(m or "").strip() for m in (getattr(self.gemini_auditor, "fallback_models", ()) or ())),
-                    )
-                    model_override = next(
-                        (m for m in stateful_candidates if m and not is_external_transport_model(m)),
-                        None,
-                    )
+                primary_route = resolve_topic_primary_route(resolved_topic)
                 if (
-                    route_reason.startswith("soft_conserve_fallback(")
-                    and model_override
-                    and strip_openai_compat_prefix(model_override)[0]
+                    not ui_turn_pending
+                    and primary_route.is_external
+                    and primary_route.transport_ready
+                    and primary_route.model
                 ):
+                    ext_extreme = (
+                        resolve_transport_extreme_model(primary_route.transport)
+                        if effective_extreme
+                        else ""
+                    )
+                    model_override = ext_extreme or primary_route.model
                     allow_cli_fallback = True
-                if route_reason == "escalate_xhigh_effort" and model_override:
-                    logger.info(
-                        "[%s] Escalating reasoning effort to %s for extreme-stakes catalyst.",
-                        resolved_topic,
-                        model_override,
-                    )
-                elif route_reason == "escalate_high_effort" and model_override:
-                    logger.info(
-                        "[%s] Escalating reasoning effort to %s for high-signal cycle.",
-                        resolved_topic,
-                        model_override,
-                    )
-                elif route_reason.startswith("suppress_"):
-                    logger.info(
-                        "[%s] Suppressing high-effort escalation to %s (%s).",
-                        resolved_topic,
+                    if ext_extreme:
+                        logger.info(
+                            "[%s] Escalating extreme-stakes catalyst to %s (%s_primary with agy fallback).",
+                            resolved_topic,
+                            model_override,
+                            primary_route.transport,
+                        )
+                    else:
+                        logger.info(
+                            "[%s] Primary routing cycle to %s (%s_primary with agy fallback).",
+                            resolved_topic,
+                            model_override,
+                            primary_route.transport,
+                        )
+                else:
+                    if ui_turn_pending and primary_route.is_external and primary_route.model:
+                        logger.info(
+                            "[%s] Bypassing stateless primary route %s for pending Web UI user turn; routing to stateful agy thread.",
+                            resolved_topic,
+                            primary_route.model,
+                        )
+                    high_model = (optional_env("LLM_HIGH_STAKE_MODEL", "") or "").strip()
+                    xhigh_model = derive_xhigh_model_from_high(
                         high_model,
-                        route_reason,
+                        optional_env("LLM_XHIGH_STAKE_MODEL", ""),
                     )
-                elif route_reason.startswith("soft_conserve_fallback(") and model_override:
-                    logger.info(
-                        "[%s] Quota soft-conserve routing routine cycle to %s (%s).",
-                        resolved_topic,
-                        model_override,
-                        route_reason,
+                    oai_compat_model = "" if ui_turn_pending else resolve_configured_openai_compat_model()
+                    q_snap = self._load_cached_quota_snapshot()
+                    model_override, route_reason = resolve_crypto_executor_model_override(
+                        q_snap,
+                        high_model=high_model,
+                        default_model=str(getattr(self.gemini_auditor, "model", "") or ""),
+                        fallback_models=getattr(self.gemini_auditor, "fallback_models", ()) or (),
+                        escalate_high_effort=effective_escalate or effective_extreme,
+                        urgent_escalation=effective_urgent or effective_extreme,
+                        xhigh_model=xhigh_model,
+                        escalate_xhigh=effective_extreme,
+                        openai_compat_model=oai_compat_model,
                     )
-                elif route_reason.startswith("latency_demoted_fallback(") and model_override:
-                    logger.info(
-                        "[%s] Latency fallback routing cycle to faster model %s (%s).",
-                        resolved_topic,
-                        model_override,
-                        route_reason,
-                    )
+                    if ui_turn_pending and not model_override and primary_route.is_external:
+                        stateful_candidates = (
+                            str(getattr(spec, "preferred_model", "") or "").strip(),
+                            str(getattr(self.gemini_auditor, "model", "") or "").strip(),
+                            *(str(m or "").strip() for m in (getattr(self.gemini_auditor, "fallback_models", ()) or ())),
+                        )
+                        model_override = next(
+                            (m for m in stateful_candidates if m and not is_external_transport_model(m)),
+                            None,
+                        )
+                    if (
+                        route_reason.startswith("soft_conserve_fallback(")
+                        and model_override
+                        and strip_openai_compat_prefix(model_override)[0]
+                    ):
+                        allow_cli_fallback = True
+                    if route_reason == "escalate_xhigh_effort" and model_override:
+                        logger.info(
+                            "[%s] Escalating reasoning effort to %s for extreme-stakes catalyst.",
+                            resolved_topic,
+                            model_override,
+                        )
+                    elif route_reason == "escalate_high_effort" and model_override:
+                        logger.info(
+                            "[%s] Escalating reasoning effort to %s for high-signal cycle.",
+                            resolved_topic,
+                            model_override,
+                        )
+                    elif route_reason.startswith("suppress_"):
+                        logger.info(
+                            "[%s] Suppressing high-effort escalation to %s (%s).",
+                            resolved_topic,
+                            high_model,
+                            route_reason,
+                        )
+                    elif route_reason.startswith("soft_conserve_fallback(") and model_override:
+                        logger.info(
+                            "[%s] Quota soft-conserve routing routine cycle to %s (%s).",
+                            resolved_topic,
+                            model_override,
+                            route_reason,
+                        )
+                    elif route_reason.startswith("latency_demoted_fallback(") and model_override:
+                        logger.info(
+                            "[%s] Latency fallback routing cycle to faster model %s (%s).",
+                            resolved_topic,
+                            model_override,
+                            route_reason,
+                        )
 
         effective_target_model = (
             model_override
@@ -949,6 +980,7 @@ class AutonomousAIReconciler:
             wake_reason=gate_reason or None,
             prev_eval_ts=normalize_epoch_sec(prev_eval.get("ts"), default=None, allow_iso=True) if prev_eval else None,
             prev_temporal_anchor=prev_temporal_anchor or None,
+            prev_model_used=clean_scalar_str(prev_eval.get("model_used")) if prev_eval else None,
         )
         cat_audit = (
             sensors.system_and_vpn.get("llm_catalog_audit")

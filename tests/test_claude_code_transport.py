@@ -677,3 +677,181 @@ def test_claude_code_primary_opus_regular_fable_extreme_and_fallback_chain(dual_
     assert claude_models == ["claude-fable-5-2", "opus", "sonnet"]
     assert len(calls["qwen"]) == 1
     assert calls["agy"] == ["gemini-4-neon-xhigh"]
+
+
+def test_zero_conflict_primary_model_rotation_stickiness_and_failover(dual_transport_env, tmp_path, monkeypatch):
+    """12h crypto / 24h equities primary rotation with zero-conflict AI trade stickiness, family-local extreme escalation, and sibling failover."""
+    from intelligence.sentiment.llm_quota_router import (
+        has_active_ai_trade_ownership,
+        resolve_primary_rotation_model,
+    )
+    from orchestratorOS.supervisor.autonomous_ai_reconciler import AutonomousAIReconciler, LogEventSummary
+
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "")
+    monkeypatch.setenv("CLAUDE_CODE_PRIMARY_TOPICS", "all")
+    monkeypatch.setenv("CLAUDE_CODE_MODELS", "opus,sonnet")
+    monkeypatch.setenv("CLAUDE_CODE_EXTREME_MODEL", "claude-fable-5-2")
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_MODELS", "claude_code:opus,gemini-4-neon-high")
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_BLOCK_HOURS", "12")
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_STICKY_ACTIVE_TRADE", "true")
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_SHARETRADE_EXECUTOR", raising=False)
+
+    healthy_q = {
+        "available_credits": 0.0,
+        "buckets": {
+            "gemini-4-neon-high": 0.80,
+            "gemini-4-neon-xhigh": 0.80,
+            "gemini-4-neon-medium": 0.80,
+        },
+        "runtime_exhausted": {},
+    }
+    # Even 12h block -> slot 0 (claude_code:opus); Odd 12h block -> slot 1 (gemini-4-neon-high)
+    t_block0 = 40000.0 * 43200.0 + 600.0
+    t_block1 = 40001.0 * 43200.0 + 600.0
+    t_block2 = 40002.0 * 43200.0 + 600.0
+
+    # 1. Pure 12h alternation on crypto (no open AI orders / trade plans)
+    m0, r0 = resolve_primary_rotation_model(healthy_q, now_ts=t_block0, asset_scope="crypto")
+    m1, r1 = resolve_primary_rotation_model(healthy_q, now_ts=t_block1, asset_scope="crypto")
+    m2, _ = resolve_primary_rotation_model(healthy_q, now_ts=t_block2, asset_scope="crypto")
+    assert m0 == "claude_code:opus" and "rotation_block_12h" in r0
+    assert m1 == "gemini-4-neon-high" and "rotation_block_12h" in r1
+    assert m2 == "claude_code:opus"
+
+    # 2. Equities uses >=24h block so US RTH (always 14:30-21:00 UTC) rotates cleanly across trading days
+    eq_day0_pm = 20000.0 * 86400.0 + 16.0 * 3600.0
+    eq_day1_pm = 20001.0 * 86400.0 + 16.0 * 3600.0
+    eq_m0, _ = resolve_primary_rotation_model(healthy_q, now_ts=eq_day0_pm, asset_scope="equities")
+    eq_m1, _ = resolve_primary_rotation_model(healthy_q, now_ts=eq_day1_pm, asset_scope="equities")
+    assert eq_m0 == "claude_code:opus"
+    assert eq_m1 == "gemini-4-neon-high"
+
+    # 3. Active AI order or active AI trade plan holds owning slot sticky across 12h boundary (zero conflict)
+    ps_ai_order = {"open_limit_orders": [{"actor": "AI", "symbol": "BTCUSDC", "side": "BUY"}]}
+    ps_bot_only = {"open_limit_orders": [{"actor": "BOT", "symbol": "BTCUSDC", "side": "BUY"}]}
+    ps_ai_plan = {"active_ai_trade_plans": [{"venue": "binance", "symbol": "HYPEUSDC", "order_state": "FILLED"}]}
+    assert has_active_ai_trade_ownership(ps_ai_order) == (True, "open_ai_order")
+    assert has_active_ai_trade_ownership(ps_bot_only) == (False, "")
+    assert has_active_ai_trade_ownership(ps_ai_plan) == (True, "active_ai_trade_plan")
+
+    # Even if prior turn escalated to claude-fable-5-2, stickiness maps back to claude_code:opus slot
+    m_sticky_cc, r_sticky_cc = resolve_primary_rotation_model(
+        healthy_q,
+        now_ts=t_block1,
+        asset_scope="crypto",
+        prev_model_used="claude_code:claude-fable-5-2",
+        portfolio_summary=ps_ai_order,
+    )
+    assert m_sticky_cc == "claude_code:opus" and "rotation_sticky" in r_sticky_cc
+
+    # Deterministic BOT orders never block AI rotation
+    m_bot_free, _ = resolve_primary_rotation_model(
+        healthy_q,
+        now_ts=t_block1,
+        asset_scope="crypto",
+        prev_model_used="claude_code:opus",
+        portfolio_summary=ps_bot_only,
+    )
+    assert m_bot_free == "gemini-4-neon-high"
+
+    # Reverse stickiness: Gemini slot held across boundary when AI trade plan is active (even after xhigh turn)
+    m_sticky_gem, r_sticky_gem = resolve_primary_rotation_model(
+        healthy_q,
+        now_ts=t_block2,
+        asset_scope="crypto",
+        prev_model_used="gemini-4-neon-xhigh",
+        portfolio_summary=ps_ai_plan,
+    )
+    assert m_sticky_gem == "gemini-4-neon-high" and "rotation_sticky" in r_sticky_gem
+
+    # 4. Extreme triggers escalate within the active slot's own family
+    m_ext_cc, r_ext_cc = resolve_primary_rotation_model(
+        healthy_q, now_ts=t_block0, asset_scope="crypto", escalate_extreme=True
+    )
+    m_ext_gem, r_ext_gem = resolve_primary_rotation_model(
+        healthy_q, now_ts=t_block1, asset_scope="crypto", escalate_extreme=True
+    )
+    assert m_ext_cc == "claude_code:claude-fable-5-2" and r_ext_cc.endswith("+extreme")
+    assert m_ext_gem == "gemini-4-neon-xhigh" and r_ext_gem.endswith("+extreme")
+
+    # 5. Unhealthy slot automatically fails over to healthy sibling primary
+    low_agy_q = {
+        "available_credits": 0.0,
+        "buckets": {"gemini-4-neon-high": 0.05, "gemini-4-neon-xhigh": 0.05},
+        "runtime_exhausted": {},
+    }
+    m_fo_cc, r_fo_cc = resolve_primary_rotation_model(low_agy_q, now_ts=t_block1, asset_scope="crypto")
+    assert m_fo_cc == "claude_code:opus" and "rotation_failover" in r_fo_cc
+
+    LlmClient.record_external_transport_failure("claude_code", "opus", "usage limit reached, resets in 4h")
+    m_fo_gem, r_fo_gem = resolve_primary_rotation_model(healthy_q, now_ts=t_block0, asset_scope="crypto")
+    assert m_fo_gem == "gemini-4-neon-high" and "rotation_failover" in r_fo_gem
+    # Both slots unhealthy -> returns (None, "rotation_all_slots_unhealthy") so caller falls through to qwen/agy
+    m_both_bad, r_both_bad = resolve_primary_rotation_model(low_agy_q, now_ts=t_block0, asset_scope="crypto")
+    assert m_both_bad is None and r_both_bad == "rotation_all_slots_unhealthy"
+    LlmClient.record_external_transport_success("claude_code")
+
+    # 6. End-to-end reconciler integration (honors sticky trade lock + Web UI stateful bypass)
+    captured: list[tuple[str, str | None, bool | None]] = []
+
+    class _MockRotAuditor:
+        _explicit_model = False
+        model = "gemini-4-neon-medium"
+        fallback_models = ("gemini-4-neon-medium", "gemini-4-carbon-medium", "claude-sonnet-5-5-medium")
+        last_model_used = ""
+
+        def query_json(self, prompt, **kwargs):
+            captured.append((kwargs.get("topic_key"), kwargs.get("model"), kwargs.get("allow_cli_fallback")))
+            self.last_model_used = kwargs.get("model") or self.model
+            return {"summary": "HOLD", "market_trading_decisions": [{"decision": "HOLD", "confidence": 0.0, "thesis": "flat"}]}
+
+    sys_dir = tmp_path / "cachedb" / "llm"
+    sys_dir.mkdir(parents=True, exist_ok=True)
+    (sys_dir / "llm_quota_status.json").write_text(json.dumps(healthy_q), encoding="utf-8")
+
+    rec = AutonomousAIReconciler(
+        workspace_dir=str(tmp_path),
+        cache_dir=str(tmp_path / "cachedb"),
+        mode="shadow",
+        gemini_auditor=_MockRotAuditor(),
+        notify_enabled=False,
+    )
+    logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
+    s_b1_free = SimpleNamespace(
+        evaluated_at_ts=t_block1,
+        prices_and_trends={"BTCUSDC": {"price": 70000.0}},
+        portfolio_summary={"positions": []},
+        microstructure={},
+        geopolitical_threat={},
+        sentiment_advisor={},
+        source_timestamps={},
+    )
+    s_b1_sticky = SimpleNamespace(
+        evaluated_at_ts=t_block1,
+        prices_and_trends={"BTCUSDC": {"price": 70000.0}},
+        portfolio_summary={"positions": [], "active_ai_trade_plans": ps_ai_plan["active_ai_trade_plans"]},
+        microstructure={},
+        geopolitical_threat={},
+        sentiment_advisor={},
+        source_timestamps={},
+    )
+    rec.synthesize_and_diagnose(
+        s_b1_sticky, logs, topic_key="auto_cryptotrade_executor", prev_model_used="claude_code:opus"
+    )
+    assert captured[-1] == ("auto_cryptotrade_executor", "claude_code:opus", True)
+
+    rec.synthesize_and_diagnose(
+        s_b1_free, logs, topic_key="auto_cryptotrade_executor", prev_model_used="claude_code:opus"
+    )
+    assert captured[-1] == ("auto_cryptotrade_executor", "gemini-4-neon-high", None)
+
+    rec.synthesize_and_diagnose(
+        s_b1_free, logs, topic_key="auto_cryptotrade_executor", extreme_escalation=True, prev_model_used="gemini-4-neon-high"
+    )
+    assert captured[-1] == ("auto_cryptotrade_executor", "gemini-4-neon-xhigh", None)
+
+    # Pending Web UI turn bypasses rotation and stays on stateful AGY thread
+    s_b0 = SimpleNamespace(**{**s_b1_free.__dict__, "evaluated_at_ts": t_block0})
+    rec.synthesize_and_diagnose(s_b0, logs, topic_key="auto_cryptotrade_executor", ui_turn_pending=True)
+    assert captured[-1][1] in (None, "gemini-4-neon-medium", "gemini-4-neon-high")

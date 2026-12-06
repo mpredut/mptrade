@@ -9,11 +9,12 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Sequence
 
 from botcore import (
     _parse_bool_flag,
     bool_env,
+    clean_scalar_str,
     fetch_json_post,
     first_epoch_sec,
     first_pos_float,
@@ -27,6 +28,7 @@ from botcore import (
     safe_float,
     safe_nonneg_int,
     safe_pos_float,
+    split_csv,
 )
 from cachepaths import LLM_QUOTA_STATUS_FILENAME, cache_path
 from core.llm_topics import (
@@ -1067,6 +1069,233 @@ def resolve_crypto_executor_model_override(
                         f"soft_conserve_fallback({clean_def}:{def_rem * 100.0:.1f}%<={eff_soft * 100.0:.1f}%->{fb}:{fb_rem * 100.0:.1f}%)",
                     )
     return None, ""
+
+
+def resolve_primary_rotation_config(
+    *,
+    models: Optional[str | Sequence[str]] = None,
+    block_hours: Optional[float] = None,
+    sticky_active_trade: Optional[bool] = None,
+) -> tuple[tuple[str, ...], float, bool]:
+    """Resolve ``(slots, block_hours, sticky_active_trade)`` from env or explicit arguments."""
+    raw_models = models if models is not None else optional_env("LLM_PRIMARY_ROTATION_MODELS", "")
+    if isinstance(raw_models, str):
+        items: Iterable[Any] = split_csv(raw_models)
+    elif isinstance(raw_models, (list, tuple)):
+        items = raw_models
+    else:
+        items = ()
+    slots: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        cleaned = clean_scalar_str(item) or ""
+        if not cleaned or is_degraded_trading_model(cleaned):
+            continue
+        key_lc = cleaned.lower()
+        if key_lc not in seen:
+            seen.add(key_lc)
+            slots.append(cleaned)
+    raw_hours = (
+        block_hours
+        if block_hours is not None
+        else float_env("LLM_PRIMARY_ROTATION_BLOCK_HOURS", default=12.0)
+    )
+    eff_hours = max(1.0, safe_pos_float(raw_hours, default=12.0) or 12.0)
+    eff_sticky = (
+        _parse_bool_flag(sticky_active_trade, True)
+        if sticky_active_trade is not None
+        else bool_env("LLM_PRIMARY_ROTATION_STICKY_ACTIVE_TRADE", True)
+    )
+    return tuple(slots), eff_hours, eff_sticky
+
+
+def has_active_ai_trade_ownership(
+    portfolio_summary: Optional[Mapping[str, Any]],
+) -> tuple[bool, str]:
+    """Return ``(has_active_ai_trade, reason)`` when an AI open limit order or active AI trade plan exists."""
+    if not isinstance(portfolio_summary, Mapping):
+        return False, ""
+    raw_open = portfolio_summary.get("open_limit_orders")
+    if not isinstance(raw_open, list):
+        raw_open = portfolio_summary.get("open_orders") if isinstance(portfolio_summary.get("open_orders"), list) else []
+    for oo in raw_open:
+        if isinstance(oo, Mapping) and (clean_scalar_str(oo.get("actor")) or "").upper() == "AI":
+            return True, "open_ai_order"
+    raw_plans = portfolio_summary.get("active_ai_trade_plans")
+    if isinstance(raw_plans, list):
+        for pl in raw_plans:
+            if not isinstance(pl, Mapping):
+                continue
+            state_u = (clean_scalar_str(pl.get("order_state")) or "").upper()
+            if state_u in ("RESTING", "FILLED", ""):
+                return True, "active_ai_trade_plan"
+    return False, ""
+
+
+def _match_rotation_slot(model_id: str, slots: Sequence[str]) -> Optional[str]:
+    """Map a prior ``model_used`` (including extreme/effort variants) back to its owning rotation slot."""
+    cleaned = clean_scalar_str(model_id) or ""
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    for slot in slots:
+        if slot.lower() == low:
+            return slot
+    prev_t, _, prev_ext = parse_model_transport(cleaned)
+    if prev_ext:
+        for slot in slots:
+            slot_t, _, slot_ext = parse_model_transport(slot)
+            if slot_ext and slot_t == prev_t:
+                return slot
+        return None
+    prev_fam = model_family_base(cleaned)
+    for slot in slots:
+        _, _, slot_ext = parse_model_transport(slot)
+        if not slot_ext and model_family_base(slot) == prev_fam:
+            return slot
+    return None
+
+
+def _is_rotation_slot_healthy(
+    slot_model: str,
+    quota_snapshot: Optional[Mapping[str, Any]],
+    *,
+    now_ts: float,
+    low_warn_fraction: Optional[float] = None,
+) -> bool:
+    """Return True when ``slot_model`` (external or AGY) is executable and above low-quota gating."""
+    t_name, slug, is_ext = parse_model_transport(slot_model)
+    if is_ext:
+        ext_cls = _resolve_transport_cls(t_name)
+        if ext_cls is None:
+            return False
+        ext_snap = (
+            quota_snapshot
+            if (
+                isinstance(quota_snapshot, Mapping)
+                and ("external_transport_health" in quota_snapshot or "transport_quotas" in quota_snapshot)
+            )
+            else None
+        )
+        ready, _ = _is_external_transport_ready(
+            ext_cls, explicit_slug=slug, quota_snapshot=ext_snap
+        )
+        return ready
+    if not isinstance(quota_snapshot, Mapping) or not quota_snapshot:
+        return True
+    rt_unrec = (
+        quota_snapshot.get("runtime_unrecognized")
+        if isinstance(quota_snapshot.get("runtime_unrecognized"), Mapping)
+        else {}
+    )
+    if _is_model_runtime_exhausted(rt_unrec, slot_model, now_ts):
+        return False
+    if slot_model.strip().lower() in _active_latency_demotions(quota_snapshot, now_ts):
+        return False
+    q_cred = safe_float(quota_snapshot.get("available_credits"), default=0.0) or 0.0
+    if q_cred > 0.0:
+        return True
+    rt_ex = (
+        quota_snapshot.get("runtime_exhausted")
+        if isinstance(quota_snapshot.get("runtime_exhausted"), Mapping)
+        else {}
+    )
+    if _is_model_runtime_exhausted(rt_ex, slot_model, now_ts):
+        return False
+    allowed, _, _ = evaluate_model_quota_escalation_allowed(
+        quota_snapshot, slot_model, min_remaining_fraction=low_warn_fraction
+    )
+    return allowed
+
+
+def resolve_primary_rotation_model(
+    quota_snapshot: Optional[Mapping[str, Any]],
+    *,
+    rotation_models: Optional[str | Sequence[str]] = None,
+    block_hours: Optional[float] = None,
+    sticky_active_trade: Optional[bool] = None,
+    now_ts: Optional[float] = None,
+    asset_scope: str = "all",
+    prev_model_used: str = "",
+    portfolio_summary: Optional[Mapping[str, Any]] = None,
+    escalate_extreme: bool = False,
+    low_warn_fraction: Optional[float] = None,
+) -> tuple[Optional[str], str]:
+    """Select active primary model across time-block rotation slots with zero-conflict trade stickiness.
+
+    Returns ``(selected_model, reason)`` or ``(None, reason)`` when rotation is disabled or every slot is unhealthy:
+    - Rotates across configured slots every ``block_hours`` for 24/7 scopes (or ``max(block_hours, 24h)``
+      for single-session ``equities`` so US RTH alternates cleanly across trading days without mid-session flips).
+    - When ``sticky_active_trade=True`` and an AI open limit order or active AI trade plan exists, holds the
+      owning slot sticky across block boundaries so two models never manage the same position concurrently.
+    - Automatically fails over to the next healthy sibling primary slot on outage/low quota.
+    - Escalates ``escalate_extreme`` within the active slot's own family/transport (e.g. ``claude-fable-5-2``
+      during a Claude Code block, ``gemini-4-neon-xhigh`` during a Gemini Neon block).
+    """
+    slots, eff_hours, eff_sticky = resolve_primary_rotation_config(
+        models=rotation_models,
+        block_hours=block_hours,
+        sticky_active_trade=sticky_active_trade,
+    )
+    if len(slots) < 2:
+        return None, ""
+    eff_now = safe_pos_float(now_ts, default=None) or time.time()
+    scope_l = (clean_scalar_str(asset_scope) or "").lower()
+    eff_block_hours = max(eff_hours, 24.0) if scope_l == "equities" else eff_hours
+    block_idx = safe_nonneg_int(eff_now // (eff_block_hours * 3600.0), 0)
+    scheduled_slot = slots[block_idx % len(slots)]
+
+    chosen_slot = scheduled_slot
+    reason = f"rotation_block_{eff_block_hours:g}h({scheduled_slot})"
+    if eff_sticky and prev_model_used:
+        prev_slot = _match_rotation_slot(prev_model_used, slots)
+        if prev_slot and prev_slot != scheduled_slot:
+            has_active, active_reason = has_active_ai_trade_ownership(portfolio_summary)
+            if has_active and _is_rotation_slot_healthy(
+                prev_slot, quota_snapshot, now_ts=eff_now, low_warn_fraction=low_warn_fraction
+            ):
+                chosen_slot = prev_slot
+                reason = f"rotation_sticky({prev_slot};{active_reason})"
+
+    if not _is_rotation_slot_healthy(
+        chosen_slot, quota_snapshot, now_ts=eff_now, low_warn_fraction=low_warn_fraction
+    ):
+        fallback_slot = next(
+            (
+                cand
+                for cand in slots
+                if cand != chosen_slot
+                and _is_rotation_slot_healthy(
+                    cand, quota_snapshot, now_ts=eff_now, low_warn_fraction=low_warn_fraction
+                )
+            ),
+            None,
+        )
+        if not fallback_slot:
+            return None, "rotation_all_slots_unhealthy"
+        reason = f"rotation_failover({chosen_slot}->{fallback_slot})"
+        chosen_slot = fallback_slot
+
+    if escalate_extreme:
+        t_name, _, is_ext = parse_model_transport(chosen_slot)
+        if is_ext:
+            if ext_extreme := resolve_transport_extreme_model(t_name):
+                return ext_extreme, f"{reason}+extreme"
+        else:
+            xhigh_cand = derive_xhigh_model_from_high(
+                chosen_slot, optional_env("LLM_XHIGH_STAKE_MODEL", "")
+            )
+            if (
+                xhigh_cand
+                and xhigh_cand.lower() != chosen_slot.lower()
+                and not is_degraded_trading_model(xhigh_cand)
+                and _is_rotation_slot_healthy(
+                    xhigh_cand, quota_snapshot, now_ts=eff_now, low_warn_fraction=low_warn_fraction
+                )
+            ):
+                return xhigh_cand, f"{reason}+extreme"
+
+    return chosen_slot, reason
 
 
 def resolve_stateless_topic_soft_conserve_model(

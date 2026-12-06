@@ -199,7 +199,14 @@ def _isolate_cachedb_dir(tmp_path, _isolation_patch):
     ):
         _isolation_patch.delenv(_qwen_env_var, raising=False)
     _isolation_patch.setenv("CLAUDE_CODE_BIN", "")
-    for _claude_env_var in ("CLAUDE_CODE_MODELS", "CLAUDE_CODE_EXTREME_MODEL", "CLAUDE_CODE_PRIMARY_TOPICS"):
+    _isolation_patch.setenv("LLM_PRIMARY_ROTATION_MODELS", "")
+    for _claude_env_var in (
+        "CLAUDE_CODE_MODELS",
+        "CLAUDE_CODE_EXTREME_MODEL",
+        "CLAUDE_CODE_PRIMARY_TOPICS",
+        "LLM_PRIMARY_ROTATION_BLOCK_HOURS",
+        "LLM_PRIMARY_ROTATION_STICKY_ACTIVE_TRADE",
+    ):
         _isolation_patch.delenv(_claude_env_var, raising=False)
     _botcore_init.configure_runtime_services(
         clock_fn=None,
