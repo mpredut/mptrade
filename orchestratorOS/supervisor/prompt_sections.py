@@ -38,7 +38,7 @@ from botcore import (
     safe_nonneg_float,
     safe_pos_float,
 )
-from cachepaths import canonical_base_asset, clean_symbol_key
+from cachepaths import canonical_base_asset, clean_symbol_key, normalize_venue_name
 from intelligence.macro.calendar_ssot import resolve_macro_economic_calendar
 from intelligence.macro.lexicon_ssot import is_off_topic_general_news_title
 from intelligence.macro_sentiment_ssot import (
@@ -2801,9 +2801,10 @@ def _format_recent_order_line(
     lifo_pnl_in_tradable: Optional[bool] = None,
 ) -> str:
     """Format a single recent order summary line for Section 3C."""
-    ro_ident = resolve_symbol_identity(sym)
+    ro_pfx, ro_sep, ro_bare = str(sym or "").partition(":")
+    ro_ident = resolve_symbol_identity(ro_bare if ro_sep else sym)
     if ro_ident.is_tokenized_equity and ro_ident.display_symbol:
-        sym = ro_ident.display_symbol
+        sym = f"{ro_pfx}:{ro_ident.display_symbol}" if ro_sep else ro_ident.display_symbol
     open_lots_ro = oinfo.get("open_lots") if isinstance(oinfo.get("open_lots"), list) else []
 
     def _entry_ts_ms(entry_obj: Dict[str, Any]) -> int:
@@ -3095,10 +3096,12 @@ def _format_portfolio_section(
     tradable_avg_syms: set[str] = set()
     tradable_lifo_pnl_syms: set[str] = set()
     tradable_venue_avg_keys: set[tuple[str, str]] = set()
+    tradable_venue_lifo_pnl_keys: set[tuple[str, str]] = set()
+    tradable_venues_by_sym: Dict[str, set[str]] = {}
     for pv in (view.get("tradable_positions") or ()):
         if not isinstance(pv, dict):
             continue
-        pv_ven = str(pv.get("venue") or "").strip().lower()
+        pv_ven = normalize_venue_name(pv.get("venue")) or str(pv.get("venue") or "").strip().lower()
         pv_has_avg = any(a.get("lbl") == "avg_cost" for a in (pv.get("anchors") or ()) if isinstance(a, dict))
         pv_has_lifo_pnl = pv.get("lifo_realized_pnl_usd") is not None
         for p_sym in (pv.get("disp_symbol"), pv.get("symbol")):
@@ -3106,6 +3109,10 @@ def _format_portfolio_section(
                 continue
             pu = str(p_sym).strip().upper()
             pk = clean_symbol_key(p_sym) or ""
+            if pv_ven:
+                tradable_venues_by_sym.setdefault(pu, set()).add(pv_ven)
+                if pk:
+                    tradable_venues_by_sym.setdefault(pk, set()).add(pv_ven)
             if pv_has_avg:
                 tradable_avg_syms.add(pu)
                 if pk:
@@ -3118,6 +3125,10 @@ def _format_portfolio_section(
                 tradable_lifo_pnl_syms.add(pu)
                 if pk:
                     tradable_lifo_pnl_syms.add(pk)
+                if pv_ven:
+                    tradable_venue_lifo_pnl_keys.add((pv_ven, pu))
+                    if pk:
+                        tradable_venue_lifo_pnl_keys.add((pv_ven, pk))
     if (delta_plan is None or delta_plan.should_show("venue_cycles")) and view["venue_cycles"]:
         vc_tag = delta_plan.tag_for("venue_cycles") if delta_plan is not None else ""
         for venue_lbl, venue_id, cyc_items in view["venue_cycles"]:
@@ -3181,10 +3192,27 @@ def _format_portfolio_section(
                 active_pos_syms.add(c_u)
             if c_k:
                 active_pos_syms.add(c_k)
-    for sym, oinfo in sorted((ps.get("recent_orders") or {}).items()):
+    raw_ro_map = ps.get("recent_orders") if isinstance(ps.get("recent_orders"), dict) else {}
+    ro_venues_by_sym: Dict[str, set[str]] = {}
+    for _r_sym, _r_info in raw_ro_map.items():
+        if not isinstance(_r_info, dict):
+            continue
+        _rk_v, _rk_sep, _rk_s = str(_r_sym or "").partition(":")
+        _r_bare = (_rk_s if _rk_sep else _rk_v).strip().upper()
+        _r_clean = clean_symbol_key(_r_bare) or _r_bare
+        _r_ven = normalize_venue_name(_r_info.get("venue") or (_rk_v if _rk_sep else ""))
+        if _r_ven:
+            if _r_bare:
+                ro_venues_by_sym.setdefault(_r_bare, set()).add(_r_ven)
+            if _r_clean:
+                ro_venues_by_sym.setdefault(_r_clean, set()).add(_r_ven)
+    for sym, oinfo in sorted(raw_ro_map.items()):
         if isinstance(oinfo, dict):
-            s_u = str(sym or "").strip().upper()
-            s_k = clean_symbol_key(sym) or ""
+            key_pfx, key_sep, key_bare = str(sym or "").partition(":")
+            bare_sym = key_bare if key_sep else key_pfx
+            ro_ven = normalize_venue_name(oinfo.get("venue") or (key_pfx if key_sep else ""))
+            s_u = str(bare_sym or "").strip().upper()
+            s_k = clean_symbol_key(bare_sym) or ""
             if (
                 obs_only_syms
                 and (s_u in obs_only_syms or (s_k and s_k in obs_only_syms))
@@ -3194,10 +3222,20 @@ def _format_portfolio_section(
                 continue
             if delta_plan is not None and not delta_plan.should_show_recent_order(str(sym)):
                 continue
-            in_trad_avg = s_u in tradable_avg_syms or (bool(s_k) and s_k in tradable_avg_syms)
-            in_trad_lp = s_u in tradable_lifo_pnl_syms or (bool(s_k) and s_k in tradable_lifo_pnl_syms)
+            pos_venues_for_sym = tradable_venues_by_sym.get(s_u) or (tradable_venues_by_sym.get(s_k) if s_k else None) or set()
+            if ro_ven and pos_venues_for_sym:
+                in_trad_avg = (ro_ven, s_u) in tradable_venue_avg_keys or (bool(s_k) and (ro_ven, s_k) in tradable_venue_avg_keys)
+                in_trad_lp = (ro_ven, s_u) in tradable_venue_lifo_pnl_keys or (bool(s_k) and (ro_ven, s_k) in tradable_venue_lifo_pnl_keys)
+            else:
+                in_trad_avg = s_u in tradable_avg_syms or (bool(s_k) and s_k in tradable_avg_syms)
+                in_trad_lp = s_u in tradable_lifo_pnl_syms or (bool(s_k) and s_k in tradable_lifo_pnl_syms)
+            disp_ro_sym = str(sym)
+            if not key_sep and ro_ven:
+                ro_venues_for_sym = ro_venues_by_sym.get(s_u) or (ro_venues_by_sym.get(s_k) if s_k else None) or set()
+                if len(ro_venues_for_sym) > 1 or (pos_venues_for_sym and ro_ven not in pos_venues_for_sym):
+                    disp_ro_sym = f"{ro_ven}:{disp_ro_sym}"
             ro_line = _format_recent_order_line(
-                sym,
+                disp_ro_sym,
                 oinfo,
                 now_ms,
                 already_in_tradable=in_trad_avg,

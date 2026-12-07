@@ -232,7 +232,7 @@ _VENUE_LIVE_REC_RE = re.compile(
     r"Total\s+([A-Za-z0-9]+)\s+Portfolio Value:\s*\$[0-9,]+\.\d+\s*[A-Z]+\s*\([^)]*live_reconciled=\$([0-9,]+\.\d+)"
 )
 _RECENT_FILL_LINE_RE = re.compile(
-    r"^\s*\*\s+([A-Za-z0-9_]+)\s+Last Action=[^:]+:(.*)$",
+    r"^\s*\*\s+((?:[A-Za-z0-9_]+:)?[A-Za-z0-9_]+)\s+Last Action=[^:]+:(.*)$",
     re.MULTILINE,
 )
 _RO_LAST_BUY_RE = re.compile(r"\bLast BUY=(?:[0-9.]+\s*@\s*)?([0-9.]+)\b")
@@ -348,9 +348,18 @@ _PRE_SUBMIT_MISSTATUS_LINE_RE = re.compile(
     r"\b(?:CANCELED_OR_EXPIRED|OPEN_RESTING|FILLED)\b\s*\(([^)\n]*)\breason=(?:ai_|BLOCKED_BY_GUARD|circuit_breaker)([^)\n]*)\)"
 )
 _RECENT_FILL_ACT_RE = re.compile(
-    r"^\s*\*\s+([A-Za-z0-9_]+)\s+Last Action=(BUY|SELL)[^:]*:(.*)$",
+    r"^\s*\*\s+((?:[A-Za-z0-9_]+:)?[A-Za-z0-9_]+)\s+Last Action=(BUY|SELL)[^:]*:(.*)$",
     re.MULTILINE,
 )
+
+
+def _split_venue_sym_token(raw: Any) -> tuple[str, str]:
+    """Split an optional ``venue:SYMBOL`` token into ``(normalized_venue, UPPER_SYMBOL)``."""
+    tok = str(raw or "").strip()
+    if ":" in tok:
+        v_raw, s_raw = tok.split(":", 1)
+        return normalize_venue_name(v_raw), s_raw.strip().upper()
+    return "", tok.upper()
 _RO_LAST_BUY_FULL_RE = re.compile(r"\bLast BUY=([0-9.]+)\s*@\s*([0-9.]+)\s*\(age=([0-9.]+)h")
 _RO_LAST_SELL_FULL_RE = re.compile(r"\bLast SELL=([0-9.]+)\s*@\s*([0-9.]+)\s*\(age=([0-9.]+)h")
 _RO_TRANCHE_BUY_RE = re.compile(r"\bRecent BUY Tranches=\[([^\]]+)\]")
@@ -846,27 +855,45 @@ def _audit_snapshot_positions_and_cycles(
 
     # Recent-Fills vs position anchor drift: Wave 3-4 dedup suppresses the RO cost anchors in
     # the rendered text when the symbol has a tradable avg, so the text RecentFillsParity check
-    # can be skipped. Cross-check the snapshot anchors directly so genuine drift is still caught.
+    # can be skipped. Cross-check the snapshot anchors directly (scoped by venue when present)
+    # so genuine same-venue drift is caught without false positives across different venues.
+    pos_avg_by_vs_ro: dict[tuple[str, str], float] = {}
+    pos_venues_by_sym: dict[str, set[str]] = {}
     pos_avg_by_sym: dict[str, float] = {}
+    pos_sym_counts_ro: dict[str, int] = {}
     for pos in (ps.get("tradable_positions") or ()):
         if isinstance(pos, Mapping):
             p_sym = str(pos.get("symbol") or "").strip().upper()
+            p_ven = normalize_venue_name(pos.get("venue"))
             p_avg_v = safe_pos_float(pos.get("active_avg_buy_px"), default=None)
             if p_sym and p_avg_v is not None:
+                pos_sym_counts_ro[p_sym] = pos_sym_counts_ro.get(p_sym, 0) + 1
                 pos_avg_by_sym[p_sym] = p_avg_v
+                if p_ven:
+                    pos_avg_by_vs_ro[(p_ven, p_sym)] = p_avg_v
+                    pos_venues_by_sym.setdefault(p_sym, set()).add(p_ven)
     rec_orders_map = ps.get("recent_orders")
     if isinstance(rec_orders_map, Mapping):
         for r_sym, r_info in rec_orders_map.items():
             if not isinstance(r_info, Mapping):
                 continue
-            r_sym_u = str(r_sym).strip().upper()
+            r_key_ven, r_bare_u = _split_venue_sym_token(r_sym)
+            if not r_bare_u:
+                continue
+            r_ven = normalize_venue_name(r_info.get("venue") or r_key_ven)
             r_avg = safe_pos_float(r_info.get("active_avg_buy_px"), default=None)
-            p_avg_v = pos_avg_by_sym.get(r_sym_u)
+            if r_ven and pos_venues_by_sym.get(r_bare_u):
+                p_avg_v = pos_avg_by_vs_ro.get((r_ven, r_bare_u))
+            elif pos_sym_counts_ro.get(r_bare_u, 0) == 1:
+                p_avg_v = pos_avg_by_sym.get(r_bare_u)
+            else:
+                p_avg_v = None
             if r_avg is not None and p_avg_v is not None and abs(r_avg - p_avg_v) > max(1e-4, p_avg_v * 1e-4):
+                r_subj = f"{r_ven}:{r_bare_u}" if r_key_ven else r_bare_u
                 violations.append(
                     InvariantViolation(
                         "POSITION_VALUE_AND_ANCHOR_MATH",
-                        f"{r_sym_u}:recent_fills_avg_drift",
+                        f"{r_subj}:recent_fills_avg_drift",
                         f"recent_orders active_avg_buy_px={r_avg:g} != position active_avg_buy_px={p_avg_v:g}",
                     )
                 )
@@ -3669,11 +3696,12 @@ def _audit_prompt_section1_parity_and_structure(
                 )
             seen_ra_ids.add(rid)
 
-    # 3. Recent_Fills vs Live Tradable Spot Instruments anchor parity (unique-venue symbols)
+    # 3. Recent_Fills vs Live Tradable Spot Instruments anchor parity (venue-scoped or unique-venue symbols)
+    pos_anchors_by_vs: dict[tuple[str, str], dict[str, float]] = {}
     pos_anchors_by_sym: dict[str, dict[str, float]] = {}
     pos_sym_counts: dict[str, int] = {}
     for m_inst in _SEC3C_INST_RE.finditer(sec1_body):
-        sym_i, rest_i = m_inst.group(2).upper(), m_inst.group(3)
+        ven_i, sym_i, rest_i = normalize_venue_name(m_inst.group(1)), m_inst.group(2).upper(), m_inst.group(3)
         if "free_" not in rest_i or "limits(" not in rest_i:
             continue
         pos_sym_counts[sym_i] = pos_sym_counts.get(sym_i, 0) + 1
@@ -3691,12 +3719,22 @@ def _audit_prompt_section1_parity_and_structure(
             if (lp_mag := _parse_money(m_lp.group(2))) is not None:
                 anc_d["lifo_pnl"] = (-lp_mag) if m_lp.group(1) == "-" else lp_mag
         pos_anchors_by_sym[sym_i] = anc_d
+        if ven_i:
+            pos_anchors_by_vs[(ven_i, sym_i)] = anc_d
 
     for m_ro in _RECENT_FILL_LINE_RE.finditer(sec1_body):
-        sym_r, body_r = m_ro.group(1).upper(), m_ro.group(2)
-        if pos_sym_counts.get(sym_r, 0) != 1:
-            continue
-        p_anc = pos_anchors_by_sym.get(sym_r) or {}
+        ven_r, sym_r = _split_venue_sym_token(m_ro.group(1))
+        body_r = m_ro.group(2)
+        if ven_r:
+            p_anc = pos_anchors_by_vs.get((ven_r, sym_r))
+            if not p_anc:
+                continue
+            subj_r = f"{ven_r}:{sym_r}"
+        else:
+            if pos_sym_counts.get(sym_r, 0) != 1:
+                continue
+            p_anc = pos_anchors_by_sym.get(sym_r) or {}
+            subj_r = sym_r
         for fld_lbl, ro_pat, pos_k in (
             ("last_buy_px", _RO_LAST_BUY_RE, "last_buy_px"),
             ("last_sell_px", _RO_LAST_SELL_RE, "last_sell_px"),
@@ -3710,7 +3748,7 @@ def _audit_prompt_section1_parity_and_structure(
                     violations.append(
                         InvariantViolation(
                             "PROMPT_SECTION1_PARITY_AND_SCORECARD_MATH",
-                            f"RecentFillsParity:{sym_r}:{fld_lbl}",
+                            f"RecentFillsParity:{subj_r}:{fld_lbl}",
                             f"Recent_Fills {fld_lbl}={rv:g} != Tradable Position {fld_lbl}={pv:g}",
                         )
                     )
@@ -3721,14 +3759,16 @@ def _audit_prompt_section1_parity_and_structure(
                     violations.append(
                         InvariantViolation(
                             "PROMPT_SECTION1_PARITY_AND_SCORECARD_MATH",
-                            f"RecentFillsParity:{sym_r}:lifo_pnl",
+                            f"RecentFillsParity:{subj_r}:lifo_pnl",
                             f"Recent_Fills lifo_pnl={rlp_v:.2f} != Tradable Position lifo_pnl={p_anc['lifo_pnl']:.2f}",
                         )
                     )
 
     # 3B. Recent_Fills Last Action chronology and Recent BUY/SELL Tranches tail parity
     for m_ra in _RECENT_FILL_ACT_RE.finditer(sec1_body):
-        sym_a, act_a, body_a = m_ra.group(1).upper(), m_ra.group(2), m_ra.group(3)
+        ven_a, sym_a_bare = _split_venue_sym_token(m_ra.group(1))
+        sym_a = f"{ven_a}:{sym_a_bare}" if ven_a else sym_a_bare
+        act_a, body_a = m_ra.group(2), m_ra.group(3)
         m_lbf = _RO_LAST_BUY_FULL_RE.search(body_a)
         m_lsf = _RO_LAST_SELL_FULL_RE.search(body_a)
         if m_lbf is not None and m_lsf is not None:
@@ -4013,12 +4053,15 @@ def _audit_prompt_risk_trigger_macro_and_liq(
     # 1. Section 1 Portfolio Risk Engine bounds + subcycle_lifo_pnl conservation
     pos_lifo_sum = 0.0
     pos_syms_s1: set[str] = set()
+    pos_vs_s1: set[tuple[str, str]] = set()
     pos_rows_s1: list[tuple[str, str, str]] = []
     for m_inst in _SEC3C_INST_RE.finditer(sec1_body):
         ven_i, sym_i, rest_i = m_inst.group(1).lower(), m_inst.group(2), m_inst.group(3)
         if "free_" not in rest_i or "limits(" not in rest_i:
             continue
         pos_syms_s1.add(sym_i.upper())
+        if ven_n := normalize_venue_name(ven_i):
+            pos_vs_s1.add((ven_n, sym_i.upper()))
         pos_rows_s1.append((ven_i, sym_i, rest_i))
         if (m_lp := _POS_LIFO_PNL_RE.search(rest_i)) is not None:
             if (lp_mag := _parse_money(m_lp.group(2))) is not None:
@@ -4071,8 +4114,10 @@ def _audit_prompt_risk_trigger_macro_and_liq(
                 rep_sl = (-sl_mag) if m_sl.group(1) == "-" else sl_mag
                 extra_ro_lifo = 0.0
                 for m_ro in _RECENT_FILL_LINE_RE.finditer(sec1_body):
-                    ro_sym_u = m_ro.group(1).upper()
-                    if ro_sym_u in pos_syms_s1:
+                    ro_ven_n, ro_sym_u = _split_venue_sym_token(m_ro.group(1))
+                    if (ro_ven_n and (ro_ven_n, ro_sym_u) in pos_vs_s1) or (
+                        not ro_ven_n and ro_sym_u in pos_syms_s1
+                    ):
                         continue
                     if (m_rlp := _RO_LIFO_PNL_RE.search(m_ro.group(2))) is not None:
                         if (rmag := _parse_money(m_rlp.group(2))) is not None:

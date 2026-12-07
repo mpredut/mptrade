@@ -4301,3 +4301,195 @@ def test_microstructure_flow_regime_tag_exposes_cascade_and_squeeze():
     assert "flow_regime=liq_cascade" in "\n".join(cascade)
     balanced = _format_microstructure_section({"BTCUSDC": dict(base, divergence_regime="neutral")}, prices, now_ts=now_s)
     assert "flow_regime=" not in "\n".join(balanced)
+
+
+def test_cross_venue_recent_orders_scoping_rendering_and_invariant_parity(tmp_path) -> None:
+    """Off-venue manual fills (e.g. Binance HYPEUSDC while HYPEUSDC trades on Hyperliquid) must be
+    excluded by per-venue allowlists in harvest_recent_orders_and_enrich_positions and deprioritized
+    in load_symbol_best_recent_fills; and even when two venues genuinely collide on the same symbol
+    in recent_orders, rendering, dedup, guard lookup, and snapshot/text invariants stay venue-scoped."""
+    from types import SimpleNamespace
+    from intelligence.sentiment.collectors.guard_probe_collector import _lookup_symbol_entry
+    from intelligence.sentiment.collectors.portfolio_collector import (
+        harvest_recent_orders_and_enrich_positions,
+        load_symbol_best_recent_fills,
+    )
+    from orchestratorOS.supervisor.prompt_sections import _format_portfolio_section
+    from state_io import atomic_write_json
+
+    now_s = 1_796_660_000.0
+    now_ms = int(now_s * 1000)
+
+    # 1. Collector: off-venue Binance HYPEUSDC fill is excluded when Binance has an active fleet,
+    #    so Hyperliquid HYPEUSDC retains the canonical bare key without collision.
+    cdir = tmp_path / "cachedb"
+    ord_dir = cdir / "orders"
+    ord_dir.mkdir(parents=True, exist_ok=True)
+    # Seed a minimal instruments.conf configuring HYPEUSDC strictly on Hyperliquid.
+    (tmp_path / "instruments.conf").write_text(
+        "[BINANCE_BTC]\nprovider = binance\nsymbol = BTCUSDC\nbase = BTC\nquote = USDC\nenabled = yes\n"
+        "isolation = own_ledger\nmarket_hours = 24x7\nrole.mt = no\nrole.tradeall_fire = no\n"
+        "role.kalman_primary = no\nrole.trailing = no\nrole.assetguardian = no\nrole.archive = no\n"
+        "role.rtrade = no\nai.tradable = yes\n\n"
+        "[HYPERLIQUID_HYPE]\nprovider = hyperliquid\nsymbol = HYPEUSDC\nbase = HYPE\nquote = USDC\nenabled = yes\n"
+        "isolation = own_ledger\nmarket_hours = 24x7\nrole.mt = no\nrole.tradeall_fire = no\n"
+        "role.kalman_primary = no\nrole.trailing = no\nrole.assetguardian = no\nrole.archive = no\n"
+        "role.rtrade = no\nai.tradable = yes\n",
+        encoding="utf-8",
+    )
+    atomic_write_json(
+        str(ord_dir / "cache_order_filled_binance.json"),
+        {
+            "items": {
+                "BTCUSDC": [
+                    {"orderId": 101, "symbol": "BTCUSDC", "side": "BUY", "status": "FILLED", "price": 47500.0, "quantity": 0.01, "timestamp": now_ms - 3600_000}
+                ],
+                # Intentionally NEWER than the Hyperliquid fill to verify configured-venue priority.
+                "HYPEUSDC": [
+                    {"orderId": 102, "symbol": "HYPEUSDC", "side": "BUY", "status": "FILLED", "price": 61.11, "quantity": 16.363, "timestamp": now_ms - 600_000}
+                ],
+            }
+        },
+    )
+    atomic_write_json(
+        str(ord_dir / "cache_order_filled_hyperliquid.json"),
+        {
+            "items": {
+                "HYPEUSDC": [
+                    {"orderId": 201, "symbol": "HYPEUSDC", "side": "BUY", "status": "FILLED", "price": 61.20, "quantity": 8.16, "timestamp": now_ms - 7200_000}
+                ],
+            }
+        },
+    )
+    inst_map = {
+        "binance:BTCUSDC": SimpleNamespace(symbol="BTCUSDC", provider_name="binance"),
+        "hyperliquid:HYPEUSDC": SimpleNamespace(symbol="HYPEUSDC", provider_name="hyperliquid"),
+    }
+    positions = [
+        {"venue": "binance", "symbol": "BTCUSDC", "free_base": 0.01, "price": 47600.0, "free_quote": 1000.0},
+        {"venue": "hyperliquid", "symbol": "HYPEUSDC", "free_base": 8.16, "price": 60.5, "free_quote": 1000.0},
+    ]
+    ro_out = harvest_recent_orders_and_enrich_positions(
+        str(cdir),
+        inst_map,
+        positions,
+        {"BTCUSDC": {"price": 47600.0}, "HYPEUSDC": {"price": 60.5}},
+        {},
+        {},
+        {},
+        allow_network=False,
+        now_ts=now_s,
+    )
+    assert "HYPEUSDC" in ro_out
+    assert "hyperliquid:HYPEUSDC" not in ro_out
+    assert "binance:HYPEUSDC" not in ro_out
+    assert ro_out["HYPEUSDC"]["venue"] == "hyperliquid"
+    assert ro_out["HYPEUSDC"]["last_buy"]["price"] == 61.20
+    assert ro_out["HYPEUSDC"]["active_avg_buy_px"] == 61.20
+    assert positions[1]["last_buy_px"] == 61.20
+
+    # 1B. SymbolBestRecentFillsCollector also prefers the configured Hyperliquid venue over a newer
+    #     off-venue Binance fill in pretrade telemetry (both pair and bare base lookup), and never
+    #     leaks Binance's off-venue fill even if Hyperliquid's filled-order cache is empty.
+    best_hype = load_symbol_best_recent_fills(str(cdir), "HYPEUSDC", ("HYPEUSDC", "HYPE"))
+    assert isinstance(best_hype, dict)
+    assert best_hype["venue"] == "hyperliquid"
+    assert best_hype["last_buy"]["price"] == 61.20
+    best_hype_bare = load_symbol_best_recent_fills(str(cdir), "HYPE", ("HYPE", "HYPEUSDC"))
+    assert isinstance(best_hype_bare, dict) and best_hype_bare["venue"] == "hyperliquid"
+    atomic_write_json(str(ord_dir / "cache_order_filled_hyperliquid.json"), {"items": {}})
+    assert load_symbol_best_recent_fills(str(cdir), "HYPEUSDC", ("HYPEUSDC", "HYPE")) is None
+
+    # 2. Multi-venue collision defense-in-depth: even if both binance and hyperliquid entries
+    #    coexist in recent_orders, rendering disambiguates venues, deduplicates per (venue, symbol),
+    #    and both snapshot and rendered-text invariants pass with zero false positives.
+    colliding_ps = {
+        "portfolio_risk_engine": {
+            "unified_nav_usd": 3915.0,
+            "invested_exposure_usd": 2915.0,
+            "global_free_cash_usd": 1000.0,
+            "global_free_cash_pct": 25.5,
+            "subcycle_lifo_realized_pnl_usd": 31.46,
+        },
+        "venue_quote_cash": {
+            "hyperliquid": {"venue": "hyperliquid", "asset": "USDC", "free": 1000.0},
+        },
+        "tradable_positions": [
+            {
+                "venue": "hyperliquid",
+                "symbol": "HYPEUSDC",
+                "base": "HYPE",
+                "quote": "USDC",
+                "free_base": 50.0,
+                "price": 58.3,
+                "value_usd": 2915.0,
+                "free_quote": 1000.0,
+                "active_avg_buy_px": 59.25,
+                "pnl_vs_avg_pct": -1.60,
+                "last_buy_px": 59.199,
+                "pnl_vs_last_buy_pct": -1.52,
+                "lifo_realized_pnl_usd": 18.96,
+                "effective_max_buy_usd": 950.0,
+                "effective_max_sell_usd": 2000.0,
+            }
+        ],
+        "recent_orders": {
+            "HYPEUSDC": {
+                "venue": "binance",
+                "last_action_side": "BUY",
+                "last_action_actor": "MANUAL",
+                "last_buy": {"price": 61.11, "qty": 16.363, "actor": "MANUAL", "ts_ms": now_ms - 7200_000},
+                "active_avg_buy_px": 61.11,
+                "lifo_realized_pnl_usd": 12.50,
+            },
+            "hyperliquid:HYPEUSDC": {
+                "venue": "hyperliquid",
+                "last_action_side": "BUY",
+                "last_action_actor": "MANUAL",
+                "last_buy": {"price": 59.199, "qty": 50.0, "actor": "MANUAL", "ts_ms": now_ms - 1800_000},
+                "active_avg_buy_px": 59.25,
+                "lifo_realized_pnl_usd": 18.96,
+            },
+        },
+    }
+    snap_ok = {"portfolio_summary": colliding_ps}
+    assert not any(v.subject.endswith(":recent_fills_avg_drift") for v in audit_snapshot_invariants(snap_ok))
+
+    sec1_txt = "\n".join(_format_portfolio_section(colliding_ps, asset_scope="crypto", now_ts=now_s))
+    bn_line = next(ln for ln in sec1_txt.splitlines() if "binance:HYPEUSDC Last Action=" in ln)
+    hl_line = next(ln for ln in sec1_txt.splitlines() if "hyperliquid:HYPEUSDC Last Action=" in ln)
+    assert "avg_cost=61.11" in bn_line
+    assert "Sub-Cycle LIFO Realized PnL=+$12.50" in bn_line
+    assert "avg_cost=" not in hl_line
+    assert "Sub-Cycle LIFO Realized PnL=" not in hl_line
+    assert not any(
+        "RecentFillsParity" in v.subject or v.subject == "Section1.subcycle_lifo_pnl"
+        for v in audit_rendered_prompt_text(sec1_txt)
+    )
+
+    # 3. Genuine same-venue drift on a venue-prefixed entry IS caught in both snapshot and text audits.
+    bad_snap = {
+        "portfolio_summary": {
+            "tradable_positions": colliding_ps["tradable_positions"],
+            "recent_orders": {
+                "hyperliquid:HYPEUSDC": {
+                    **colliding_ps["recent_orders"]["hyperliquid:HYPEUSDC"],
+                    "active_avg_buy_px": 60.50,
+                }
+            },
+        }
+    }
+    assert any(
+        v.code == "POSITION_VALUE_AND_ANCHOR_MATH" and v.subject == "hyperliquid:HYPEUSDC:recent_fills_avg_drift"
+        for v in audit_snapshot_invariants(bad_snap)
+    )
+    bad_sec1_txt = sec1_txt.replace("Last BUY=50.0 @ 59.199", "Last BUY=50.0 @ 55.0")
+    assert any(
+        v.subject == "RecentFillsParity:hyperliquid:HYPEUSDC:last_buy_px"
+        for v in audit_rendered_prompt_text(bad_sec1_txt)
+    )
+
+    # 4. Guard probe lookup must not return another venue's bare recent_orders entry.
+    ro_only_binance = {"HYPEUSDC": {"venue": "binance", "last_buy": {"price": 61.11}}}
+    assert _lookup_symbol_entry(ro_only_binance, "hyperliquid", "HYPEUSDC", require_venue_match=True) is None
+    assert _lookup_symbol_entry(ro_only_binance, "binance", "HYPEUSDC", require_venue_match=True) is not None

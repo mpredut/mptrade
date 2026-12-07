@@ -521,8 +521,9 @@ def _extract_block_fingerprints(
             for r_sym, oinfo in sorted(raw_ro.items()):
                 if not isinstance(oinfo, Mapping):
                     continue
-                s_u = str(r_sym or "").strip().upper()
-                s_k = clean_symbol_key(r_sym) or ""
+                r_bare = str(r_sym or "").split(":", 1)[-1]
+                s_u = r_bare.strip().upper()
+                s_k = clean_symbol_key(r_bare) or ""
                 if (
                     obs_only_syms
                     and (s_u in obs_only_syms or (s_k and s_k in obs_only_syms))

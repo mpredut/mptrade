@@ -119,7 +119,13 @@ def _record_decision_flag(
     return 0.0 if action == "VETO" else clean_scale(scale, default=1.0)
 
 
-def _lookup_symbol_entry(mapping: Any, venue: str, symbol: str) -> Optional[dict[str, Any]]:
+def _lookup_symbol_entry(
+    mapping: Any,
+    venue: str,
+    symbol: str,
+    *,
+    require_venue_match: bool = False,
+) -> Optional[dict[str, Any]]:
     if not isinstance(mapping, Mapping) or not mapping:
         return None
     ven = normalize_venue_name(clean_scalar_str(venue) or "")
@@ -139,6 +145,10 @@ def _lookup_symbol_entry(mapping: Any, venue: str, symbol: str) -> Optional[dict
     for key in cands:
         hit = casefold_get(mapping, key)
         if isinstance(hit, dict):
+            if require_venue_match and ven and ":" not in key:
+                hit_ven = normalize_venue_name(clean_scalar_str(hit.get("venue")) or "")
+                if hit_ven and hit_ven != ven:
+                    continue
             return hit
     return None
 
@@ -415,7 +425,7 @@ def summarize_symbol_guard_advisories(
 
         pinfo = _lookup_symbol_entry(prices_and_trends, ven, sym)
         minfo = _lookup_symbol_entry(microstructure, ven, sym)
-        ro = _lookup_symbol_entry(recent_orders, ven, sym)
+        ro = _lookup_symbol_entry(recent_orders, ven, sym, require_venue_match=True)
 
         side_results: dict[str, list[dict[str, Any]]] = {}
         for side_u in ("BUY", "SELL"):

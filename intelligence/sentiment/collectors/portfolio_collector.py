@@ -2791,7 +2791,30 @@ class SymbolBestRecentFillsCollector(PortfolioCacheCollectorBase):
         )
         sym_quotes = compatible_quote_suffixes(sym_upper)
         base_upper = canonical_base_asset(sym_upper)
+        configured_venues_bf: set[str] = set()
+        ws_dir_bf = resolve_workspace_dir_from_cachedb(cachedb_dir) if cachedb_dir else ""
+        ws_conf_bf = os.path.join(ws_dir_bf, "instruments.conf") if ws_dir_bf else ""
+        if ws_conf_bf and os.path.isfile(ws_conf_bf):
+            sym_clean_bf = clean_symbol_key(sym_upper)
+            is_bare_sym_bf = not is_eq_sym and not is_crypto_pair
+            try:
+                specs_bf = select_instruments(path=ws_conf_bf, only_enabled=True)
+                spec_iter_bf = specs_bf.values() if isinstance(specs_bf, dict) else specs_bf
+                for spec_bf in spec_iter_bf:
+                    sp_sym_u = str(getattr(spec_bf, "symbol", "") or "").strip().upper()
+                    sp_base_u = str(getattr(spec_bf, "base", "") or "").strip().upper()
+                    sp_prov = normalize_venue_name(getattr(spec_bf, "provider", None))
+                    if sp_prov and sp_sym_u and (
+                        sp_sym_u == sym_upper
+                        or (sym_clean_bf and clean_symbol_key(sp_sym_u) == sym_clean_bf)
+                        or (is_bare_sym_bf and base_upper and sp_base_u == base_upper)
+                    ):
+                        configured_venues_bf.add(sp_prov)
+            except Exception:
+                configured_venues_bf = set()
         for ord_file, cache_venue in _resolve_order_cache_files():
+            if configured_venues_bf and cache_venue not in configured_venues_bf:
+                continue
             is_eq_cache_v = is_equity_venue(cache_venue)
             if (is_eq_sym and not is_eq_cache_v) or (is_crypto_pair and is_eq_cache_v):
                 continue
@@ -2960,37 +2983,72 @@ class RecentOrdersAndPositionEnricherCollector(PortfolioCacheCollectorBase):
             else:
                 recent_orders[canon_k] = fills_d
 
-        def _scoped_sym_variants(raw_sym: Any, *, is_eq: bool) -> list[str]:
+        def _scoped_sym_variants(
+            raw_sym: Any,
+            *,
+            is_eq: bool,
+            compat_quotes: bool = False,
+        ) -> list[str]:
             s_u = str(raw_sym or "").strip().upper()
             if not s_u:
                 return []
+            raw_vars = (
+                cache_symbol_variants(s_u, include_base=True, quotes=compatible_quote_suffixes(s_u))
+                if (compat_quotes and not is_eq)
+                else cache_symbol_variants(s_u, include_base=True)
+            )
             return [
                 str(v_s).strip().upper()
                 for v_s in filter_asset_class_variants(
                     s_u,
-                    (s_u, *cache_symbol_variants(s_u, include_base=True)),
+                    (s_u, *raw_vars),
                     is_equity=is_eq,
                 )
             ]
 
-        active_t212_syms: set[str] = set()
-        for s_k in (t212_cycles or {}):
-            active_t212_syms.update(_scoped_sym_variants(s_k, is_eq=True))
+        active_syms_by_venue: Dict[str, set[str]] = {
+            v: set() for v in MarketDataProvider.canonical_venues()
+        }
+        for c_v, cyc_map in (
+            ("kraken", kraken_cycles),
+            ("hyperliquid", hyperliquid_cycles),
+            ("t212", t212_cycles),
+        ):
+            v_is_eq = is_equity_venue(c_v)
+            v_bucket = active_syms_by_venue.setdefault(c_v, set())
+            for s_k in (cyc_map or {}):
+                v_bucket.update(_scoped_sym_variants(s_k, is_eq=v_is_eq, compat_quotes=True))
         for s_k, iv in (inst_by_sym or {}).items():
-            if is_equity_venue(getattr(iv, "provider_name", None)):
-                raw_s = str(getattr(iv, "symbol", "") or str(s_k).split(":", 1)[-1]).strip().upper()
-                active_t212_syms.update(_scoped_sym_variants(raw_s, is_eq=True))
+            v_inst_n = normalize_venue_name(
+                getattr(iv, "provider_name", None)
+                or (str(s_k).split(":", 1)[0] if ":" in str(s_k) else None)
+            )
+            if not v_inst_n:
+                continue
+            raw_s = str(getattr(iv, "symbol", "") or str(s_k).split(":", 1)[-1]).strip().upper()
+            active_syms_by_venue.setdefault(v_inst_n, set()).update(
+                _scoped_sym_variants(raw_s, is_eq=is_equity_venue(v_inst_n), compat_quotes=True)
+            )
         for pos_it in (tradable_positions or ()):
-            if isinstance(pos_it, dict) and is_equity_venue(pos_it.get("venue")):
-                raw_s = str(pos_it.get("symbol") or "").strip().upper()
-                active_t212_syms.update(_scoped_sym_variants(raw_s, is_eq=True))
-        allowed_t212_syms = set(active_t212_syms)
-        if allowed_t212_syms:
-            for eq_v in MarketDataProvider.canonical_venues():
-                if is_equity_venue(eq_v):
-                    for it_t212 in (_venue_intents(eq_v) or ()):
-                        raw_s = str(it_t212.get("symbol") or "").strip().upper()
-                        allowed_t212_syms.update(_scoped_sym_variants(raw_s, is_eq=True))
+            if not isinstance(pos_it, dict):
+                continue
+            v_pos_n = normalize_venue_name(pos_it.get("venue"))
+            if not v_pos_n:
+                continue
+            raw_s = str(pos_it.get("symbol") or "").strip().upper()
+            active_syms_by_venue.setdefault(v_pos_n, set()).update(
+                _scoped_sym_variants(raw_s, is_eq=is_equity_venue(v_pos_n), compat_quotes=True)
+            )
+        allowed_syms_by_venue: Dict[str, set[str]] = {}
+        for v_key, active_set in active_syms_by_venue.items():
+            if not active_set:
+                continue
+            allowed_v = set(active_set)
+            v_is_eq = is_equity_venue(v_key)
+            for it_v in (_venue_intents(v_key) or ()):
+                raw_s = str(it_v.get("symbol") or "").strip().upper()
+                allowed_v.update(_scoped_sym_variants(raw_s, is_eq=v_is_eq, compat_quotes=True))
+            allowed_syms_by_venue[v_key] = allowed_v
 
         active_non_eq_syms: set[str] = set()
         for s_k, iv in (inst_by_sym or {}).items():
@@ -3037,11 +3095,13 @@ class RecentOrdersAndPositionEnricherCollector(PortfolioCacheCollectorBase):
                     if cache_dir and MarketDataProvider.merges_audit_terminal_orders(cache_venue)
                     else {}
                 )
+                allowed_v = allowed_syms_by_venue.get(cache_venue)
                 for sym, o_list in orders_data["items"].items():
                     sym_u = str(sym or "").strip().upper()
+                    canon_sym_u = (canonical_display_symbol(sym, venue=cache_venue) or sym_u).upper()
                     if sym_u in disabled_ro_syms and sym_u not in held_or_inst_syms:
                         continue
-                    if is_equity_venue(cache_venue) and allowed_t212_syms and sym_u not in allowed_t212_syms:
+                    if allowed_v and sym_u not in allowed_v and canon_sym_u not in allowed_v:
                         continue
                     if not is_equity_venue(cache_venue) and sym_u == fee_reserve_sym and sym_u not in active_non_eq_syms:
                         continue
@@ -3091,9 +3151,12 @@ class RecentOrdersAndPositionEnricherCollector(PortfolioCacheCollectorBase):
                 for it in (fb_ai_intents or ())
                 if isinstance(it, dict) and str(it.get("symbol") or "").strip()
             }
+            allowed_fb = allowed_syms_by_venue.get(fallback_venue)
             for sym_fb in sorted(set(audit_by_sym.keys()) | intent_syms):
                 sym_fb_u = sym_fb.upper()
                 if sym_fb_u in disabled_ro_syms and sym_fb_u not in held_or_inst_syms:
+                    continue
+                if allowed_fb and sym_fb_u not in allowed_fb:
                     continue
                 if not is_equity_venue(fallback_venue) and sym_fb_u == fee_reserve_sym and sym_fb_u not in active_non_eq_syms:
                     continue
