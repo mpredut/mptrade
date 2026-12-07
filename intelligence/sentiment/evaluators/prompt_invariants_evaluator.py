@@ -1446,7 +1446,7 @@ def extract_temporal_invariant_anchor(snapshot: Any) -> dict[str, Any]:
                 entry["peak_px"] = pk_v
             positions[f"{ven}:{sym}"] = entry
 
-    latest_fill_ts = extract_latest_execution_event_ts(ps, include_rejections=False)
+    latest_fill_ts = extract_latest_execution_event_ts(ps, include_rejections=False, max_ts=ts_s if ts_s > 0.0 else None)
 
     out: dict[str, Any] = {
         "ts": round(ts_s, 3),

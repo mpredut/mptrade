@@ -478,3 +478,71 @@ def test_p2_execution_event_ts_parser_order_key_dedupe_and_trigger_venue_normali
     t_pfx = _build_section0_trigger_context("new_fill", None, ps_prefixed, {"BTCUSDC"}, now_ts=now_ts)
     assert t_leg == t_pfx
     assert t_leg[0].count("BTCUSDC BUY FILLED") == 1
+
+
+def test_wave2_kraken_bucket_stale_bars_clock_skew_partial_notional_and_wall_trapped_priority():
+    """Cover Wave 2 adversarial P0/P1/P2 fixes across intent_telemetry, ai_survival_guard, intent_state, and delta_gate."""
+    from orchestratorOS.supervisor.crypto_executor_delta_gate import _collect_open_order_attention
+    from providers.intent_state import _intent_executed_notional_usd
+
+    # 1. [P0] Kraken exact-multiple close timestamps (:05:00, :10:00, :15:00) align cleanly to 15m buckets
+    def _kbar(offset_s: float, close: float, hi: float, lo: float) -> list:
+        return [int((T_OPEN + offset_s) * 1000), close, 10.0, hi, lo]
+
+    k_recover = [_kbar(300.0, 153.0, 153.5, 152.5), _kbar(600.0, 151.0, 152.8, 150.8), _kbar(900.0, 153.5, 153.8, 151.0)]
+    assert _status(k_recover, 153.5, invalidation_close_min=15.0) == "ACTIVE"
+    k_close_under = [_kbar(300.0, 153.0, 153.5, 152.5), _kbar(600.0, 152.5, 152.8, 152.3), _kbar(900.0, 151.0, 152.6, 150.9)]
+    assert _status(k_close_under, 151.0, invalidation_close_min=15.0) == "INVALIDATED"
+    assert _status(k_close_under + [_kbar(1200.0, 153.0, 153.2, 151.0)], 153.0, invalidation_close_min=15.0) == "INVALIDATED"
+
+    # 2. [P0] Stale OHLC bars relative to end_ts (feed stalled 2h ago) must fall back to spot on crash
+    assert evaluate_trade_plan_path_status(
+        "BUY", 80.0, 152.2, 172.0,
+        start_ts=T_OPEN - 3 * 3600.0,
+        end_ts=T_OPEN,
+        price_bars=[_bar(-2 * 3600.0, 158.0, 159.0, 157.0)],
+        invalidation_close_min=15.0,
+    ) == "INVALIDATED"
+
+    # 3. [P1] Exchange-ahead clock skew (+0.5s) does NOT bypass stop-loss bot/vexecutor entry grace
+    ok_skew, rsn_skew, _ = evaluate_ai_stop_loss_deferral(
+        symbol="BTCUSDC", venue="binance", now_ts=1000.0,
+        recent_bot_buy={"ts": 1000.5, "price": 50000.0}, bot_entry_grace_min=60.0,
+    )
+    assert not ok_skew and "ai_stop_loss_bot_entry_grace" in rsn_skew
+
+    # 4. [P1] open_order_wall_trapped (prio 2) must NOT be shadowed by open_order_stale_or_far (prio 1)
+    oids, flags, wake_rsn = _collect_open_order_attention(
+        {
+            "open_orders": [
+                {
+                    "orderId": "555",
+                    "venue": "binance",
+                    "symbol": "BTCUSDC",
+                    "side": "BUY",
+                    "price": 50000.0,
+                    "status": "NEW",
+                    "fill_prob_1h_pct": 3.0,
+                    "recommended_front_run_px": 50050.0,
+                }
+            ]
+        },
+        prev_order_flags={"555": "open_order_stale_or_far"},
+    )
+    assert oids == ["555"]
+    assert flags["555"] == "open_order_wall_trapped"
+    assert wake_rsn == "open_order_wall_trapped"
+
+    # 5. [P2] Partial fill without explicit quote cost uses executedQty * price, not full clamped_notional_usd
+    partial_it = {
+        "clamped_notional_usd": 2000.0,
+        "limit_price": 50000.0,
+        "execution_payload": {
+            "status": "PARTIALLY_FILLED",
+            "executedQty": "0.008",
+            "origQty": "0.04",
+            "price": "50000.0",
+            "cummulativeQuoteQty": "",
+        },
+    }
+    assert _intent_executed_notional_usd(partial_it) == pytest.approx(400.0)

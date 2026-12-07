@@ -416,6 +416,7 @@ _RAW_INTEL_CACHE_CODES: tuple[str, ...] = (
     "GI_OBOOK",
     "GI_WHALE",
     "GI_FUNDING",
+    "GI_ONCHAIN",
     "GLLM2",
     "GLLM3",
 )

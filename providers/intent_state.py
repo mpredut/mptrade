@@ -958,6 +958,19 @@ def _intent_executed_notional_usd(item: dict[str, Any]) -> float:
         for key in ("cummulativeQuoteQty", "cumulativeQuoteQty", "cost", "filledValue", "quote_notional", "notional_usd"):
             if (val := safe_pos_float(ep.get(key), default=None)) is not None:
                 return val
+        exec_q = extract_executed_qty(ep, default=0.0)
+        orig_q = extract_orig_qty(ep, default=0.0)
+        ep_st = str(ep.get("status") or "").strip().upper()
+        is_partial = ep_st == "PARTIALLY_FILLED" or (orig_q > 0.0 and 0.0 < exec_q < orig_q * FILL_COMPLETE_QTY_RATIO)
+        if is_partial and exec_q > 0.0:
+            fill_px = (
+                safe_pos_float(ep.get("avgPrice"), default=None)
+                or safe_pos_float(ep.get("avg_price"), default=None)
+                or safe_pos_float(ep.get("price"), default=None)
+                or safe_pos_float(item.get("limit_price"), default=None)
+            )
+            if fill_px is not None:
+                return exec_q * fill_px
     if (val := safe_pos_float(item.get("clamped_notional_usd"), default=None)) is not None:
         return val
     hist = item.get("history")

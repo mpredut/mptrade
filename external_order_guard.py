@@ -236,8 +236,9 @@ def check_external_order_guards(
         return veto
 
     # 4. GI_ONCHAIN: Bitcoin On-Chain Exchange-Inflow & Whale Liquidation Guard (crypto-only, 0 ms cachedb read)
+    sym_ident = resolve_symbol_identity(symbol)
     is_tok_or_eq = bool(
-        resolve_symbol_identity(symbol).is_tokenized_equity or is_equity_venue_or_suffix(symbol, "")
+        sym_ident.is_tokenized_equity or sym_ident.is_rth_equity or is_equity_venue_or_suffix(symbol, "")
     )
     if not is_tok_or_eq and "onchain_flow_guard_mode" in m and (veto := _eval_ext_guard(
         "onchain_flow_guard_mode", "GI_ONCHAIN", get_onchain_flow_collector,

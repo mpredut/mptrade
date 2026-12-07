@@ -86,11 +86,18 @@ class OnChainFlowGuard(OrderGuardEvaluatorBase):
         if snap is None:
             return GuardDecision.allow(guard_name=self.cls_name, reason=self._EMPTY_SNAPSHOT_REASON)
 
-        # Single SSOT freshness contract: stale or future-skewed snapshots fail open deterministically.
-        snap_ts = safe_float(obj_attr(snap, "ts"), default=None)
+        # Single SSOT freshness contract: stale, marked-stale, or corrupt-timestamp snapshots fail open deterministically.
+        raw_ts = obj_attr(snap, "ts")
+        if raw_ts is None:
+            raw_ts = obj_attr(snap, "collected_ts")
+        has_ts_key = (
+            (isinstance(snap, Mapping) and ("ts" in snap or "collected_ts" in snap))
+            or (not isinstance(snap, Mapping) and raw_ts is not None)
+        )
+        snap_ts = safe_float(raw_ts, default=None)
         snap_gate = snap.get("decision_gate") if isinstance(snap, Mapping) and isinstance(snap.get("decision_gate"), Mapping) else {}
         marked_stale = _parse_bool_flag(obj_attr(snap, "is_stale"), False) or _parse_bool_flag(snap_gate.get("is_stale"), False)
-        if marked_stale or (snap_ts is not None and not is_onchain_snapshot_fresh(snap, eff_now, self.max_stale_sec)):
+        if marked_stale or (has_ts_key and not is_onchain_snapshot_fresh(snap, eff_now, self.max_stale_sec)):
             return GuardDecision.allow(
                 guard_name=self.cls_name,
                 reason="stale_onchain_eval_snapshot",
@@ -113,6 +120,8 @@ class OnChainFlowGuard(OrderGuardEvaluatorBase):
         raw_unconf = obj_attr(snapshot, "whale_unconfirmed_outflow_btc")
         if raw_unconf is None:
             pillars = obj_attr(snapshot, "pillars")
+            if not isinstance(pillars, Mapping):
+                pillars = obj_attr(snapshot, "filters")
             wh_pillar = pillars.get("whale_liquidation") if isinstance(pillars, Mapping) else None
             wh_metrics = obj_attr(wh_pillar, "metrics") if wh_pillar is not None else None
             if isinstance(wh_metrics, Mapping):

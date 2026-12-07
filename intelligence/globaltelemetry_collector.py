@@ -508,7 +508,10 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
             cache_ttl_sec=max(60.0, self.breadth_interval_sec * 0.5),
             start_sync=True,
         )
-        is_default_cache = os.path.normpath(str(self.cache_dir or "cachedb")) == "cachedb"
+        is_default_cache = (
+            os.path.normpath(str(self.cache_dir or "cachedb")) == "cachedb"
+            or os.path.abspath(str(self.cache_dir or "cachedb")) == os.path.abspath(os.path.join(_ROOT_DIR, "cachedb"))
+        )
         self.onchain_flow_collector = OnChainFlowCollector(
             start_sync=True,
             cachedb_dir=None if is_default_cache else self.cache_dir,
@@ -796,15 +799,23 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
         try:
             if not _parse_bool_flag(force, False):
                 existing = self.onchain_flow_collector.fetch(now=eff_now, allow_network=False)
-                if existing is not None and is_cache_fresh(existing.ts, eff_now, ttl_sec=fresh_guard):
+                if (
+                    existing is not None
+                    and (existing.exchange_flow_zscore is not None or existing.whale_state != "UNKNOWN")
+                    and is_cache_fresh(existing.ts, eff_now, ttl_sec=fresh_guard)
+                ):
                     return True
             collect_doc, eval_snap = self.onchain_flow_collector.run_once(now_ts=eff_now)
             feed_tels = collect_doc.get("feed_telemetry") if isinstance(collect_doc, dict) else []
-            any_ok = any(
-                isinstance(t, dict) and t.get("status") in ("ok", "partial")
+            # Require at least one core GI_ONCHAIN feed (coinmetrics or esplora) to succeed so a double-failure
+            # triggers 0.25x retry backoff instead of sleeping a full 600s cycle.
+            core_ok = any(
+                isinstance(t, dict)
+                and t.get("feed_name") in ("coinmetrics_flows", "esplora_wallets")
+                and t.get("status") in ("ok", "partial")
                 for t in (feed_tels or ())
             )
-            if any_ok:
+            if core_ok:
                 logger.debug(
                     "On-chain flow updated: score=%.2f (%s) regime=%s z=%s whale=%s",
                     eval_snap.composite_score,

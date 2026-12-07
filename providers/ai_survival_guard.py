@@ -926,20 +926,23 @@ def evaluate_ai_stop_loss_deferral(
         (owner, buy, safe_nonneg_float((owner_entry_grace_min or {}).get(owner), default=0.0))
         for owner, buy in (owner_buys or {}).items()
     ]
+    eff_now = resolve_now_ts(now_ts)
     for owner, buy, grace_min in graces:
         if not grace_min > 0.0 or not isinstance(buy, Mapping):
             continue
         buy_ts = parse_pos_epoch_s(buy.get("ts")) or 0.0
-        age_min = (resolve_now_ts(now_ts) - buy_ts) / 60.0
-        if buy_ts > 0.0 and 0.0 <= age_min < grace_min:
-            metrics.update(bot_buy_age_min=round(age_min, 1), bot_entry_grace_min=grace_min)
-            if owner is not None:
-                metrics["bot_buy_owner"] = owner
-            return (
-                False,
-                f"ai_stop_loss_bot_entry_grace({symbol}@{venue}: {owner or 'bot'} BUY {age_min:.1f}m ago < {grace_min:g}m)",
-                metrics,
-            )
+        # Honor up to 60s exchange-ahead clock skew (matching _resolve_recent_bot_opposite_fill) instead of bypassing grace.
+        if buy_ts > 0.0 and buy_ts <= eff_now + 60.0:
+            age_min = max(0.0, (eff_now - buy_ts) / 60.0)
+            if age_min < grace_min:
+                metrics.update(bot_buy_age_min=round(age_min, 1), bot_entry_grace_min=grace_min)
+                if owner is not None:
+                    metrics["bot_buy_owner"] = owner
+                return (
+                    False,
+                    f"ai_stop_loss_bot_entry_grace({symbol}@{venue}: {owner or 'bot'} BUY {age_min:.1f}m ago < {grace_min:g}m)",
+                    metrics,
+                )
     vel = safe_float(vel_5m, default=None)
     margin = safe_pos_float(margin_pct, default=None)
     if vel is not None and margin is not None and vel <= -(margin / KINEMATIC_WINDOW_MIN):
@@ -2253,35 +2256,38 @@ def evaluate_filled_trade_plans(
                 final_st = None
                 for nxt in inst_rows[idx + 1:]:
                     nxt_ts = safe_float(nxt.get("ts"), default=0.0) or 0.0
-                    if sym_bars:
+                    is_opp = normalize_side(nxt.get("side")) != side_k
+                    if sym_bars and is_opp and nxt_ts > prev_ts:
                         path_st = evaluate_trade_plan_path_status(
                             side_k,
                             None,
                             row.get("invalidation_px"),
                             row.get("target_px"),
                             start_ts=prev_ts,
-                            end_ts=nxt_ts if nxt_ts > prev_ts else None,
+                            end_ts=nxt_ts,
                             price_bars=sym_bars,
                             check_spot=False,
                             invalidation_close_min=invalidation_close_min,
                         )
                         if path_st in ("TARGET_HIT", "INVALIDATED"):
                             final_st = path_st
-                            resolved_ts = nxt_ts if nxt_ts > prev_ts else prev_ts
+                            resolved_ts = nxt_ts
                             break
                     st_nxt = evaluate_trade_plan_status(
-                        side_k, nxt.get("px"), row.get("invalidation_px"), row.get("target_px")
+                        side_k,
+                        nxt.get("px"),
+                        row.get("invalidation_px"),
+                        row.get("target_px"),
+                        invalidation_close_min=invalidation_close_min,
                     )
                     if st_nxt in ("TARGET_HIT", "INVALIDATED"):
                         final_st = st_nxt
                         resolved_ts = nxt_ts if nxt_ts > 0.0 else prev_ts
                         break
-                    if normalize_side(nxt.get("side")) != side_k:
+                    if is_opp:
                         final_st = "CLOSED_EARLY"
                         resolved_ts = nxt_ts if nxt_ts > 0.0 else prev_ts
                         break
-                    if nxt_ts > prev_ts:
-                        prev_ts = nxt_ts
                 if final_st is None:
                     spot_px_cached = _resolve_live_price_for_symbol(
                         prices_map, str(row.get("venue") or ""), str(row.get("symbol") or "")

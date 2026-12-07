@@ -6,6 +6,7 @@ execution or emitting side-effect alerts, so the AI can consciously heed or over
 """
 from __future__ import annotations
 
+import dataclasses
 from typing import Any, Mapping, Optional
 
 from botcore import (
@@ -28,7 +29,12 @@ from cachepaths import (
     matches_asset_scope,
     normalize_venue_name,
 )
-from guard_hierarchy import _load_margins, is_intelligence_master_off, validate_guard_mode_cfg
+from guard_hierarchy import (
+    _load_margins,
+    is_intelligence_master_off,
+    profit_release_active,
+    validate_guard_mode_cfg,
+)
 from instrument_registry import casefold_get, resolve_symbol_identity
 from intelligence.external.collectors.base_collector import (
     get_derivatives_collector,
@@ -91,7 +97,7 @@ def _is_snapshot_fresh(
         raw_t = snap.get(k) if isinstance(snap, Mapping) else obj_attr(snap, k)
         ts_s = normalize_epoch_sec(raw_t, default=None, allow_iso=True)
         if ts_s is not None and ts_s > 0.0:
-            return (now_ts - ts_s) <= max_age_sec
+            return -60.0 <= (now_ts - ts_s) <= max_age_sec
     return True
 
 
@@ -196,8 +202,10 @@ def probe_deterministic_guards(
     m = _safe_load_margins(margins)
     flags: list[dict[str, Any]] = []
     min_scale = 1.0
+    sym_ident = resolve_symbol_identity(sym_s)
+    is_tokenized_eq = bool(sym_ident.is_tokenized_equity)
     is_tok_or_eq = bool(
-        resolve_symbol_identity(sym_s).is_tokenized_equity or is_equity_venue_or_suffix(sym_s, ven_s)
+        is_tokenized_eq or sym_ident.is_rth_equity or is_equity_venue_or_suffix(sym_s, ven_s)
     )
 
     # 1. G_PROF: Deterministic profit margin vs last opposite fill
@@ -206,10 +214,12 @@ def probe_deterministic_guards(
     ref_mode = clean_scalar_str(
         m.get(side_ref_key) if (side_ref_key and side_ref_key in m) else m.get(f"default_{side_u.lower()}_reference")
     )
-    if ref_px is not None and (ref_mode or "").lower() != "off":
+    profit_depth: Optional[float] = None
+    if ref_px is not None:
         prof_pct = safe_pos_float(m.get(ven_s), default=None) or safe_pos_float(m.get("default"), default=1.15) or 1.15
         diff_pct = profit_diff_pct(side_u, px_f, ref_px)
-        if diff_pct < prof_pct:
+        profit_depth = diff_pct / prof_pct if prof_pct > 0.0 else None
+        if (ref_mode or "").lower() != "off" and diff_pct < prof_pct:
             ref_lbl = (
                 f"{ref_px:.8f}".rstrip("0").rstrip(".")
                 if (0.0 < abs(ref_px) < 1e-4 or abs(ref_px) >= 1e6)
@@ -222,6 +232,8 @@ def probe_deterministic_guards(
                 "reason": f"margin={fmt_signed(diff_pct)}%<{prof_pct:.2f}%(ref={ref_lbl})",
             })
             min_scale = 0.0
+    release_active = profit_release_active(side_u, profit_depth, m)
+    release_scale = clean_scale(m.get("profit_release_scale"), default=0.50, min_positive=True)
 
     intel_master_on = not is_intelligence_master_off(m)
 
@@ -283,12 +295,27 @@ def probe_deterministic_guards(
             except Exception:
                 pass
 
-    # 3. External Microstructure Guards (GI_WHALE, GI_OBOOK, GI_FUNDING)
+    # 3. External Microstructure & On-Chain Guards (GI_WHALE, GI_OBOOK, GI_FUNDING, GI_ONCHAIN)
     ext_enabled = intel_master_on and _mode_enabled(m, "external_guard_mode")
     micro = microstructure_entry if isinstance(microstructure_entry, Mapping) else None
+    oi_unwinding_floor = safe_float(m.get("whale_accumulation_min_oi_1h_pct"), default=-1.5)
+    whale_snap: Any = None
 
-    if ext_enabled and not is_tok_or_eq and _mode_enabled(m, "whale_guard_mode"):
-        whale_snap: Any = None
+    def _record_ext_flag(guard_code: str, dec: Any, default_reason: str, *, allow_profit_release: bool = False) -> None:
+        nonlocal min_scale
+        allowed, brake, scale, reason = unpack_guard_decision(dec, default_reason=default_reason)
+        if allow_profit_release and release_active and (not allowed or scale <= 0.0) and brake == BrakeAction.DEFER_WAIT:
+            flags.append({
+                "guard": guard_code,
+                "action": "SCALE",
+                "scale": round(release_scale, 3),
+                "reason": _compact_reason(f"{reason} (profit_release)"),
+            })
+            min_scale = min(min_scale, release_scale)
+            return
+        min_scale = min(min_scale, _record_decision_flag(flags, guard_code, dec, default_reason))
+
+    if ext_enabled and not is_tokenized_eq and _mode_enabled(m, "whale_guard_mode"):
         if micro is not None and _is_snapshot_fresh(micro, ("_whale_ts",), eff_now, 3600.0) and (
             micro.get("taker_buy_sell_ratio") is not None
             or micro.get("whale_long_pct") is not None
@@ -309,9 +336,10 @@ def probe_deterministic_guards(
                     min_taker_ratio=safe_pos_float(m.get("min_taker_ratio"), default=0.75) or 0.75,
                     taker_downscale_threshold=safe_pos_float(m.get("taker_downscale_threshold"), default=0.90) or 0.90,
                     taker_downscaled_scale=clean_scale(m.get("taker_downscaled_scale"), default=0.50, min_positive=True),
+                    accumulation_min_oi_1h_pct=oi_unwinding_floor,
                 )
                 w_dec = w_guard.check(sym_s, side_u, snapshot=whale_snap, now=eff_now)
-                min_scale = min(min_scale, _record_decision_flag(flags, "GI_WHALE", w_dec, "whale_divergence"))
+                _record_ext_flag("GI_WHALE", w_dec, "whale_divergence", allow_profit_release=True)
             except Exception:
                 pass
 
@@ -335,13 +363,24 @@ def probe_deterministic_guards(
                 ob_snap = None
         if ob_snap is not None:
             try:
+                if side_u == "SELL" and dataclasses.is_dataclass(ob_snap) and obj_attr(ob_snap, "oi_1h_chg_pct") is None:
+                    w_oi_src = whale_snap
+                    if w_oi_src is None and allow_disk_cache:
+                        try:
+                            w_oi_src = fetch_guard_snapshot(get_whale_collector(), sym_s, now=eff_now, allow_network=False)
+                        except Exception:
+                            w_oi_src = None
+                    oi_1h = safe_float(obj_attr(w_oi_src, "open_interest_1h_change_pct"), default=None) if w_oi_src is not None else None
+                    if oi_1h is not None:
+                        ob_snap = dataclasses.replace(ob_snap, oi_1h_chg_pct=oi_1h)
                 ob_guard = OrderbookWallGuard(
                     min_buy_imbalance=clean_scale(m.get("min_buy_imbalance"), default=0.25, min_positive=True),
                     max_sell_imbalance=clean_scale(m.get("max_sell_imbalance"), default=0.75, min_positive=True),
                     whale_wall_usd_limit=safe_pos_float(m.get("whale_wall_usd_limit"), default=1_000_000.0) or 1_000_000.0,
+                    oi_unwinding_floor_pct=oi_unwinding_floor,
                 )
                 ob_dec = ob_guard.check(sym_s, side_u, snapshot=ob_snap, now=eff_now)
-                min_scale = min(min_scale, _record_decision_flag(flags, "GI_OBOOK", ob_dec, "orderbook_wall"))
+                _record_ext_flag("GI_OBOOK", ob_dec, "orderbook_wall", allow_profit_release=True)
             except Exception:
                 pass
 

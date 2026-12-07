@@ -67,7 +67,9 @@ from cachepaths import (
     cache_ohlc_24h_filename,
     cache_symbol_variants,
     clean_symbol_key,
+    compatible_quote_suffixes,
     cycle_state_filename,
+    filter_candidates_by_asset_class,
     is_equity_venue_or_suffix,
     normalize_venue_name,
     resolve_cachedb_filepath,
@@ -162,7 +164,9 @@ from providers.intent_state import (
     append_intent_history,
     collect_known_ai_order_ids,
     extract_intent_cancel_order_ids,
+    extract_intent_side,
     parse_intent_gateway_config,
+    parse_pos_epoch_s,
     resolve_hold_cancel_target,
     validate_and_build_intent_dict,
 )
@@ -685,6 +689,13 @@ class AutonomousIntentGateway:
         new_px = floor_px(line_px) if line_px is not None and callable(floor_px) else None
         if not isinstance(new_px, float) or not 0.0 < new_px < price:
             return price
+        # Re-verify invalidation & margin bounds after tick flooring so rounding down never crosses invalidation_px.
+        inv_f = safe_pos_float(intent.get("invalidation_px"), default=None)
+        if inv_f is not None and new_px <= inv_f:
+            return price
+        margin_f = safe_pos_float(margin_pct, default=None)
+        if margin_f is not None and ((price - new_px) / price * 100.0) >= margin_f:
+            return price
         if self._probe_ai_entry_gates(inst, decision, new_px, spot_px) is not None:
             return price
         logger.info(
@@ -859,23 +870,28 @@ class AutonomousIntentGateway:
         *,
         now_ts: Optional[float] = None,
     ) -> Optional[Dict[str, List[Any]]]:
-        """Load fresh cached 24h 5m OHLC bars for open BUY intents so closed-bar invalidation matches snapshot."""
+        """Load fresh cached 24h 5m OHLC bars for open BUY intents (quote & asset-class isolated)."""
         if not self.cache_dir:
             return None
-        syms: set[str] = set()
+        syms: set[Tuple[str, str]] = set()
         for it in intents_data:
             if not isinstance(it, Mapping):
                 continue
-            if clean_upper_scalar(it.get("decision") or it.get("side")) != "BUY":
+            if extract_intent_side(it) != "BUY":
                 continue
             if sym_s := clean_scalar_str(it.get("symbol")):
-                syms.add(sym_s)
+                ven_s = normalize_venue_name(clean_scalar_str(it.get("venue")) or "")
+                syms.add((ven_s, sym_s))
         if not syms:
             return None
         eff_now = resolve_now_ts(now_ts)
         bars_by_sym: Dict[str, List[Any]] = {}
-        for sym_s in syms:
-            cands = [sym_s, *(c for c in cache_symbol_variants(sym_s) if c != sym_s)]
+        for ven_s, sym_s in syms:
+            if sym_s in bars_by_sym:
+                continue
+            is_eq = is_equity_venue_or_suffix(sym_s, ven_s)
+            raw_cands = cache_symbol_variants(sym_s, quotes=compatible_quote_suffixes(sym_s))
+            cands = [sym_s, *(c for c in filter_candidates_by_asset_class(raw_cands, is_equity=is_eq) if c != sym_s)]
             for cand in cands:
                 try:
                     p = resolve_cachedb_filepath(os.path.join(self.cache_dir, cache_ohlc_24h_filename(cand)))
@@ -885,8 +901,10 @@ class AutonomousIntentGateway:
                     pts = doc.get("points") if isinstance(doc, Mapping) else None
                     if not (isinstance(pts, list) and pts):
                         continue
-                    doc_ts = extract_timestamp_s(doc)
-                    if doc_ts is not None and (eff_now - doc_ts) > 3600.0:
+                    # Validate freshness against the actual last bar timestamp (not just file write ts).
+                    last_bar_raw = pts[-1][0] if isinstance(pts[-1], (list, tuple)) and pts[-1] else None
+                    last_bar_ts = parse_pos_epoch_s(last_bar_raw)
+                    if last_bar_ts is None or (eff_now - last_bar_ts) > 3600.0:
                         continue
                     bars_by_sym[sym_s] = pts
                     break
@@ -1999,6 +2017,7 @@ class AutonomousIntentGateway:
                     canceled_order_snapshots=preempt_tx.canceled_orders,
                     rollback_reason="cancel_prior_order_failed",
                     include_bot_orders=cancel_bot_open or bool(target_oids),
+                    only_bot_orders=(not replace_open and not target_oids),
                     any_side=bool(target_oids),
                     exclude_order_ids={dup_oid} if dup_oid else None,
                     target_order_ids=target_oids or None,

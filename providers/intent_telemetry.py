@@ -705,7 +705,7 @@ def summarize_recent_ai_intents(
 
     recent_rev: list[dict[str, Any]] = []
     non_resting_count = 0
-    seen_oids: set[str] = set()
+    seen_order_keys: set[OrderKey] = set()
     seen_sym_side: set[tuple[str, str, tuple[str, ...], str]] = set()
     recent_indices: set[int] = set()
     for idx in range(len(scoped_intents) - 1, -1, -1):
@@ -731,8 +731,8 @@ def summarize_recent_ai_intents(
             continue
         seen_sym_side.add(sym_side_key)
         recent_indices.add(idx)
-        if det["order_id"] is not None:
-            seen_oids.add(str(det["order_id"]))
+        if (okey := make_order_key(det.get("venue"), det.get("symbol"), det.get("order_id"))) is not None:
+            seen_order_keys.add(okey)
         sum_item = _to_summary(i, det)
         recent_rev.append(sum_item)
         if not (
@@ -758,9 +758,12 @@ def summarize_recent_ai_intents(
                 verified_open_venues=verified_open_venues,
                 verified_open_symbols=verified_open_symbols,
             )
-            if det is not None and (det["order_id"] is None or str(det["order_id"]) not in seen_oids):
-                if det["order_id"] is not None:
-                    seen_oids.add(str(det["order_id"]))
+            if det is None:
+                continue
+            okey = make_order_key(det.get("venue"), det.get("symbol"), det.get("order_id"))
+            if okey is None or okey not in seen_order_keys:
+                if okey is not None:
+                    seen_order_keys.add(okey)
                 older_resting.append(_to_summary(i, det))
         if older_resting:
             recent_intents_out = older_resting + recent_intents_out
@@ -798,9 +801,19 @@ def build_last_cycle_execution_status(
                 or _parse_pos_epoch_s(ep.get("filled_ts")) is not None
             )
             if has_fill and not is_cancel_or_expire_status(ep_st, include_composite=True):
-                for k in ("filled_at", "filled_ts", "terminal_ts", "updated_ts"):
+                for k in ("filled_at", "filled_ts", "terminal_ts", "updated_ts", "updateTime", "workingTime", "transactTime"):
                     if (ft := _parse_pos_epoch_s(ep.get(k))) is not None and ft <= max_valid_ts:
                         base_t = max(base_t, ft)
+                hist = intent_obj.get("history")
+                if isinstance(hist, list) and hist:
+                    for h_ev in reversed(hist):
+                        if not isinstance(h_ev, Mapping):
+                            continue
+                        h_act = str(h_ev.get("action") or "").strip().upper()
+                        if h_act in ("RECONCILED_EXECUTED", "RECONCILED_PARTIAL", "FILLED", "PARTIALLY_FILLED"):
+                            if (ht := _parse_pos_epoch_s(h_ev.get("ts"))) is not None and ht <= max_valid_ts:
+                                base_t = max(base_t, ht)
+                            break
         return base_t
 
     last_ts = max((_eff_intent_ts(i) for i in scoped_intents), default=0.0)
@@ -1117,7 +1130,17 @@ def evaluate_trade_plan_path_status(
             if (bar := _extract_price_bar_ts_hi_lo(row)) is not None:
                 parsed.append(bar)
         parsed.sort(key=lambda b: b[0])
-        if parsed and not (start_ts > 0.0 and (start_ts - parsed[-1][0]) > max(3600.0, close_sec * 4.0)):
+        stale_ref_ts = end_ts if (end_ts is not None and end_ts > 0.0) else start_ts
+        has_fresh_bars = bool(
+            parsed
+            and not (stale_ref_ts > 0.0 and (stale_ref_ts - parsed[-1][0]) > max(3600.0, close_sec * 4.0))
+            and not (
+                start_ts > 0.0
+                and parsed[-1][0] <= start_ts
+                and (end_ts is None or end_ts <= 0.0 or (end_ts - parsed[-1][0]) > max(close_sec, 900.0))
+            )
+        )
+        if has_fresh_bars:
             spot_close_min = close_sec / 60.0
         prev_ts: Optional[float] = None
         bucket: Optional[tuple[int, float, bool]] = None  # (clock bucket, its last price, that row ends the bucket)
@@ -1135,7 +1158,9 @@ def evaluate_trade_plan_path_status(
             eff_hi = hi_v if use_hl else c_v
             eff_lo = lo_v if use_hl else c_v
             if close_sec > 0.0:
-                b_key = math.floor(bt / close_sec)
+                # OHLC bars closing on an exact boundary (e.g. Kraken :15:00.000) close the bucket that ended at bt,
+                # matching Binance/Hyperliquid ...999ms timestamps without advancing into bucket k+1 early.
+                b_key = math.floor((bt - 0.001) / close_sec) if has_hl else math.floor(bt / close_sec)
                 if bucket is not None and b_key > bucket[0] and _is_beyond_invalidation(s_norm, bucket[1], inv):
                     return "INVALIDATED"
                 bucket = (b_key, c_v, has_hl and bt + 1.0 >= (b_key + 1) * close_sec)

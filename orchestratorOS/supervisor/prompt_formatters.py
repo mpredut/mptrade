@@ -641,7 +641,8 @@ def _build_section0_trigger_context(
         # Pre-normalize (venue, symbol) once so legacy bare keys and venue-prefixed keys behave identically
         # and distinct venues filling the same symbol never collide or hide each other.
         fill_venues_by_sym: Dict[str, set[str]] = {}
-        lces_rows: List[Tuple[str, str, str, str, Any]] = []
+        eff_now_nf = safe_pos_float(now_ts, default=None) or time.time()
+        lces_rows: List[Tuple[str, str, str, str, Any, Optional[float]]] = []
         for item in lces_items:
             if not isinstance(item, dict):
                 continue
@@ -654,13 +655,18 @@ def _build_section0_trigger_context(
                 if f_sym:
                     f_side = str(item.get("side") or item.get("decision") or "").strip().upper()
                     f_px = item.get("fill_px") or item.get("limit_px") or item.get("limit_price")
-                    lces_rows.append((f_ven, f_sym, f_side, st_l, f_px))
+                    lces_ts = first_epoch_sec(
+                        item.get("filled_ts"), item.get("updated_ts"), item.get("ts_ms"), item.get("ts"),
+                        default=0.0, allow_iso=True,
+                    ) or 0.0
+                    if lces_ts <= 0.0 and age_m is not None:
+                        lces_ts = max(0.0, eff_now_nf - age_m * 60.0)
+                    lces_rows.append((f_ven, f_sym, f_side, st_l, f_px, lces_ts if lces_ts > 0.0 else None))
                     if f_ven:
                         fill_venues_by_sym.setdefault(f_sym.upper(), set()).add(f_ven)
 
         recent_hits: List[Tuple[float, str, str, str, Any, str]] = []
         if isinstance(recent_orders, dict):
-            eff_now_nf = safe_pos_float(now_ts, default=None) or time.time()
             for ro_key, ro_info in recent_orders.items():
                 if not isinstance(ro_info, dict):
                     continue
@@ -683,28 +689,37 @@ def _build_section0_trigger_context(
                         if ro_ven:
                             fill_venues_by_sym.setdefault(ro_sym_s.upper(), set()).add(ro_ven)
 
-        def _fill_seen(ven: str, sym_u: str, side_u: str) -> bool:
+        seen_lces_ts: Dict[Tuple[str, str, str], float] = {}
+
+        def _fill_seen(ven: str, sym_u: str, side_u: str, *, cand_ts: Optional[float] = None, actor_u: str = "") -> bool:
             if (ven, sym_u, side_u) in seen_fills:
+                # Allow a genuinely newer BOT/MANUAL fill (>60s after an older AI lces fill) to surface on Trigger.
+                prev_ts = seen_lces_ts.get((ven, sym_u, side_u), 0.0)
+                if actor_u in ("BOT", "MANUAL") and cand_ts is not None and prev_ts > 0.0 and (cand_ts - prev_ts) > 60.0:
+                    return False
                 return True
             if not ven:
                 return any(s == sym_u and sd == side_u for _, s, sd in seen_fills)
-            return ("", sym_u, side_u) in seen_fills
+            return ("", sym_u, side_u) in seen_fills and not actor_u
 
         def _fmt_fill_sym(ven: str, sym_s: str) -> str:
             if ven and len(fill_venues_by_sym.get(sym_s.upper(), ())) > 1:
                 return f"{ven}:{sym_s}"
             return sym_s
 
-        for f_ven, f_sym, f_side, st_l, f_px in lces_rows:
+        for f_ven, f_sym, f_side, st_l, f_px, lces_ts in lces_rows:
             if _fill_seen(f_ven, f_sym.upper(), f_side):
                 continue
             px_s = f"@{_fmt_plain_float(f_px)}" if f_px is not None else ""
             parts.append(f"{_fmt_fill_sym(f_ven, f_sym)} {f_side} {st_l}{px_s}".strip())
             trigger_syms.add(f_sym)
-            seen_fills.add((f_ven, f_sym.upper(), f_side))
+            key3 = (f_ven, f_sym.upper(), f_side)
+            seen_fills.add(key3)
+            if lces_ts is not None:
+                seen_lces_ts[key3] = lces_ts
 
-        for _, ro_ven, ro_sym_s, leg_side, leg_px, actor_u in sorted(recent_hits, key=lambda x: x[0], reverse=True):
-            if _fill_seen(ro_ven, ro_sym_s.upper(), leg_side):
+        for leg_ts, ro_ven, ro_sym_s, leg_side, leg_px, actor_u in sorted(recent_hits, key=lambda x: x[0], reverse=True):
+            if _fill_seen(ro_ven, ro_sym_s.upper(), leg_side, cand_ts=leg_ts, actor_u=actor_u):
                 continue
             px_s = f"@{_fmt_plain_float(leg_px)}" if leg_px is not None else ""
             act_s = f"({actor_u})" if actor_u in ("BOT", "MANUAL") else ""

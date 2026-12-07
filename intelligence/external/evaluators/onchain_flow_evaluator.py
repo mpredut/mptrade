@@ -24,7 +24,9 @@ from botcore import (
 
 
 def _clamp_score(val: float) -> float:
-    return round(max(0.0, min(100.0, safe_float(val, 50.0) or 50.0)), 2)
+    parsed = safe_float(val, default=None)
+    eff = 50.0 if parsed is None else parsed
+    return round(max(0.0, min(100.0, eff)), 2)
 
 
 def _utc_iso(ts: float) -> str:
@@ -173,14 +175,16 @@ class OnChainFlowEvalSnapshot:
         if isinstance(raw_filters, Mapping):
             for k, v in raw_filters.items():
                 if isinstance(v, Mapping):
+                    p_score_v = safe_float(v.get("score"), default=None)
                     pillars[str(k)] = PillarScore(
                         pillar_name=str(v.get("pillar_name", k)),
-                        score=safe_float(v.get("score"), 50.0) or 50.0,
+                        score=50.0 if p_score_v is None else p_score_v,
                         state=str(v.get("state", "UNKNOWN")),
                         metrics=dict(v.get("metrics", {})) if isinstance(v.get("metrics"), Mapping) else {},
                         flags=tuple(str(x) for x in (v.get("flags") or ())),
                         reasons=tuple(str(x) for x in (v.get("reasons") or ())),
                     )
+        comp_score_v = safe_float(gate.get("short_term_risk_score"), default=None)
         return cls(
             schema_version=str(raw.get("schema_version", "1.0")),
             ts=safe_float(raw.get("ts"), 0.0) or 0.0,
@@ -188,7 +192,7 @@ class OnChainFlowEvalSnapshot:
             source_collected_ts=safe_float(raw.get("source_collected_ts"), 0.0) or 0.0,
             asset=str(raw.get("asset", "BTC")),
             btc_price_usd=safe_float(raw.get("btc_price_usd"), default=None),
-            composite_score=safe_float(gate.get("short_term_risk_score"), 50.0) or 50.0,
+            composite_score=50.0 if comp_score_v is None else comp_score_v,
             risk_level=str(gate.get("risk_level", "MODERATE")),
             regime=str(gate.get("regime", "ONCHAIN_NEUTRAL")),
             action_bias=str(gate.get("action_bias", "NEUTRAL_CAUTION")),
@@ -370,8 +374,20 @@ class ExchangeFlowPillarEvaluator(OnChainPillarBase):
             flags.append("missing_daily_exchange_flows")
         else:
             latest = flows[-1]
-            metrics["latest_daily_date"] = str(latest.get("date_utc", ""))
-            if latest.get("is_anomaly_outlier"):
+            latest_date_s = str(latest.get("date_utc", "")).strip()
+            metrics["latest_daily_date"] = latest_date_s
+            series_stale = False
+            if latest_date_s and now_ts > 0.0:
+                try:
+                    latest_eod_ts = datetime.strptime(latest_date_s[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() + 86400.0
+                    # Daily CoinMetrics series normally lags UTC midnight by 2-26h; >72h indicates upstream stall.
+                    if (now_ts - latest_eod_ts) > 72.0 * 3600.0:
+                        series_stale = True
+                        flags.append(f"exchange_flow_series_stale:{latest_date_s}")
+                        reasons.append(f"Daily exchange flow series stale (latest {latest_date_s} > 72h behind now).")
+                except ValueError:
+                    pass
+            if not series_stale and latest.get("is_anomaly_outlier"):
                 outlier_filtered = True
                 flags.append(f"exchange_flow_outlier_excluded:{metrics['latest_daily_date']}")
                 reasons.append(f"Outlier exchange flow on {metrics['latest_daily_date']} excluded as likely CEX migration.")
@@ -382,7 +398,7 @@ class ExchangeFlowPillarEvaluator(OnChainPillarBase):
                 and safe_float(r.get("netflow_btc"), default=None) is not None
                 and not r.get("is_anomaly_outlier")
             ]
-            if len(clean) >= cfg.clean_min_days:
+            if not series_stale and len(clean) >= cfg.clean_min_days:
                 nfs = [safe_float(r.get("netflow_btc"), 0.0) or 0.0 for r in clean]
                 mu = statistics.mean(nfs)
                 sd = max(statistics.stdev(nfs) if len(nfs) > 1 else 1.0, 1.0)
@@ -400,7 +416,7 @@ class ExchangeFlowPillarEvaluator(OnChainPillarBase):
                     reasons.append(f"{cfg.trailing_days}d BTC net exchange inflows elevated ({sum_tr:+,.0f} BTC, z={z_tr:+.2f})")
                 elif z_tr <= cfg.favorable_z:
                     reasons.append(f"{cfg.trailing_days}d BTC net exchange outflows ({sum_tr:+,.0f} BTC, z={z_tr:+.2f})")
-            else:
+            elif not series_stale:
                 flags.append("short_exchange_flow_history")
 
         wallets = collect_doc.get("wallets") or []
@@ -435,7 +451,13 @@ class WhaleLiquidationPillarEvaluator(OnChainPillarBase):
             w for w in (collect_doc.get("wallets") or [])
             if isinstance(w, Mapping) and w.get("category") in ("satoshi_whale", "custom_whale")
         ]
-        if not wallets:
+        cutoff = now_ts - cfg.whale_lookback_hours * 3600.0
+        norm_mvs = [
+            mv for mv in normalize_whale_movements(collect_doc.get("movements_24h") or ())
+            if (safe_float(mv.get("tx_ts"), 0.0) or 0.0) >= cutoff
+            and mv.get("source_category") in ("satoshi_whale", "custom_whale", "p2pk_satoshi")
+        ]
+        if not wallets and not norm_mvs:
             return PillarScore(self.pillar_name, 45.0, "UNKNOWN", {"watched_whales_count": 0}, ("no_whale_wallets_tracked",), ())
 
         score, reasons = cfg.whale_dormant_base_score, []
@@ -448,12 +470,8 @@ class WhaleLiquidationPillarEvaluator(OnChainPillarBase):
             score += min(35.0, 15.0 + math.log1p(unconf_out) * 5.0)
             reasons.append(f"Watched whale unconfirmed mempool outflow: {unconf_out:,.2f} BTC")
 
-        cutoff = now_ts - cfg.whale_lookback_hours * 3600.0
         confirmed_to_ex = unconf_to_ex = non_ex = 0.0
-        for mv in normalize_whale_movements(collect_doc.get("movements_24h") or ()):
-            tx_ts = safe_float(mv.get("tx_ts"), 0.0) or 0.0
-            if tx_ts < cutoff or mv.get("source_category") not in ("satoshi_whale", "custom_whale", "p2pk_satoshi"):
-                continue
+        for mv in norm_mvs:
             amt = safe_nonneg_float(mv.get("amount_btc"), 0.0) or 0.0
             is_conf = _parse_bool_flag(mv.get("confirmed"), True)
             if mv.get("dest_is_exchange"):

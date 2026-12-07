@@ -408,6 +408,7 @@ class EsploraWalletFeed(OnChainFeedBase):
                 prev_mvs_by_addr.setdefault(t_addr, []).append(dict(pmv))
 
         exchange_map = {str(w["address"]): w for w in active if w.get("category") in ("exchange_cold", "exchange_hot")}
+        whale_addrs = {str(w["address"]) for w in active if w.get("category") in ("satoshi_whale", "custom_whale")}
         wallets_out: list[Dict[str, Any]] = []
         movements: list[Dict[str, Any]] = []
         errors: list[str] = []
@@ -415,6 +416,12 @@ class EsploraWalletFeed(OnChainFeedBase):
         for item in active:
             addr = str(item["address"])
             cat = str(item.get("category", "custom_whale"))
+            prev_w = prev_by_addr.get(addr)
+            prev_addr_mvs = [
+                {**m, "dest_is_exchange": str(m.get("dest_address") or "") in exchange_map}
+                for m in (prev_mvs_by_addr.get(addr) or ())
+            ]
+            has_unconf_prev = any(m.get("confirmed") is False for m in prev_addr_mvs)
             try:
                 info = self._esplora_json(cfg, f"/address/{addr}")
                 cs, ms = (info.get("chain_stats") or {}), (info.get("mempool_stats") or {})
@@ -422,7 +429,6 @@ class EsploraWalletFeed(OnChainFeedBase):
                 unconf = round(((ms.get("funded_txo_sum", 0) or 0) - (ms.get("spent_txo_sum", 0) or 0)) / _SATS_PER_BTC, 8)
                 tx_cnt = (safe_int(cs.get("tx_count"), 0) or 0) + (safe_int(ms.get("tx_count"), 0) or 0)
 
-                prev_w = prev_by_addr.get(addr)
                 if prev_w is not None:
                     prev_unconf = safe_float(prev_w.get("unconfirmed_btc"), 0.0) or 0.0
                     prev_tot = (safe_float(prev_w.get("confirmed_btc"), 0.0) or 0.0) + prev_unconf
@@ -432,6 +438,37 @@ class EsploraWalletFeed(OnChainFeedBase):
                     prev_unconf = 0.0
                     delta_btc, delta_tx = 0.0, 0
 
+                is_whale_cat = cat in ("satoshi_whale", "custom_whale")
+                is_exchange_cat = cat in ("exchange_cold", "exchange_hot")
+                addr_unchanged_dormant = (
+                    prev_w is not None
+                    and str(prev_w.get("category") or "") == cat
+                    and delta_tx == 0
+                    and delta_btc == 0.0
+                    and unconf == 0.0
+                    and prev_unconf == 0.0
+                    and not has_unconf_prev
+                )
+                need_tx_inspect = (
+                    (is_whale_cat and not addr_unchanged_dormant)
+                    or (
+                        is_exchange_cat
+                        and (
+                            abs(unconf) >= cfg.whale_min_inbound_log_btc
+                            or delta_btc >= cfg.whale_min_inbound_log_btc
+                            or has_unconf_prev
+                        )
+                    )
+                    or (not is_whale_cat and not is_exchange_cat and abs(unconf) >= cfg.whale_min_inbound_log_btc)
+                )
+                # Inspect /txs BEFORE committing updated tx_count/confirmed_btc to wallets_out so a transient /txs
+                # error never advances prev_w and blinds future addr_unchanged_dormant checks.
+                addr_mvs = (
+                    self._inspect_txs(cfg, addr, cat, str(item.get("label", "")), exchange_map, now_ts, whale_addrs=whale_addrs)
+                    if need_tx_inspect
+                    else prev_addr_mvs
+                )
+                movements.extend(addr_mvs)
                 wallets_out.append({
                     "address": addr,
                     "label": str(item.get("label", addr[:12])),
@@ -444,25 +481,14 @@ class EsploraWalletFeed(OnChainFeedBase):
                     "delta_tx_prev": delta_tx,
                     "ts": now_ts,
                 })
-
-                prev_addr_mvs = prev_mvs_by_addr.get(addr) or []
-                has_unconf_prev = any(m.get("confirmed") is False for m in prev_addr_mvs)
-                addr_unchanged_dormant = (
-                    prev_w is not None
-                    and delta_tx == 0
-                    and delta_btc == 0.0
-                    and unconf == 0.0
-                    and prev_unconf == 0.0
-                    and not has_unconf_prev
-                )
-                if cat in ("satoshi_whale", "custom_whale") or abs(unconf) >= cfg.whale_min_inbound_log_btc:
-                    if addr_unchanged_dormant:
-                        movements.extend(prev_addr_mvs)
-                    else:
-                        movements.extend(self._inspect_txs(cfg, addr, cat, str(item.get("label", "")), exchange_map, now_ts))
                 time.sleep(cfg.esplora_pacing_sec)
             except Exception as exc:
                 errors.append(f"{item.get('label', addr[:10])}: {exc}")
+                # Preserve prior wallet checkpoint and immutable <24h movements on transient API failures.
+                if prev_w is not None:
+                    wallets_out.append(dict(prev_w))
+                if prev_addr_mvs:
+                    movements.extend(prev_addr_mvs)
 
         mempool_snap: Optional[Dict[str, Any]] = None
         try:
@@ -490,10 +516,13 @@ class EsploraWalletFeed(OnChainFeedBase):
         label: str,
         exchange_map: Mapping[str, Mapping[str, Any]],
         now_ts: float,
+        *,
+        whale_addrs: Optional[set[str]] = None,
     ) -> list[Dict[str, Any]]:
         txs = self._esplora_json(cfg, f"/address/{addr}/txs")
         cutoff = now_ts - cfg.whale_lookback_hours * 3600.0
         out: list[Dict[str, Any]] = []
+        tracked_in_addrs = (whale_addrs | {addr}) if whale_addrs else {addr}
         for tx in (txs or [])[:10]:
             st = tx.get("status") or {}
             is_confirmed = bool(st.get("confirmed"))
@@ -505,11 +534,14 @@ class EsploraWalletFeed(OnChainFeedBase):
             txid = str(tx.get("txid", "")).strip()
             vin, vout = tx.get("vin") or [], tx.get("vout") or []
             in_self = sum((v.get("prevout") or {}).get("value", 0) for v in vin if (v.get("prevout") or {}).get("scriptpubkey_address") == addr)
+            in_tracked = sum((v.get("prevout") or {}).get("value", 0) for v in vin if (v.get("prevout") or {}).get("scriptpubkey_address") in tracked_in_addrs)
             has_p2pk = any((v.get("prevout") or {}).get("scriptpubkey_type") == "p2pk" for v in vin)
             if in_self > 0:
+                in_cap_btc = round(max(in_self, in_tracked) / _SATS_PER_BTC, 8)
                 for vout_idx, o in enumerate(vout):
                     dest = o.get("scriptpubkey_address") or "unknown"
-                    amt = round((o.get("value", 0) or 0) / _SATS_PER_BTC, 8)
+                    raw_amt = round((o.get("value", 0) or 0) / _SATS_PER_BTC, 8)
+                    amt = min(raw_amt, in_cap_btc)
                     if dest == addr or amt < 0.01:
                         continue
                     rec: Dict[str, Any] = {
@@ -656,24 +688,48 @@ class OnChainFlowCollector:
                 telemetry.append(tel)
         telemetry.sort(key=lambda t: str(t.get("feed_name", "")))
 
+        any_feed_ok = any(t.get("status") in ("ok", "partial") for t in telemetry)
+        all_feeds_ok = all(t.get("status") in ("ok", "skipped") for t in telemetry)
+        eff_collected_ts = ts if any_feed_ok else (safe_float(prev_collect.get("collected_ts"), default=None) or ts)
+        eff_collected_utc = (
+            utc_now
+            if any_feed_ok
+            else str(prev_collect.get("collected_utc") or utc_now)
+        )
+        # Preserve prior valid feed data on individual feed timeout/error so transient API hiccups never
+        # overwrite active GI_ONCHAIN protection with empty arrays.
         collect_doc: Dict[str, Any] = {
             "schema_version": "1.0",
-            "collected_ts": ts,
-            "collected_utc": utc_now,
+            "collected_ts": eff_collected_ts,
+            "collected_utc": eff_collected_utc,
             "asset": cfg.coinmetrics_asset.upper(),
-            "wallets": merged.get("wallets", []),
-            "movements_24h": merged.get("movements_24h", []),
-            "exchange_flows_daily": merged.get("exchange_flows_daily", []),
-            "stablecoin_liquidity": merged.get("stablecoin_liquidity"),
-            "mempool": merged.get("mempool"),
+            "wallets": merged.get("wallets") if "wallets" in merged else (prev_collect.get("wallets") or []),
+            "movements_24h": (
+                merged.get("movements_24h")
+                if "movements_24h" in merged
+                else (prev_collect.get("movements_24h") or [])
+            ),
+            "exchange_flows_daily": (
+                merged.get("exchange_flows_daily")
+                if "exchange_flows_daily" in merged
+                else (prev_collect.get("exchange_flows_daily") or [])
+            ),
+            "stablecoin_liquidity": (
+                merged.get("stablecoin_liquidity")
+                if "stablecoin_liquidity" in merged
+                else prev_collect.get("stablecoin_liquidity")
+            ),
+            "mempool": merged.get("mempool") if "mempool" in merged else prev_collect.get("mempool"),
             "feed_telemetry": telemetry,
         }
-        atomic_write_json(self.collect_path, collect_doc)
+        if any_feed_ok or not prev_collect:
+            atomic_write_json(self.collect_path, collect_doc)
+            eval_snap = OnChainFlowEvaluator.evaluate(collect_doc, cfg, now_ts=ts)
+            atomic_write_json(self.eval_path, eval_snap.to_dict())
+        else:
+            eval_snap = OnChainFlowEvaluator.evaluate(collect_doc, cfg, now_ts=ts)
 
-        eval_snap = OnChainFlowEvaluator.evaluate(collect_doc, cfg, now_ts=ts)
-        atomic_write_json(self.eval_path, eval_snap.to_dict())
-
-        status_lbl = "ok" if all(t.get("status") in ("ok", "skipped") for t in telemetry) else "partial"
+        status_lbl = "ok" if all_feeds_ok else ("partial" if any_feed_ok else "error")
         hb_path = os.path.join(self.cachedb_dir, f"{self.MODULE_NAME}.heartbeat") if self.cachedb_dir else None
         touch_module_heartbeat(
             self.MODULE_NAME,

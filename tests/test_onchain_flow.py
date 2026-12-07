@@ -1,6 +1,7 @@
 """Unit & integration tests for native mptrade Bitcoin On-Chain Flow Intelligence (GI_ONCHAIN)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import os
 import tempfile
 from unittest.mock import patch
@@ -23,7 +24,13 @@ from state_stores.onchain_watchlist_state import OnchainWatchlistStateStore
 from tests.conftest import make_test_margins
 
 
-def _synthetic_daily_flows(days: int = 35, *, high_end: bool = False, outlier_last: bool = False) -> list[dict]:
+def _synthetic_daily_flows(
+    days: int = 35,
+    *,
+    high_end: bool = False,
+    outlier_last: bool = False,
+    end_ts: float = 1796660000.0,
+) -> list[dict]:
     rows = []
     px = 55000.0
     for i in range(days):
@@ -32,8 +39,9 @@ def _synthetic_daily_flows(days: int = 35, *, high_end: bool = False, outlier_la
             nf = 22000.0
         inflow = 25000.0 + max(0.0, nf)
         outflow = 25000.0 + max(0.0, -nf)
+        day_ts = end_ts - (days - i) * 86400.0
         rows.append({
-            "date_utc": f"2026-10-{i+1:02d}" if i < 31 else f"2026-11-{i-30:02d}",
+            "date_utc": datetime.fromtimestamp(day_ts, tz=timezone.utc).strftime("%Y-%m-%d"),
             "source": "coinmetrics",
             "inflow_btc": inflow,
             "outflow_btc": outflow,
@@ -496,3 +504,138 @@ def test_p1_output_dedupe_confirmation_freshness_and_threshold_ssot():
         p_dormant, _st_d, _cnt_d, _err_d = feed._fetch_impl(cfg, now_ts + 600.0, prev_collect, wl)
     assert tx_calls == []
     assert len([m for m in p_dormant["movements_24h"] if m.get("dest_is_exchange")]) == 1
+
+
+def test_wave1_p0_p1_guard_cache_key_esplora_resilience_stale_series_and_bare_equity():
+    """Cover Wave 1 adversarial P0/P1 fixes across guard_hierarchy, Esplora, evaluator, guard, and external_order_guard."""
+    from guard_hierarchy import make_intel_cache_key, normalize_bypassed_guards
+    from intelligence.external.collectors.onchain_flow_collector import EsploraWalletFeed
+    from intelligence.external.evaluators.onchain_flow_evaluator import _clamp_score
+
+    # 1. [P0] GI_ONCHAIN included in MarketRegimeContext intel cache key (no bypass/enforce collision)
+    k_enf = make_intel_cache_key("BUY", set())
+    k_byp = make_intel_cache_key("BUY", normalize_bypassed_guards({"GI_ONCHAIN"}))
+    assert k_enf != k_byp and "GI_ONCHAIN" in k_byp[1]
+
+    # 2. [P0] Transient /txs failure must NOT advance wallets_out tx_count and blind next poll
+    cfg = load_onchain_flow_ssot_config()
+    now_ts = 1796670000.0
+    feed = EsploraWalletFeed()
+    wl = {
+        "W1": {"address": "W1", "label": "W1", "category": "satoshi_whale", "entity": "Satoshi", "active": True},
+        "EX1": {"address": "EX1", "label": "Bin", "category": "exchange_hot", "entity": "Binance", "active": True},
+    }
+    prev_c = {
+        "wallets": [
+            {"address": "W1", "label": "W1", "category": "satoshi_whale", "entity": "Satoshi", "confirmed_btc": 500.0, "unconfirmed_btc": 0.0, "tx_count": 1},
+            {"address": "EX1", "label": "Bin", "category": "exchange_hot", "entity": "Binance", "confirmed_btc": 100.0, "unconfirmed_btc": 0.0, "tx_count": 10},
+        ],
+        "movements_24h": [],
+    }
+    dump_tx = {
+        "txid": "tx_dump_500",
+        "status": {"confirmed": True, "block_time": now_ts - 60.0, "block_height": 979200},
+        "vin": [{"prevout": {"scriptpubkey_address": "W1", "value": int(500 * 1e8), "scriptpubkey_type": "v0_p2wsh"}}],
+        "vout": [{"scriptpubkey_address": "EX1", "value": int(500 * 1e8)}],
+    }
+
+    def _poll1(_cfg, path):
+        if path == "/address/W1":
+            return {"chain_stats": {"funded_txo_sum": int(500 * 1e8), "spent_txo_sum": int(500 * 1e8), "tx_count": 2}, "mempool_stats": {}}
+        if path == "/address/W1/txs":
+            raise RuntimeError("429 Too Many Requests")
+        if path == "/address/EX1":
+            return {"chain_stats": {"funded_txo_sum": int(600 * 1e8), "spent_txo_sum": 0, "tx_count": 11}, "mempool_stats": {}}
+        if path == "/address/EX1/txs":
+            return []
+        return {"count": 100, "vsize": 100000, "fastestFee": 5, "halfHourFee": 4}
+
+    with patch.object(feed, "_esplora_json", side_effect=_poll1), patch("time.sleep"):
+        p1, _, _, _ = feed._fetch_impl(cfg, now_ts, prev_c, wl)
+    w1_after_err = next(w for w in p1["wallets"] if w["address"] == "W1")
+    # Prior checkpoint preserved (tx_count stays 1) so Poll 2 retries /txs and catches the 500 BTC dump!
+    assert w1_after_err["tx_count"] == 1
+
+    def _poll2(_cfg, path):
+        if path == "/address/W1":
+            return {"chain_stats": {"funded_txo_sum": int(500 * 1e8), "spent_txo_sum": int(500 * 1e8), "tx_count": 2}, "mempool_stats": {}}
+        if path == "/address/W1/txs":
+            return [dump_tx]
+        if path == "/address/EX1":
+            return {"chain_stats": {"funded_txo_sum": int(600 * 1e8), "spent_txo_sum": 0, "tx_count": 11}, "mempool_stats": {}}
+        return {"count": 100, "vsize": 100000, "fastestFee": 5, "halfHourFee": 4}
+
+    with patch.object(feed, "_esplora_json", side_effect=_poll2), patch("time.sleep"):
+        p2, _, _, _ = feed._fetch_impl(cfg, now_ts + 600.0, p1, wl)
+    assert any(m["txid"] == "tx_dump_500" and m["amount_btc"] == 500.0 and m["dest_is_exchange"] for m in p2["movements_24h"])
+
+    # 3. [P1] Stale CoinMetrics daily series (>72h old) fails open instead of downscaling indefinitely
+    stale_flows = _synthetic_daily_flows(35, high_end=True, end_ts=now_ts - 10 * 86400.0)
+    ev_stale_cm = OnChainFlowEvaluator.evaluate(
+        {
+            "schema_version": "1.0",
+            "collected_ts": now_ts,
+            "asset": "BTC",
+            "wallets": prev_c["wallets"],
+            "movements_24h": [],
+            "exchange_flows_daily": stale_flows,
+            "stablecoin_liquidity": {"total_stablecoin_usd": 280e9, "stable_d24h_usd": 0.0, "stable_d7d_usd": 0.0},
+            "mempool": {"fastest_fee_sat_vb": 5},
+        },
+        cfg,
+        now_ts=now_ts,
+    )
+    assert ev_stale_cm.exchange_flow_zscore is None
+    assert any(f.startswith("exchange_flow_series_stale:") for f in ev_stale_cm.flags)
+    assert _clamp_score(0.0) == 0.0
+
+    # 4. [P1] OnChainFlowGuard fails open on dict with stale collected_ts (no `ts` key)
+    dec_col_stale = OnChainFlowGuard(max_stale_sec=1800.0).check(
+        "BTCUSDC",
+        "BUY",
+        snapshot={"collected_ts": 1000.0, "whale_state": "CRITICAL_EXCHANGE_DUMP", "whale_to_exchange_24h_btc": 500.0},
+        now=100000.0,
+    )
+    assert dec_col_stale.allowed is True and dec_col_stale.reason == "stale_onchain_eval_snapshot"
+
+    # 5. [P1] Bare RTH equity ticker ("NVDA") excluded from crypto-only GI_ONCHAIN
+    high_doc = {
+        "schema_version": "1.0",
+        "collected_ts": now_ts,
+        "asset": "BTC",
+        "wallets": prev_c["wallets"],
+        "movements_24h": [],
+        "exchange_flows_daily": _synthetic_daily_flows(35, high_end=True, end_ts=now_ts),
+        "stablecoin_liquidity": {"total_stablecoin_usd": 280e9, "stable_d24h_usd": 0.0, "stable_d7d_usd": 0.0},
+        "mempool": {"fastest_fee_sat_vb": 5},
+    }
+    high_ev = OnChainFlowEvaluator.evaluate(high_doc, cfg, now_ts=now_ts)
+    with tempfile.TemporaryDirectory() as tmp:
+        col = OnChainFlowCollector(start_sync=False, cachedb_dir=tmp, statedb_dir=tmp)
+        atomic_write_json(col.eval_path, high_ev.to_dict())
+        m_enf = make_test_margins(
+            disable_external_pillars=True,
+            intelligence_guards_mode="enforce",
+            external_guard_mode="enforce",
+            onchain_flow_guard_mode="enforce",
+            shadow_notify=0,
+        )
+        with patch.object(external_order_guard, "get_onchain_flow_collector", return_value=col):
+            ok_nvda, _rsn_nvda, sc_nvda = external_order_guard.check_external_order_guards(
+                "NVDA", "BUY", 150.0, margins=m_enf, now=now_ts
+            )
+            assert ok_nvda is True and sc_nvda == 1.0
+
+    # 6. [P2] PayJoin/CoinJoin dust input (546 sats) from watched whale must NOT attribute 300 BTC co-spent output
+    payjoin_tx = {
+        "txid": "tx_payjoin_dust",
+        "status": {"confirmed": True, "block_time": now_ts - 60.0, "block_height": 979201},
+        "vin": [
+            {"prevout": {"scriptpubkey_address": "W1", "value": 546, "scriptpubkey_type": "v0_p2wsh"}},
+            {"prevout": {"scriptpubkey_address": "OTHER_EX", "value": int(300 * 1e8), "scriptpubkey_type": "v0_p2wpkh"}},
+        ],
+        "vout": [{"scriptpubkey_address": "EX1", "value": int(300 * 1e8)}],
+    }
+    with patch.object(feed, "_esplora_json", return_value=[payjoin_tx]):
+        pj_mvs = feed._inspect_txs(cfg, "W1", "satoshi_whale", "W1", {"EX1": wl["EX1"]}, now_ts, whale_addrs={"W1"})
+    assert pj_mvs == []

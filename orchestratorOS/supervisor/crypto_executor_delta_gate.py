@@ -408,9 +408,6 @@ def _collect_open_order_attention(
         if st == "PARTIALLY_FILLED" or filled_q > 0.0:
             cur_flag = f"open_order_partial_fill:{round(filled_q, 8)}"
             cur_reason = "open_order_partial_fill"
-        elif (fill_prob is not None and fill_prob <= 5.0) or (dist_pct is not None and abs(dist_pct) > 4.0):
-            cur_flag = "open_order_stale_or_far"
-            cur_reason = "open_order_stale_or_far"
         elif fr_px is not None:
             fr_ok, _ = evaluate_open_order_front_run_rr(
                 oo, active_plans, used_plan_indices=used_plan_indices, min_target_rr=eff_min_rr
@@ -420,6 +417,9 @@ def _collect_open_order_attention(
                 cur_reason = "open_order_wall_trapped"
         elif oo.get("ob_flag") == "[ob_stale]" and prev_flags.get(oid) == "open_order_wall_trapped":
             cur_flag = "open_order_wall_trapped"
+        if not cur_flag and ((fill_prob is not None and fill_prob <= 5.0) or (dist_pct is not None and abs(dist_pct) > 4.0)):
+            cur_flag = "open_order_stale_or_far"
+            cur_reason = "open_order_stale_or_far"
         if oid and cur_flag:
             order_attention_flags[oid] = cur_flag
             cur_prio = _attn_prio.get(cur_reason, 0)
