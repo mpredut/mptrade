@@ -194,8 +194,17 @@ def _cancel_and_resolve(symbol, order_id) -> bool:
     return False
 
 
+_LAST_CANCEL_ERROR = threading.local()
+
+
+def get_last_cancel_error():
+    """Return the last exception raised during ``cancel_order`` on this thread, or ``None``."""
+    return getattr(_LAST_CANCEL_ERROR, "error", None)
+
+
 def cancel_order(symbol, order_id):
     """Cancel one order; return the venue cancel payload (it carries ``origQty``/``executedQty``), else True; False on failure."""
+    _LAST_CANCEL_ERROR.error = None
     try:
         if (symbol := clean_upper_scalar(symbol)) is None:
             return False
@@ -206,6 +215,7 @@ def cancel_order(symbol, order_id):
         print(f"The order with ID {order_id} was cancelled.")
         return res if isinstance(res, dict) and res else True
     except Exception as e:
+        _LAST_CANCEL_ERROR.error = e
         print(f"Error canceling order {order_id}: {e}")
         return False
 

@@ -31,7 +31,10 @@ import order_guard
 import order_retry
 from order_lifecycle import restore_cancelled_orders
 from providers.order_id_context import resolve_order_actor
-from providers.order_ohlc_utils import extract_remaining_qty
+from providers.order_ohlc_utils import (
+    extract_remaining_qty,
+    merge_cancel_response_into_order_snapshot,
+)
 from providers.ssot_bridge import invoke_resolve_accepted_order
 from providers.quantity import (
     check_order_filter_refusal,
@@ -262,8 +265,9 @@ def _cancel_resting_tp_orders(inst, symbol: str) -> list[dict]:
                 oid = extract_order_id(active_ord, default="")
                 if oid:
                     print(f"[{symbol}] Cancelling open resting TP sell order {oid} to unlock coins for Stop-Loss")
-                    if callable(cancel_fn) and cancel_fn(oid) is not False:
-                        cancelled.append(active_ord)
+                    cancel_res = cancel_fn(oid) if callable(cancel_fn) else False
+                    if cancel_res is not False:
+                        cancelled.append(merge_cancel_response_into_order_snapshot(active_ord, cancel_res))
                         try:
                             invoke_resolve_accepted_order(
                                 _mt_attr("order_retry", order_retry).resolve_accepted_order,

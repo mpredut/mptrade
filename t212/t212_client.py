@@ -758,13 +758,24 @@ class T212Client:
             return self._log_read_fail("order status (non-dict JSON)", status)
         return parsed
 
+    def last_cancel_http_status(self) -> int | None:
+        """Return the HTTP status of the last ``cancel_order`` call on this thread (0 = transport error)."""
+        tls = getattr(self, "_last_cancel_tls", None)
+        return getattr(tls, "status", None) if tls is not None else None
+
     def cancel_order(self, order_id) -> bool:
         """Cancel an order by id and return whether the request was accepted."""
+        tls = getattr(self, "_last_cancel_tls", None)
+        if tls is None:
+            tls = threading.local()
+            self._last_cancel_tls = tls
+        tls.status = None
         if (target_oid := clean_order_id(order_id)) is None:
             return False
         self._pace_order()
         status, _ = http_request("DELETE", f"{self.base}/equity/orders/{target_oid}",
                                  headers=self._headers())
+        tls.status = status
         if status == 429:
             self.notify_rate_limit(max(5.0, self._pf_ttl))
         ok = status in (200, 201, 204)

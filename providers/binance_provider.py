@@ -40,6 +40,7 @@ from .ohlc_utils import candle_interval, candles_to_historical_points, ProviderE
 from .order_ohlc_utils import (
     build_open_order_entry,
     extract_order_fee,
+    is_order_already_terminal_cancel_error,
     normalize_order,
     parse_nonneg_order_field,
     require_int_order_id,
@@ -1034,7 +1035,26 @@ class BinanceProvider(MarketDataProvider):
 
     def cancel_order(self, symbol: str, order_id: str) -> Any:
         oid = require_int_order_id(order_id, f"cancel_order({order_id})")
-        return self._execute_confirmed_cancel(order_id, lambda: _get_bapi().cancel_order(symbol, oid))
+        bapi_mod = _get_bapi()
+        try:
+            res = bapi_mod.cancel_order(symbol, oid)
+        except ProviderError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if is_order_already_terminal_cancel_error(e):
+                return {"remainingQty": 0.0}
+            raise ProviderError(f"cancel_order({order_id}): {e}") from e
+        if res:
+            return res
+        last_err_fn = getattr(bapi_mod, "get_last_cancel_error", None)
+        last_err = last_err_fn() if callable(last_err_fn) else None
+        if last_err is not None:
+            if is_order_already_terminal_cancel_error(last_err):
+                return {"remainingQty": 0.0}
+            raise ProviderError(f"cancel_order({order_id}): {last_err}") from last_err
+        raise ProviderError(
+            f"cancel_order({order_id}): the venue did not confirm the cancellation"
+        )
 
     resolve_default_api_client = staticmethod(bind_module_importer("binance_api.bapi"))
     resolve_allorders_module = staticmethod(bind_module_importer("binance_api.bapi_allorders"))

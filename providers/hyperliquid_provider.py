@@ -1527,8 +1527,9 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         if pair is None:
             raise ProviderError(
                 f"cancel_order({order_id}): pair unavailable")
+        signer = self._signer()
         try:
-            res = self._signer().cancel(pair, oid)
+            res = signer.cancel(pair, oid)
         except ProviderError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -1536,7 +1537,14 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         if res:
             self._invalidate_fills_cache(symbol)
             return res if isinstance(res, dict) else None
-        # HLClient.cancel() returns False when the order already filled or canceled.
+        # Distinguish transport timeouts/errors from explicit venue rejections:
+        # a transport timeout after HL processed our cancel must stay ambiguous
+        # (never return remainingQty==0.0, which signals already-canceled-before-us).
+        detail_fn = getattr(signer, "last_cancel_error_detail", None)
+        detail = detail_fn() if callable(detail_fn) else None
+        if isinstance(detail, tuple) and len(detail) == 2 and detail[0] == "transport_error":
+            raise ProviderError(f"cancel_order({order_id}): {detail[1]}")
+        # HLClient.cancel() returns False when the venue rejects an already filled/canceled order.
         # Match Kraken/T212 idempotence only after verifying a terminal order status.
         try:
             st = self.order_status(symbol, str(oid))

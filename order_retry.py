@@ -1822,7 +1822,7 @@ def is_fixed_limit_record(rec) -> bool:
         return False
     mod_lc = (clean_scalar_str(pk.get("module")) or "").lower()
     kind_lc = (clean_scalar_str(rec.get("kind")) or clean_scalar_str(pk.get("kind")) or "").lower()
-    return mod_lc != "tradeall" and "monitor_order_replace" not in kind_lc
+    return mod_lc not in {"tradeall", "monitortrades"} and "monitor_order_replace" not in kind_lc
 
 
 def is_due(rec, now=None, *, poll_interval_sec=None):
@@ -1901,7 +1901,14 @@ def price_gate_ok(rec, current_price, tol=None):
     """Return whether the current price is favorable relative to the stored request."""
     if not isinstance(rec, dict):
         return False
-    if is_fixed_limit_record(rec):
+    pk = rec.get("place_kwargs") if isinstance(rec.get("place_kwargs"), dict) else {}
+    kind_lc = (clean_scalar_str(rec.get("kind")) or clean_scalar_str(pk.get("kind")) or "").lower()
+    is_forced_protective = (
+        _parse_bool_flag(pk.get("force"), False)
+        or _parse_bool_flag(pk.get("market"), False)
+        or kind_lc in {"stop", "stop_loss", "trail", "trail_sell"}
+    )
+    if is_fixed_limit_record(rec) or is_forced_protective:
         return safe_pos_float(current_price, default=None) is not None
     req_px = rec.get("requested_price") if rec.get("requested_price") is not None else rec.get("ref_price")
     return is_retry_price_favorable(rec.get("side"), current_price, req_px, tol=tol)

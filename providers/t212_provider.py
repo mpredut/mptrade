@@ -892,12 +892,22 @@ class T212Provider(MarketDataProvider):
         clean_oid = require_clean_order_id(order_id, f"cancel_order({order_id})")
         if not self.execution_enabled():
             raise ProviderError("T212_LIVE_ORDERS is not true; the real cancellation is blocked")
+        cli = self._client()
         try:
-            if self._client().cancel_order(clean_oid):
+            if cli.cancel_order(clean_oid):
                 self._invalidate_fills_cache(symbol)
                 return None
         except Exception as e:  # noqa: BLE001
             raise ProviderError(f"cancel_order({order_id}): {e}") from e
+
+        # Transport timeouts (HTTP 0) and 429/5xx are ambiguous: our DELETE may have
+        # succeeded on T212 before the response failed, so do not claim remainingQty==0.0.
+        last_http_fn = getattr(cli, "last_cancel_http_status", None)
+        last_http = last_http_fn() if callable(last_http_fn) else None
+        if isinstance(last_http, int) and not isinstance(last_http, bool) and last_http not in (400, 404, 409, 410, 422):
+            raise ProviderError(
+                f"cancel_order({order_id}): T212 cancel transport/transient failure (HTTP {last_http})"
+            )
 
         # DELETE may return 404 if the order closes between decision and cancellation.
         # Accept idempotence only after confirming a terminal status.

@@ -862,6 +862,7 @@ def _is_pending_exit_active(
         # Respect active outbox ownership in order_retry_worker (RetryMode.QUEUE) so
         # monitortrades never races the worker by submitting a duplicate exit after 60s.
         p_iid = clean_order_id(pending_stop.get("intent_id")) if isinstance(pending_stop, dict) else None
+        p_kind = clean_upper_scalar(pending_stop.get("kind")) if isinstance(pending_stop, dict) else None
         prov_name_lc = (
             resolve_symbol_provider_name(
                 symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
@@ -869,9 +870,12 @@ def _is_pending_exit_active(
             or ""
         )
         sym_u = cachepaths.clean_symbol_key(symbol).upper()
+        cur_px_f = safe_pos_float(current_price, default=None)
         try:
             for rec in order_retry.load_all() or ():
                 if not isinstance(rec, dict):
+                    continue
+                if order_retry.is_expired(rec, now=current_time_s):
                     continue
                 if cachepaths.clean_symbol_key(rec.get("symbol") or "").upper() != sym_u:
                     continue
@@ -884,13 +888,24 @@ def _is_pending_exit_active(
                 rec_iid = clean_order_id(rec.get("intent_id"))
                 rec_pk = rec.get("place_kwargs") if isinstance(rec.get("place_kwargs"), dict) else {}
                 rec_mod = (clean_scalar_str(rec_pk.get("module")) or "").lower()
-                if (
+                rec_kind = clean_upper_scalar(rec.get("kind")) or clean_upper_scalar(rec_pk.get("kind"))
+                direct_id_match = (
                     (p_cid and rec_cid and rec_cid.lower() == p_cid.lower())
                     or (p_iid and rec_iid and rec_iid.lower() == p_iid.lower())
-                    or rec_mod == "monitortrades"
-                ):
-                    active_sell_exists = True
-                    break
+                )
+                same_mt_kind = (
+                    rec_mod == "monitortrades"
+                    and (p_kind is None or rec_kind is None or rec_kind == p_kind)
+                )
+                if not (direct_id_match or same_mt_kind):
+                    continue
+                rec_lc = order_retry.record_lifecycle(rec)
+                rec_sub = (clean_scalar_str(rec.get("submission_state")) or "").lower()
+                is_inflight = rec_lc == "accepted" or rec_sub in order_retry.INFLIGHT_SUBMISSION_STATES
+                if not is_inflight and cur_px_f is not None and not order_retry.price_gate_ok(rec, cur_px_f):
+                    continue
+                active_sell_exists = True
+                break
         except Exception:
             pass
 

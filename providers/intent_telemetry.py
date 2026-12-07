@@ -1139,16 +1139,21 @@ def evaluate_trade_plan_path_status(
                 parsed.append(bar)
         parsed.sort(key=lambda b: b[0])
         default_open_span = 300.0
-        if eff_bar_ts_is_open and len(parsed) >= 2:
-            step_diffs = [
-                parsed[k + 1][0] - parsed[k][0]
-                for k in range(len(parsed) - 1)
-                if parsed[k + 1][0] > parsed[k][0]
+        if eff_bar_ts_is_open:
+            hl_ts = [b[0] for b in parsed if b[4]]
+            hl_diffs = [
+                round(hl_ts[k + 1] - hl_ts[k])
+                for k in range(len(hl_ts) - 1)
+                if 60.0 <= (hl_ts[k + 1] - hl_ts[k]) <= 14400.0
             ]
-            if step_diffs:
-                min_step = min(step_diffs)
-                if 60.0 <= min_step <= 14400.0:
-                    default_open_span = min_step
+            if hl_diffs:
+                # Use the dominant (most frequent) OHLC bar spacing so a single live partial
+                # tail bar (e.g. 67s-90s on Yahoo Finance) or 60s spot tick never corrupts the 5m span.
+                counts: dict[int, int] = {}
+                for d_s in hl_diffs:
+                    counts[d_s] = counts.get(d_s, 0) + 1
+                dominant_step = max(counts.items(), key=lambda kv: (kv[1], -kv[0]))[0]
+                default_open_span = dominant_step * 1.0
         last_close_ts = (
             parsed[-1][0] + (default_open_span if (eff_bar_ts_is_open and parsed[-1][4]) else 0.0)
             if parsed

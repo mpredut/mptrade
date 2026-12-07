@@ -199,27 +199,32 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                 out[sym_lc] = max(out.get(sym_lc, 0.0), round(ts_s, 3))
         return out
 
-    def _read_venue_filled_snapshot(self, venue: str) -> tuple[dict[str, list[dict[str, Any]]], dict[str, float]]:
+    def _read_venue_filled_snapshot(self, venue: str) -> tuple[dict[str, list[dict[str, Any]]], dict[str, float], bool]:
         if self._use_singletons and self._explicit_cachedb_dir is None:
             try:
                 mgr = get_order_filled_manager(venue)
                 if self._reload_singleton_if_changed(mgr):
                     with mgr.lock:
                         items = {k: [dict(r) for r in v] for k, v in (mgr.cache or {}).items() if isinstance(v, list)}
-                        raw_ft = getattr(mgr, "fetchtime", None)
+                        raw_ft = getattr(mgr, "fetchtime_per_symbol", None)
+                        if not isinstance(raw_ft, dict):
+                            raw_ft = getattr(mgr, "fetchtime", None)
                         ft_copy = dict(raw_ft) if isinstance(raw_ft, dict) else {}
                     ft_s = self._normalize_filled_fetchtimes(venue, ft_copy)
                     if items or ft_s:
-                        return items, ft_s
+                        return items, ft_s, True
             except Exception:
                 pass
+        disk_path = os.path.join(self.cachedb_dir, CacheOrderFilledManager.disk_filename(venue))
         items, raw_ft = CacheOrderFilledManager.read_venue_filled_orders_snapshot(
-            os.path.join(self.cachedb_dir, CacheOrderFilledManager.disk_filename(venue)),
+            disk_path,
             venue=venue,
             allow_legacy=True,
             allow_trade_fallback=False,
         )
-        return items, self._normalize_filled_fetchtimes(venue, raw_ft)
+        ft_s = self._normalize_filled_fetchtimes(venue, raw_ft)
+        has_cache = bool(items or ft_s or os.path.isfile(str(resolve_cachedb_filepath(disk_path))))
+        return items, ft_s, has_cache
 
     @staticmethod
     def _index_filled_rows(
@@ -391,7 +396,7 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
             filled_by_venue: dict[str, dict[str, list[dict[str, Any]]]] = {}
             current_sym_ver: dict[tuple[str, str], float] = {}
             current_filled_sym_ver: dict[tuple[str, str], float] = {}
-            current_filled_venue_ver: dict[str, float] = {}
+            venues_with_filled_cache: set[str] = set()
             for venue_key in CacheOrderOpenManager.VENUE_FILENAMES:
                 oo_items, ver_ts, sym_ver_map = self._read_venue_open_snapshot(venue_key)
                 open_by_venue[venue_key] = oo_items
@@ -403,15 +408,14 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                         current_sym_ver[(venue_key, sym_lc)] = max(current_sym_ver.get((venue_key, sym_lc), 0.0), s_ts)
                         sk = f"{venue_key}:{sym_lc}"
                         symbol_verified_ts[sk] = max(symbol_verified_ts.get(sk, 0.0), s_ts)
-                f_items, f_sym_ver = self._read_venue_filled_snapshot(venue_key)
+                f_items, f_sym_ver, f_has_cache = self._read_venue_filled_snapshot(venue_key)
                 filled_by_venue[venue_key] = f_items
+                if f_has_cache:
+                    venues_with_filled_cache.add(venue_key)
                 for f_sym_lc, f_ts in f_sym_ver.items():
                     if 0.0 < f_ts <= max_valid_ts:
                         current_filled_sym_ver[(venue_key, f_sym_lc)] = max(
                             current_filled_sym_ver.get((venue_key, f_sym_lc), 0.0), f_ts
-                        )
-                        current_filled_venue_ver[venue_key] = max(
-                            current_filled_venue_ver.get(venue_key, 0.0), f_ts
                         )
             filled_by_sym_vid, filled_by_vid_any, filled_by_cid = self._index_filled_rows(filled_by_venue)
 
@@ -661,6 +665,44 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                         reason="late_fill_after_absent_cancel",
                     )
                     stats["reconciled_filled"] += 1
+                elif (
+                    late_qty > 0.0
+                    and late_outcome in {
+                        OrderLedgerState.PARTIAL.value,
+                        OrderLedgerState.CANCELED.value,
+                        OrderLedgerState.EXPIRED.value,
+                    }
+                    and not any(f"partial:{tok}" in recently_closed for tok in w_toks)
+                ):
+                    absent_canceled_watch.pop(wkey, None)
+                    late_ev = (
+                        OrderEventType.RECONCILED_EXPIRED.value
+                        if late_outcome == OrderLedgerState.EXPIRED.value
+                        else OrderEventType.RECONCILED_CANCELED.value
+                    )
+                    _emit(
+                        late_ev,
+                        venue=wrec.get("v"),
+                        symbol=wrec.get("sym") or late_fill.get("symbol"),
+                        owner=wrec.get("owner"),
+                        side=wrec.get("side") or extract_order_side(late_fill),
+                        order_type=wrec.get("type") or late_fill.get("type"),
+                        qty=w_req_qty or late_qty,
+                        px=wrec.get("px") or late_px,
+                        fq=late_qty,
+                        avg_px=late_px,
+                        fee=safe_nonneg_float(late_fill.get("fee"), default=None),
+                        fee_asset=clean_upper_scalar(late_fill.get("feeAsset") or late_fill.get("fee_asset")),
+                        iid=wrec.get("iid"),
+                        cid=extract_client_order_id(late_fill, default=None) or wrec.get("cid"),
+                        vid=clean_order_id(extract_order_id(late_fill, default=None)) or wrec.get("vid"),
+                        vst=clean_upper_scalar(late_fill.get("status")) or (
+                            OrderLedgerState.EXPIRED.value
+                            if late_outcome == OrderLedgerState.EXPIRED.value
+                            else OrderLedgerState.CANCELED.value
+                        ),
+                        reason="late_partial_fill_after_absent_cancel",
+                    )
 
             # 5. Converge orders absent from freshly-verified complete open-order snapshots covering THAT symbol.
             fill_sync_grace_sec = max(self.reconcile_grace_sec * 4.0, 180.0)
@@ -689,14 +731,12 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                             close_ev_type, close_reason = OrderEventType.RECONCILED_FILLED.value, "filled_and_absent_from_open"
                         else:
                             open_sym_ver = symbol_verified_ts.get(f"{venue_key}:{sym_lc}", 0.0)
-                            filled_ver = (
-                                current_filled_sym_ver.get((venue_key, sym_lc), 0.0)
-                                or current_filled_venue_ver.get(venue_key, 0.0)
-                            )
+                            sym_filled_ver = current_filled_sym_ver.get((venue_key, sym_lc), 0.0)
                             if (
-                                filled_ver > 0.0
+                                cur_fq <= 0.0
+                                and venue_key in venues_with_filled_cache
                                 and open_sym_ver > 0.0
-                                and filled_ver < open_sym_ver - 1.0
+                                and sym_filled_ver < open_sym_ver - 1.0
                                 and (eff_now - ref_ts) < fill_sync_grace_sec
                             ):
                                 continue

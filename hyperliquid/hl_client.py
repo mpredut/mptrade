@@ -673,7 +673,23 @@ class HLClient:
                     return False, None, str(e_retry)
         return ok, oid, msg
 
+    def last_cancel_error_detail(self) -> tuple[str, str] | None:
+        """Return ``(kind, message)`` for the last failed ``cancel`` call on this thread."""
+        tls = getattr(self, "_last_cancel_tls", None)
+        return getattr(tls, "detail", None) if tls is not None else None
+
     def cancel(self, coin: str, oid: int) -> bool:
+        def _record_detail(detail: tuple[str, str] | None) -> None:
+            tls = getattr(self, "_last_cancel_tls", None)
+            if tls is None:
+                tls = threading.local()
+                try:
+                    setattr(self, "_last_cancel_tls", tls)
+                except Exception:  # noqa: BLE001
+                    return
+            tls.detail = detail
+
+        _record_detail(None)
         if (
             not self.exchange
             or (coin := clean_scalar_str(coin)) is None
@@ -691,17 +707,21 @@ class HLClient:
             st = _first_exchange_status(res)
             if st is None:
                 if (top_err := _top_level_exchange_error(res)):
+                    _record_detail(("venue_rejected", str(top_err)))
                     log(f"  ! cancel oid={oid} rejected: {top_err}")
                 return False
             if st == "success":
                 return True
             if isinstance(st, dict) and "error" in st:
+                _record_detail(("venue_rejected", str(st["error"])))
                 log(f"  ! cancel oid={oid} rejected: {st['error']}")
                 return False
             if isinstance(st, str) and "error" in st.lower():
+                _record_detail(("venue_rejected", str(st)))
                 log(f"  ! cancel oid={oid} rejected: {st}")
                 return False
             return True
         except Exception as e:  # noqa: BLE001
+            _record_detail(("transport_error", f"{e.__class__.__name__}: {e}"))
             log(f"  ! cancel failed: {e}")
             return False

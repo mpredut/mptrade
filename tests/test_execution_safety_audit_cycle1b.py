@@ -308,14 +308,19 @@ def test_p1_3_fixed_limit_detection_and_monitor_replace_gprof_clamp(tmp_path, mo
     monkeypatch.setattr(worker, "alert", SimpleNamespace(notify=lambda *a, **kw: None))
 
     # Modern passive fixed-limit order (no explicit "market": False) is recognized as fixed-limit
-    tp_kw = build_producer_place_kwargs(
-        owner="monitortrades", venue="binance", symbol="BTCUSDC", side="SELL",
-        qty=0.1, limit_price=65000.0, reference_price=65000.0, crossing_allowed=False, kind="TP",
+    vx_kw = build_producer_place_kwargs(
+        owner="vexecutor", venue="binance", symbol="BTCUSDC", side="BUY",
+        qty=0.1, limit_price=55000.0, reference_price=55000.0, crossing_allowed=False, kind="VEXECUTOR_DEEP_BID",
     )
-    assert "market" not in tp_kw
-    assert oq.is_fixed_limit_record({"requested_price": 65000.0, "kind": "TP", "place_kwargs": tp_kw}) is True
+    assert "market" not in vx_kw
+    assert oq.is_fixed_limit_record({"requested_price": 55000.0, "kind": "VEXECUTOR_DEEP_BID", "place_kwargs": vx_kw}) is True
 
-    # tradeall near-market order stays dynamic (not fixed-limit)
+    # tradeall and monitortrades spot-relative QUEUE orders stay dynamic (not fixed-limit)
+    mt_tp_kw = build_producer_place_kwargs(
+        owner="monitortrades", venue="kraken", symbol="TAOUSD", side="SELL",
+        qty=1.0, limit_price=160.0, reference_price=160.0, crossing_allowed=False, kind="TP",
+    )
+    assert oq.is_fixed_limit_record({"requested_price": 160.0, "kind": "TP", "place_kwargs": mt_tp_kw}) is False
     ta_kw = build_producer_place_kwargs(
         owner="tradeall", venue="hyperliquid", symbol="HYPEUSDC", side="BUY",
         qty=1.0, limit_price=50.0, reference_price=50.0, crossing_allowed=False, kind="trend_signal",

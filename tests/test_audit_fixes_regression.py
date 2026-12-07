@@ -7891,8 +7891,8 @@ def test_state_stores_1to1_symmetry_and_exclusive_owners(tmp_path):
         audit_state_file_owners_ast,
     )
 
-    # 1. Exact 1:1 registry symmetry across all 25 critical state files
-    assert len(CRITICAL_STATE_SPECS) == 26
+    # 1. Exact 1:1 registry symmetry across all 27 critical state files
+    assert len(CRITICAL_STATE_SPECS) == 27
     for spec in CRITICAL_STATE_SPECS:
         assert spec.owner_module == f"state_stores/{Path(spec.filename).stem}.py"
         assert spec.store_class == expected_store_class_name(spec.filename)
@@ -9594,7 +9594,7 @@ def test_storage_root_separation_20_1to1_stores_and_pure_indirect_evaluator_guar
         audit_state_file_owners_ast,
     )
 
-    assert len(CRITICAL_STATE_SPECS) == 26
+    assert len(CRITICAL_STATE_SPECS) == 27
 
     # 1. Cachedb-rooted 1:1 stores never generate phantom statedb/<subdomain> candidate paths
     ws = tmp_path / "ws"

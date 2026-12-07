@@ -1328,6 +1328,9 @@ def _dispatch_native_or_cancel_replace(
         print(skip_msg)
         return
     replacement_claim = refreshed_claim
+    clamped_qty = safe_pos_float(replacement_claim.get("qty"), default=None)
+    if clamped_qty is not None and clamped_qty < quantity_rem:
+        quantity_rem = clamped_qty
     client_order_id = order_retry.record_client_order_id(replacement_claim) or client_order_id
 
     outcome = {}
