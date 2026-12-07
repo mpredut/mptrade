@@ -12,7 +12,7 @@ import os
 import re
 from typing import Any, Optional
 
-from botcore import clean_upper_scalar, resolve_now_ts, safe_nonneg_float, safe_pos_float
+from botcore import clean_upper_scalar, load_key_value_conf, resolve_now_ts, safe_nonneg_float, safe_pos_float
 from cachepaths import (
     AUTO_ORDER_INTENTS_STATE_FILENAME,
     CACHE_CURRENT_PRICE_FILENAME,
@@ -21,6 +21,7 @@ from cachepaths import (
 from state_io import read_json_dict, read_jsonl_dicts, read_text_lines
 
 from .ai_attribution import evaluate_ai_attribution
+from .ai_circuit_breaker import parse_intent_circuit_breaker_config
 from .ai_survival_guard import extract_live_prices_from_cache_payload
 from .execution_audit import iter_audit_jsonl_paths
 from .intent_state_store import load_durable_intents_state
@@ -113,6 +114,13 @@ def load_and_evaluate_ai_attribution(
         leg_bps = safe_nonneg_float(spec.get(leg_key), default=None)
         return round(2.0 * leg_bps, 4) if leg_bps is not None else None
 
+    try:
+        plan_close_min = parse_intent_circuit_breaker_config(load_key_value_conf(workspace_dir)).get(
+            "plan_invalidation_close_min", 0.0
+        )
+    except Exception:
+        plan_close_min = 0.0
+
     return evaluate_ai_attribution(
         intents,
         now_ts=eff_now,
@@ -125,6 +133,7 @@ def load_and_evaluate_ai_attribution(
         nav_history=nav_history,
         current_nav_point=cur_nav_pt,
         fee_resolver=_persisted_rt_fee_bps,
+        invalidation_close_min=plan_close_min,
     )
 
 

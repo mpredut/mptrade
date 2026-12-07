@@ -20,8 +20,14 @@ from orchestratorOS.supervisor.prompt_formatters import (
 )
 from orchestratorOS.supervisor.prompt_sections import _format_portfolio_section
 from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
+from providers.ai_attribution import evaluate_ai_attribution
 from providers.ai_circuit_breaker import parse_intent_circuit_breaker_config
-from providers.ai_survival_guard import evaluate_ai_calibration_feedback, evaluate_ai_stop_loss_deferral
+from providers.ai_survival_guard import (
+    evaluate_ai_calibration_feedback,
+    evaluate_ai_decision_scorecard,
+    evaluate_ai_ping_pong_guard,
+    evaluate_ai_stop_loss_deferral,
+)
 from providers.intent_state import extract_intent_notional
 from providers.intent_telemetry import (
     evaluate_trade_plan_path_status,
@@ -262,3 +268,82 @@ def test_gateway_defers_ai_stop_loss_in_the_first_minutes_after_the_us_cash_open
     rec, age_fn = _run(_lane_intent("SELL", conf=0.91, px=50060.0), open_age=4.78)
     assert rec["status"] == "EXECUTED"
     age_fn.assert_not_called()
+
+
+def test_scorecard_ping_pong_and_attribution_honor_closed_bar_invalidation():
+    # Immature open BUY (20m old < 60m mature_sec): only a confirmed invalidation grades it as an early LOSS
+    fresh_ts = T_OPEN - 20 * 60.0
+    buy = {**_buy_intent(), "timestamp": fresh_ts}
+    now_wick = T_OPEN + 167.0
+    closed_under = WICK_BARS[:4] + [_bar(900.0, 151.90, 152.60, 151.80)]
+
+    # 1) Scorecard: old touch rule counts the wick as a LOSS immediately; closed-bar rule stays silent until close/frozen
+    sc_touch = evaluate_ai_decision_scorecard([buy], now_ts=now_wick, live_prices={"TAOUSDC": 151.8}, scope="crypto")
+    assert sc_touch["losses"] == 1
+    sc_wick = evaluate_ai_decision_scorecard(
+        [buy], now_ts=now_wick, live_prices={"TAOUSDC": 151.8},
+        price_bars_by_symbol={"TAOUSDC": WICK_BARS[:3]}, scope="crypto", invalidation_close_min=15.0,
+    )
+    assert sc_wick["count"] == 0 and sc_wick["losses"] == 0
+    sc_wick_no_bars = evaluate_ai_decision_scorecard(
+        [buy], now_ts=now_wick, live_prices={"TAOUSDC": 151.8}, scope="crypto", invalidation_close_min=15.0,
+    )
+    assert sc_wick_no_bars["count"] == 0 and sc_wick_no_bars["losses"] == 0
+    sc_closed = evaluate_ai_decision_scorecard(
+        [buy], now_ts=T_OPEN + 905.0, live_prices={"TAOUSDC": 151.9},
+        price_bars_by_symbol={"TAOUSDC": closed_under}, scope="crypto", invalidation_close_min=15.0,
+    )
+    assert sc_closed["losses"] == 1
+    sc_frozen = evaluate_ai_decision_scorecard(
+        [{**buy, "resolved_plan_status": "INVALIDATED"}], now_ts=now_wick,
+        live_prices={"TAOUSDC": 151.8}, scope="crypto", invalidation_close_min=15.0,
+    )
+    assert sc_frozen["losses"] == 1
+
+    # 2) Ping-pong guard: inside flip cooldown (20m < 45m), a wick below stop (with -1.2% < 2.0% emergency drop)
+    #    does not falsely flag plan_invalidation_below_emergency or bypass cooldown unless frozen INVALIDATED
+    near_buy = {
+        **buy,
+        "limit_price": 154.0,
+        "invalidation_px": 152.5,
+        "execution_payload": {"orderId": "735430438", "status": "FILLED", "avgPrice": "154.0", "executedQty": "2.5"},
+    }
+    sell_cand = {"intent_id": "intent_sell_test", "decision": "SELL", "symbol": "TAOUSDC", "venue": "binance"}
+    pp_touch_ok, _, pp_touch_m = evaluate_ai_ping_pong_guard(
+        sell_cand, [near_buy], decision="SELL", symbol="TAOUSDC", venue="binance",
+        price=152.2, spot_price=152.2, now_ts=now_wick, flip_cooldown_min=45.0, flip_min_edge_pct=0.40,
+    )
+    assert not pp_touch_ok and pp_touch_m.get("plan_invalidation_below_emergency") is True
+    pp_close_ok, _, pp_close_m = evaluate_ai_ping_pong_guard(
+        sell_cand, [near_buy], decision="SELL", symbol="TAOUSDC", venue="binance",
+        price=152.2, spot_price=152.2, now_ts=now_wick, flip_cooldown_min=45.0, flip_min_edge_pct=0.40,
+        invalidation_close_min=15.0,
+    )
+    assert not pp_close_ok and "plan_invalidation_below_emergency" not in pp_close_m
+    # Once frozen INVALIDATED (and drop >= emergency 2%), bypass still works
+    pp_frozen_ok, _, pp_frozen_m = evaluate_ai_ping_pong_guard(
+        sell_cand, [{**buy, "resolved_plan_status": "INVALIDATED"}], decision="SELL", symbol="TAOUSDC", venue="binance",
+        price=151.9, spot_price=151.9, now_ts=now_wick, flip_cooldown_min=45.0, flip_min_edge_pct=0.40,
+        invalidation_close_min=15.0,
+    )
+    assert pp_frozen_ok and pp_frozen_m.get("flip_bypassed_by_plan") is True
+
+    # 3) Attribution: respects closed-bar invalidation when price bars are provided
+    attr_touch = evaluate_ai_attribution(
+        [_buy_intent()], now_ts=now_wick, lookback_days=7.0, scope="crypto",
+        live_prices={"TAOUSDC": 151.8}, price_bars_by_symbol={"TAOUSDC": WICK_BARS[:3]},
+    )
+    assert attr_touch["trade_plan_calibration"]["status_counts"]["INVALIDATED"] == 1
+    attr_wick = evaluate_ai_attribution(
+        [_buy_intent()], now_ts=now_wick, lookback_days=7.0, scope="crypto",
+        live_prices={"TAOUSDC": 151.8}, price_bars_by_symbol={"TAOUSDC": WICK_BARS[:3]},
+        invalidation_close_min=15.0,
+    )
+    assert attr_wick["trade_plan_calibration"]["status_counts"]["ACTIVE"] == 1
+    assert attr_wick["trade_plan_calibration"]["status_counts"]["INVALIDATED"] == 0
+    attr_closed = evaluate_ai_attribution(
+        [_buy_intent()], now_ts=T_OPEN + 905.0, lookback_days=7.0, scope="crypto",
+        live_prices={"TAOUSDC": 151.9}, price_bars_by_symbol={"TAOUSDC": closed_under},
+        invalidation_close_min=15.0,
+    )
+    assert attr_closed["trade_plan_calibration"]["status_counts"]["INVALIDATED"] == 1

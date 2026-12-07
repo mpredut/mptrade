@@ -638,6 +638,7 @@ def evaluate_ai_attribution(
     nav_history: Optional[list[dict[str, Any]]] = None,
     current_nav_point: Optional[Mapping[str, Any]] = None,
     fee_resolver: Optional[Callable[[str, str, str], Optional[float]]] = None,
+    invalidation_close_min: Any = 0.0,
 ) -> dict[str, Any]:
     """Compute standalone multi-venue AI attribution, model-tier audit, override audit, and AI vs BOT comparison."""
     eff_now = resolve_now_ts(now_ts)
@@ -767,6 +768,7 @@ def evaluate_ai_attribution(
         price_bars_by_symbol=price_bars_by_symbol,
         row_outcomes_out=plan_row_outcomes,
         now_ts=eff_now,
+        invalidation_close_min=invalidation_close_min,
     )
 
     def _record_closed_plan_outcome(entry_row: dict[str, Any], exit_row: dict[str, Any]) -> str:
@@ -785,6 +787,7 @@ def evaluate_ai_attribution(
             start_ts=safe_float(entry_row.get("ts"), default=0.0) or 0.0,
             end_ts=safe_float(exit_row.get("ts"), default=0.0) or None,
             price_bars=sym_bars,
+            invalidation_close_min=invalidation_close_min,
         )
         return st if st in ("TARGET_HIT", "INVALIDATED") else "CLOSED_EARLY"
 
@@ -814,6 +817,7 @@ def evaluate_ai_attribution(
                     start_ts=safe_float(entry_row.get("ts"), default=0.0) or 0.0,
                     end_ts=eff_now + 60.0,
                     price_bars=sym_bars,
+                    invalidation_close_min=invalidation_close_min,
                 )
         gross_pct = compute_signed_price_edge_pct(side, entry_row["px"], spot_px)
         rt_bps = entry_row["rt_fee_bps"]

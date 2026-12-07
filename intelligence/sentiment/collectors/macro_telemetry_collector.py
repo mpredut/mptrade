@@ -1832,6 +1832,8 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                     scope=scope,
                     fee_resolver=sc_fee_resolver,
                     tradable_positions=snapshot.portfolio_summary.get("tradable_positions"),
+                    price_bars_by_symbol=price_bars_by_symbol,
+                    invalidation_close_min=plan_close_min,
                 )
                 if ai_scorecard.get("count", 0) > 0:
                     snapshot.portfolio_summary["ai_decision_scorecard"] = ai_scorecard

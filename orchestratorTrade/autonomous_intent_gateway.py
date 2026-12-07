@@ -99,6 +99,7 @@ from providers.ai_circuit_breaker import (
     DEFAULT_MAX_FLIPS_6H,
     DEFAULT_MAX_HOURLY_REPLACES_PER_SYMBOL,
     DEFAULT_MIN_TARGET_RR,
+    DEFAULT_PLAN_INVALIDATION_CLOSE_MIN,
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
     DEFAULT_RISK_BUDGET_NAV_PCT,
     DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
@@ -264,6 +265,7 @@ class AutonomousIntentGateway:
         self.stop_loss_bot_entry_grace_min: float = cb_cfg["stop_loss_bot_entry_grace_min"]
         self.stop_loss_owner_entry_grace_min: Dict[str, float] = cb_cfg["stop_loss_owner_entry_grace_min"]
         self.stop_loss_us_open_grace_min: float = cb_cfg["stop_loss_us_open_grace_min"]
+        self.plan_invalidation_close_min: float = cb_cfg["plan_invalidation_close_min"]
         self.scorecard_window_trades: int = cb_cfg["scorecard_window_trades"]
         self.scorecard_max_loss_streak: int = cb_cfg["scorecard_max_loss_streak"]
         self.scorecard_cooldown_hours: float = cb_cfg["scorecard_cooldown_hours"]
@@ -1627,6 +1629,7 @@ class AutonomousIntentGateway:
                 if not sl_ok:
                     return _block(sl_reason, sl_metrics)
 
+        plan_close_min = getattr(self, "plan_invalidation_close_min", DEFAULT_PLAN_INVALIDATION_CLOSE_MIN)
         recent_bot_fill = self._resolve_recent_bot_opposite_fill(inst, decision, now_ts, all_intents)
         pp_allowed, pp_reason, pp_metrics = evaluate_ai_ping_pong_guard(
             intent,
@@ -1644,6 +1647,7 @@ class AutonomousIntentGateway:
             round_trip_fee_bps=live_rt_fee_bps,
             reclaim_confirmed=reclaim_confirmed,
             flip_cooldown_mode=getattr(self, "flip_cooldown_mode", DEFAULT_ADVISORY_MODE),
+            invalidation_close_min=plan_close_min,
         )
         if not pp_allowed:
             return _block(pp_reason, pp_metrics)
@@ -1690,6 +1694,7 @@ class AutonomousIntentGateway:
                 scope=sc_scope,
                 fee_resolver=sc_fee_resolver,
                 tradable_positions=sc_positions,
+                invalidation_close_min=plan_close_min,
             )
             if scorecard.get("buy_shadow_active"):
                 sc_reason = str(scorecard.get("reason") or "ai_scorecard_buy_shadow_cooldown")

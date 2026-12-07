@@ -1400,6 +1400,7 @@ def evaluate_ai_ping_pong_guard(
     round_trip_fee_bps: Optional[float] = None,
     reclaim_confirmed: bool = False,
     flip_cooldown_mode: str = DEFAULT_ADVISORY_MODE,
+    invalidation_close_min: Any = 0.0,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Deterministic fee-aware anti-ping-pong guard protecting against rapid unprofitable opposite-side flips.
 
@@ -1489,7 +1490,9 @@ def evaluate_ai_ping_pong_guard(
                 opp_intent_ai, side=opp_side, ref_price=opp_px_ai if opp_px_ai > 0.0 else None
             )
             if inv_px is not None or tgt_px is not None:
-                plan_status = evaluate_trade_plan_status(opp_side, eff_spot, inv_px, tgt_px)
+                plan_status = evaluate_trade_plan_status(
+                    opp_side, eff_spot, inv_px, tgt_px, invalidation_close_min=invalidation_close_min
+                )
         if plan_status == "TARGET_HIT":
             return True, "", {"plan_triggered": plan_status, "flip_bypassed_by_plan": True}
         if plan_status == "INVALIDATED":
@@ -1598,6 +1601,8 @@ def evaluate_ai_decision_scorecard(
     fee_resolver: Optional[Callable[[str, str, str], Optional[float]]] = None,
     tradable_positions: Optional[Sequence[Mapping[str, Any]]] = None,
     allow_sell_reloads: bool = False,
+    price_bars_by_symbol: Optional[Mapping[str, Sequence[Any]]] = None,
+    invalidation_close_min: Any = 0.0,
 ) -> dict[str, Any]:
     """Deterministically score recent filled ``by=AI`` decisions and compute BUY shadow cooldown state.
 
@@ -1798,12 +1803,30 @@ def evaluate_ai_decision_scorecard(
         spot_px = _resolve_live_price_for_symbol(prices_map, buy_row["venue"], buy_row["symbol"])
         if spot_px is None or spot_px <= 0.0:
             continue
-        plan_st = evaluate_trade_plan_status(
-            "BUY", spot_px, buy_row["invalidation_px"], buy_row["target_px"]
-        )
-        is_invalidated = (
-            buy_row.get("resolved_plan_status") == "INVALIDATED" or plan_st == "INVALIDATED"
-        )
+        if buy_row.get("resolved_plan_status") == "INVALIDATED":
+            is_invalidated = True
+        else:
+            sym_bars = resolve_symbol_price_bars(price_bars_by_symbol, buy_row["venue"], buy_row["symbol"])
+            if sym_bars:
+                plan_st = evaluate_trade_plan_path_status(
+                    "BUY",
+                    spot_px,
+                    buy_row["invalidation_px"],
+                    buy_row["target_px"],
+                    start_ts=buy_row["ts"],
+                    end_ts=eff_now + 60.0,
+                    price_bars=sym_bars,
+                    invalidation_close_min=invalidation_close_min,
+                )
+            else:
+                plan_st = evaluate_trade_plan_status(
+                    "BUY",
+                    spot_px,
+                    buy_row["invalidation_px"],
+                    buy_row["target_px"],
+                    invalidation_close_min=invalidation_close_min,
+                )
+            is_invalidated = plan_st == "INVALIDATED"
         if not is_invalidated and (eff_now - buy_row["ts"]) < mature_sec:
             continue
         gross_edge_pct = compute_signed_price_edge_pct("BUY", buy_row["px"], spot_px)
