@@ -31,6 +31,7 @@ from providers.intent_telemetry import (
     evaluate_trade_plan_status,
     extract_latest_execution_event_ts,
 )
+from providers.order_id_context import make_order_key
 
 _ATR_15M_DELTA_GATE_MULT = 0.75
 _XSTOCK_DELTA_GATE_MIN_MOVE_PCT = 2.5
@@ -362,13 +363,53 @@ def _extract_open_order_filled_qty(oo: Mapping[str, Any]) -> float:
     return 0.0
 
 
+def _delta_gate_open_order_key(oo: Mapping[str, Any]) -> Tuple[str, str]:
+    """Return ``(scoped_order_key, bare_oid)`` using canonical ``OrderKey`` so cross-venue/symbol IDs never collide."""
+    bare_oid = (
+        extract_order_id(oo.get("order_id"), default="")
+        or extract_order_id(oo.get("orderId"), default="")
+        or extract_order_id(oo.get("client_order_id"), default="")
+        or extract_order_id(oo.get("clientOrderId"), default="")
+    )
+    ven = normalize_venue_name(oo.get("venue"), default="")
+    sym_raw = str(oo.get("symbol") or "").strip()
+    sym = canonical_display_symbol(sym_raw, venue=ven) or sym_raw.upper()
+    if not bare_oid:
+        fallback = f"{ven}:{sym}:{str(oo.get('side') or '').strip().upper()}:{oo.get('price', '')}"
+        return fallback, fallback
+    ok = make_order_key(ven, sym, bare_oid)
+    sym_u = ok.symbol.upper() if ok.symbol else ""
+    if ok.venue and sym_u:
+        return f"{ok.venue}:{sym_u}:{ok.order_id}", ok.order_id
+    if ok.venue:
+        return f"{ok.venue}:{ok.order_id}", ok.order_id
+    if sym_u:
+        return f"{sym_u}:{ok.order_id}", ok.order_id
+    return ok.order_id, ok.order_id
+
+
+def _open_order_ids_equivalent(cur_ids: Sequence[str], prev_ids: Sequence[str]) -> bool:
+    """Compare scoped ``open_order_ids`` against persisted ``prev_ids`` with seamless one-time legacy bare migration."""
+    cur_s = sorted(cur_ids)
+    prev_s = sorted(prev_ids)
+    if cur_s == prev_s:
+        return True
+    if len(cur_s) != len(prev_s):
+        return False
+    if any(":" not in p for p in prev_s):
+        cur_bare = sorted(c.rsplit(":", 1)[-1] for c in cur_s)
+        prev_bare = sorted(p.rsplit(":", 1)[-1] for p in prev_s)
+        return cur_bare == prev_bare
+    return False
+
+
 def _collect_open_order_attention(
     ps_map: Mapping[str, Any],
     prev_order_flags: Optional[Mapping[str, str]] = None,
     *,
     min_target_rr: float = DEFAULT_MIN_TARGET_RR,
 ) -> Tuple[List[str], Dict[str, str], str]:
-    """Return sorted unique open order IDs, active per-order attention flags, and first transition wakeup reason."""
+    """Return sorted unique venue-scoped open order IDs, per-order attention flags, and first transition wakeup reason."""
     raw_open = ps_map.get("open_limit_orders")
     if not isinstance(raw_open, list):
         raw_open = ps_map.get("open_orders") if isinstance(ps_map.get("open_orders"), list) else []
@@ -385,19 +426,22 @@ def _collect_open_order_attention(
         "open_order_wall_trapped": 2,
         "open_order_partial_fill": 3,
     }
-    used_plan_indices: set[int] = set()
+    parsed_orders: List[Tuple[Mapping[str, Any], str, str]] = []
+    bare_oid_counts: Dict[str, int] = {}
     for oo in raw_open:
         if not isinstance(oo, Mapping):
             continue
-        oid = (
-            extract_order_id(oo.get("order_id"), default="")
-            or extract_order_id(oo.get("orderId"), default="")
-            or extract_order_id(oo.get("client_order_id"), default="")
-            or extract_order_id(oo.get("clientOrderId"), default="")
-            or f"{oo.get('venue', '')}:{oo.get('symbol', '')}:{oo.get('side', '')}:{oo.get('price', '')}"
-        )
-        if oid:
-            open_order_ids.append(oid)
+        okey, bare_oid = _delta_gate_open_order_key(oo)
+        parsed_orders.append((oo, okey, bare_oid))
+        if bare_oid:
+            bare_oid_counts[bare_oid] = bare_oid_counts.get(bare_oid, 0) + 1
+    used_plan_indices: set[int] = set()
+    for oo, okey, bare_oid in parsed_orders:
+        if okey:
+            open_order_ids.append(okey)
+        prev_flag = prev_flags.get(okey)
+        if prev_flag is None and bare_oid and bare_oid != okey and bare_oid_counts.get(bare_oid, 0) == 1:
+            prev_flag = prev_flags.get(bare_oid)
         st = str(oo.get("status") or "").strip().upper()
         filled_q = _extract_open_order_filled_qty(oo)
         dist_pct = safe_float(oo.get("dist_from_spot_pct"), default=None)
@@ -415,15 +459,15 @@ def _collect_open_order_attention(
             if fr_ok:
                 cur_flag = "open_order_wall_trapped"
                 cur_reason = "open_order_wall_trapped"
-        elif oo.get("ob_flag") == "[ob_stale]" and prev_flags.get(oid) == "open_order_wall_trapped":
+        elif oo.get("ob_flag") == "[ob_stale]" and prev_flag == "open_order_wall_trapped":
             cur_flag = "open_order_wall_trapped"
         if not cur_flag and ((fill_prob is not None and fill_prob <= 5.0) or (dist_pct is not None and abs(dist_pct) > 4.0)):
             cur_flag = "open_order_stale_or_far"
             cur_reason = "open_order_stale_or_far"
-        if oid and cur_flag:
-            order_attention_flags[oid] = cur_flag
+        if okey and cur_flag:
+            order_attention_flags[okey] = cur_flag
             cur_prio = _attn_prio.get(cur_reason, 0)
-            if cur_reason and prev_flags.get(oid) != cur_flag and cur_prio > attention_prio:
+            if cur_reason and prev_flag != cur_flag and cur_prio > attention_prio:
                 attention_reason = cur_reason
                 attention_prio = cur_prio
     return sorted(set(open_order_ids)), order_attention_flags, attention_reason
@@ -921,7 +965,7 @@ def evaluate_crypto_executor_delta_gate(
         return False, "geo_unassessed_acute_headline", escalate_high_effort, snapshot_meta
 
     prev_oids = sorted({str(x).strip() for x in (prev_meta.get("open_order_ids") or []) if str(x).strip()})
-    if open_order_ids != prev_oids:
+    if not _open_order_ids_equivalent(open_order_ids, prev_oids):
         return False, "open_orders_changed", escalate_high_effort, snapshot_meta
     if open_order_attention_reason:
         return False, open_order_attention_reason, escalate_high_effort, snapshot_meta

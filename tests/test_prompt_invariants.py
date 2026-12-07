@@ -2603,10 +2603,15 @@ def test_multi_order_last_cycle_execution_status_no_false_status_conflict() -> N
     )
     assert audit_rendered_prompt_text(clean_prompt) == []
 
-    # True contradiction on the FIRST semicolon-separated item (568763607) must still be caught.
+    # Cross-venue same native order ID (binance:ARBUSDC open 568763607 vs hyperliquid:HYPEUSDC filled 568763607)
+    # must NOT fire false-positive PROMPT_ORDER_LIFECYCLE_CONSISTENCY or Section1.FillParity violations.
+    cross_venue_same_id = clean_prompt.replace("id=617441855947", "id=568763607")
+    assert audit_rendered_prompt_text(cross_venue_same_id) == []
+
+    # True same-venue/same-symbol contradiction on the FIRST semicolon-separated item (568763607) must still be caught.
     bad_first = clean_prompt.replace(
-        "id=617441855947, age=0.04h)",
-        "id=568763607, age=0.04h)",
+        "- [hyperliquid] HYPEUSDC BUY LIMIT FILLED (fill_px=62.06, qty=19.33, notional=$1,199.62, target=63.3, inval=61.5, slippage_bps=0.0, arr_bps=-4.51, id=617441855947, age=0.04h)",
+        "- [binance] ARBUSDC SELL LIMIT FILLED (fill_px=0.115, qty=2353.9, notional=$270.70, id=568763607, age=0.04h)",
     )
     bad_viols = [v for v in audit_rendered_prompt_text(bad_first) if v.code == "PROMPT_ORDER_LIFECYCLE_CONSISTENCY"]
     assert any("568763607" in v.detail for v in bad_viols)
@@ -4493,3 +4498,60 @@ def test_cross_venue_recent_orders_scoping_rendering_and_invariant_parity(tmp_pa
     ro_only_binance = {"HYPEUSDC": {"venue": "binance", "last_buy": {"price": 61.11}}}
     assert _lookup_symbol_entry(ro_only_binance, "hyperliquid", "HYPEUSDC", require_venue_match=True) is None
     assert _lookup_symbol_entry(ro_only_binance, "binance", "HYPEUSDC", require_venue_match=True) is not None
+
+
+def test_audit_scorecard_temporal_and_flat_tradable_recent_fills_lifo_parity() -> None:
+    """Audit #13.2 & #13.3 regressions: scorecard temporal audit honors allow_sell_reloads=False & max_ts skew,
+    and Section1.subcycle_lifo_pnl counts Recent_Fills LIFO PnL when a flat tradable row omits lifo_realized_pnl."""
+    from intelligence.sentiment.evaluators.prompt_invariants_evaluator import (
+        audit_scorecard_temporal_invariants,
+    )
+
+    t_early = 1_796_670_000.0
+    t_late = t_early + 3600.0
+    # Sequence: BUY@t_early-215.5h, SELL@t_early-50h, BUY@t_early-40h (no BUY->SELL round-trip in 48h window).
+    # Production scorecard uses allow_sell_reloads=False so both t_early and t_late are identical (0 pairs).
+    intents = [
+        {
+            "venue": "binance",
+            "symbol": "BTCUSDC",
+            "decision": "BUY",
+            "status": "EXECUTED",
+            "timestamp": t_early - 215.5 * 3600.0,
+            "execution_payload": {"orderId": "b1", "status": "FILLED", "price": 50000.0, "executedQty": 0.02},
+        },
+        {
+            "venue": "binance",
+            "symbol": "BTCUSDC",
+            "decision": "SELL",
+            "status": "EXECUTED",
+            "timestamp": t_early - 50.0 * 3600.0,
+            "execution_payload": {"orderId": "s1", "status": "FILLED", "price": 52000.0, "executedQty": 0.02},
+        },
+        {
+            "venue": "binance",
+            "symbol": "BTCUSDC",
+            "decision": "BUY",
+            "status": "EXECUTED",
+            "timestamp": t_early - 40.0 * 3600.0,
+            # Future-skewed filled_at must fall back to base timestamp via max_ts=ts_limit+60.0 (matching scorecard)
+            "execution_payload": {"orderId": "b2", "status": "FILLED", "price": 51000.0, "executedQty": 0.02, "filled_at": t_late + 99999.0},
+        },
+    ]
+    assert audit_scorecard_temporal_invariants(intents, t_early=t_early, t_late=t_late, scope="crypto") == []
+
+    # Flat tradable row [binance] BTCUSDC omits lifo_realized_pnl, while Recent_Fills carries Sub-Cycle LIFO Realized PnL=+$50.00.
+    flat_lifo_prompt = (
+        "LIVE TELEMETRY SNAPSHOT:\n"
+        "### 1. PORTFOLIO, OPEN ORDERS & TRADE PLANS:\n"
+        "  * Portfolio Risk Engine: crypto_nav=$5,000.00, invested=$0.00, free_cash=$5,000.00 (100.0%), "
+        "venues(binance=$5,000.00), subcycle_lifo_pnl=+$50.00\n"
+        "  * Available Free Quote Cash per Venue: binance USDC=$5,000.00\n"
+        "  * Live Tradable Spot Instruments:\n"
+        "    - [binance] BTCUSDC: free_BTC=0.0 ($0.00 USD), px=50000.0, limits(max_buy=$2000.0, max_sell=$0.0)\n"
+        "  * binance:BTCUSDC Last Action=SELL: Last BUY=0.02 @ 50000.0 | Last SELL=0.02 @ 52500.0 | Sub-Cycle LIFO Realized PnL=+$50.00\n"
+        "### 2. MACRO, REGIME & CROSS-MARKET:\n"
+    )
+    assert audit_rendered_prompt_text(flat_lifo_prompt) == []
+    bad_flat_lifo = flat_lifo_prompt.replace("subcycle_lifo_pnl=+$50.00", "subcycle_lifo_pnl=+$10.00")
+    assert any(v.subject == "Section1.subcycle_lifo_pnl" for v in audit_rendered_prompt_text(bad_flat_lifo))

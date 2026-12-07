@@ -639,3 +639,52 @@ def test_wave1_p0_p1_guard_cache_key_esplora_resilience_stale_series_and_bare_eq
     with patch.object(feed, "_esplora_json", return_value=[payjoin_tx]):
         pj_mvs = feed._inspect_txs(cfg, "W1", "satoshi_whale", "W1", {"EX1": wl["EX1"]}, now_ts, whale_addrs={"W1"})
     assert pj_mvs == []
+
+    # 7. [P1] Venue-identified equity ("AAPL" on t212) skips GI_ONCHAIN; guard_probe respects shadow mode,
+    # bypass_guards, and GLLM3 market_absorbed parity.
+    from intelligence.sentiment.collectors.guard_probe_collector import probe_deterministic_guards
+
+    with tempfile.TemporaryDirectory() as tmp2:
+        col2 = OnChainFlowCollector(start_sync=False, cachedb_dir=tmp2, statedb_dir=tmp2)
+        atomic_write_json(col2.eval_path, high_ev.to_dict())
+        m_enf2 = make_test_margins(
+            disable_external_pillars=True,
+            intelligence_guards_mode="enforce",
+            external_guard_mode="enforce",
+            onchain_flow_guard_mode="enforce",
+            shadow_notify=0,
+        )
+        with patch.object(external_order_guard, "get_onchain_flow_collector", return_value=col2):
+            ok_aapl, _rsn_aapl, sc_aapl = external_order_guard.check_external_order_guards(
+                "AAPL", "BUY", 200.0, venue="t212", margins=m_enf2, now=now_ts
+            )
+            assert ok_aapl is True and sc_aapl == 1.0
+
+        # Shadow mode on GI_ONCHAIN must NOT emit SCALE/VETO flags in probe_deterministic_guards
+        m_shadow = dict(m_enf2, onchain_flow_guard_mode="shadow")
+        p_sh = probe_deterministic_guards(
+            "BTCUSDC", "BUY", 47000.0, venue="binance", margins=m_shadow,
+            onchain_snapshot=high_ev, now_ts=now_ts, allow_disk_cache=False,
+        )
+        assert p_sh["overall"] == "OK" and p_sh["flags"] == []
+
+        # Explicit bypass_guards={"GI_ONCHAIN"} suppresses GI_ONCHAIN flag in probe
+        p_byp = probe_deterministic_guards(
+            "BTCUSDC", "BUY", 47000.0, venue="binance", margins=m_enf2,
+            onchain_snapshot=high_ev, now_ts=now_ts, allow_disk_cache=False,
+            bypass_guards={"GI_ONCHAIN"},
+        )
+        assert p_byp["overall"] == "OK" and p_byp["flags"] == []
+
+        # GLLM3 market_absorbed parity in guard_probe_collector when allow_disk_cache=True
+        m_geo = dict(m_enf2, geopolitical_guard_mode="enforce")
+        elev_geo = {"ts": now_ts - 3600.0, "threat_level": "ELEVATED", "recommended_brake": "DOWNSCALE_50", "risk_score": 0.65}
+        with patch(
+            "intelligence.sentiment.collectors.guard_probe_collector.is_geopolitical_threat_market_absorbed",
+            return_value=True,
+        ):
+            p_abs = probe_deterministic_guards(
+                "BTCUSDC", "BUY", 47000.0, venue="binance", margins=m_geo,
+                geopolitical_assessment=elev_geo, now_ts=now_ts, allow_disk_cache=True,
+            )
+        assert not any(f["guard"] == "GLLM3" for f in p_abs["flags"])

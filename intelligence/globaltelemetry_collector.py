@@ -1318,15 +1318,30 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
             if isinstance(s, str) and s.strip()
         }
         removed = 0
+        tel_dir = os.path.join(self.cache_dir, "telemetry")
+        scan_dirs = [d for d in (tel_dir, self.cache_dir) if os.path.isdir(d)]
         for sym in sorted(disabled_syms):
             sym_clean = str(sym or "").strip()
             if not sym_clean or sym_clean.upper() in active_upper:
                 continue
+            want_low: set[str] = set()
             for prefix in ("orderbook_depth", "derivatives_telemetry", "whale_snapshot"):
                 p = telemetry_cache_file_path(self.cache_dir, prefix, sym_clean)
-                if not p:
+                if p:
+                    base_low = os.path.basename(p).lower()
+                    want_low.add(base_low)
+                    want_low.add(f"{base_low}.previous")
+            if not want_low:
+                continue
+            for sdir in scan_dirs:
+                try:
+                    entries = os.listdir(sdir)
+                except OSError:
                     continue
-                for target in (p, f"{p}.previous"):
+                for fname in entries:
+                    if fname.lower() not in want_low:
+                        continue
+                    target = os.path.join(sdir, fname)
                     try:
                         if os.path.isfile(target):
                             os.remove(target)

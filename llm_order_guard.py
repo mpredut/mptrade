@@ -48,7 +48,6 @@ from guard_hierarchy import (
     resolve_high_stake_min_notional_usd,
     set_regime_context_attrs,
 )
-from instrument_registry import is_equity_or_tokenized_symbol
 from intelligence.internal.guards.guard_decision import (
     BrakeAction,
     OrderGuardEvaluatorBase,
@@ -263,6 +262,24 @@ def evaluate_high_stake_order_guard(
 # GLLM3: Geopolitical & Energy Crisis Shock Guard (4.5h LLM Assessment)
 # ============================================================================
 
+
+def is_geopolitical_threat_market_absorbed(
+    symbol: str,
+    geo_assessment: Any,
+    now_ts: float,
+    *,
+    cache_dir: Optional[str] = None,
+) -> bool:
+    """Delegate to SSOT market-absorption helper in ``intelligence.macro_sentiment_ssot``."""
+    return _mss.is_geopolitical_threat_market_absorbed(
+        symbol,
+        geo_assessment,
+        now_ts,
+        cache_dir=cache_dir,
+        load_macro_benchmarks_fn=_mtc.load_cached_macro_benchmarks,
+    )
+
+
 def check_geopolitical_order_guards(
     symbol: str,
     side: str,
@@ -299,48 +316,14 @@ def check_geopolitical_order_guards(
             geo_ts = normalize_epoch_sec(obj_attr(cached_geo, "ts", None), allow_iso=True) or 0.0
             if geo_ts > now_ts + 60.0:
                 return True, "geopolitical_cache_future_ts", 1.0
-            geo_level = clean_upper_scalar(obj_attr(cached_geo, "threat_level", "NORMAL")) or "NORMAL"
-            market_absorbed = False
-            if geo_level == "ELEVATED" and geo_ts > 0.0 and (now_ts - geo_ts) >= 1800.0:
-                try:
-                    cdir = (
-                        analyzer._effective_cache_dir()
-                        if hasattr(analyzer, "_effective_cache_dir")
-                        else _cachepaths.get_cachedb_dir()
-                    )
-                    sa_data, _ = _mss.read_first_cached_dict(cdir, "sentiment_advisor_files", "sentiment_eval.json")
-                    if isinstance(sa_data, dict):
-                        sa_ts = normalize_epoch_sec(sa_data.get("ts"), allow_iso=True) or 0.0
-                        sa_action = (
-                            clean_upper_scalar(sa_data.get("recommended_action"))
-                            or clean_upper_scalar(sa_data.get("recommended_posture"))
-                            or ""
-                        )
-                        if (
-                            sa_ts > 0.0
-                            and 0.0 <= (now_ts - sa_ts) <= 7200.0
-                            and (clean_upper_scalar(sa_data.get("market_bias")) or "") != "BEARISH"
-                            and sa_action == "ACCUMULATE"
-                        ):
-                            market_absorbed = True
-                    if not market_absorbed:
-                        mb_data = _mtc.load_cached_macro_benchmarks(cdir)
-                        mb_ts = (
-                            (normalize_epoch_sec(mb_data.get("ts"), allow_iso=True) or 0.0)
-                            if isinstance(mb_data, dict)
-                            else 0.0
-                        )
-                        if isinstance(mb_data, dict) and mb_ts > 0.0 and 0.0 <= (now_ts - mb_ts) <= 1800.0:
-                            ca_reg = clean_upper_scalar(mb_data.get("cross_asset_regime")) or ""
-                            target_decouple = (
-                                "EQUITY_BULLISH_DECOUPLING"
-                                if is_equity_or_tokenized_symbol(symbol)
-                                else "CRYPTO_BULLISH_DECOUPLING"
-                            )
-                            if ca_reg in ("COUPLED_RISK_ON", target_decouple):
-                                market_absorbed = True
-                except Exception:
-                    market_absorbed = False
+            cdir = (
+                analyzer._effective_cache_dir()
+                if hasattr(analyzer, "_effective_cache_dir")
+                else _cachepaths.get_cachedb_dir()
+            )
+            market_absorbed = is_geopolitical_threat_market_absorbed(
+                symbol, cached_geo, now_ts, cache_dir=cdir
+            )
             geo_dec = _geo_guard.GeopoliticalShockGuard().check(
                 symbol, order_side, cached_geo, market_absorbed=market_absorbed
             )

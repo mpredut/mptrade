@@ -1261,6 +1261,7 @@ def _evaluate_intelligence_guards_raw(
             symbol=symbol,
             side=side,
             price=price,
+            venue=normalize_venue_name(provider, default=""),
             margins=m,
             now=now,
             bypass_guards=bypassed,
@@ -1394,21 +1395,24 @@ def evaluate_math_profit_reference(
                 print(f"[GUARD] {side} {symbol}: dynamic window history unavailable ({exc}) -> BLOCKED")
                 return False, None
 
-        if pos_window_ref is None and hasattr(provider, "get_orders"):
-            ok_hist, pos_window_ref = _fetch_dyn_window_ref()
+        if hasattr(provider, "get_orders"):
+            ok_hist, resolved_dyn_ref = _fetch_dyn_window_ref()
             if not ok_hist:
                 return ProfitRefVerdict(False, reason="history_unavailable")
-        elif pos_window_ref is not None and profit_diff_pct(side, px_val, pos_window_ref) < prof_pct:
-            if hasattr(provider, "get_orders"):
-                ok_hist, resolved_dyn_ref = _fetch_dyn_window_ref()
-                if not ok_hist:
-                    return ProfitRefVerdict(False, reason="history_unavailable")
+            if pos_window_ref is None:
+                pos_window_ref = resolved_dyn_ref
+            elif profit_diff_pct(side, px_val, pos_window_ref) < prof_pct:
                 if resolved_dyn_ref is None:
                     print(f"[GUARD] {side} {symbol}: dynamic window ({dyn_hours:.1f}h, trend='{trend}') has no fills; "
                           f"anchor {pos_window_ref} from older period bypassed")
                     return ProfitRefVerdict(True)
                 pos_window_ref = resolved_dyn_ref
-            elif _is_favorable_trend(side, trend):
+            elif resolved_dyn_ref is not None:
+                # Enforce nested-window monotonicity even when a caller-supplied window_ref passes:
+                # a looser/wider/stale caller ref can never bypass a stricter fill inside dyn_window_s.
+                pos_window_ref = select_extreme_reference([pos_window_ref, resolved_dyn_ref], side, strict=True)
+        elif pos_window_ref is not None and profit_diff_pct(side, px_val, pos_window_ref) < prof_pct:
+            if _is_favorable_trend(side, trend):
                 print(f"[GUARD] {side} {symbol}: dynamic mode bypassed historical {opp_side.lower()} reference "
                       f"during confirmed {trend.upper()} trend; price {px_val} permitted")
                 return ProfitRefVerdict(True)

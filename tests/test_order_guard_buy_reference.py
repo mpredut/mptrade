@@ -310,6 +310,17 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             self.assertEqual(order_guard._nested_dynamic_window_ref(provider, "X", "BUY", wide_s), 95.0)
             self.assertIsNone(order_guard._nested_dynamic_window_ref(provider, "X", "BUY", 8.0 * 3600.0))
 
+        # Even if a caller passes a looser passing window_ref (120.0 -> BUY @ 110.0 is +8.33% >= 1.15%),
+        # evaluate_math_profit_reference in dynamic mode MUST still enforce the stricter nested 48h ref (95.0 -> BLOCKED).
+        with patch.object(order_guard, "_MARGINS", _margins(binance_buy_reference="dynamic", **tiers)), \
+                patch.object(order_guard, "_symbol_trend", return_value="bear"):
+            v_none = order_guard.evaluate_math_profit_reference(provider, "X", "BUY", 110.0, 1.15, window_ref=None)
+            v_looser = order_guard.evaluate_math_profit_reference(provider, "X", "BUY", 110.0, 1.15, window_ref=120.0)
+            self.assertFalse(v_none.allowed)
+            self.assertFalse(v_looser.allowed)
+            self.assertEqual(v_looser.reason, "profit_guard")
+            self.assertLess(v_looser.diff_pct, 0.0)
+
     def test_the_repository_enforces_the_advisor_window(self):
         self.assertEqual(order_guard._load_margins()["dynamic_window_ai_bias_mode"], "enforce")
 

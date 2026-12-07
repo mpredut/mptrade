@@ -431,7 +431,7 @@ def test_cycle2_unactionable_wall_trapped_suppression_equities_live_lh_and_cycle
         snap_mixed, prev_mixed, now_ts=t0 + 360.0, min_target_rr=0.5
     )
     assert (skip_ok, rsn_ok) == (False, "open_order_wall_trapped")
-    assert meta_ok["order_attention_flags"] == {"617202101915": "open_order_wall_trapped"}
+    assert meta_ok["order_attention_flags"] == {"hyperliquid:HYPEUSDC:617202101915": "open_order_wall_trapped"}
     trig_prompt = build_supervisor_prompt(
         snap_mixed,
         LogEventSummary(0, 0, 0),

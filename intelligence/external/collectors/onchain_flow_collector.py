@@ -56,7 +56,7 @@ from intelligence.external.evaluators.onchain_flow_evaluator import (
     is_onchain_snapshot_fresh,
     normalize_whale_movements,
 )
-from state_io import atomic_write_json, read_json_dict
+from state_io import atomic_write_json, generation_file_lock, read_json_dict
 from state_stores.onchain_watchlist_state import OnchainWatchlistStateStore
 
 _SATS_PER_BTC = 1e8
@@ -664,7 +664,11 @@ class OnChainFlowCollector:
         return format_brief_onchain_signal(snap, now_ts=resolve_now_ts(now), max_age_sec=cfg.max_stale_sec)
 
     def run_once(self, *, now_ts: Optional[float] = None) -> Tuple[Dict[str, Any], OnChainFlowEvalSnapshot]:
-        """Producer-only parallel collection + pure evaluation + atomic publication."""
+        """Producer-only parallel collection + pure evaluation + atomic publication (single-writer locked)."""
+        with generation_file_lock(self.collect_path):
+            return self._run_once_locked(now_ts=now_ts)
+
+    def _run_once_locked(self, *, now_ts: Optional[float] = None) -> Tuple[Dict[str, Any], OnChainFlowEvalSnapshot]:
         ts = resolve_now_ts(now_ts)
         cfg = load_onchain_flow_ssot_config(conf_path=self.conf_path, margins=self.margins)
         utc_now = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

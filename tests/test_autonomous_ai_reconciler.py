@@ -11252,7 +11252,66 @@ def test_delta_gate_multi_venue_partial_fill_and_unactionable_baseline_invariant
     )
     skip1, rsn1, _, meta1 = evaluate_crypto_executor_delta_gate(s_partial_1, prev_eval_open, now_ts=t0 + 180.0)
     assert (skip1, rsn1) == (False, "open_order_partial_fill")
-    assert meta1["order_attention_flags"]["krk-1"] == "open_order_partial_fill:0.25"
+    assert meta1["open_order_ids"] == ["kraken:BTCUSDC:krk-1"]
+    assert meta1["order_attention_flags"]["kraken:BTCUSDC:krk-1"] == "open_order_partial_fill:0.25"
+
+    # Cross-check 2: Colliding native order_id across two venues stays distinct in open_order_ids & order_attention_flags,
+    # and canceling one venue's order wakes Delta-Gate with open_orders_changed even when the other venue keeps the same bare ID.
+    s_collide = SimpleNamespace(
+        **{
+            **s_partial_1.__dict__,
+            "portfolio_summary": {
+                **s_partial_1.portfolio_summary,
+                "open_limit_orders": [
+                    {"order_id": "12345", "venue": "binance", "symbol": "BTCUSDC", "side": "BUY", "status": "PARTIALLY_FILLED", "filled_qty": 0.1},
+                    {"order_id": "12345", "venue": "hyperliquid", "symbol": "ETHUSDC", "side": "BUY", "status": "NEW", "dist_from_spot_pct": -6.0, "fill_prob_1h_pct": 2.0},
+                ],
+            },
+        }
+    )
+    prev_collide = {
+        **prev_eval_open,
+        "delta_gate_meta": {
+            **prev_eval_open["delta_gate_meta"],
+            "open_order_ids": ["binance:BTCUSDC:12345", "hyperliquid:ETHUSDC:12345"],
+            "order_attention_flags": {},
+        },
+    }
+    skip_col, rsn_col, _, meta_col = evaluate_crypto_executor_delta_gate(s_collide, prev_collide, now_ts=t0 + 180.0)
+    assert (skip_col, rsn_col) == (False, "open_order_partial_fill")
+    assert meta_col["open_order_ids"] == ["binance:BTCUSDC:12345", "hyperliquid:ETHUSDC:12345"]
+    assert meta_col["order_attention_flags"] == {
+        "binance:BTCUSDC:12345": "open_order_partial_fill:0.1",
+        "hyperliquid:ETHUSDC:12345": "open_order_stale_or_far",
+    }
+    s_after_cancel = SimpleNamespace(
+        **{
+            **s_collide.__dict__,
+            "portfolio_summary": {
+                **s_collide.portfolio_summary,
+                "open_limit_orders": [s_collide.portfolio_summary["open_limit_orders"][1]],
+            },
+        }
+    )
+    skip_can, rsn_can, _, meta_can = evaluate_crypto_executor_delta_gate(
+        s_after_cancel, {**prev_eval_open, "delta_gate_meta": meta_col}, now_ts=t0 + 240.0
+    )
+    assert (skip_can, rsn_can) == (False, "open_orders_changed")
+    assert meta_can["open_order_ids"] == ["hyperliquid:ETHUSDC:12345"]
+
+    # Cross-check 3: Legacy persisted bare open_order_ids + bare wall_trapped flag migrate seamlessly without spurious wakeup.
+    prev_legacy_bare = {
+        **prev_eval_open,
+        "delta_gate_meta": {
+            **prev_eval_open["delta_gate_meta"],
+            "open_order_ids": ["12345"],
+            "order_attention_flags": {"12345": "open_order_stale_or_far"},
+        },
+    }
+    skip_mig, rsn_mig, _, meta_mig = evaluate_crypto_executor_delta_gate(s_after_cancel, prev_legacy_bare, now_ts=t0 + 240.0)
+    assert skip_mig is True and rsn_mig.startswith("quiet_flat")
+    assert meta_mig["open_order_ids"] == ["hyperliquid:ETHUSDC:12345"]
+    assert meta_mig["order_attention_flags"] == {"hyperliquid:ETHUSDC:12345": "open_order_stale_or_far"}
 
     # Incremental partial fill on the same orderId (0.25 -> 0.60) wakes again even with identical open_order_ids.
     prev_after_p1 = {**prev_eval_open, "delta_gate_meta": meta1}

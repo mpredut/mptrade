@@ -529,8 +529,8 @@ def test_wave2_kraken_bucket_stale_bars_clock_skew_partial_notional_and_wall_tra
         },
         prev_order_flags={"555": "open_order_stale_or_far"},
     )
-    assert oids == ["555"]
-    assert flags["555"] == "open_order_wall_trapped"
+    assert oids == ["binance:BTCUSDC:555"]
+    assert flags["binance:BTCUSDC:555"] == "open_order_wall_trapped"
     assert wake_rsn == "open_order_wall_trapped"
 
     # 5. [P2] Partial fill without explicit quote cost uses executedQty * price, not full clamped_notional_usd

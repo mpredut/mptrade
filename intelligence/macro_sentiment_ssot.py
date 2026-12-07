@@ -193,6 +193,7 @@ from cachepaths import (
     clean_non_bool_str,
     clean_symbol_key,
     compatible_quote_suffixes,
+    get_cachedb_dir,
     is_kraken_tokenized_asset,
     resolve_cachedb_filepath,
     scoped_cache_symbol_variants,
@@ -206,7 +207,7 @@ from providers.portfolio_state_store import (
     resolve_venue_balance_cache_path,
     resolve_venue_balances_state_path,
 )
-from instrument_registry import casefold_get, symbols_for
+from instrument_registry import casefold_get, is_equity_or_tokenized_symbol, symbols_for
 from state_io import (
     cachedb_exists,
     read_json_dict,
@@ -1955,6 +1956,64 @@ def is_macro_benchmark_feed_delayed(
         and bar_age_min is not None
         and bar_age_min >= MACRO_BENCHMARK_DELAYED_FEED_MIN
     )
+
+
+def is_geopolitical_threat_market_absorbed(
+    symbol: str,
+    geo_assessment: Any,
+    now_ts: float,
+    *,
+    cache_dir: Optional[str] = None,
+    load_macro_benchmarks_fn: Optional[Callable[[str], Any]] = None,
+) -> bool:
+    """Return True when an ``ELEVATED`` geopolitical threat (>=30m old) has been absorbed by bullish macro/cross-asset flow."""
+    if geo_assessment is None:
+        return False
+    geo_ts = _botcore.normalize_epoch_sec(_botcore.obj_attr(geo_assessment, "ts", None), allow_iso=True) or 0.0
+    if geo_ts <= 0.0 or geo_ts > now_ts + 60.0:
+        return False
+    geo_level = _botcore.clean_upper_scalar(_botcore.obj_attr(geo_assessment, "threat_level", "NORMAL")) or "NORMAL"
+    if geo_level != "ELEVATED" or (now_ts - geo_ts) < 1800.0:
+        return False
+    try:
+        cdir = cache_dir or get_cachedb_dir()
+        sa_data, _ = read_first_cached_dict(cdir, "sentiment_advisor_files", CACHE_SENTIMENT_EVAL_FILENAME)
+        if isinstance(sa_data, dict):
+            sa_ts = _botcore.normalize_epoch_sec(sa_data.get("ts"), allow_iso=True) or 0.0
+            sa_action = (
+                _botcore.clean_upper_scalar(sa_data.get("recommended_action"))
+                or _botcore.clean_upper_scalar(sa_data.get("recommended_posture"))
+                or ""
+            )
+            if (
+                sa_ts > 0.0
+                and 0.0 <= (now_ts - sa_ts) <= 7200.0
+                and (_botcore.clean_upper_scalar(sa_data.get("market_bias")) or "") != "BEARISH"
+                and sa_action == "ACCUMULATE"
+            ):
+                return True
+        mb_data = (
+            load_macro_benchmarks_fn(cdir)
+            if callable(load_macro_benchmarks_fn)
+            else read_first_cached_dict(cdir, "macro_benchmarks_files", CACHE_MACRO_BENCHMARKS_FILENAME)[0]
+        )
+        mb_ts = (
+            (_botcore.normalize_epoch_sec(mb_data.get("ts"), allow_iso=True) or 0.0)
+            if isinstance(mb_data, dict)
+            else 0.0
+        )
+        if isinstance(mb_data, dict) and mb_ts > 0.0 and 0.0 <= (now_ts - mb_ts) <= 1800.0:
+            ca_reg = _botcore.clean_upper_scalar(mb_data.get("cross_asset_regime")) or ""
+            target_decouple = (
+                "EQUITY_BULLISH_DECOUPLING"
+                if is_equity_or_tokenized_symbol(symbol)
+                else "CRYPTO_BULLISH_DECOUPLING"
+            )
+            if ca_reg in ("COUPLED_RISK_ON", target_decouple):
+                return True
+    except Exception:
+        return False
+    return False
 
 
 @dataclass

@@ -38,6 +38,7 @@ from providers.ai_survival_guard import (
 )
 from providers.intent_state import extract_intent_side
 from providers.intent_telemetry import extract_latest_execution_event_ts
+from providers.order_id_context import OrderKey, make_order_key
 from providers.venue_metadata import ProviderVenueMetadataMixin
 
 _NAV_LINE_RE = re.compile(
@@ -199,6 +200,9 @@ _LIQ_CLUSTER_ITEM_RE = re.compile(
 _INTENT_STATUS_ID_RE = re.compile(
     r"\b(FILLED|PARTIALLY_FILLED|OPEN_RESTING|CANCELED|CANCELLED|EXPIRED)\b[^\n;]*?\bid=([A-Za-z0-9_-]+)"
 )
+_INTENT_VEN_SYM_CTX_RE = re.compile(
+    r"\[([a-z0-9_]+)\]\s+([A-Za-z0-9_]+)(?:\s+(?:BUY|SELL)\b|\s*$)"
+)
 _TERMINAL_ORDER_STATUS_TOKS: frozenset[str] = frozenset({"FILLED", "CANCELED", "CANCELLED", "EXPIRED"})
 _WARM_OMITTED_LINE_RE = re.compile(
     r"^- Unchanged in thread \(active from prior turn\):\s*(.+)$",
@@ -240,7 +244,7 @@ _RO_LAST_BUY_RE = re.compile(r"\bLast BUY=(?:[0-9.]+\s*@\s*)?([0-9.]+)\b")
 _RO_LAST_SELL_RE = re.compile(r"\bLast SELL=(?:[0-9.]+\s*@\s*)?([0-9.]+)\b")
 _RO_AVG_COST_RE = re.compile(r"\bavg_cost=([0-9.]+)\b")
 _RO_LIFO_AVG_RE = re.compile(r"\blifo_avg=([0-9.]+)\b")
-_RO_LIFO_PNL_RE = re.compile(r"Sub-Cycle LIFO Realized PnL=([+-]?)\$([0-9,]+\.\d+)")
+_RO_LIFO_PNL_RE = re.compile(r"(?:Sub-Cycle LIFO Realized PnL|lifo_realized_pnl)=([+-]?)\$([0-9,]+\.\d+)")
 _POS_LIFO_PNL_RE = re.compile(r"\blifo_realized_pnl=([+-]?)\$([0-9,]+\.\d+)")
 _DOMAIN_AGE_PAIR_RE = re.compile(
     r"\b(prices|orderbook)_newest=([0-9.]+)([smh])[^\n]*?\b\1_oldest=([0-9.]+)([smh])"
@@ -1566,6 +1570,7 @@ def audit_scorecard_temporal_invariants(
     scope: str = "crypto",
     lookback_hours: float = 48.0,
     fee_resolver: Optional[Callable[[str, str, str], Optional[float]]] = None,
+    allow_sell_reloads: bool = False,
 ) -> list[InvariantViolation]:
     """Verify LIFO closed pairs inside ``[t_late - lookback, t_early]`` stay immutable when no new fills occur."""
     if t_late <= t_early:
@@ -1585,7 +1590,7 @@ def audit_scorecard_temporal_invariants(
             side = extract_intent_side(it)
             if side not in ("BUY", "SELL"):
                 continue
-            ts_s = _extract_intent_exec_ts(it)
+            ts_s = _extract_intent_exec_ts(it, max_ts=ts_limit + 60.0)
             px = _extract_intent_exec_price(it)
             if ts_s <= 0.0 or ts_s > ts_limit + 60.0 or px <= 0.0:
                 continue
@@ -1610,8 +1615,12 @@ def audit_scorecard_temporal_invariants(
     lb_sec = max(3600.0, (safe_pos_float(lookback_hours, default=48.0) or 48.0) * 3600.0)
     cut_early = t_early - lb_sec
     cut_late = t_late - lb_sec
-    c_early, _, _ = match_filled_intent_rows_lifo_in_window(rows_early, cutoff_ts=cut_early)
-    c_late, _, _ = match_filled_intent_rows_lifo_in_window(rows_late, cutoff_ts=cut_late)
+    c_early, _, _ = match_filled_intent_rows_lifo_in_window(
+        rows_early, cutoff_ts=cut_early, allow_sell_reloads=allow_sell_reloads
+    )
+    c_late, _, _ = match_filled_intent_rows_lifo_in_window(
+        rows_late, cutoff_ts=cut_late, allow_sell_reloads=allow_sell_reloads
+    )
 
     def _sig(pair: tuple[str, dict[str, Any], dict[str, Any]]) -> tuple[str, str, str, float, float, float]:
         kind, er, xr = pair
@@ -1635,6 +1644,31 @@ def audit_scorecard_temporal_invariants(
             )
         ]
     return []
+
+
+def _extract_scoped_order_key_from_ctx(text: str, match_start: int, oid: str) -> OrderKey:
+    """Extract canonical ``OrderKey(venue, symbol, oid)`` from the nearest ``[venue] SYMBOL`` header before ``match_start``."""
+    seg_start = max(text.rfind("\n", 0, match_start), text.rfind(";", 0, match_start)) + 1
+    prefix = text[seg_start:match_start]
+    ven_s = ""
+    sym_s = ""
+    last_m = None
+    for m_ctx in _INTENT_VEN_SYM_CTX_RE.finditer(prefix):
+        last_m = m_ctx
+    if last_m is not None:
+        ven_s = normalize_venue_name(last_m.group(1), default="")
+        sym_s = last_m.group(2).upper()
+    return make_order_key(ven_s, sym_s, oid)
+
+
+def _format_order_key_lbl(okey: OrderKey) -> str:
+    if okey.venue and okey.symbol:
+        return f"{okey.venue}:{okey.symbol}:id={okey.order_id}"
+    if okey.venue:
+        return f"{okey.venue}:id={okey.order_id}"
+    if okey.symbol:
+        return f"{okey.symbol}:id={okey.order_id}"
+    return f"id={okey.order_id}"
 
 
 def audit_rendered_prompt_text(
@@ -2028,7 +2062,8 @@ def audit_rendered_prompt_text(
                     )
 
     open_order_rows: list[tuple[str, str, str, float, Optional[float], str]] = []
-    open_order_ids: dict[str, str] = {}
+    open_order_ids: dict[OrderKey, str] = {}
+    open_order_ids_by_bare: dict[str, list[OrderKey]] = {}
     buy_open_notional = 0.0
     sell_open_qty_by_vs: dict[tuple[str, str], float] = {}
     for m_oo in _OPEN_ORDER_ROW_RE.finditer(prompt_text):
@@ -2041,7 +2076,9 @@ def audit_rendered_prompt_text(
         plan_cell = (m_oo.group(9) or "").strip()
         note_cell = (m_oo.group(10) or "").strip()
         if oid_cell and oid_cell != "-":
-            open_order_ids[oid_cell] = f"{ven_o}:{sym_o}"
+            oo_key = make_order_key(normalize_venue_name(ven_o, default=""), sym_o.upper(), oid_cell)
+            open_order_ids[oo_key] = f"{ven_o}:{sym_o}"
+            open_order_ids_by_bare.setdefault(oo_key.order_id, []).append(oo_key)
         rem_qty_o = qty_o
         if qty_o is not None and (m_rem := _FILLED_REM_RE.match(filled_cell)) is not None:
             f_v = safe_nonneg_float(m_rem.group(1), default=None)
@@ -3109,27 +3146,35 @@ def _audit_prompt_cross_section_math(
                     )
                 )
 
-    # Order lifecycle consistency across Section 1 (no ghost open order also marked FILLED/CANCELED; no status contradiction per order ID)
+    # Order lifecycle consistency across Section 1 (venue/symbol-scoped OrderKey so cross-venue native IDs never collide)
     sec1_body = prompt_text.split("### 2.", 1)[0]
-    seen_oid_statuses: dict[str, set[str]] = {}
+    seen_oid_statuses: dict[OrderKey, set[str]] = {}
     for m_is in _INTENT_STATUS_ID_RE.finditer(sec1_body):
         st_tok, oid_tok = m_is.group(1), m_is.group(2)
-        seen_oid_statuses.setdefault(oid_tok, set()).add(st_tok)
-        if oid_tok in open_order_ids and st_tok in _TERMINAL_ORDER_STATUS_TOKS:
+        okey = _extract_scoped_order_key_from_ctx(sec1_body, m_is.start(), oid_tok)
+        seen_oid_statuses.setdefault(okey, set()).add(st_tok)
+        matched_oo: Optional[OrderKey] = None
+        if okey in open_order_ids:
+            matched_oo = okey
+        elif not okey.venue and not okey.symbol:
+            bare_hits = open_order_ids_by_bare.get(okey.order_id) or []
+            if bare_hits:
+                matched_oo = bare_hits[0]
+        if matched_oo is not None and st_tok in _TERMINAL_ORDER_STATUS_TOKS:
             violations.append(
                 InvariantViolation(
                     "PROMPT_ORDER_LIFECYCLE_CONSISTENCY",
-                    f"{open_order_ids[oid_tok]}:id={oid_tok}",
+                    f"{open_order_ids[matched_oo]}:id={oid_tok}",
                     f"order id={oid_tok} appears BOTH in open_limit_orders AND marked {st_tok}",
                 )
             )
-    for oid_tok, st_set in seen_oid_statuses.items():
+    for okey, st_set in seen_oid_statuses.items():
         if len(st_set) > 1:
             violations.append(
                 InvariantViolation(
                     "PROMPT_ORDER_LIFECYCLE_CONSISTENCY",
-                    f"id={oid_tok}",
-                    f"order id={oid_tok} has conflicting statuses across Section 1: {sorted(st_set)}",
+                    _format_order_key_lbl(okey),
+                    f"order id={okey.order_id} has conflicting statuses across Section 1: {sorted(st_set)}",
                 )
             )
     for m_pm in _PRE_SUBMIT_MISSTATUS_LINE_RE.finditer(sec1_body):
@@ -3259,13 +3304,14 @@ def _audit_prompt_cross_section_math(
                         )
 
     # Execution fill notional/arr_bps, cross-block fill parity, Cross-Market/Header ExtVsRTH, xStocks sibling, Breadth & Section 4
-    seen_fill_by_id: dict[str, dict[str, float]] = {}
+    seen_fill_by_id: dict[OrderKey, dict[str, float]] = {}
     for m_ex in _EXEC_FILL_RE.finditer(sec1_body):
         ex_side, ex_st, ex_body = m_ex.group(1), m_ex.group(2), m_ex.group(3)
         kv = dict(_EXEC_KV_RE.findall(ex_body))
         if ex_st == "FILLED":
             if (m_foid := _INTENT_ID_ONLY_RE.search(ex_body)) is not None:
                 f_oid = m_foid.group(1)
+                f_okey = _extract_scoped_order_key_from_ctx(sec1_body, m_ex.start(), f_oid)
                 cur_fv: dict[str, float] = {}
                 if "fill_px" in kv and (v_fp := _parse_money(kv["fill_px"].lstrip("$"))) is not None:
                     cur_fv["fill_px"] = v_fp
@@ -3273,8 +3319,8 @@ def _audit_prompt_cross_section_math(
                     cur_fv["qty"] = v_q
                 if "notional" in kv and (v_nt := _parse_money(kv["notional"].lstrip("$"))) is not None:
                     cur_fv["notional"] = v_nt
-                if f_oid in seen_fill_by_id:
-                    prev_fv = seen_fill_by_id[f_oid]
+                if f_okey in seen_fill_by_id:
+                    prev_fv = seen_fill_by_id[f_okey]
                     for fk, fval in cur_fv.items():
                         if fk in prev_fv:
                             tol_f = max(0.50 if fk == "notional" else 1e-4, abs(prev_fv[fk]) * 0.005)
@@ -3287,7 +3333,7 @@ def _audit_prompt_cross_section_math(
                                     )
                                 )
                 elif cur_fv:
-                    seen_fill_by_id[f_oid] = cur_fv
+                    seen_fill_by_id[f_okey] = cur_fv
         if ex_st == "FILLED" and "fill_px" in kv and "qty" in kv and "notional" in kv:
             fp_v = _parse_money(kv["fill_px"].lstrip("$"))
             q_v = safe_pos_float(kv["qty"].replace(",", ""), default=None)
@@ -3648,13 +3694,14 @@ def _audit_prompt_section1_parity_and_structure(
                     )
                 )
 
-    # 2B. Recent Autonomous Intents unique order IDs
+    # 2B. Recent Autonomous Intents unique order IDs (venue/symbol-scoped via OrderKey)
     if "Recent Autonomous Intents:" in sec1_body:
         ra_seg = sec1_body.split("Recent Autonomous Intents:", 1)[1]
-        seen_ra_ids: set[str] = set()
+        seen_ra_ids: set[OrderKey] = set()
         for m_rid in _INTENT_ID_ONLY_RE.finditer(ra_seg):
             rid = m_rid.group(1)
-            if rid in seen_ra_ids:
+            r_okey = _extract_scoped_order_key_from_ctx(ra_seg, m_rid.start(), rid)
+            if r_okey in seen_ra_ids:
                 violations.append(
                     InvariantViolation(
                         "PROMPT_ORDER_LIFECYCLE_CONSISTENCY",
@@ -3662,7 +3709,7 @@ def _audit_prompt_section1_parity_and_structure(
                         f"duplicate order id={rid} in Recent Autonomous Intents",
                     )
                 )
-            seen_ra_ids.add(rid)
+            seen_ra_ids.add(r_okey)
 
     # 3. Recent_Fills vs Live Tradable Spot Instruments anchor parity (venue-scoped or unique-venue symbols)
     pos_anchors_by_vs: dict[tuple[str, str], dict[str, float]] = {}
@@ -4021,19 +4068,21 @@ def _audit_prompt_risk_trigger_macro_and_liq(
     # 1. Section 1 Portfolio Risk Engine bounds + subcycle_lifo_pnl conservation
     pos_lifo_sum = 0.0
     pos_syms_s1: set[str] = set()
-    pos_vs_s1: set[tuple[str, str]] = set()
+    pos_lifo_syms_s1: set[str] = set()
+    pos_lifo_vs_s1: set[tuple[str, str]] = set()
     pos_rows_s1: list[tuple[str, str, str]] = []
     for m_inst in _SEC3C_INST_RE.finditer(sec1_body):
         ven_i, sym_i, rest_i = m_inst.group(1).lower(), m_inst.group(2), m_inst.group(3)
         if "free_" not in rest_i or "limits(" not in rest_i:
             continue
         pos_syms_s1.add(sym_i.upper())
-        if ven_n := normalize_venue_name(ven_i):
-            pos_vs_s1.add((ven_n, sym_i.upper()))
         pos_rows_s1.append((ven_i, sym_i, rest_i))
         if (m_lp := _POS_LIFO_PNL_RE.search(rest_i)) is not None:
             if (lp_mag := _parse_money(m_lp.group(2))) is not None:
                 pos_lifo_sum += (-lp_mag) if m_lp.group(1) == "-" else lp_mag
+                pos_lifo_syms_s1.add(sym_i.upper())
+                if ven_n := normalize_venue_name(ven_i):
+                    pos_lifo_vs_s1.add((ven_n, sym_i.upper()))
 
     if (m_nav := _NAV_LINE_RE.search(sec1_body)) is not None:
         inv_v = _parse_money(m_nav.group(2))
@@ -4083,8 +4132,8 @@ def _audit_prompt_risk_trigger_macro_and_liq(
                 extra_ro_lifo = 0.0
                 for m_ro in _RECENT_FILL_LINE_RE.finditer(sec1_body):
                     ro_ven_n, ro_sym_u = _split_venue_sym_token(m_ro.group(1))
-                    if (ro_ven_n and (ro_ven_n, ro_sym_u) in pos_vs_s1) or (
-                        not ro_ven_n and ro_sym_u in pos_syms_s1
+                    if (ro_ven_n and (ro_ven_n, ro_sym_u) in pos_lifo_vs_s1) or (
+                        not ro_ven_n and ro_sym_u in pos_lifo_syms_s1
                     ):
                         continue
                     if (m_rlp := _RO_LIFO_PNL_RE.search(m_ro.group(2))) is not None:

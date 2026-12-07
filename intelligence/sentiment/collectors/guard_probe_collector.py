@@ -30,9 +30,12 @@ from cachepaths import (
     normalize_venue_name,
 )
 from guard_hierarchy import (
+    GUARD_REGISTRY,
     _load_margins,
+    is_category_bypassed,
     is_intelligence_master_off,
     profit_release_active,
+    resolve_effective_bypass_guards,
     validate_guard_mode_cfg,
 )
 from instrument_registry import casefold_get, resolve_symbol_identity
@@ -60,7 +63,10 @@ from intelligence.internal.state.survival import (
     resolve_cached_gaussian_horizon,
 )
 from intelligence.macro.geopolitical_guard import GeopoliticalShockGuard
-from intelligence.macro_sentiment_ssot import load_cached_geopolitical_raw_dict
+from intelligence.macro_sentiment_ssot import (
+    is_geopolitical_threat_market_absorbed,
+    load_cached_geopolitical_raw_dict,
+)
 
 
 def _safe_load_margins(margins: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
@@ -75,13 +81,13 @@ def _safe_load_margins(margins: Optional[Mapping[str, Any]] = None) -> dict[str,
     return {}
 
 
-def _mode_enabled(m: Mapping[str, Any], key: str) -> bool:
+def _mode_enforced(m: Mapping[str, Any], key: str, *, default_enforced: bool = True) -> bool:
     if key not in m:
-        return True
+        return default_enforced
     try:
-        return validate_guard_mode_cfg(m[key], key) != "off"
+        return validate_guard_mode_cfg(m[key], key) == "enforce"
     except Exception:
-        return str(m.get(key) or "").strip().lower() != "off"
+        return str(m.get(key) or "").strip().lower() == "enforce"
 
 
 def _is_snapshot_fresh(
@@ -176,6 +182,7 @@ def probe_deterministic_guards(
     price_history: Optional[list[tuple[float, float]]] = None,
     now_ts: Optional[float] = None,
     allow_disk_cache: bool = True,
+    bypass_guards: Any = None,
 ) -> dict[str, Any]:
     """Dry-run local deterministic guards (0 ms, no LLM, no ntfy) and return all advisory flags.
 
@@ -200,6 +207,7 @@ def probe_deterministic_guards(
         return base_out
 
     m = _safe_load_margins(margins)
+    bypassed = resolve_effective_bypass_guards(ven_s, bypass_guards=bypass_guards, margins=m)
     flags: list[dict[str, Any]] = []
     min_scale = 1.0
     sym_ident = resolve_symbol_identity(sym_s)
@@ -219,7 +227,11 @@ def probe_deterministic_guards(
         prof_pct = safe_pos_float(m.get(ven_s), default=None) or safe_pos_float(m.get("default"), default=1.15) or 1.15
         diff_pct = profit_diff_pct(side_u, px_f, ref_px)
         profit_depth = diff_pct / prof_pct if prof_pct > 0.0 else None
-        if (ref_mode or "").lower() != "off" and diff_pct < prof_pct:
+        if (
+            not GUARD_REGISTRY["G_PROF"].is_bypassed(bypassed)
+            and (ref_mode or "").lower() != "off"
+            and diff_pct < prof_pct
+        ):
             ref_lbl = (
                 f"{ref_px:.8f}".rstrip("0").rstrip(".")
                 if (0.0 < abs(ref_px) < 1e-4 or abs(ref_px) >= 1e6)
@@ -235,17 +247,18 @@ def probe_deterministic_guards(
     release_active = profit_release_active(side_u, profit_depth, m)
     release_scale = clean_scale(m.get("profit_release_scale"), default=0.50, min_positive=True)
 
-    intel_master_on = not is_intelligence_master_off(m)
+    intel_master_on = not is_intelligence_master_off(m) and _mode_enforced(m, "intelligence_guards_mode")
 
     # 2. G_QLIMIT2: Parabolic surge & Weibull exhaustion
-    if intel_master_on and _mode_enabled(m, "internal_guard_mode"):
+    qlimit2_full_bypass = is_category_bypassed("internal", bypassed) or GUARD_REGISTRY["G_QLIMIT2"].is_bypassed(bypassed)
+    if intel_master_on and _mode_enforced(m, "internal_guard_mode") and not qlimit2_full_bypass:
         hist = price_history
-        if hist is None and allow_disk_cache:
+        if hist is None and allow_disk_cache and "parabolic_surge" not in bypassed:
             try:
                 hist = _read_cached_price_history(sym_s, window_seconds=7200.0, now=eff_now)
             except Exception:
                 hist = None
-        if hist:
+        if hist and "parabolic_surge" not in bypassed:
             try:
                 p_guard = ParabolicSurgeGuard(
                     surge_threshold_pct=safe_pos_float(m.get("parabolic_surge_pct"), default=15.0) or 15.0,
@@ -261,21 +274,22 @@ def probe_deterministic_guards(
         p90_d: Optional[float] = None
         med_d: Optional[float] = None
         gauss_h: Optional[float] = None
-        if isinstance(price_info, Mapping):
-            lt_h = safe_pos_float(price_info.get("long_trend_hours"), default=None)
-            if lt_h is not None:
-                dur_sec = lt_h * 3600.0
-            trend_dir = clean_scalar_str(price_info.get("long_trend_dir"))
-            p90_d = safe_pos_float(price_info.get("weibull_p90_d"), default=None)
-            med_d = safe_pos_float(price_info.get("weibull_median_d"), default=None)
-        elif allow_disk_cache:
-            try:
-                dur_sec = safe_pos_float(_resolve_trend_duration(sym_s), default=0.0) or 0.0
-                trend_dir = _resolve_trend_direction(sym_s)
-                p90_d, med_d, gauss_h = resolve_cached_gaussian_horizon(sym_s)
-            except Exception:
-                pass
-        if dur_sec > 0.0:
+        if "weibull_exhaustion" not in bypassed:
+            if isinstance(price_info, Mapping):
+                lt_h = safe_pos_float(price_info.get("long_trend_hours"), default=None)
+                if lt_h is not None:
+                    dur_sec = lt_h * 3600.0
+                trend_dir = clean_scalar_str(price_info.get("long_trend_dir"))
+                p90_d = safe_pos_float(price_info.get("weibull_p90_d"), default=None)
+                med_d = safe_pos_float(price_info.get("weibull_median_d"), default=None)
+            elif allow_disk_cache:
+                try:
+                    dur_sec = safe_pos_float(_resolve_trend_duration(sym_s), default=0.0) or 0.0
+                    trend_dir = _resolve_trend_direction(sym_s)
+                    p90_d, med_d, gauss_h = resolve_cached_gaussian_horizon(sym_s)
+                except Exception:
+                    pass
+        if dur_sec > 0.0 and "weibull_exhaustion" not in bypassed:
             try:
                 e_guard = WeibullExhaustionGuard(
                     default_p90_days=safe_pos_float(m.get("weibull_p90_days"), default=7.0) or 7.0,
@@ -296,7 +310,11 @@ def probe_deterministic_guards(
                 pass
 
     # 3. External Microstructure & On-Chain Guards (GI_WHALE, GI_OBOOK, GI_FUNDING, GI_ONCHAIN)
-    ext_enabled = intel_master_on and _mode_enabled(m, "external_guard_mode")
+    ext_enabled = (
+        intel_master_on
+        and _mode_enforced(m, "external_guard_mode")
+        and not is_category_bypassed("intelligence", bypassed)
+    )
     micro = microstructure_entry if isinstance(microstructure_entry, Mapping) else None
     oi_unwinding_floor = safe_float(m.get("whale_accumulation_min_oi_1h_pct"), default=-1.5)
     whale_snap: Any = None
@@ -315,7 +333,12 @@ def probe_deterministic_guards(
             return
         min_scale = min(min_scale, _record_decision_flag(flags, guard_code, dec, default_reason))
 
-    if ext_enabled and not is_tokenized_eq and _mode_enabled(m, "whale_guard_mode"):
+    if (
+        ext_enabled
+        and not is_tokenized_eq
+        and _mode_enforced(m, "whale_guard_mode")
+        and not GUARD_REGISTRY["GI_WHALE"].is_bypassed(bypassed)
+    ):
         if micro is not None and _is_snapshot_fresh(micro, ("_whale_ts",), eff_now, 3600.0) and (
             micro.get("taker_buy_sell_ratio") is not None
             or micro.get("whale_long_pct") is not None
@@ -343,7 +366,11 @@ def probe_deterministic_guards(
             except Exception:
                 pass
 
-    if ext_enabled and _mode_enabled(m, "orderbook_wall_guard_mode"):
+    if (
+        ext_enabled
+        and _mode_enforced(m, "orderbook_wall_guard_mode")
+        and not GUARD_REGISTRY["GI_OBOOK"].is_bypassed(bypassed)
+    ):
         ob_snap: Any = None
         if micro is not None:
             if (
@@ -384,7 +411,12 @@ def probe_deterministic_guards(
             except Exception:
                 pass
 
-    if ext_enabled and not is_tok_or_eq and _mode_enabled(m, "funding_guard_mode"):
+    if (
+        ext_enabled
+        and not is_tok_or_eq
+        and _mode_enforced(m, "funding_guard_mode")
+        and not GUARD_REGISTRY["GI_FUNDING"].is_bypassed(bypassed)
+    ):
         deriv_snap: Any = None
         if micro is not None and _is_snapshot_fresh(micro, ("_deriv_ts",), eff_now, 3600.0) and micro.get("funding_rate") is not None:
             deriv_snap = micro
@@ -406,7 +438,12 @@ def probe_deterministic_guards(
             except Exception:
                 pass
 
-    if ext_enabled and not is_tok_or_eq and _mode_enabled(m, "onchain_flow_guard_mode"):
+    if (
+        ext_enabled
+        and not is_tok_or_eq
+        and _mode_enforced(m, "onchain_flow_guard_mode", default_enforced=False)
+        and not GUARD_REGISTRY["GI_ONCHAIN"].is_bypassed(bypassed)
+    ):
         oc_snap: Any = onchain_snapshot
         if oc_snap is None and allow_disk_cache:
             try:
@@ -422,13 +459,25 @@ def probe_deterministic_guards(
                 pass
 
     # 4. GLLM3: Cached Geopolitical Shock Shield (0 ms local cache)
-    if intel_master_on and _mode_enabled(m, "geopolitical_guard_mode"):
+    if (
+        intel_master_on
+        and _mode_enforced(m, "geopolitical_guard_mode")
+        and not is_category_bypassed("llm", bypassed)
+        and not GUARD_REGISTRY["GLLM3"].is_bypassed(bypassed)
+    ):
         geo_assess = geopolitical_assessment
         if geo_assess is None and allow_disk_cache:
             geo_assess = load_cached_geopolitical_raw_dict()
         if geo_assess is not None and _is_snapshot_fresh(geo_assess, ("ts", "timestamp"), eff_now, 86400.0):
             try:
-                g_dec = GeopoliticalShockGuard().check(sym_s, side_u, geo_assess)
+                market_absorbed = (
+                    is_geopolitical_threat_market_absorbed(sym_s, geo_assess, eff_now)
+                    if allow_disk_cache
+                    else False
+                )
+                g_dec = GeopoliticalShockGuard().check(
+                    sym_s, side_u, geo_assess, market_absorbed=market_absorbed
+                )
                 min_scale = min(min_scale, _record_decision_flag(flags, "GLLM3", g_dec, "geopolitical_shock"))
             except Exception:
                 pass

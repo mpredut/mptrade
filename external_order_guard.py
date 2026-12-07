@@ -70,6 +70,7 @@ def check_external_order_guards(
     side: str,
     price: float,
     *,
+    venue: str = "",
     margins: Optional[Dict[str, Any]] = None,
     now: Optional[float] = None,
     bypass_guards: Optional[set[str]] = None,
@@ -238,7 +239,7 @@ def check_external_order_guards(
     # 4. GI_ONCHAIN: Bitcoin On-Chain Exchange-Inflow & Whale Liquidation Guard (crypto-only, 0 ms cachedb read)
     sym_ident = resolve_symbol_identity(symbol)
     is_tok_or_eq = bool(
-        sym_ident.is_tokenized_equity or sym_ident.is_rth_equity or is_equity_venue_or_suffix(symbol, "")
+        sym_ident.is_tokenized_equity or sym_ident.is_rth_equity or is_equity_venue_or_suffix(symbol, venue)
     )
     if not is_tok_or_eq and "onchain_flow_guard_mode" in m and (veto := _eval_ext_guard(
         "onchain_flow_guard_mode", "GI_ONCHAIN", get_onchain_flow_collector,
