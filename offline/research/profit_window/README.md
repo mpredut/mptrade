@@ -42,6 +42,21 @@ A 72h window drops 96 buys that lost 721 USD: the extra ones, 48 to 72 hours aft
 last 60 days the 48h window drops 39 buys worth 36,761 USD that lost 455 USD. By symbol the loss sits in BTC
 (14 lots, none a winner at 72h) and TAO (39 lots); the four HYPE lots won.
 
+## What the trend-bot replay says (`results/tradeall_gate_replay_2026-12-07.txt`)
+
+Kalman replay on the dense archive (BTC and TAO 145 days, ARB 51, HYPE 33; buy and hold -22% to -44%), net USD
+per symbol on a notional of 1,000 USD per trade, fee 0.1% per leg, summed over the four symbols:
+
+| Exits | No BUY gate | 24h | 48h | 72h |
+|---|---|---|---|---|
+| SELL only in profit (the live SELL reference) | -1,149 | -1,054 | -658 | -737 |
+| SELL on every Kalman DOWN | -11,731 | -1,492 | -930 | -857 |
+
+48h beats 24h in seven of the eight symbol and exit pairs (BTC with profit-only exits is 15 USD worse) and
+72h does not clearly beat 48h: better with trend exits, worse with profit-only exits, where TAO loses
+131 USD more. Every variant loses in this market; the gate is what keeps the Kalman signal from churning
+(1,413 BTC buys without it, 118 with the 48h window).
+
 ## Limits
 
 - Owner tags in the fill history are partial, so manual buys cannot be separated from old bot buys; the gate
@@ -55,4 +70,5 @@ last 60 days the 48h window drops 39 buys worth 36,761 USD that lost 455 USD. By
 ## Decision
 
 `dynamic_window_flat_h` went from 24 to 48 in `order_guard.conf` on 7 Dec 2026 (owner decision). Only BUY reads
-that window; every SELL reference is hybrid, last or strict.
+that window; every SELL reference is hybrid, last or strict. Both replays point the same way: 48h over 24h, and
+no case for 72h.
