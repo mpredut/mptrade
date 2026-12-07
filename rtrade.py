@@ -52,6 +52,7 @@ from order_retry import resolve_accepted_order
 from providers.order_id_context import extract_client_order_id
 from providers.execution_audit import AuditedStrategyExecutor
 from providers.market_api import api as mkt, resolve_symbol_provider_name
+from providers.ssot_bridge import invoke_resolve_accepted_order
 api = mkt
 from providers.quantity import balance_cap_quantity, decide_quantity
 from providers.ohlc_utils import ProviderError
@@ -981,7 +982,9 @@ def _cancel_order_confirmed(symbol, order_id):
         print(f"[{symbol}] order {order_id} remains active{detail}; replacement deferred")
         return None
     try:
-        resolve_accepted_order(symbol, order_id)
+        invoke_resolve_accepted_order(
+            resolve_accepted_order, symbol, order_id, provider_name=mkt.provider_name_for(symbol)
+        )
     except Exception:
         pass
     return status
@@ -1489,7 +1492,12 @@ class TradingBot:
                     not_canceled.append(oid)
                 elif oid:
                     try:
-                        resolve_accepted_order(self.symbol, oid)
+                        invoke_resolve_accepted_order(
+                            resolve_accepted_order,
+                            self.symbol,
+                            oid,
+                            provider_name=getattr(venue.executor, "name", None),
+                        )
                     except Exception:
                         pass
             if not_canceled:

@@ -19,6 +19,7 @@ from providers.market_api import api as mkt   # Single guarded proxy (Instrument
 api = mkt
 from providers.execution_audit import ExecutionAudit
 from providers.order_ohlc_utils import extract_remaining_qty
+from providers.ssot_bridge import invoke_resolve_accepted_order
 from providers.strategy_executor import SubmissionRefused
 from order_executor import build_producer_place_kwargs
 from order_lifecycle import (
@@ -1749,7 +1750,9 @@ def _resolve_blocking_sell_orders(symbol, open_sells, *, canceled_orders_out: li
                         f"(cid={extract_client_order_id(order, default='')}) after {elapsed:.1f}s."
                     )
                     try:
-                        resolve_accepted_order(symbol, oid)
+                        invoke_resolve_accepted_order(
+                            resolve_accepted_order, symbol, oid, provider_name=_provider_name_for(symbol)
+                        )
                     except Exception:
                         pass
                     continue

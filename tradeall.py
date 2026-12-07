@@ -29,6 +29,8 @@ from providers.market_api import (
     resolve_runtime_market_regime_snapshot,
     resolve_symbol_provider_name,
 )
+from providers.order_ohlc_utils import is_order_already_terminal_cancel_error
+from providers.ssot_bridge import invoke_resolve_accepted_order
 from providers.venue_fee_maintenance import (
     allows_near_market_crossing,
     compute_near_market_limit_price,
@@ -458,38 +460,23 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
                     failed_cancels.append(order_id)
                     continue
                 try:
-                    p_name = _provider_kw(symbol).get("provider_name")
-                    try:
-                        order_retry.resolve_accepted_order(symbol, order_id, provider_name=p_name)
-                    except TypeError:
-                        order_retry.resolve_accepted_order(symbol, order_id)
+                    invoke_resolve_accepted_order(
+                        order_retry.resolve_accepted_order,
+                        symbol,
+                        order_id,
+                        provider_name=_provider_kw(symbol).get("provider_name"),
+                    )
                 except Exception:
                     pass
             except Exception as _e:
-                err_low = str(_e).lower()
-                already_gone = any(
-                    tok in err_low
-                    for tok in (
-                        "-2011",
-                        "unknown order",
-                        "order not found",
-                        "order does not exist",
-                        "order already",
-                        "filled",
-                        "canceled",
-                        "cancelled",
-                        "already closed",
-                        "order is closed",
-                        "order closed",
-                    )
-                )
-                if already_gone:
+                if is_order_already_terminal_cancel_error(_e):
                     try:
-                        p_name = _provider_kw(symbol).get("provider_name")
-                        try:
-                            order_retry.resolve_accepted_order(symbol, order_id, provider_name=p_name)
-                        except TypeError:
-                            order_retry.resolve_accepted_order(symbol, order_id)
+                        invoke_resolve_accepted_order(
+                            order_retry.resolve_accepted_order,
+                            symbol,
+                            order_id,
+                            provider_name=_provider_kw(symbol).get("provider_name"),
+                        )
                     except Exception:
                         pass
                 else:

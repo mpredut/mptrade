@@ -58,7 +58,7 @@ from .order_id_context import (
 from .order_ohlc_utils import (
     extract_executed_qty,
     extract_orig_qty,
-    extract_remaining_qty,
+    merge_cancel_response_into_order_snapshot,
 )
 from .order_status_ssot import (
     STALE_ACCOUNT_CACHE_REASONS,
@@ -579,42 +579,6 @@ def _missing_target_order_blocks_replacement(
     return is_active_or_filled_status(st_lc, raw_fq)
 
 
-def _merge_cancel_response_into_snapshot(
-    raw_oo: dict[str, Any], cancel_res: Any
-) -> dict[str, Any]:
-    """Overlay confirmed fill/remaining quantities from a venue cancel response onto the open-order snapshot."""
-    snap = dict(raw_oo)
-    if not isinstance(cancel_res, dict) or hasattr(cancel_res, "_mock_name"):
-        return snap
-    prior_rem = extract_remaining_qty(snap, default=0.0) or 0.0
-    prior_orig = extract_orig_qty(snap, default=0.0) or 0.0
-    res_has_rem = any(
-        k in cancel_res and cancel_res.get(k) is not None
-        for k in ("remainingQty", "remaining_qty", "leavesQty", "leaves_qty")
-    )
-    res_has_exec = any(
-        k in cancel_res and cancel_res.get(k) is not None
-        for k in ("executedQty", "executed_qty", "cumQty", "cum_qty", "filled_qty", "filledQty", "vol_exec", "filledQuantity")
-    )
-    if res_has_rem:
-        res_rem = extract_remaining_qty(cancel_res, default=None)
-        if res_rem is not None and (prior_rem <= 0.0 or res_rem < prior_rem):
-            snap["remainingQty"] = res_rem
-            if prior_orig > 0.0:
-                snap["executedQty"] = max(0.0, prior_orig - res_rem)
-    elif res_has_exec:
-        res_exec = extract_executed_qty(cancel_res, default=0.0) or 0.0
-        res_orig = extract_orig_qty(cancel_res, default=0.0) or prior_orig
-        prior_exec = extract_executed_qty(snap, default=0.0) or 0.0
-        if res_orig > 0.0 and res_exec > prior_exec:
-            snap["origQty"] = res_orig
-            snap["executedQty"] = res_exec
-            for rk in ("remainingQty", "remaining_qty", "leavesQty", "leaves_qty"):
-                if rk in snap:
-                    snap[rk] = max(0.0, res_orig - res_exec)
-    return snap
-
-
 def cancel_existing_ai_open_orders(
     inst: Any,
     side: str,
@@ -804,7 +768,7 @@ def cancel_existing_ai_open_orders(
                 continue
             canceled_ids.append(cancel_ref)
             if canceled_orders_out is not None and isinstance(raw_oo, dict):
-                snap_oo = _merge_cancel_response_into_snapshot(raw_oo, cancel_res)
+                snap_oo = merge_cancel_response_into_order_snapshot(raw_oo, cancel_res)
                 if is_ai_order and "actor" not in snap_oo:
                     snap_oo["actor"] = "AI"
                 canceled_orders_out.append(snap_oo)

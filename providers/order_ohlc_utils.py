@@ -69,9 +69,32 @@ _ORIG_QTY_KEYS = (
     "origQty", "orig_qty", "origSz", "vol", "orderedQuantity", "original_qty", "requested_qty",
     "order_qty", "qty", "amount", "quantity", "sz", "amount_shares", "q",
 )
-_EXEC_QTY_KEYS = ("executedQty", "executed_qty", "filledQuantity", "filledQty", "vol_exec", "filled_qty", "z")
+_EXEC_QTY_KEYS = ("executedQty", "executed_qty", "cumQty", "cum_qty", "filledQuantity", "filledQty", "vol_exec", "filled_qty", "z")
+_REMAINING_QTY_KEYS = ("remainingQty", "remaining_qty", "leavesQty", "leaves_qty")
 _FEE_KEYS = ("commission", "fee", "filled_fee", "n")
 _FEE_ASSET_KEYS = ("commissionAsset", "feeToken", "fee_asset", "feeAsset", "N")
+
+TERMINAL_CANCEL_ERROR_TOKENS: tuple[str, ...] = (
+    "-2011",
+    "unknown order",
+    "order not found",
+    "order does not exist",
+    "order already",
+    "filled",
+    "canceled",
+    "cancelled",
+    "already closed",
+    "order is closed",
+    "order closed",
+)
+
+
+def is_order_already_terminal_cancel_error(err: Any) -> bool:
+    """Return True when a cancel error definitively indicates the order is already terminal/gone (not transient I/O)."""
+    if err is None or isinstance(err, bool):
+        return False
+    low = str(err).strip().lower()
+    return bool(low) and any(tok in low for tok in TERMINAL_CANCEL_ERROR_TOKENS)
 
 
 def resolve_market_flag(force: Any = False, market: Any = False, **kwargs) -> bool:
@@ -262,7 +285,7 @@ def extract_remaining_qty(order: Any, default: float = 0.0) -> float:
     """Extract remaining unfilled quantity for an open/cancelled order across any venue shape."""
     if not isinstance(order, dict):
         return default
-    val = _first_mapped(order, ("remainingQty", "remaining_qty", "leavesQty", "leaves_qty"), lambda v: safe_nonneg_float(v, default=None))
+    val = _first_mapped(order, _REMAINING_QTY_KEYS, lambda v: safe_nonneg_float(v, default=None))
     if val is not None:
         return val
     if "origSz" in order and "sz" in order and not any(k in order for k in _EXEC_QTY_KEYS):
@@ -273,6 +296,34 @@ def extract_remaining_qty(order: Any, default: float = 0.0) -> float:
         exec_q = _first_mapped(order, _EXEC_QTY_KEYS, _pos_abs_float, 0.0)
         return max(0.0, orig - exec_q) if exec_q > 0 else orig
     return default
+
+
+def merge_cancel_response_into_order_snapshot(
+    raw_order: dict[str, Any], cancel_response: Any
+) -> dict[str, Any]:
+    """Overlay confirmed fill/remaining quantities from a venue cancel response onto an open-order snapshot."""
+    snap = dict(raw_order)
+    if not isinstance(cancel_response, dict) or hasattr(cancel_response, "_mock_name"):
+        return snap
+    prior_rem = extract_remaining_qty(snap, default=0.0) or 0.0
+    prior_orig = extract_orig_qty(snap, default=0.0) or 0.0
+    if any(k in cancel_response and cancel_response.get(k) is not None for k in _REMAINING_QTY_KEYS):
+        res_rem = extract_remaining_qty(cancel_response, default=None)
+        if res_rem is not None and (prior_rem <= 0.0 or res_rem < prior_rem):
+            snap["remainingQty"] = res_rem
+            if prior_orig > 0.0:
+                snap["executedQty"] = max(0.0, prior_orig - res_rem)
+    elif any(k in cancel_response and cancel_response.get(k) is not None for k in _EXEC_QTY_KEYS):
+        res_exec = extract_executed_qty(cancel_response, default=0.0) or 0.0
+        res_orig = extract_orig_qty(cancel_response, default=0.0) or prior_orig
+        prior_exec = extract_executed_qty(snap, default=0.0) or 0.0
+        if res_orig > 0.0 and res_exec > prior_exec:
+            snap["origQty"] = res_orig
+            snap["executedQty"] = res_exec
+            for rk in _REMAINING_QTY_KEYS:
+                if rk in snap:
+                    snap[rk] = max(0.0, res_orig - res_exec)
+    return snap
 
 
 _QUOTE_FEE_ALIASES = {"ZUSD": "USD", "ZEUR": "EUR", "ZUSDT": "USDT"}

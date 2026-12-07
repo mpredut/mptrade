@@ -496,6 +496,105 @@ class AutonomousIntentGateway:
             and self._is_crypto_pair(symbol, venue)
         )
 
+    def _is_risk_budget_enabled(self, decision: str, symbol: str, venue: str) -> bool:
+        """True when per-symbol 24h BUY risk budget enforcement applies to this order."""
+        return bool(
+            decision == "BUY"
+            and getattr(self, "risk_budget_nav_pct", DEFAULT_RISK_BUDGET_NAV_PCT) > 0.0
+            and self._is_crypto_pair(symbol, venue)
+        )
+
+    def _recheck_post_cancel_risk_budget(
+        self,
+        inst: Any,
+        intent: Dict[str, Any],
+        all_intents: List[Dict[str, Any]],
+        *,
+        preempt_tx: Any,
+        canceled_prior_ids: List[str],
+        mode: str,
+        intent_id: str,
+        decision: str,
+        symbol: str,
+        venue: str,
+        price: float,
+        effective_usd: float,
+        confidence: float,
+        thesis: str,
+        trade_tag: str,
+        now_ts: float,
+        is_limit: bool,
+    ) -> Tuple[Optional[Dict[str, Any]], float]:
+        """Re-evaluate BUY risk budget after prior cancels using ONLY confirmed canceled remaining notional."""
+        confirmed_canceled_buys = [
+            o for o in preempt_tx.canceled_orders
+            if isinstance(o, dict) and normalize_side(extract_order_side(o)) == "BUY"
+        ]
+        confirmed_ids_lc: set[str] = {str(cid).lower() for cid in canceled_prior_ids if cid}
+        for snap in preempt_tx.canceled_orders:
+            if not isinstance(snap, dict):
+                continue
+            if s_oid := extract_order_id(snap, default=""):
+                confirmed_ids_lc.add(s_oid.lower())
+            if s_coid := extract_client_order_id(snap, default=""):
+                confirmed_ids_lc.add(s_coid.lower())
+        confirmed_budget = self._resolve_symbol_risk_budget(
+            inst,
+            price,
+            now_ts,
+            symbol=symbol,
+            venue=venue,
+            confidence=confidence,
+            all_intents=all_intents,
+            replaced_buys_override=confirmed_canceled_buys,
+            exclude_open_order_ids=confirmed_ids_lc,
+        )
+        lanes_on = self._is_guard_lane_scope(symbol, venue)
+        post_ok, post_usd, post_reason, post_metrics = evaluate_ai_guard_lane(
+            decision=decision,
+            symbol=symbol,
+            venue=venue,
+            confidence=confidence,
+            gate_reason=intent.get("guard_gate_reason") if lanes_on else None,
+            effective_usd=effective_usd,
+            min_notional_usd=self.min_notional_usd,
+            override_min_confidence=(
+                getattr(self, "guard_override_min_confidence", DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE)
+                if lanes_on
+                else 0.0
+            ),
+            risk_budget=confirmed_budget,
+            risk_budget_required=True,
+        )
+        if not post_ok:
+            preempt_tx.set_reason(f"intent {intent_id} {post_reason}")
+            return (
+                self._block_by_circuit_breaker(
+                    inst,
+                    intent,
+                    mode=mode,
+                    decision=decision,
+                    price=price,
+                    effective_usd=effective_usd,
+                    confidence=confidence,
+                    thesis=thesis,
+                    trade_tag=trade_tag,
+                    now_ts=now_ts,
+                    is_limit=is_limit,
+                    reason_str=post_reason,
+                    metrics_dict=post_metrics,
+                ),
+                effective_usd,
+            )
+        if post_reason and post_usd < effective_usd:
+            logger.info(
+                "[LLM TRADER] Re-clamped %s %s notional post-cancel from $%.2f to $%.2f (%s).",
+                decision, inst.symbol, effective_usd, post_usd, post_reason,
+            )
+            effective_usd = post_usd
+            intent["risk_budget_clamped"] = post_reason
+        return None, effective_usd
+
     @staticmethod
     def _is_crypto_pair(symbol: str, venue: str) -> bool:
         return not (
@@ -1370,11 +1469,7 @@ class AutonomousIntentGateway:
                 pass
 
         lanes_on = self._is_guard_lane_scope(symbol, venue)
-        budget_on = bool(
-            decision == "BUY"
-            and getattr(self, "risk_budget_nav_pct", DEFAULT_RISK_BUDGET_NAV_PCT) > 0.0
-            and self._is_crypto_pair(symbol, venue)
-        )
+        budget_on = self._is_risk_budget_enabled(decision, symbol, venue)
         if lanes_on or budget_on:
             lane_ok, lane_usd, lane_reason, lane_metrics = evaluate_ai_guard_lane(
                 decision=decision,
@@ -1776,76 +1871,28 @@ class AutonomousIntentGateway:
                     # _cancel_prior_orders_or_abort already rolled back canceled_order_snapshots.
                     preempt_tx.commit()
                     return intent
-                if (
-                    not dup_oid
-                    and decision == "BUY"
-                    and getattr(self, "risk_budget_nav_pct", DEFAULT_RISK_BUDGET_NAV_PCT) > 0.0
-                    and self._is_crypto_pair(symbol, venue)
-                ):
-                    confirmed_canceled_buys = [
-                        o for o in preempt_tx.canceled_orders
-                        if isinstance(o, dict) and normalize_side(extract_order_side(o)) == "BUY"
-                    ]
-                    confirmed_ids_lc: set[str] = {str(cid).lower() for cid in canceled_prior_ids if cid}
-                    for snap in preempt_tx.canceled_orders:
-                        if not isinstance(snap, dict):
-                            continue
-                        if s_oid := extract_order_id(snap, default=""):
-                            confirmed_ids_lc.add(s_oid.lower())
-                        if s_coid := extract_client_order_id(snap, default=""):
-                            confirmed_ids_lc.add(s_coid.lower())
-                    confirmed_budget = self._resolve_symbol_risk_budget(
+                if not dup_oid and self._is_risk_budget_enabled(decision, symbol, venue):
+                    post_block, effective_usd = self._recheck_post_cancel_risk_budget(
                         inst,
-                        price,
-                        now,
-                        symbol=symbol,
-                        venue=venue,
-                        confidence=confidence,
-                        all_intents=all_intents,
-                        replaced_buys_override=confirmed_canceled_buys,
-                        exclude_open_order_ids=confirmed_ids_lc,
-                    )
-                    lanes_on_post = self._is_guard_lane_scope(symbol, venue)
-                    post_ok, post_usd, post_reason, post_metrics = evaluate_ai_guard_lane(
+                        intent,
+                        all_intents,
+                        preempt_tx=preempt_tx,
+                        canceled_prior_ids=canceled_prior_ids,
+                        mode=mode,
+                        intent_id=intent_id,
                         decision=decision,
                         symbol=symbol,
                         venue=venue,
-                        confidence=confidence,
-                        gate_reason=intent.get("guard_gate_reason") if lanes_on_post else None,
+                        price=price,
                         effective_usd=effective_usd,
-                        min_notional_usd=self.min_notional_usd,
-                        override_min_confidence=(
-                            getattr(self, "guard_override_min_confidence", DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE)
-                            if lanes_on_post
-                            else 0.0
-                        ),
-                        risk_budget=confirmed_budget,
-                        risk_budget_required=True,
+                        confidence=confidence,
+                        thesis=thesis,
+                        trade_tag=trade_tag,
+                        now_ts=now,
+                        is_limit=is_limit,
                     )
-                    if not post_ok:
-                        preempt_tx.set_reason(f"intent {intent_id} {post_reason}")
-                        return self._block_by_circuit_breaker(
-                            inst,
-                            intent,
-                            mode=mode,
-                            decision=decision,
-                            price=price,
-                            effective_usd=effective_usd,
-                            confidence=confidence,
-                            thesis=thesis,
-                            trade_tag=trade_tag,
-                            now_ts=now,
-                            is_limit=is_limit,
-                            reason_str=post_reason,
-                            metrics_dict=post_metrics,
-                        )
-                    if post_reason and post_usd < effective_usd:
-                        logger.info(
-                            "[LLM TRADER] Re-clamped %s %s notional post-cancel from $%.2f to $%.2f (%s).",
-                            decision, inst.symbol, effective_usd, post_usd, post_reason,
-                        )
-                        effective_usd = post_usd
-                        intent["risk_budget_clamped"] = post_reason
+                    if post_block is not None:
+                        return post_block
             if dup_oid:
                 preempt_tx.commit()
                 return self._record_duplicate_open_order_skip(

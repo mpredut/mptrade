@@ -400,18 +400,6 @@ def extract_intent_horizon_hours(data: Any) -> Optional[float]:
     return None
 
 
-def _parse_optional_plan_px(data: dict[str, Any], keys: tuple[str, ...]) -> Optional[float]:
-    for pk in keys:
-        raw_v = data.get(pk)
-        if raw_v is None or isinstance(raw_v, bool):
-            continue
-        cleaned = _CURRENCY_STRIP_RE.sub("", raw_v).strip() if isinstance(raw_v, str) else raw_v
-        val = safe_pos_float(cleaned, None)
-        if val is not None:
-            return round(val, 8)
-    return None
-
-
 def _extract_raw_plan_value(data: dict[str, Any], keys: tuple[str, ...]) -> Any:
     """Return a positive finite float if valid, a JSON-safe scalar if supplied but malformed, or None if absent."""
     first_bad: Any = None
@@ -439,6 +427,11 @@ def _extract_raw_plan_value(data: dict[str, Any], keys: tuple[str, ...]) -> Any:
                 s = str(raw_v).strip()
                 first_bad = s[:64] if s else type(raw_v).__name__
     return first_bad
+
+
+def _parse_optional_plan_px(data: dict[str, Any], keys: tuple[str, ...]) -> Optional[float]:
+    val = _extract_raw_plan_value(data, keys)
+    return val if isinstance(val, float) and val > 0.0 else None
 
 
 def has_intent_trade_plan_keys(data: Any) -> bool:

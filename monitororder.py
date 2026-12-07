@@ -7,6 +7,7 @@ from intelligence import resolve_cached_volatility_1h_pct
 import instrument_registry as sym
 from providers import order_id_context as rc
 from providers.order_ohlc_utils import extract_orig_qty, extract_remaining_qty
+from providers.ssot_bridge import invoke_resolve_accepted_order
 from cachepaths import normalize_venue_name, split_symbol_assets
 from providers.market_api import (  # Single guarded proxy (Instrument.place).
     api as mkt,
@@ -585,10 +586,9 @@ def _expire_open_order_if_ttl_exceeded(
                     return True, age_sec, effective_ttl
                 _clear_initial_order_price(initial_prices, order_id, oid_str)
                 try:
-                    try:
-                        order_retry.resolve_accepted_order(symbol, oid_str, provider_name=venue)
-                    except TypeError:
-                        order_retry.resolve_accepted_order(symbol, oid_str)
+                    invoke_resolve_accepted_order(
+                        order_retry.resolve_accepted_order, symbol, oid_str, provider_name=venue
+                    )
                 except Exception:
                     pass
                 print(f"[MONITORORDER] \U0001f6d1 Successfully canceled expired order {order_id}")

@@ -49,6 +49,7 @@ from instrument_registry import canonical_display_symbol
 from notify_engine import ntfyapi as alert
 from providers import order_id_context as rc
 from providers.base import MarketDataProvider
+from providers.ssot_bridge import invoke_resolve_accepted_order
 from providers.order_ohlc_utils import (
     extract_orig_qty,
     extract_remaining_qty,
@@ -1103,15 +1104,8 @@ def preempt_lower_priority_open_orders(
             )
             if callable(resolve_retry_fn):
                 prov_attr = getattr(inst_or_provider, "provider_name", None) or getattr(inst_or_provider, "name", None)
-                prov_clean = None if hasattr(prov_attr, "_mock_name") else clean_scalar_str(prov_attr)
                 try:
-                    if prov_clean is not None:
-                        try:
-                            resolve_retry_fn(sym_str, oid, provider_name=prov_clean)
-                        except TypeError:
-                            resolve_retry_fn(sym_str, oid)
-                    else:
-                        resolve_retry_fn(sym_str, oid)
+                    invoke_resolve_accepted_order(resolve_retry_fn, sym_str, oid, provider_name=prov_attr)
                 except Exception:
                     pass
         except Exception as exc:

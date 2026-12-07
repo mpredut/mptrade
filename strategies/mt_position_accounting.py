@@ -32,6 +32,7 @@ import order_retry
 from order_lifecycle import restore_cancelled_orders
 from providers.order_id_context import resolve_order_actor
 from providers.order_ohlc_utils import extract_remaining_qty
+from providers.ssot_bridge import invoke_resolve_accepted_order
 from providers.quantity import (
     check_order_filter_refusal,
     resolve_assets,
@@ -264,7 +265,12 @@ def _cancel_resting_tp_orders(inst, symbol: str) -> list[dict]:
                     if callable(cancel_fn) and cancel_fn(oid) is not False:
                         cancelled.append(active_ord)
                         try:
-                            _mt_attr("order_retry", order_retry).resolve_accepted_order(symbol, oid)
+                            invoke_resolve_accepted_order(
+                                _mt_attr("order_retry", order_retry).resolve_accepted_order,
+                                symbol,
+                                oid,
+                                provider_name=getattr(inst, "provider_name", None),
+                            )
                         except Exception:
                             pass
     except Exception as cancel_exc:

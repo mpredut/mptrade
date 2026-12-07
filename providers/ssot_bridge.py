@@ -88,6 +88,25 @@ def _normalize_ssot_candidates(candidates: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(s for c in candidates if (s := clean_scalar_str(c)) is not None))
 
 
+def invoke_resolve_accepted_order(
+    fn: Any, symbol: str, order_id: Any, *, provider_name: Any = None
+) -> Any:
+    """Invoke a ``resolve_accepted_order`` hook with venue scoping when supported by the callable."""
+    if not callable(fn):
+        return None
+    prov = (
+        None
+        if provider_name is None or isinstance(provider_name, bool) or hasattr(provider_name, "_mock_name")
+        else clean_scalar_str(provider_name)
+    )
+    if prov is not None:
+        try:
+            return fn(symbol, order_id, provider_name=prov)
+        except TypeError:
+            pass
+    return fn(symbol, order_id)
+
+
 class ProviderSsotBridgeMixin:
     """Level-2 mixin isolating runtime upward-layer hook bindings and SSOT cache operations."""
 
@@ -399,23 +418,10 @@ class ProviderSsotBridgeMixin:
         cls, symbol: str, order_id: Any, *, provider_name: Any = None
     ) -> Any:
         """Resolve an accepted retry-outbox order via bound ``order_retry`` hook (venue-scoped when given)."""
-        prov = None if provider_name is None or hasattr(provider_name, "_mock_name") else provider_name
         if callable(patched := cls._patched_mdp_attr("resolve_accepted_retry_order")):
-            if prov is not None:
-                try:
-                    return patched(symbol, order_id, provider_name=prov)
-                except TypeError:
-                    pass
-            return patched(symbol, order_id)
+            return invoke_resolve_accepted_order(patched, symbol, order_id, provider_name=provider_name)
         fn = cls._resolve_order_retry_hook("resolve_accepted_order", "_retry_resolve_accepted_order_fn")
-        if not callable(fn):
-            return None
-        if prov is not None:
-            try:
-                return fn(symbol, order_id, provider_name=prov)
-            except TypeError:
-                pass
-        return fn(symbol, order_id)
+        return invoke_resolve_accepted_order(fn, symbol, order_id, provider_name=provider_name)
 
     @classmethod
     def resolve_unfilled_order_cancel_grace_sec(cls) -> float:
