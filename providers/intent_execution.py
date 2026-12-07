@@ -1239,8 +1239,12 @@ def reconcile_open_intent_by_client_id(
             )
         return _defer_lookup(f"order_by_client_id_failed:{exc}")
     if not isinstance(found, dict):
-        if open_lookup_failed and not has_cid_lookup:
-            return _defer_lookup("open_orders_lookup_failed")
+        if not has_cid_lookup:
+            # Fail closed on venues lacking client-order-id lookup (e.g. T212) so a crash/restart
+            # during PENDING_EXECUTION can never submit a duplicate live order.
+            return _defer_lookup(
+                "open_orders_lookup_failed" if open_lookup_failed else "client_order_id_lookup_unsupported"
+            )
         return False
     oid_str = extract_order_id(found, default="")
     if not oid_str:

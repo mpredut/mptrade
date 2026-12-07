@@ -859,6 +859,42 @@ def _is_pending_exit_active(
             pass
 
     if not active_sell_exists:
+        # Respect active outbox ownership in order_retry_worker (RetryMode.QUEUE) so
+        # monitortrades never races the worker by submitting a duplicate exit after 60s.
+        p_iid = clean_order_id(pending_stop.get("intent_id")) if isinstance(pending_stop, dict) else None
+        prov_name_lc = (
+            resolve_symbol_provider_name(
+                symbol, market_api=mkt, explicit_venue=getattr(inst, "provider_name", None), lowercase=True
+            )
+            or ""
+        )
+        sym_u = cachepaths.clean_symbol_key(symbol).upper()
+        try:
+            for rec in order_retry.load_all() or ():
+                if not isinstance(rec, dict):
+                    continue
+                if cachepaths.clean_symbol_key(rec.get("symbol") or "").upper() != sym_u:
+                    continue
+                if clean_upper_scalar(rec.get("side")) != "SELL":
+                    continue
+                rec_prov = (clean_scalar_str(rec.get("provider_name")) or "").lower()
+                if prov_name_lc and rec_prov and rec_prov != prov_name_lc:
+                    continue
+                rec_cid = order_retry.record_client_order_id(rec)
+                rec_iid = clean_order_id(rec.get("intent_id"))
+                rec_pk = rec.get("place_kwargs") if isinstance(rec.get("place_kwargs"), dict) else {}
+                rec_mod = (clean_scalar_str(rec_pk.get("module")) or "").lower()
+                if (
+                    (p_cid and rec_cid and rec_cid.lower() == p_cid.lower())
+                    or (p_iid and rec_iid and rec_iid.lower() == p_iid.lower())
+                    or rec_mod == "monitortrades"
+                ):
+                    active_sell_exists = True
+                    break
+        except Exception:
+            pass
+
+    if not active_sell_exists:
         open_orders_fn = getattr(inst, "open_orders", None)
         if callable(open_orders_fn):
             try:
@@ -942,25 +978,36 @@ def _execute_take_profit(
         return False
 
     gt_s_active = (not bool(tp_decision.forced)) and order_guard.gt_s_enforce_sell_enabled()
+    is_forced_tp = bool(tp_decision.forced)
+    cur_px_f = safe_pos_float(current_price, default=None)
+    is_below_cost_emergency = is_forced_tp and cur_px_f is not None and cur_px_f < snapshot.avg_buy_price
     print(f"Price increased with {snapshot.gain_pct:.2f}% by more than {gain_threshold * 100:.2f}% versus buy price! (decision={tp_decision.reason})")
+    cancelled_tp_orders: list[dict] = []
+    if is_below_cost_emergency:
+        cancelled_tp_orders = _cancel_resting_tp_orders(inst, symbol)
+        avail_f = safe_nonneg_float(inst.free(), default=None)
+        if avail_f is not None:
+            sellable_qty = min(avail_f, snapshot.net_qty) if inst.isolation == "own_ledger" else avail_f
     if sellable_qty <= 0 or (gt_s_active and _is_trend_gate_deferred(symbol, inst)):
         if sellable_qty <= 0:
             print(f"No can sell (sellable_qty={sellable_qty})")
         else:
             print(f"[{symbol}] Take-Profit placement would be deferred by trend gate (trend up) \u2014 keeping ride state intact!")
+        if cancelled_tp_orders:
+            _restore_resting_tp_orders(inst, symbol, cancelled_tp_orders, sellable_qty, "no_sellable_qty")
         return _restore_tp_state()
 
     sell_frac = safe_pos_float(getattr(tp_decision, "sell_fraction", 1.0), 1.0)
     sell_qty = round(sellable_qty * sell_frac, 8) if 0.0 < sell_frac < 1.0 else sellable_qty
     if safe_pos_float(sell_qty, default=None) is None:
         print(f"No can sell (sell_qty={sell_qty})")
+        if cancelled_tp_orders:
+            _restore_resting_tp_orders(inst, symbol, cancelled_tp_orders, sellable_qty, "invalid_sell_qty")
         return _restore_tp_state()
-    bypass_pg = current_price < snapshot.avg_buy_price or bool(tp_decision.forced)
+    bypass_pg = current_price < snapshot.avg_buy_price or is_forced_tp
     tp_intent_id = (pending_tp or {}).get("intent_id") or f"mt_tp_{symbol}_{math.trunc(current_time_s)}"
     tp_cid = (pending_tp or {}).get("client_order_id")
     tp_outcome_ctx = {}
-    is_forced_tp = bool(tp_decision.forced)
-    cur_px_f = safe_pos_float(current_price, default=None)
     if not is_forced_tp and cur_px_f is None:
         return _restore_tp_state()
     prov_name = resolve_symbol_provider_name(
@@ -982,6 +1029,7 @@ def _execute_take_profit(
         tp_price = cur_px_f
     if not is_forced_tp and safe_pos_float(tp_price, default=None) is None:
         return _restore_tp_state()
+    tp_bypass_guards = {"all"} if is_below_cost_emergency else ({"profit_guard"} if bypass_pg else None)
     place_kw = _build_mt_place_kwargs(
         inst=inst,
         symbol=symbol,
@@ -992,7 +1040,7 @@ def _execute_take_profit(
         is_forced=is_forced_tp,
         crossing_allowed=use_crossing,
         wait_for_trend=gt_s_active,
-        bypass_guards={"profit_guard"} if bypass_pg else None,
+        bypass_guards=tp_bypass_guards,
         intent_id=tp_intent_id,
         client_order_id=tp_cid,
         safeback_seconds=sbs,
@@ -1021,6 +1069,8 @@ def _execute_take_profit(
         else:
             _TP_RIDE_STATE[symbol] = prev_tp_state
     _save_mt_state()
+    if cancelled_tp_orders:
+        _restore_resting_tp_orders(inst, symbol, cancelled_tp_orders, sellable_qty, tp_outcome_ctx.get("state"))
     return False
 
 

@@ -1,4 +1,5 @@
 from collections import OrderedDict
+from collections.abc import Mapping
 import time
 
 # Project imports.
@@ -6,7 +7,11 @@ from notify_engine import ntfyapi as alert
 from intelligence import resolve_cached_volatility_1h_pct
 import instrument_registry as sym
 from providers import order_id_context as rc
-from providers.order_ohlc_utils import extract_orig_qty, extract_remaining_qty
+from providers.order_ohlc_utils import (
+    extract_orig_qty,
+    extract_remaining_qty,
+    is_order_already_terminal_cancel_error,
+)
 from providers.ssot_bridge import invoke_resolve_accepted_order
 from cachepaths import normalize_venue_name, split_symbol_assets
 from providers.market_api import (  # Single guarded proxy (Instrument.place).
@@ -59,6 +64,7 @@ from botcore import (
     required_env,
     required_float_env,
     required_int_env,
+    safe_nonneg_float,
     safe_pos_float,
     split_csv,
 )
@@ -1226,13 +1232,22 @@ def _dispatch_native_or_cancel_replace(
     fallback_submission_kw = (
         {"submission_state": "refused"} if (native_refused or lookup_confirmed_absent) else {}
     )
+    cancel_already_gone_before_us = False
     if native_cancel_only:
         cancel_confirmed = True
     else:
         try:
-            cancel_confirmed = api.cancel_order(symbol, order_id) is not False
+            cancel_resp = api.cancel_order(symbol, order_id)
+            cancel_freed_zero = (
+                isinstance(cancel_resp, Mapping)
+                and "remainingQty" in cancel_resp
+                and safe_nonneg_float(cancel_resp.get("remainingQty"), default=None) == 0.0
+            )
+            cancel_already_gone_before_us = (cancel_resp is False) or cancel_freed_zero
+            cancel_confirmed = not cancel_already_gone_before_us
         except Exception as exc:  # noqa: BLE001
             cancel_confirmed = False
+            cancel_already_gone_before_us = is_order_already_terminal_cancel_error(exc)
             print(
                 f"The cancel request for order {order_id} raised {exc}; "
                 "reconciling venue status before deciding on replacement."
@@ -1252,7 +1267,7 @@ def _dispatch_native_or_cancel_replace(
             )
             return
     venue_status = str(status.venue_status or "").upper()
-    if is_confirmed_cancel_order_status(status) and not cancel_confirmed:
+    if is_confirmed_cancel_order_status(status) and cancel_already_gone_before_us:
         # Someone else canceled it first (normally its owner, which re-submits on its own loop):
         # placing our replacement too would duplicate the intent.
         order_retry.complete_claim(replacement_claim, "success", **fallback_submission_kw)

@@ -59,6 +59,7 @@ from providers.order_status_ssot import STALE_ACCOUNT_CACHE_REASONS
 from providers.ohlc_utils import ProviderError
 from providers.strategy_executor import (
     capture_submission,
+    OrderNotFound,
     OrderStatus,
     reconciliation_capabilities_of,
     SubmissionOutcome,
@@ -198,6 +199,7 @@ class TrackedOrderLifecycle:
         missing_confirmations: int = 2,
         retry_on_lookup_error: bool = False,
         max_age_seconds: Optional[float] = None,
+        cancel_retry_backoff_seconds: float = 120.0,
         audit=None,
         clock: Callable[[], float] = time.time,
     ):
@@ -214,12 +216,16 @@ class TrackedOrderLifecycle:
             if parsed_age is None:
                 raise ValueError("max_age_seconds must be finite and positive")
             max_age_seconds = parsed_age
+        parsed_backoff = _lifecycle_finite(cancel_retry_backoff_seconds, positive=True)
+        if parsed_backoff is None:
+            raise ValueError("cancel_retry_backoff_seconds must be finite and positive")
         self.market_api = market_api
         self.provider_name = prov_clean
         self.venue = venue_clean if venue_clean is not None else self.provider_name
         self.missing_confirmations = mc_int
         self.retry_on_lookup_error = _parse_bool_flag(retry_on_lookup_error, False)
         self.max_age_seconds = max_age_seconds
+        self.cancel_retry_backoff_seconds = parsed_backoff
         self.audit = audit
         self.clock = clock
         self._last_refusal_by_intent: OrderedDict[tuple[str, str, str, str], str] = OrderedDict()
@@ -508,22 +514,36 @@ class TrackedOrderLifecycle:
             persist(dict(pending))
         age_seconds = max(0.0, now_ts - created_at) if created_at is not None else None
         cancel_attempted = _lifecycle_finite(pending.get("cancel_attempted_at"), positive=True)
+        retry_failed_cancel = (
+            cancel_attempted is not None
+            and bool(clean_scalar_str(pending.get("cancel_error")))
+            and (now_ts - cancel_attempted) >= self.cancel_retry_backoff_seconds
+        )
         if (
             self.max_age_seconds is None
             or age_seconds is None
             or age_seconds < self.max_age_seconds
-            or cancel_attempted is not None
+            or (cancel_attempted is not None and not retry_failed_cancel)
         ):
             return TrackedOrderResult("active", pending, status)
 
-        pending["cancel_attempted_at"] = self._now()
+        pending["cancel_attempted_at"] = now_ts
         persist(dict(pending))
         self._audit("cancel_requested", pending, age_seconds=age_seconds)
         try:
-            self.market_api.cancel_order(symbol, str(order_id), provider_name=self.provider_name)
+            cancel_res = self.market_api.cancel_order(symbol, str(order_id), provider_name=self.provider_name)
         except Exception as exc:
             return self._record_lifecycle_error(
                 pending, persist, "cancel_error", "cancel_ambiguous", exc, status
+            )
+        if cancel_res is False:
+            return self._record_lifecycle_error(
+                pending,
+                persist,
+                "cancel_error",
+                "cancel_ambiguous",
+                ProviderError(f"cancel_order({order_id}): venue returned False"),
+                status,
             )
 
         pending.pop("cancel_error", None)
@@ -562,6 +582,31 @@ NATIVE_ORDER_REPLACE_VENUES = frozenset(
     v for raw_v in split_csv(defined_env("NATIVE_ORDER_REPLACE_VENUES"), lower=True)
     if (v := normalize_venue_name(raw_v))
 )
+
+
+def is_order_terminal_after_cancel_failure(
+    market_api: Any,
+    symbol: str,
+    order_id: Any,
+    *,
+    provider_name: Optional[str] = None,
+) -> bool:
+    """Confirm via ``order_status`` whether an unconfirmed cancel target is already terminal or missing."""
+    oid = clean_order_id(order_id)
+    status_fn = getattr(market_api, "order_status", None)
+    if not oid or not callable(status_fn):
+        return False
+    prov_kw = {"provider_name": provider_name} if provider_name is not None else {}
+    try:
+        try:
+            status = status_fn(symbol, oid, **prov_kw)
+        except TypeError:
+            status = status_fn(symbol, oid)
+    except OrderNotFound:
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    return isinstance(status, OrderStatus) and bool(status.terminal)
 
 
 def native_replace_enabled(provider: Any) -> bool:

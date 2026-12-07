@@ -1469,12 +1469,18 @@ def activate_claimed_replacement(claimed, qty, now=None, *, rotate_client_order_
             if record_lifecycle(rec, default="") != "awaiting_cancel":
                 break
             current_qty = safe_nonneg_float(rec.get("qty"), default=0.0)
-            if qty > current_qty + max(1e-12, current_qty * 1e-9):
-                break
+            orig_qty = safe_pos_float(rec.get("replaces_original_qty"), default=None)
+            tol = max(1e-12, current_qty * 1e-9)
+            if qty > current_qty + tol:
+                orig_tol = max(1e-12, orig_qty * 1e-9) if orig_qty is not None else tol
+                if current_qty > 0.0 and orig_qty is not None and qty <= orig_qty + orig_tol:
+                    qty = current_qty
+                else:
+                    break
             replaced_order_id = extract_order_id(rec.get("replaces_order_id"), default="")
             replaced_symbol = _canonical_queue_symbol(rec.get("symbol"))
             replaced_provider = rec.get("provider_name")
-            if qty <= max(1e-12, current_qty * 1e-9):
+            if qty <= tol:
                 existing.pop(index)
                 result = "resolved"
             else:
@@ -1800,13 +1806,23 @@ def _clean_id_set(items) -> set[str]:
 
 
 def is_fixed_limit_record(rec) -> bool:
-    """Return whether ``rec`` is an explicit fixed-price non-smart LIMIT order (`market=False, smart=False`)."""
+    """Return whether ``rec`` is a fixed-price non-smart LIMIT order (`market=False, smart=False`, or modern passive LIMIT)."""
     if not isinstance(rec, dict) or safe_pos_float(rec.get("requested_price"), default=None) is None:
         return False
     pk = rec.get("place_kwargs")
-    if not isinstance(pk, dict) or "market" not in pk or "smart" not in pk:
+    if not isinstance(pk, dict) or "smart" not in pk:
         return False
-    return _parse_bool_flag(pk.get("market"), True) is False and _parse_bool_flag(pk.get("smart"), True) is False
+    if _parse_bool_flag(pk.get("smart"), True) is not False:
+        return False
+    if "market" in pk:
+        return _parse_bool_flag(pk.get("market"), True) is False
+    if _parse_bool_flag(pk.get("force"), False):
+        return False
+    if _parse_bool_flag(pk.get("post_only"), False) is not True:
+        return False
+    mod_lc = (clean_scalar_str(pk.get("module")) or "").lower()
+    kind_lc = (clean_scalar_str(rec.get("kind")) or clean_scalar_str(pk.get("kind")) or "").lower()
+    return mod_lc != "tradeall" and "monitor_order_replace" not in kind_lc
 
 
 def is_due(rec, now=None, *, poll_interval_sec=None):

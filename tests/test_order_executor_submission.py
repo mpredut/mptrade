@@ -1364,7 +1364,8 @@ def test_post_5b4_adversarial_audit_fixes_and_final_live_producers(monkeypatch, 
     assert restored_calls[0][3]["module"] == "monitortrades"
     assert restored_calls[0][3]["post_only"] is True
     assert restored_calls[0][3]["smart"] is False
-    assert restored_calls[0][3]["wait_for_trend"] is True
+    assert restored_calls[0][3]["wait_for_trend"] is False
+    assert restored_calls[0][3]["bypass_guards"] == {"GT_S", "G_PROF", "GO1"}
     assert restored_calls[0][3]["caller_owns_retry"] is True
     assert restored_calls[0][3]["kind"] == "TP"
 

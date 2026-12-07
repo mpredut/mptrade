@@ -223,10 +223,15 @@ def _state_key(symbol: str, kind: str) -> str:
     return symbol if kind == vsignal.FALL else f"{symbol}:{kind}"
 
 
-def _persistor(root: dict, path: str, key: str):
+def _persistor(root: dict, path: str, key: str, *, episode_ts: float | None = None):
     def persist(pending):
         entry = dict(root.get(key) or {})
-        entry.pop("pending", None) if pending is None else entry.update(pending=dict(pending))
+        if pending is None:
+            entry.pop("pending", None)
+        else:
+            entry["pending"] = dict(pending)
+            if episode_ts is not None:
+                entry["bid_episode_ts"] = episode_ts
         root[key] = entry
         VexecutorStateStore.save_state(root, path)
     return persist
@@ -280,10 +285,15 @@ def _submit_order(
         )
         return propagate_submission_refusal(resp, _LAST_SUBMIT_OUTCOME)
 
-    persist = _persistor(root, path, _state_key(symbol, kind))
+    state_k = _state_key(symbol, kind)
+    persist = _persistor(root, path, state_k, episode_ts=episode_ts)
     result = lifecycle.submit(intent, persist=persist, submit=_submit)
     if result.outcome == "refused":
-        persist(None)
+        entry = dict(root.get(state_k) or {})
+        entry.pop("pending", None)
+        entry.pop("bid_episode_ts", None)
+        root[state_k] = entry
+        VexecutorStateStore.save_state(root, path)
     return result
 
 
@@ -374,8 +384,9 @@ def _evaluate_order(
         why = f"it is owed only within {entry_window_sec / 60.0:g}m of the first trigger"
         return _log_no_order(symbol, kind, entry["episode_ts"], why, now_ts)
     if _SUBMITTERS[kind](symbol, budget_usd, plan, entry["episode_ts"], root, path):
-        root[key] = {**root[key], "bid_episode_ts": entry["episode_ts"]}
-        VexecutorStateStore.save_state(root, path)
+        if (root.get(key) or {}).get("bid_episode_ts") != entry["episode_ts"]:
+            root[key] = {**root[key], "bid_episode_ts": entry["episode_ts"]}
+            VexecutorStateStore.save_state(root, path)
 
 
 def evaluate_symbol(

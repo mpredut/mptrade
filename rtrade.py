@@ -1342,11 +1342,12 @@ class TradingBot:
                     print(f"[{self.symbol}] Starting urgent {opp_side} follow-up (1)")
                     return _complete_followup(target_qty, filled_px)
 
-                recent_fill_px = mkt.latest_fill_price(self.symbol, side, WAIT_FOR_ORDER)
-                if recent_fill_px is not None:
-                    print(f"[{self.symbol}] {side} order may have been filled :-) at {format_price_log(recent_fill_px)}")
-                    print(f"[{self.symbol}] Starting urgent {opp_side} follow-up (2)")
-                    return _complete_followup(target_qty, recent_fill_px)
+                if not order_id:
+                    recent_fill_px = mkt.latest_fill_price(self.symbol, side, WAIT_FOR_ORDER)
+                    if recent_fill_px is not None:
+                        print(f"[{self.symbol}] {side} order may have been filled :-) at {format_price_log(recent_fill_px)}")
+                        print(f"[{self.symbol}] Starting urgent {opp_side} follow-up (2)")
+                        return _complete_followup(target_qty, recent_fill_px)
 
                 current_price = safe_pos_float(api.get_current_price(self.symbol), 0.0) or current_price
                 bad_day = (

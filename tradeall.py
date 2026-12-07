@@ -460,28 +460,38 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
 
     if to_cancel or order_ids:
         failed_cancels = []
+        p_kw = _provider_kw(symbol)
+        p_name = p_kw.get("provider_name")
         for order_id in to_cancel:
             try:
-                if mkt.cancel_order(symbol, str(order_id), **_provider_kw(symbol)) is False:
-                    failed_cancels.append(order_id)
-                    continue
+                if mkt.cancel_order(symbol, str(order_id), **p_kw) is False:
+                    if not order_lifecycle.is_order_terminal_after_cancel_failure(
+                        mkt, symbol, order_id, provider_name=p_name
+                    ):
+                        failed_cancels.append(order_id)
+                        continue
                 try:
                     invoke_resolve_accepted_order(
                         order_retry.resolve_accepted_order,
                         symbol,
                         order_id,
-                        provider_name=_provider_kw(symbol).get("provider_name"),
+                        provider_name=p_name,
                     )
                 except Exception:
                     pass
             except Exception as _e:
-                if is_order_already_terminal_cancel_error(_e):
+                already_terminal = is_order_already_terminal_cancel_error(_e) or (
+                    order_lifecycle.is_order_terminal_after_cancel_failure(
+                        mkt, symbol, order_id, provider_name=p_name
+                    )
+                )
+                if already_terminal:
                     try:
                         invoke_resolve_accepted_order(
                             order_retry.resolve_accepted_order,
                             symbol,
                             order_id,
-                            provider_name=_provider_kw(symbol).get("provider_name"),
+                            provider_name=p_name,
                         )
                     except Exception:
                         pass

@@ -917,6 +917,7 @@ class FileOrderLedgerBase(OrderLedgerBackendInterface, ABC):
             "venue_verified_ts": {},
             "symbol_verified_ts": {},
             "recently_closed": {},
+            "absent_canceled_watch": {},
             "orders": {},
         }
 
@@ -949,6 +950,7 @@ class FileOrderLedgerBase(OrderLedgerBackendInterface, ABC):
         raw_ver = raw.get("venue_verified_ts") if isinstance(raw.get("venue_verified_ts"), dict) else {}
         raw_sym_ver = raw.get("symbol_verified_ts") if isinstance(raw.get("symbol_verified_ts"), dict) else {}
         raw_rc = raw.get("recently_closed") if isinstance(raw.get("recently_closed"), dict) else {}
+        raw_watch = raw.get("absent_canceled_watch") if isinstance(raw.get("absent_canceled_watch"), dict) else {}
         cur_file = clean_scalar_str(cur.get("file")) or ""
         cur_off = safe_nonneg_int(cur.get("offset"), default=0) or 0
         norm_cursor: dict[str, Any] = {"file": cur_file, "offset": cur_off}
@@ -979,6 +981,11 @@ class FileOrderLedgerBase(OrderLedgerBackendInterface, ABC):
                 str(k): v_f
                 for k, v in raw_rc.items()
                 if clean_scalar_str(k) is not None and (v_f := safe_pos_float(v, default=None)) is not None
+            },
+            "absent_canceled_watch": {
+                str(k): dict(v)
+                for k, v in raw_watch.items()
+                if clean_scalar_str(k) is not None and isinstance(v, dict)
             },
             "orders": {str(k): dict(v) for k, v in raw_orders.items() if clean_scalar_str(k) is not None and isinstance(v, dict)},
         }

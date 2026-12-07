@@ -20,6 +20,7 @@ api = mkt
 from providers.execution_audit import ExecutionAudit
 from providers.order_ohlc_utils import (
     extract_remaining_qty,
+    is_order_already_terminal_cancel_error,
     merge_cancel_response_into_order_snapshot,
 )
 from providers.ssot_bridge import invoke_resolve_accepted_order
@@ -28,6 +29,7 @@ from order_executor import build_producer_place_kwargs
 from order_lifecycle import (
     OrderPreemptionTransaction,
     has_preemptible_open_orders,
+    is_order_terminal_after_cancel_failure,
     preempt_lower_priority_open_orders,
     propagate_submission_refusal,
     resolve_dynamic_reprice_bounds,
@@ -1744,8 +1746,10 @@ def _resolve_blocking_sell_orders(symbol, open_sells, *, canceled_orders_out: li
     for order in open_sells:
         oid = extract_order_id(order, default=None)
         if oid:
+            prov_name = _provider_name_for(symbol)
+            already_terminal = False
             try:
-                cancel_res = mkt.cancel_order(symbol, oid, provider_name=_provider_name_for(symbol))
+                cancel_res = mkt.cancel_order(symbol, oid, provider_name=prov_name)
                 if cancel_res is not False:
                     if canceled_orders_out is not None and isinstance(order, dict):
                         canceled_orders_out.append(merge_cancel_response_into_order_snapshot(order, cancel_res))
@@ -1755,14 +1759,28 @@ def _resolve_blocking_sell_orders(symbol, open_sells, *, canceled_orders_out: li
                     )
                     try:
                         invoke_resolve_accepted_order(
-                            resolve_accepted_order, symbol, oid, provider_name=_provider_name_for(symbol)
+                            resolve_accepted_order, symbol, oid, provider_name=prov_name
                         )
                     except Exception:
                         pass
                     continue
                 print(f"[{symbol}] Preemptive cancel of blocking rtrade SELL order {oid} returned False.")
+                already_terminal = is_order_terminal_after_cancel_failure(
+                    mkt, symbol, oid, provider_name=prov_name
+                )
             except Exception as exc:
+                already_terminal = is_order_already_terminal_cancel_error(exc) or (
+                    is_order_terminal_after_cancel_failure(mkt, symbol, oid, provider_name=prov_name)
+                )
                 print(f"[{symbol}] Failed to cancel blocking rtrade SELL order {oid}: {exc}")
+            if already_terminal:
+                try:
+                    invoke_resolve_accepted_order(
+                        resolve_accepted_order, symbol, oid, provider_name=prov_name
+                    )
+                except Exception:
+                    pass
+                continue
         remaining.append(order)
     if not remaining:
         _rtrade_sell_block_since.pop(symbol, None)

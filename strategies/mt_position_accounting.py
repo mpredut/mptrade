@@ -288,6 +288,8 @@ def _restore_resting_tp_orders(inst, symbol: str, cancelled_orders: list[dict], 
         rem_q = safe_pos_float(extract_remaining_qty(p, default=0.0), default=None)
         if ord_px is None or rem_q is None:
             return False
+        raw_ord = p.get("raw") if isinstance(p.get("raw"), dict) else p
+        orig_oid = extract_order_id(raw_ord, default="ord")
         place_kw = build_producer_place_kwargs(
             owner="monitortrades",
             venue=getattr(inst, "provider_name", None),
@@ -297,9 +299,10 @@ def _restore_resting_tp_orders(inst, symbol: str, cancelled_orders: list[dict], 
             limit_price=ord_px,
             reference_price=ord_px,
             crossing_allowed=False,
-            wait_for_trend=True,
+            wait_for_trend=False,
             kind="TP",
-            intent_id=f"mt_restore_tp:{symbol}:{extract_order_id(p, default='ord')}",
+            intent_id=f"mt_restore_tp:{symbol}:{orig_oid}",
+            bypass_guards={"GT_S", "G_PROF", "GO1"},
             extra_kwargs={"caller_owns_retry": True},
         )
         return bool(inst.place("SELL", ord_px, rem_q, **place_kw))

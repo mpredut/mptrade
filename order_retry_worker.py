@@ -511,10 +511,7 @@ def _process_awaiting_cancel_claim(mkt, r, symbol, provider_name, now, stats):
                 reason="cancel_not_observed",
             )
             return
-        mark_unconfirmed = (
-            (confirmed_child_absent or clear_producer_claim_if_open)
-            and not is_pending_cancel
-        )
+        mark_unconfirmed = not is_pending_cancel
         release_kw = {"submission_state": "refused"} if (confirmed_child_absent or clear_producer_claim_if_open) else {}
         oq.complete_claim(
             r,
@@ -671,6 +668,16 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         )
     else:
         submit_px = price
+    rec_kind_pre = (clean_scalar_str(r.get("kind")) or clean_scalar_str(kwargs.get("kind")) or "").lower()
+    if (
+        not is_mkt_retry
+        and rec_kind_pre == "monitor_order_replace"
+        and (req_px_f := safe_pos_float(r.get("requested_price"), default=None)) is not None
+        and (sub_px_f := safe_pos_float(submit_px, default=None)) is not None
+    ):
+        # monitor_order_replace bypasses G_PROF because monitororder preflighted requested_price;
+        # never allow live-spot fallback pricing to worsen past requested_price.
+        submit_px = max(sub_px_f, req_px_f) if side_u == "SELL" else (min(sub_px_f, req_px_f) if side_u == "BUY" else sub_px_f)
     try:
         if retry_stage != "standard":
             print(

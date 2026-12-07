@@ -1521,11 +1521,29 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         except Exception as e:  # noqa: BLE001
             raise ProviderError(f"order_status({order_id}): {e}") from e
 
-    def cancel_order(self, symbol: str, order_id: str) -> None:
+    def cancel_order(self, symbol: str, order_id: str) -> Any:
         self.validate_symbol(symbol)
         oid, pair = require_int_order_id(order_id, f"cancel_order({order_id})"), self._pair()
         if pair is None:
             raise ProviderError(
                 f"cancel_order({order_id}): pair unavailable")
-        self._execute_confirmed_cancel(order_id, lambda: self._signer().cancel(pair, oid))
-        self._invalidate_fills_cache(symbol)
+        try:
+            res = self._signer().cancel(pair, oid)
+        except ProviderError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise ProviderError(f"cancel_order({order_id}): {e}") from e
+        if res:
+            self._invalidate_fills_cache(symbol)
+            return res if isinstance(res, dict) else None
+        # HLClient.cancel() returns False when the order already filled or canceled.
+        # Match Kraken/T212 idempotence only after verifying a terminal order status.
+        try:
+            st = self.order_status(symbol, str(oid))
+        except Exception:  # noqa: BLE001
+            st = None
+        if isinstance(st, OrderStatus) and st.terminal:
+            return {"remainingQty": 0.0}
+        raise ProviderError(
+            f"cancel_order({order_id}): the venue did not confirm the cancellation"
+        )
