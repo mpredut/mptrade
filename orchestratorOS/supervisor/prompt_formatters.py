@@ -898,6 +898,12 @@ def build_supervisor_prompt(
                 delta_plan=delta_plan,
             )
         )
+    buy_pass_px = getattr(sensors, "buy_pass_px", None)
+    if not is_pure_sre and isinstance(buy_pass_px, dict) and buy_pass_px:
+        context_items.append(
+            "- BUY gate lines (a resting bid at or under `buy_pass_px` passes the profit and short-trend gates now): "
+            + ", ".join(f"{sym} buy_pass_px={_fmt_plain_float(px)}" for sym, px in sorted(buy_pass_px.items()))
+        )
     if not is_pure_sre:
         context_items.extend(
             _format_macro_and_news_section(

@@ -886,6 +886,11 @@ class AutonomousAIReconciler:
             include_market_portfolio=spec.can_trade,
             asset_scope=scope,
         )
+        if spec.can_trade and str(scope).strip().lower() not in ("equities", "equity"):
+            try:
+                sensors.buy_pass_px = self.intent_gateway.resolve_buy_pass_prices()
+            except Exception as line_err:
+                logger.warning("[%s] BUY gate lines unavailable: %s", topic_key, line_err)
         logs = (
             self.harvest_log_anomalies()
             if spec.can_self_heal

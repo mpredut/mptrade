@@ -624,3 +624,44 @@ def test_wave4_p3_five_secondary_ai_prompts(tmp_path):
     assert "3-5 surrounding context lines" in sre_prompt
     assert f"at most {QWEN_CLI_READONLY_MAX_TOOL_CALLS} read-only tool calls" in QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT
     assert "Romanian Markdown SRE report" in QWEN_CLI_READONLY_SRE_SYSTEM_PROMPT
+
+
+def test_buy_gate_lines_reach_the_crypto_prompt_from_the_gateway_reader():
+    """The prompt shows, per crypto symbol, the resting BUY price the profit and short-trend gates pass now."""
+    from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
+
+    class _Inst:
+        def __init__(self, symbol, venue, spot, line):
+            self.symbol, self.provider_name, self._spot, self._line = symbol, venue, spot, line
+
+        def entry_gate_pass_price(self, side, price, gate_reason, *, spot_price=None):
+            assert (side, gate_reason) == ("BUY", "trend_deferred") and price == spot_price == self._spot
+            if self._line is None:
+                raise RuntimeError("history unavailable")
+            return self._line
+
+        def floor_price_to_tick(self, price):
+            return round(price - 0.005, 2)
+
+    insts = {
+        "btc": _Inst("BTCUSDC", "binance", 47000.0, 41755.279),
+        "tao": _Inst("TAOUSDC", "binance", 155.2, None),  # unreadable line: left out, never guessed
+        "spcx": _Inst("SPCXxUSD", "kraken", 130.0, 128.0),  # tokenized equity: outside the two-lane scope
+    }
+    gw = AutonomousIntentGateway.__new__(AutonomousIntentGateway)
+    gw.guard_override_min_confidence = 0.92
+    gw.load_tradable_instruments = lambda **kw: insts if kw == {"asset_scope": "crypto"} else {}
+    gw._get_live_price = lambda inst: inst._spot
+    assert gw.resolve_buy_pass_prices() == {"BTCUSDC": 41755.27}
+
+    logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
+    base = dict(evaluated_at_ts=1796000000.0, prices_and_trends={"BTCUSDC": {"price": 47000.0}}, microstructure={}, portfolio_summary={})
+    with_lines = build_supervisor_prompt(
+        SimpleNamespace(buy_pass_px={"BTCUSDC": 41755.27, "ARBUSDC": 0.094}, **base), logs, topic_spec("auto_cryptotrade_executor")
+    )
+    assert (
+        "- BUY gate lines (a resting bid at or under `buy_pass_px` passes the profit and short-trend gates now): "
+        "ARBUSDC buy_pass_px=0.094, BTCUSDC buy_pass_px=41755.27"
+    ) in with_lines
+    without = build_supervisor_prompt(SimpleNamespace(**base), logs, topic_spec("auto_cryptotrade_executor"))
+    assert "BUY gate lines" not in without

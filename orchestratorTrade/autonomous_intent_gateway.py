@@ -617,6 +617,28 @@ class AutonomousIntentGateway:
             return None
         return pass_px if isinstance(pass_px, float) and pass_px > 0.0 else None
 
+    def resolve_buy_pass_prices(self) -> Dict[str, float]:
+        """Per crypto symbol, the highest resting BUY the profit and short-trend gates pass now (read-only).
+
+        The same line a refusal names (``Instrument.entry_gate_pass_price``), floored to the venue tick, so the
+        prompt can show it before the AI prices a bid. A symbol whose line cannot be read is left out.
+        """
+        lines: Dict[str, float] = {}
+        for inst in self.load_tradable_instruments(asset_scope="crypto").values():
+            symbol, venue = str(getattr(inst, "symbol", "") or ""), str(getattr(inst, "provider_name", "") or "")
+            if not symbol or not self._is_guard_lane_scope(symbol, venue):
+                continue
+            try:
+                spot_px = safe_pos_float(self._get_live_price(inst), default=None)
+                pass_px = self._probe_ai_gate_pass_price(inst, "BUY", spot_px, spot_px, "trend_deferred") if spot_px else None
+                pass_px = inst.floor_price_to_tick(pass_px) if pass_px else None
+            except Exception as line_err:
+                logger.debug("[LLM TRADER] BUY gate line unavailable on %s: %s", symbol, line_err)
+                continue
+            if isinstance(pass_px, float) and pass_px > 0.0:
+                lines[symbol] = pass_px
+        return lines
+
     def _resolve_live_spot_px(self, inst: Any, price: float, is_limit: bool) -> float:
         """The live spot a LIMIT order is judged against; the order price when it is MARKET or the read fails."""
         if is_limit:
