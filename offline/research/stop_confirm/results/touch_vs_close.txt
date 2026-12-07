@@ -1,0 +1,215 @@
+
+=== TAOUSDT from 2021-01-01, latency 3m: 92049 entries per stop distance
+stop 2.5% all        touched= 56892 (61.8% of entries) no15mClose24h= 7.2% no1hClose24h=11.9%
+   eval + 4h touch=-2.48% | spot-touch -0.003 [-0.014,+0.010] | recheck-touch -0.003 [-0.027,+0.020] | close5-touch +0.017 [-0.006,+0.041] | close15-touch +0.062 [+0.016,+0.103] | close60-touch +0.068 [+0.006,+0.125] | hold-touch +0.154 [+0.052,+0.251]
+   eval +24h touch=-2.48% | spot-touch -0.020 [-0.036,+0.001] | recheck-touch -0.039 [-0.072,-0.002] | close5-touch -0.011 [-0.042,+0.025] | close15-touch +0.008 [-0.046,+0.063] | close60-touch +0.009 [-0.076,+0.092] | hold-touch +0.115 [-0.143,+0.407]
+stop 2.5% 7d<=-10%   touched= 14806 (16.1% of entries) no15mClose24h= 7.6% no1hClose24h=12.7%
+   eval + 4h touch=-2.48% | spot-touch +0.002 [-0.018,+0.020] | recheck-touch -0.009 [-0.048,+0.029] | close5-touch +0.020 [-0.017,+0.053] | close15-touch +0.107 [+0.040,+0.173] | close60-touch +0.093 [-0.025,+0.202] | hold-touch +0.310 [+0.103,+0.492]
+   eval +24h touch=-2.48% | spot-touch +0.001 [-0.037,+0.043] | recheck-touch -0.015 [-0.087,+0.059] | close5-touch +0.023 [-0.036,+0.089] | close15-touch +0.103 [-0.005,+0.214] | close60-touch +0.110 [-0.085,+0.305] | hold-touch +0.762 [+0.219,+1.285]
+stop 2.5% -10<7d<10  touched= 28205 (30.6% of entries) no15mClose24h= 7.4% no1hClose24h=11.8%
+   eval + 4h touch=-2.51% | spot-touch -0.008 [-0.024,+0.008] | recheck-touch -0.015 [-0.040,+0.013] | close5-touch -0.008 [-0.035,+0.022] | close15-touch -0.013 [-0.076,+0.052] | close60-touch -0.035 [-0.114,+0.051] | hold-touch +0.013 [-0.100,+0.129]
+   eval +24h touch=-2.51% | spot-touch -0.021 [-0.047,+0.006] | recheck-touch -0.039 [-0.077,+0.006] | close5-touch -0.030 [-0.073,+0.017] | close15-touch -0.053 [-0.124,+0.016] | close60-touch -0.106 [-0.210,+0.003] | hold-touch -0.303 [-0.637,+0.052]
+stop 2.5% 7d>=+10%   touched= 13881 (15.1% of entries) no15mClose24h= 6.3% no1hClose24h=11.5%
+   eval + 4h touch=-2.42% | spot-touch +0.003 [-0.024,+0.031] | recheck-touch +0.025 [-0.032,+0.088] | close5-touch +0.064 [+0.004,+0.135] | close15-touch +0.164 [+0.077,+0.258] | close60-touch +0.253 [+0.122,+0.394] | hold-touch +0.274 [+0.086,+0.440]
+   eval +24h touch=-2.42% | spot-touch -0.038 [-0.075,+0.001] | recheck-touch -0.064 [-0.149,+0.013] | close5-touch -0.010 [-0.089,+0.067] | close15-touch +0.028 [-0.068,+0.126] | close60-touch +0.137 [-0.038,+0.329] | hold-touch +0.276 [-0.298,+0.844]
+stop 3.0% all        touched= 50411 (54.8% of entries) no15mClose24h= 7.1% no1hClose24h=11.7%
+   eval + 4h touch=-2.96% | spot-touch -0.007 [-0.021,+0.007] | recheck-touch -0.008 [-0.037,+0.021] | close5-touch +0.013 [-0.018,+0.039] | close15-touch +0.055 [-0.001,+0.105] | close60-touch +0.064 [-0.008,+0.131] | hold-touch +0.159 [+0.054,+0.271]
+   eval +24h touch=-2.96% | spot-touch -0.031 [-0.053,-0.010] | recheck-touch -0.062 [-0.103,-0.021] | close5-touch -0.029 [-0.065,+0.009] | close15-touch -0.012 [-0.078,+0.053] | close60-touch -0.013 [-0.109,+0.083] | hold-touch +0.154 [-0.133,+0.461]
+stop 3.0% 7d<=-10%   touched= 13379 (14.5% of entries) no15mClose24h= 7.9% no1hClose24h=12.7%
+   eval + 4h touch=-2.96% | spot-touch +0.005 [-0.020,+0.029] | recheck-touch -0.001 [-0.048,+0.059] | close5-touch +0.046 [-0.001,+0.100] | close15-touch +0.129 [+0.051,+0.225] | close60-touch +0.083 [-0.036,+0.225] | hold-touch +0.336 [+0.116,+0.576]
+   eval +24h touch=-2.96% | spot-touch -0.002 [-0.044,+0.042] | recheck-touch -0.048 [-0.124,+0.046] | close5-touch +0.027 [-0.043,+0.111] | close15-touch +0.089 [-0.020,+0.231] | close60-touch +0.069 [-0.113,+0.284] | hold-touch +0.889 [+0.316,+1.472]
+stop 3.0% -10<7d<10  touched= 24491 (26.6% of entries) no15mClose24h= 6.9% no1hClose24h=11.2%
+   eval + 4h touch=-3.00% | spot-touch -0.021 [-0.039,-0.002] | recheck-touch -0.045 [-0.076,-0.014] | close5-touch -0.044 [-0.077,-0.012] | close15-touch -0.057 [-0.134,+0.007] | close60-touch -0.059 [-0.145,+0.028] | hold-touch -0.009 [-0.153,+0.124]
+   eval +24h touch=-3.00% | spot-touch -0.040 [-0.065,-0.013] | recheck-touch -0.071 [-0.117,-0.020] | close5-touch -0.069 [-0.115,-0.023] | close15-touch -0.083 [-0.172,-0.001] | close60-touch -0.121 [-0.243,+0.007] | hold-touch -0.279 [-0.604,+0.031]
+stop 3.0% 7d>=+10%   touched= 12541 (13.6% of entries) no15mClose24h= 6.5% no1hClose24h=11.8%
+   eval + 4h touch=-2.88% | spot-touch +0.008 [-0.026,+0.048] | recheck-touch +0.056 [-0.019,+0.142] | close5-touch +0.089 [+0.014,+0.173] | close15-touch +0.194 [+0.089,+0.312] | close60-touch +0.282 [+0.142,+0.441] | hold-touch +0.298 [+0.086,+0.504]
+   eval +24h touch=-2.88% | spot-touch -0.045 [-0.086,-0.001] | recheck-touch -0.059 [-0.155,+0.033] | close5-touch -0.009 [-0.091,+0.073] | close15-touch +0.019 [-0.088,+0.138] | close60-touch +0.110 [-0.074,+0.298] | hold-touch +0.216 [-0.411,+0.830]
+stop 4.0% all        touched= 39236 (42.6% of entries) no15mClose24h= 7.3% no1hClose24h=12.2%
+   eval + 4h touch=-3.94% | spot-touch -0.009 [-0.029,+0.010] | recheck-touch -0.016 [-0.052,+0.015] | close5-touch -0.007 [-0.047,+0.030] | close15-touch +0.043 [-0.007,+0.097] | close60-touch +0.047 [-0.027,+0.128] | hold-touch +0.146 [+0.026,+0.259]
+   eval +24h touch=-3.94% | spot-touch -0.062 [-0.086,-0.039] | recheck-touch -0.098 [-0.143,-0.052] | close5-touch -0.075 [-0.123,-0.029] | close15-touch -0.059 [-0.122,+0.018] | close60-touch -0.079 [-0.177,+0.031] | hold-touch +0.266 [-0.046,+0.641]
+stop 4.0% 7d<=-10%   touched= 10814 (11.7% of entries) no15mClose24h= 7.4% no1hClose24h=12.5%
+   eval + 4h touch=-3.95% | spot-touch -0.001 [-0.033,+0.030] | recheck-touch -0.029 [-0.086,+0.023] | close5-touch +0.026 [-0.034,+0.086] | close15-touch +0.077 [-0.016,+0.164] | close60-touch +0.025 [-0.110,+0.167] | hold-touch +0.314 [+0.056,+0.578]
+   eval +24h touch=-3.95% | spot-touch -0.040 [-0.080,+0.006] | recheck-touch -0.093 [-0.168,-0.008] | close5-touch -0.016 [-0.087,+0.061] | close15-touch +0.007 [-0.105,+0.128] | close60-touch -0.024 [-0.219,+0.202] | hold-touch +1.108 [+0.487,+1.823]
+stop 4.0% -10<7d<10  touched= 18645 (20.3% of entries) no15mClose24h= 7.4% no1hClose24h=11.9%
+   eval + 4h touch=-4.00% | spot-touch -0.035 [-0.057,-0.014] | recheck-touch -0.063 [-0.098,-0.025] | close5-touch -0.071 [-0.125,-0.020] | close15-touch -0.047 [-0.123,+0.026] | close60-touch -0.032 [-0.135,+0.075] | hold-touch +0.007 [-0.140,+0.161]
+   eval +24h touch=-4.00% | spot-touch -0.055 [-0.085,-0.026] | recheck-touch -0.079 [-0.131,-0.014] | close5-touch -0.099 [-0.160,-0.032] | close15-touch -0.081 [-0.180,+0.023] | close60-touch -0.125 [-0.271,+0.033] | hold-touch -0.121 [-0.497,+0.272]
+stop 4.0% 7d>=+10%   touched=  9777 (10.6% of entries) no15mClose24h= 7.1% no1hClose24h=12.5%
+   eval + 4h touch=-3.80% | spot-touch +0.032 [-0.019,+0.096] | recheck-touch +0.087 [-0.010,+0.192] | close5-touch +0.079 [-0.007,+0.169] | close15-touch +0.176 [+0.065,+0.297] | close60-touch +0.223 [+0.079,+0.384] | hold-touch +0.223 [+0.002,+0.449]
+   eval +24h touch=-3.80% | spot-touch -0.100 [-0.150,-0.053] | recheck-touch -0.139 [-0.244,-0.027] | close5-touch -0.094 [-0.187,-0.002] | close15-touch -0.088 [-0.212,+0.038] | close60-touch -0.051 [-0.246,+0.148] | hold-touch +0.075 [-0.617,+0.713]
+   year 2024 stop 3.0% eval +24h: touched= 15656 recheck-touch=-0.101 close5-touch=-0.055 close15-touch=-0.017 close60-touch=-0.020 hold-touch=+0.408
+   year 2025 stop 3.0% eval +24h: touched= 19625 recheck-touch=-0.014 close5-touch=+0.022 close15-touch=+0.044 close60-touch=+0.036 hold-touch=+0.075
+   year 2026 stop 3.0% eval +24h: touched= 15130 recheck-touch=-0.085 close5-touch=-0.067 close15-touch=-0.079 close60-touch=-0.070 hold-touch=-0.006
+
+=== BTCUSDT from 2021-01-01, latency 3m: 206843 entries per stop distance
+stop 2.5% all        touched= 62245 (30.1% of entries) no15mClose24h=11.0% no1hClose24h=17.5%
+   eval + 4h touch=-2.46% | spot-touch -0.005 [-0.016,+0.005] | recheck-touch +0.005 [-0.014,+0.025] | close5-touch +0.008 [-0.013,+0.027] | close15-touch +0.014 [-0.015,+0.042] | close60-touch +0.029 [-0.011,+0.071] | hold-touch +0.048 [-0.011,+0.113]
+   eval +24h touch=-2.46% | spot-touch -0.005 [-0.019,+0.011] | recheck-touch -0.004 [-0.031,+0.026] | close5-touch -0.001 [-0.030,+0.029] | close15-touch +0.002 [-0.034,+0.039] | close60-touch +0.026 [-0.029,+0.083] | hold-touch +0.144 [-0.049,+0.327]
+stop 2.5% 7d<=-10%   touched=  8231 ( 4.0% of entries) no15mClose24h= 8.7% no1hClose24h=15.3%
+   eval + 4h touch=-2.49% | spot-touch +0.006 [-0.025,+0.038] | recheck-touch +0.011 [-0.042,+0.072] | close5-touch +0.012 [-0.036,+0.065] | close15-touch +0.020 [-0.054,+0.092] | close60-touch +0.130 [+0.009,+0.256] | hold-touch +0.375 [+0.153,+0.603]
+   eval +24h touch=-2.49% | spot-touch +0.013 [-0.037,+0.076] | recheck-touch -0.011 [-0.091,+0.074] | close5-touch -0.015 [-0.090,+0.061] | close15-touch -0.014 [-0.123,+0.103] | close60-touch +0.064 [-0.098,+0.246] | hold-touch +0.810 [+0.296,+1.385]
+stop 2.5% -10<7d<10  touched= 47104 (22.8% of entries) no15mClose24h=10.7% no1hClose24h=16.8%
+   eval + 4h touch=-2.47% | spot-touch -0.007 [-0.019,+0.004] | recheck-touch +0.004 [-0.016,+0.024] | close5-touch +0.006 [-0.013,+0.027] | close15-touch +0.009 [-0.019,+0.038] | close60-touch -0.001 [-0.042,+0.039] | hold-touch -0.022 [-0.086,+0.054]
+   eval +24h touch=-2.47% | spot-touch -0.013 [-0.029,+0.003] | recheck-touch -0.017 [-0.044,+0.010] | close5-touch -0.012 [-0.039,+0.016] | close15-touch -0.020 [-0.054,+0.015] | close60-touch -0.027 [-0.083,+0.026] | hold-touch -0.018 [-0.187,+0.166]
+stop 2.5% 7d>=+10%   touched=  6910 ( 3.3% of entries) no15mClose24h=15.9% no1hClose24h=24.8%
+   eval + 4h touch=-2.35% | spot-touch -0.007 [-0.043,+0.027] | recheck-touch +0.003 [-0.056,+0.071] | close5-touch +0.012 [-0.065,+0.091] | close15-touch +0.043 [-0.046,+0.131] | close60-touch +0.117 [-0.030,+0.250] | hold-touch +0.136 [-0.042,+0.310]
+   eval +24h touch=-2.35% | spot-touch +0.023 [-0.032,+0.081] | recheck-touch +0.095 [-0.017,+0.234] | close5-touch +0.089 [-0.046,+0.230] | close15-touch +0.170 [+0.027,+0.337] | close60-touch +0.343 [+0.109,+0.602] | hold-touch +0.457 [-0.100,+0.966]
+stop 3.0% all        touched= 48863 (23.6% of entries) no15mClose24h=11.9% no1hClose24h=18.5%
+   eval + 4h touch=-2.93% | spot-touch -0.002 [-0.016,+0.011] | recheck-touch -0.006 [-0.030,+0.018] | close5-touch +0.008 [-0.016,+0.034] | close15-touch +0.005 [-0.025,+0.038] | close60-touch +0.028 [-0.020,+0.079] | hold-touch +0.054 [-0.020,+0.137]
+   eval +24h touch=-2.93% | spot-touch +0.004 [-0.016,+0.024] | recheck-touch -0.004 [-0.039,+0.034] | close5-touch +0.005 [-0.028,+0.041] | close15-touch +0.007 [-0.035,+0.056] | close60-touch +0.041 [-0.024,+0.116] | hold-touch +0.199 [-0.006,+0.413]
+stop 3.0% 7d<=-10%   touched=  7217 ( 3.5% of entries) no15mClose24h= 9.3% no1hClose24h=16.4%
+   eval + 4h touch=-2.98% | spot-touch +0.012 [-0.020,+0.053] | recheck-touch -0.003 [-0.063,+0.059] | close5-touch +0.020 [-0.033,+0.074] | close15-touch +0.016 [-0.063,+0.098] | close60-touch +0.176 [+0.045,+0.322] | hold-touch +0.416 [+0.179,+0.668]
+   eval +24h touch=-2.98% | spot-touch +0.035 [-0.020,+0.097] | recheck-touch -0.003 [-0.099,+0.098] | close5-touch +0.033 [-0.060,+0.121] | close15-touch +0.009 [-0.104,+0.127] | close60-touch +0.118 [-0.065,+0.319] | hold-touch +0.950 [+0.289,+1.700]
+stop 3.0% -10<7d<10  touched= 36212 (17.5% of entries) no15mClose24h=11.6% no1hClose24h=17.7%
+   eval + 4h touch=-2.94% | spot-touch -0.001 [-0.015,+0.014] | recheck-touch -0.009 [-0.035,+0.015] | close5-touch +0.001 [-0.026,+0.022] | close15-touch -0.004 [-0.040,+0.026] | close60-touch -0.025 [-0.080,+0.018] | hold-touch -0.031 [-0.118,+0.049]
+   eval +24h touch=-2.94% | spot-touch -0.009 [-0.028,+0.010] | recheck-touch -0.034 [-0.065,-0.001] | close5-touch -0.030 [-0.062,+0.003] | close15-touch -0.030 [-0.075,+0.012] | close60-touch -0.040 [-0.107,+0.023] | hold-touch +0.016 [-0.190,+0.225]
+stop 3.0% 7d>=+10%   touched=  5434 ( 2.6% of entries) no15mClose24h=17.6% no1hClose24h=26.8%
+   eval + 4h touch=-2.81% | spot-touch -0.031 [-0.106,+0.029] | recheck-touch +0.011 [-0.105,+0.118] | close5-touch +0.038 [-0.077,+0.141] | close15-touch +0.053 [-0.078,+0.174] | close60-touch +0.180 [+0.024,+0.329] | hold-touch +0.142 [-0.076,+0.336]
+   eval +24h touch=-2.81% | spot-touch +0.049 [-0.062,+0.164] | recheck-touch +0.191 [-0.022,+0.393] | close5-touch +0.201 [+0.003,+0.398] | close15-touch +0.248 [+0.022,+0.441] | close60-touch +0.481 [+0.188,+0.774] | hold-touch +0.420 [-0.267,+1.083]
+stop 4.0% all        touched= 30293 (14.6% of entries) no15mClose24h=11.2% no1hClose24h=18.4%
+   eval + 4h touch=-3.94% | spot-touch -0.025 [-0.043,-0.007] | recheck-touch -0.050 [-0.082,-0.018] | close5-touch -0.013 [-0.046,+0.019] | close15-touch +0.000 [-0.048,+0.040] | close60-touch +0.055 [-0.012,+0.117] | hold-touch +0.160 [+0.048,+0.253]
+   eval +24h touch=-3.94% | spot-touch -0.035 [-0.062,-0.009] | recheck-touch -0.052 [-0.107,-0.002] | close5-touch -0.029 [-0.079,+0.021] | close15-touch -0.010 [-0.078,+0.052] | close60-touch +0.059 [-0.048,+0.157] | hold-touch +0.317 [+0.060,+0.580]
+stop 4.0% 7d<=-10%   touched=  5465 ( 2.6% of entries) no15mClose24h= 9.0% no1hClose24h=17.1%
+   eval + 4h touch=-3.96% | spot-touch -0.048 [-0.080,-0.014] | recheck-touch -0.091 [-0.151,-0.019] | close5-touch -0.026 [-0.102,+0.056] | close15-touch -0.015 [-0.123,+0.107] | close60-touch +0.122 [-0.042,+0.298] | hold-touch +0.547 [+0.282,+0.823]
+   eval +24h touch=-3.96% | spot-touch -0.036 [-0.080,+0.015] | recheck-touch -0.109 [-0.198,-0.000] | close5-touch -0.043 [-0.143,+0.083] | close15-touch -0.017 [-0.167,+0.146] | close60-touch +0.095 [-0.135,+0.374] | hold-touch +1.317 [+0.564,+2.176]
+stop 4.0% -10<7d<10  touched= 21574 (10.4% of entries) no15mClose24h=11.6% no1hClose24h=18.6%
+   eval + 4h touch=-3.95% | spot-touch -0.012 [-0.032,+0.008] | recheck-touch -0.023 [-0.056,+0.011] | close5-touch -0.008 [-0.039,+0.027] | close15-touch +0.012 [-0.031,+0.057] | close60-touch +0.041 [-0.032,+0.118] | hold-touch +0.070 [-0.044,+0.184]
+   eval +24h touch=-3.95% | spot-touch -0.030 [-0.059,-0.002] | recheck-touch -0.022 [-0.084,+0.045] | close5-touch -0.020 [-0.072,+0.041] | close15-touch +0.002 [-0.075,+0.085] | close60-touch +0.046 [-0.070,+0.169] | hold-touch +0.145 [-0.172,+0.463]
+stop 4.0% 7d>=+10%   touched=  3254 ( 1.6% of entries) no15mClose24h=12.5% no1hClose24h=19.3%
+   eval + 4h touch=-3.81% | spot-touch -0.071 [-0.117,-0.018] | recheck-touch -0.154 [-0.246,-0.057] | close5-touch -0.022 [-0.122,+0.084] | close15-touch -0.053 [-0.186,+0.077] | close60-touch +0.035 [-0.149,+0.218] | hold-touch +0.104 [-0.153,+0.375]
+   eval +24h touch=-3.81% | spot-touch -0.061 [-0.145,+0.017] | recheck-touch -0.152 [-0.299,+0.001] | close5-touch -0.065 [-0.194,+0.082] | close15-touch -0.078 [-0.241,+0.081] | close60-touch +0.087 [-0.221,+0.400] | hold-touch -0.220 [-1.226,+0.748]
+   year 2021 stop 3.0% eval +24h: touched= 14531 recheck-touch=+0.011 close5-touch=+0.019 close15-touch=+0.042 close60-touch=+0.113 hold-touch=+0.415
+   year 2022 stop 3.0% eval +24h: touched= 10182 recheck-touch=-0.063 close5-touch=-0.034 close15-touch=-0.082 close60-touch=-0.118 hold-touch=-0.287
+   year 2023 stop 3.0% eval +24h: touched=  4734 recheck-touch=+0.122 close5-touch=+0.138 close15-touch=+0.221 close60-touch=+0.259 hold-touch=+0.617
+   year 2024 stop 3.0% eval +24h: touched=  7439 recheck-touch=+0.039 close5-touch=+0.066 close15-touch=+0.080 close60-touch=+0.221 hold-touch=+0.490
+   year 2025 stop 3.0% eval +24h: touched=  6091 recheck-touch=-0.077 close5-touch=-0.075 close15-touch=-0.116 close60-touch=-0.140 hold-touch=+0.350
+   year 2026 stop 3.0% eval +24h: touched=  5886 recheck-touch=-0.023 close5-touch=-0.060 close15-touch=-0.065 close60-touch=-0.075 hold-touch=-0.353
+
+=== ARBUSDT from 2021-01-01, latency 3m: 128991 entries per stop distance
+stop 2.5% all        touched= 73448 (56.9% of entries) no15mClose24h= 8.8% no1hClose24h=14.5%
+   eval + 4h touch=-2.48% | spot-touch +0.002 [-0.012,+0.015] | recheck-touch +0.010 [-0.013,+0.030] | close5-touch +0.014 [-0.009,+0.035] | close15-touch +0.047 [+0.006,+0.081] | close60-touch +0.044 [-0.014,+0.095] | hold-touch +0.113 [+0.022,+0.197]
+   eval +24h touch=-2.48% | spot-touch -0.032 [-0.049,-0.016] | recheck-touch -0.037 [-0.068,-0.005] | close5-touch -0.023 [-0.053,+0.007] | close15-touch -0.005 [-0.056,+0.043] | close60-touch -0.026 [-0.111,+0.047] | hold-touch +0.095 [-0.148,+0.291]
+stop 2.5% 7d<=-10%   touched= 18001 (14.0% of entries) no15mClose24h= 7.7% no1hClose24h=14.2%
+   eval + 4h touch=-2.52% | spot-touch +0.010 [-0.020,+0.044] | recheck-touch +0.030 [-0.016,+0.082] | close5-touch +0.029 [-0.019,+0.079] | close15-touch +0.091 [+0.024,+0.165] | close60-touch +0.068 [-0.034,+0.186] | hold-touch +0.068 [-0.127,+0.260]
+   eval +24h touch=-2.52% | spot-touch -0.022 [-0.053,+0.009] | recheck-touch -0.020 [-0.080,+0.047] | close5-touch -0.009 [-0.062,+0.053] | close15-touch -0.004 [-0.083,+0.089] | close60-touch -0.009 [-0.175,+0.156] | hold-touch +0.495 [+0.082,+0.958]
+stop 2.5% -10<7d<10  touched= 40253 (31.2% of entries) no15mClose24h= 9.5% no1hClose24h=14.7%
+   eval + 4h touch=-2.47% | spot-touch -0.002 [-0.017,+0.012] | recheck-touch +0.006 [-0.020,+0.032] | close5-touch +0.007 [-0.019,+0.032] | close15-touch +0.019 [-0.036,+0.062] | close60-touch +0.015 [-0.054,+0.084] | hold-touch +0.087 [-0.033,+0.193]
+   eval +24h touch=-2.47% | spot-touch -0.040 [-0.058,-0.020] | recheck-touch -0.045 [-0.077,-0.003] | close5-touch -0.037 [-0.069,-0.000] | close15-touch -0.028 [-0.088,+0.039] | close60-touch -0.076 [-0.173,+0.026] | hold-touch -0.191 [-0.467,+0.108]
+stop 2.5% 7d>=+10%   touched= 15194 (11.8% of entries) no15mClose24h= 8.5% no1hClose24h=14.3%
+   eval + 4h touch=-2.43% | spot-touch +0.001 [-0.026,+0.029] | recheck-touch -0.005 [-0.049,+0.038] | close5-touch +0.014 [-0.034,+0.067] | close15-touch +0.070 [-0.001,+0.159] | close60-touch +0.089 [-0.018,+0.216] | hold-touch +0.232 [+0.065,+0.405]
+   eval +24h touch=-2.43% | spot-touch -0.022 [-0.063,+0.025] | recheck-touch -0.034 [-0.115,+0.047] | close5-touch -0.004 [-0.082,+0.077] | close15-touch +0.054 [-0.055,+0.176] | close60-touch +0.085 [-0.085,+0.283] | hold-touch +0.376 [-0.132,+0.896]
+stop 3.0% all        touched= 63784 (49.4% of entries) no15mClose24h= 9.5% no1hClose24h=15.1%
+   eval + 4h touch=-2.97% | spot-touch +0.006 [-0.009,+0.024] | recheck-touch +0.019 [-0.006,+0.047] | close5-touch +0.028 [+0.003,+0.055] | close15-touch +0.068 [+0.031,+0.113] | close60-touch +0.051 [-0.008,+0.116] | hold-touch +0.143 [+0.047,+0.242]
+   eval +24h touch=-2.97% | spot-touch -0.023 [-0.044,-0.002] | recheck-touch -0.006 [-0.044,+0.038] | close5-touch +0.009 [-0.028,+0.051] | close15-touch +0.039 [-0.020,+0.102] | close60-touch +0.032 [-0.059,+0.133] | hold-touch +0.181 [-0.092,+0.455]
+stop 3.0% 7d<=-10%   touched= 15929 (12.3% of entries) no15mClose24h= 8.6% no1hClose24h=15.0%
+   eval + 4h touch=-3.02% | spot-touch +0.031 [-0.004,+0.068] | recheck-touch +0.050 [-0.002,+0.101] | close5-touch +0.064 [+0.014,+0.110] | close15-touch +0.125 [+0.048,+0.200] | close60-touch +0.089 [-0.032,+0.203] | hold-touch +0.081 [-0.153,+0.291]
+   eval +24h touch=-3.02% | spot-touch -0.002 [-0.040,+0.043] | recheck-touch +0.021 [-0.058,+0.102] | close5-touch +0.045 [-0.031,+0.115] | close15-touch +0.065 [-0.042,+0.165] | close60-touch +0.092 [-0.093,+0.267] | hold-touch +0.636 [+0.066,+1.150]
+stop 3.0% -10<7d<10  touched= 34121 (26.5% of entries) no15mClose24h= 9.9% no1hClose24h=15.1%
+   eval + 4h touch=-2.97% | spot-touch -0.008 [-0.027,+0.009] | recheck-touch +0.011 [-0.020,+0.039] | close5-touch +0.011 [-0.022,+0.042] | close15-touch +0.037 [-0.024,+0.095] | close60-touch +0.017 [-0.073,+0.101] | hold-touch +0.120 [-0.018,+0.253]
+   eval +24h touch=-2.97% | spot-touch -0.042 [-0.070,-0.021] | recheck-touch -0.031 [-0.083,+0.009] | close5-touch -0.022 [-0.071,+0.025] | close15-touch +0.002 [-0.071,+0.079] | close60-touch -0.035 [-0.158,+0.088] | hold-touch -0.154 [-0.492,+0.187]
+stop 3.0% 7d>=+10%   touched= 13734 (10.6% of entries) no15mClose24h= 9.6% no1hClose24h=15.6%
+   eval + 4h touch=-2.91% | spot-touch +0.011 [-0.019,+0.049] | recheck-touch +0.005 [-0.055,+0.071] | close5-touch +0.027 [-0.034,+0.099] | close15-touch +0.081 [-0.006,+0.185] | close60-touch +0.091 [-0.041,+0.244] | hold-touch +0.273 [+0.077,+0.473]
+   eval +24h touch=-2.91% | spot-touch -0.001 [-0.049,+0.055] | recheck-touch +0.023 [-0.073,+0.136] | close5-touch +0.044 [-0.037,+0.161] | close15-touch +0.098 [-0.028,+0.256] | close60-touch +0.129 [-0.057,+0.361] | hold-touch +0.485 [-0.056,+1.022]
+stop 4.0% all        touched= 47355 (36.7% of entries) no15mClose24h=10.5% no1hClose24h=16.2%
+   eval + 4h touch=-3.95% | spot-touch +0.006 [-0.014,+0.023] | recheck-touch +0.025 [-0.008,+0.053] | close5-touch +0.040 [+0.004,+0.071] | close15-touch +0.084 [+0.027,+0.137] | close60-touch +0.060 [-0.021,+0.135] | hold-touch +0.130 [-0.027,+0.256]
+   eval +24h touch=-3.95% | spot-touch -0.005 [-0.035,+0.030] | recheck-touch +0.005 [-0.048,+0.057] | close5-touch +0.044 [-0.012,+0.095] | close15-touch +0.081 [+0.001,+0.156] | close60-touch +0.067 [-0.050,+0.176] | hold-touch +0.314 [-0.006,+0.602]
+stop 4.0% 7d<=-10%   touched= 12126 ( 9.4% of entries) no15mClose24h= 9.0% no1hClose24h=16.0%
+   eval + 4h touch=-4.05% | spot-touch -0.012 [-0.037,+0.017] | recheck-touch +0.001 [-0.048,+0.051] | close5-touch +0.044 [-0.011,+0.100] | close15-touch +0.096 [+0.010,+0.178] | close60-touch +0.085 [-0.040,+0.207] | hold-touch -0.006 [-0.283,+0.268]
+   eval +24h touch=-4.05% | spot-touch +0.003 [-0.051,+0.061] | recheck-touch +0.009 [-0.083,+0.097] | close5-touch +0.073 [-0.013,+0.170] | close15-touch +0.099 [-0.023,+0.213] | close60-touch +0.177 [-0.022,+0.355] | hold-touch +0.935 [+0.386,+1.491]
+stop 4.0% -10<7d<10  touched= 24522 (19.0% of entries) no15mClose24h=11.2% no1hClose24h=16.0%
+   eval + 4h touch=-3.95% | spot-touch +0.000 [-0.023,+0.028] | recheck-touch +0.029 [-0.013,+0.075] | close5-touch +0.025 [-0.027,+0.081] | close15-touch +0.047 [-0.033,+0.129] | close60-touch -0.002 [-0.109,+0.105] | hold-touch +0.087 [-0.064,+0.246]
+   eval +24h touch=-3.95% | spot-touch -0.015 [-0.052,+0.024] | recheck-touch -0.000 [-0.068,+0.069] | close5-touch +0.024 [-0.049,+0.097] | close15-touch +0.040 [-0.060,+0.147] | close60-touch -0.046 [-0.191,+0.103] | hold-touch -0.157 [-0.533,+0.195]
+stop 4.0% 7d>=+10%   touched= 10707 ( 8.3% of entries) no15mClose24h=10.5% no1hClose24h=17.1%
+   eval + 4h touch=-3.86% | spot-touch +0.037 [-0.009,+0.081] | recheck-touch +0.044 [-0.035,+0.121] | close5-touch +0.072 [-0.002,+0.143] | close15-touch +0.153 [+0.046,+0.271] | close60-touch +0.174 [+0.011,+0.336] | hold-touch +0.384 [+0.146,+0.621]
+   eval +24h touch=-3.86% | spot-touch +0.011 [-0.050,+0.078] | recheck-touch +0.012 [-0.103,+0.119] | close5-touch +0.055 [-0.043,+0.157] | close15-touch +0.156 [+0.020,+0.303] | close60-touch +0.203 [-0.024,+0.418] | hold-touch +0.688 [+0.029,+1.300]
+   year 2023 stop 3.0% eval +24h: touched= 10825 recheck-touch=+0.031 close5-touch=+0.066 close15-touch=+0.133 close60-touch=+0.183 hold-touch=+0.574
+   year 2024 stop 3.0% eval +24h: touched= 18623 recheck-touch=-0.016 close5-touch=-0.010 close15-touch=+0.102 close60-touch=+0.127 hold-touch=+0.336
+   year 2025 stop 3.0% eval +24h: touched= 18293 recheck-touch=-0.035 close5-touch=-0.002 close15-touch=-0.018 close60-touch=-0.051 hold-touch=-0.348
+   year 2026 stop 3.0% eval +24h: touched= 16043 recheck-touch=+0.013 close5-touch=+0.006 close15-touch=-0.034 close60-touch=-0.086 hold-touch=+0.339
+
+=== ETHUSDT from 2021-01-01, latency 3m: 206843 entries per stop distance
+stop 2.5% all        touched= 84224 (40.7% of entries) no15mClose24h=10.9% no1hClose24h=16.9%
+   eval + 4h touch=-2.47% | spot-touch -0.003 [-0.016,+0.008] | recheck-touch -0.005 [-0.023,+0.012] | close5-touch +0.006 [-0.014,+0.023] | close15-touch +0.010 [-0.017,+0.033] | close60-touch -0.003 [-0.043,+0.032] | hold-touch -0.010 [-0.077,+0.043]
+   eval +24h touch=-2.47% | spot-touch +0.009 [-0.010,+0.025] | recheck-touch +0.002 [-0.027,+0.031] | close5-touch +0.018 [-0.009,+0.045] | close15-touch +0.022 [-0.016,+0.056] | close60-touch +0.003 [-0.054,+0.060] | hold-touch +0.111 [-0.058,+0.285]
+stop 2.5% 7d<=-10%   touched= 13680 ( 6.6% of entries) no15mClose24h= 7.3% no1hClose24h=13.4%
+   eval + 4h touch=-2.51% | spot-touch -0.022 [-0.053,+0.007] | recheck-touch -0.029 [-0.077,+0.019] | close5-touch -0.024 [-0.069,+0.016] | close15-touch -0.028 [-0.096,+0.034] | close60-touch -0.006 [-0.140,+0.098] | hold-touch -0.027 [-0.246,+0.163]
+   eval +24h touch=-2.51% | spot-touch -0.018 [-0.057,+0.020] | recheck-touch -0.033 [-0.103,+0.033] | close5-touch -0.031 [-0.089,+0.026] | close15-touch -0.044 [-0.137,+0.044] | close60-touch -0.027 [-0.208,+0.137] | hold-touch +0.329 [-0.273,+0.887]
+stop 2.5% -10<7d<10  touched= 56276 (27.2% of entries) no15mClose24h=11.2% no1hClose24h=16.7%
+   eval + 4h touch=-2.49% | spot-touch -0.003 [-0.016,+0.010] | recheck-touch -0.007 [-0.028,+0.013] | close5-touch -0.007 [-0.029,+0.013] | close15-touch -0.007 [-0.040,+0.024] | close60-touch -0.044 [-0.091,-0.000] | hold-touch -0.063 [-0.139,+0.002]
+   eval +24h touch=-2.49% | spot-touch +0.006 [-0.015,+0.028] | recheck-touch -0.002 [-0.036,+0.032] | close5-touch +0.009 [-0.028,+0.045] | close15-touch +0.007 [-0.040,+0.052] | close60-touch -0.045 [-0.118,+0.023] | hold-touch -0.073 [-0.260,+0.111]
+stop 2.5% 7d>=+10%   touched= 14268 ( 6.9% of entries) no15mClose24h=13.0% no1hClose24h=21.1%
+   eval + 4h touch=-2.36% | spot-touch +0.018 [-0.007,+0.041] | recheck-touch +0.027 [-0.023,+0.077] | close5-touch +0.084 [+0.040,+0.130] | close15-touch +0.116 [+0.045,+0.179] | close60-touch +0.161 [+0.070,+0.254] | hold-touch +0.213 [+0.076,+0.349]
+   eval +24h touch=-2.36% | spot-touch +0.045 [-0.000,+0.089] | recheck-touch +0.051 [-0.029,+0.126] | close5-touch +0.099 [+0.025,+0.173] | close15-touch +0.144 [+0.038,+0.232] | close60-touch +0.224 [+0.084,+0.374] | hold-touch +0.624 [+0.217,+1.041]
+stop 3.0% all        touched= 69664 (33.7% of entries) no15mClose24h=10.6% no1hClose24h=16.6%
+   eval + 4h touch=-2.97% | spot-touch -0.013 [-0.024,-0.001] | recheck-touch -0.017 [-0.038,+0.004] | close5-touch +0.000 [-0.019,+0.021] | close15-touch -0.013 [-0.043,+0.015] | close60-touch -0.023 [-0.068,+0.023] | hold-touch -0.015 [-0.086,+0.057]
+   eval +24h touch=-2.97% | spot-touch -0.005 [-0.025,+0.012] | recheck-touch +0.004 [-0.034,+0.041] | close5-touch +0.020 [-0.016,+0.050] | close15-touch +0.015 [-0.039,+0.059] | close60-touch -0.007 [-0.083,+0.059] | hold-touch +0.131 [-0.107,+0.345]
+stop 3.0% 7d<=-10%   touched= 12376 ( 6.0% of entries) no15mClose24h= 7.9% no1hClose24h=14.7%
+   eval + 4h touch=-3.01% | spot-touch -0.029 [-0.058,+0.003] | recheck-touch -0.032 [-0.080,+0.035] | close5-touch -0.025 [-0.070,+0.031] | close15-touch -0.035 [-0.102,+0.041] | close60-touch -0.010 [-0.136,+0.146] | hold-touch +0.014 [-0.185,+0.257]
+   eval +24h touch=-3.01% | spot-touch -0.015 [-0.053,+0.031] | recheck-touch -0.033 [-0.101,+0.049] | close5-touch -0.027 [-0.086,+0.051] | close15-touch -0.034 [-0.127,+0.067] | close60-touch -0.024 [-0.204,+0.166] | hold-touch +0.454 [-0.246,+1.144]
+stop 3.0% -10<7d<10  touched= 45666 (22.1% of entries) no15mClose24h=10.6% no1hClose24h=16.0%
+   eval + 4h touch=-3.00% | spot-touch -0.021 [-0.034,-0.009] | recheck-touch -0.027 [-0.049,-0.006] | close5-touch -0.016 [-0.040,+0.004] | close15-touch -0.041 [-0.075,-0.009] | close60-touch -0.073 [-0.121,-0.020] | hold-touch -0.086 [-0.172,-0.003]
+   eval +24h touch=-3.00% | spot-touch -0.011 [-0.031,+0.007] | recheck-touch +0.001 [-0.036,+0.033] | close5-touch +0.012 [-0.025,+0.046] | close15-touch -0.003 [-0.053,+0.045] | close60-touch -0.055 [-0.127,+0.016] | hold-touch -0.070 [-0.295,+0.126]
+stop 3.0% 7d>=+10%   touched= 11622 ( 5.6% of entries) no15mClose24h=13.6% no1hClose24h=21.3%
+   eval + 4h touch=-2.83% | spot-touch +0.038 [+0.006,+0.066] | recheck-touch +0.038 [-0.017,+0.089] | close5-touch +0.092 [+0.044,+0.142] | close15-touch +0.120 [+0.049,+0.193] | close60-touch +0.158 [+0.051,+0.260] | hold-touch +0.235 [+0.082,+0.374]
+   eval +24h touch=-2.83% | spot-touch +0.033 [-0.015,+0.084] | recheck-touch +0.054 [-0.030,+0.149] | close5-touch +0.098 [+0.016,+0.191] | close15-touch +0.136 [+0.026,+0.253] | close60-touch +0.201 [+0.032,+0.375] | hold-touch +0.579 [+0.059,+1.061]
+stop 4.0% all        touched= 49227 (23.8% of entries) no15mClose24h=11.2% no1hClose24h=17.7%
+   eval + 4h touch=-3.95% | spot-touch -0.012 [-0.032,+0.010] | recheck-touch -0.021 [-0.050,+0.008] | close5-touch +0.007 [-0.022,+0.037] | close15-touch +0.010 [-0.030,+0.050] | close60-touch +0.023 [-0.039,+0.084] | hold-touch +0.055 [-0.041,+0.144]
+   eval +24h touch=-3.95% | spot-touch +0.003 [-0.027,+0.033] | recheck-touch +0.009 [-0.038,+0.060] | close5-touch +0.027 [-0.018,+0.072] | close15-touch +0.035 [-0.024,+0.095] | close60-touch +0.056 [-0.033,+0.144] | hold-touch +0.219 [-0.042,+0.464]
+stop 4.0% 7d<=-10%   touched= 10155 ( 4.9% of entries) no15mClose24h= 9.9% no1hClose24h=17.9%
+   eval + 4h touch=-3.98% | spot-touch -0.014 [-0.047,+0.025] | recheck-touch -0.024 [-0.091,+0.049] | close5-touch -0.004 [-0.068,+0.067] | close15-touch +0.003 [-0.084,+0.093] | close60-touch +0.030 [-0.124,+0.173] | hold-touch +0.101 [-0.160,+0.371]
+   eval +24h touch=-3.98% | spot-touch +0.008 [-0.039,+0.060] | recheck-touch -0.002 [-0.102,+0.101] | close5-touch +0.018 [-0.069,+0.115] | close15-touch +0.034 [-0.106,+0.168] | close60-touch +0.182 [-0.075,+0.415] | hold-touch +0.821 [+0.043,+1.501]
+stop 4.0% -10<7d<10  touched= 31467 (15.2% of entries) no15mClose24h=11.1% no1hClose24h=16.8%
+   eval + 4h touch=-3.98% | spot-touch -0.008 [-0.035,+0.023] | recheck-touch -0.013 [-0.049,+0.025] | close5-touch +0.002 [-0.037,+0.039] | close15-touch -0.000 [-0.046,+0.050] | close60-touch -0.013 [-0.080,+0.059] | hold-touch -0.018 [-0.123,+0.100]
+   eval +24h touch=-3.98% | spot-touch +0.004 [-0.032,+0.039] | recheck-touch +0.017 [-0.041,+0.076] | close5-touch +0.014 [-0.037,+0.066] | close15-touch +0.020 [-0.046,+0.090] | close60-touch -0.013 [-0.110,+0.083] | hold-touch -0.051 [-0.347,+0.229]
+stop 4.0% 7d>=+10%   touched=  7605 ( 3.7% of entries) no15mClose24h=13.5% no1hClose24h=21.3%
+   eval + 4h touch=-3.78% | spot-touch -0.026 [-0.082,+0.024] | recheck-touch -0.050 [-0.134,+0.040] | close5-touch +0.046 [-0.059,+0.138] | close15-touch +0.059 [-0.053,+0.164] | close60-touch +0.163 [-0.005,+0.317] | hold-touch +0.295 [+0.110,+0.488]
+   eval +24h touch=-3.78% | spot-touch -0.008 [-0.084,+0.072] | recheck-touch -0.005 [-0.152,+0.173] | close5-touch +0.090 [-0.063,+0.273] | close15-touch +0.101 [-0.070,+0.288] | close60-touch +0.178 [-0.078,+0.448] | hold-touch +0.534 [-0.067,+1.179]
+   year 2021 stop 3.0% eval +24h: touched= 17150 recheck-touch=+0.051 close5-touch=+0.081 close15-touch=+0.124 close60-touch=+0.195 hold-touch=+0.647
+   year 2022 stop 3.0% eval +24h: touched= 14688 recheck-touch=-0.081 close5-touch=-0.057 close15-touch=-0.119 close60-touch=-0.245 hold-touch=-0.601
+   year 2023 stop 3.0% eval +24h: touched=  5800 recheck-touch=+0.084 close5-touch=+0.145 close15-touch=+0.182 close60-touch=+0.099 hold-touch=+0.782
+   year 2024 stop 3.0% eval +24h: touched= 10364 recheck-touch=+0.028 close5-touch=+0.056 close15-touch=+0.069 close60-touch=+0.186 hold-touch=+0.336
+   year 2025 stop 3.0% eval +24h: touched= 12618 recheck-touch=+0.016 close5-touch=+0.006 close15-touch=-0.017 close60-touch=-0.081 hold-touch=+0.197
+   year 2026 stop 3.0% eval +24h: touched=  9044 recheck-touch=-0.040 close5-touch=-0.076 close15-touch=-0.100 close60-touch=-0.186 hold-touch=-0.399
+
+=== SOLUSDT from 2021-01-01, latency 3m: 206843 entries per stop distance
+stop 2.5% all        touched=113907 (55.1% of entries) no15mClose24h= 8.5% no1hClose24h=14.4%
+   eval + 4h touch=-2.45% | spot-touch +0.006 [-0.006,+0.017] | recheck-touch +0.004 [-0.016,+0.023] | close5-touch +0.020 [-0.001,+0.038] | close15-touch +0.041 [+0.010,+0.071] | close60-touch +0.053 [+0.008,+0.095] | hold-touch +0.120 [+0.045,+0.190]
+   eval +24h touch=-2.45% | spot-touch +0.018 [+0.001,+0.038] | recheck-touch +0.038 [-0.001,+0.072] | close5-touch +0.054 [+0.020,+0.091] | close15-touch +0.080 [+0.032,+0.126] | close60-touch +0.115 [+0.045,+0.180] | hold-touch +0.511 [+0.292,+0.730]
+stop 2.5% 7d<=-10%   touched= 22121 (10.7% of entries) no15mClose24h= 7.1% no1hClose24h=12.9%
+   eval + 4h touch=-2.49% | spot-touch +0.015 [-0.009,+0.040] | recheck-touch +0.020 [-0.023,+0.064] | close5-touch +0.029 [-0.014,+0.071] | close15-touch +0.048 [-0.013,+0.109] | close60-touch +0.085 [-0.008,+0.183] | hold-touch +0.110 [-0.053,+0.296]
+   eval +24h touch=-2.49% | spot-touch +0.030 [-0.007,+0.070] | recheck-touch +0.040 [-0.033,+0.110] | close5-touch +0.046 [-0.013,+0.107] | close15-touch +0.055 [-0.028,+0.143] | close60-touch +0.135 [-0.015,+0.283] | hold-touch +0.352 [-0.279,+0.952]
+stop 2.5% -10<7d<10  touched= 61659 (29.8% of entries) no15mClose24h= 8.6% no1hClose24h=14.1%
+   eval + 4h touch=-2.46% | spot-touch -0.005 [-0.019,+0.011] | recheck-touch -0.012 [-0.035,+0.014] | close5-touch -0.000 [-0.025,+0.028] | close15-touch +0.000 [-0.037,+0.039] | close60-touch -0.034 [-0.082,+0.023] | hold-touch -0.033 [-0.115,+0.052]
+   eval +24h touch=-2.46% | spot-touch -0.013 [-0.033,+0.007] | recheck-touch -0.020 [-0.055,+0.019] | close5-touch +0.002 [-0.035,+0.040] | close15-touch -0.006 [-0.059,+0.043] | close60-touch -0.065 [-0.146,+0.014] | hold-touch +0.042 [-0.170,+0.231]
+stop 2.5% 7d>=+10%   touched= 30127 (14.6% of entries) no15mClose24h= 9.3% no1hClose24h=16.0%
+   eval + 4h touch=-2.41% | spot-touch +0.020 [-0.006,+0.050] | recheck-touch +0.024 [-0.019,+0.064] | close5-touch +0.054 [+0.012,+0.093] | close15-touch +0.118 [+0.055,+0.178] | close60-touch +0.208 [+0.123,+0.301] | hold-touch +0.441 [+0.302,+0.579]
+   eval +24h touch=-2.41% | spot-touch +0.075 [+0.023,+0.129] | recheck-touch +0.156 [+0.062,+0.256] | close5-touch +0.167 [+0.079,+0.253] | close15-touch +0.274 [+0.148,+0.395] | close60-touch +0.469 [+0.291,+0.648] | hold-touch +1.588 [+1.128,+2.082]
+stop 3.0% all        touched= 99345 (48.0% of entries) no15mClose24h= 8.9% no1hClose24h=15.0%
+   eval + 4h touch=-2.94% | spot-touch +0.003 [-0.007,+0.018] | recheck-touch -0.001 [-0.019,+0.025] | close5-touch +0.012 [-0.007,+0.034] | close15-touch +0.050 [+0.020,+0.084] | close60-touch +0.071 [+0.027,+0.119] | hold-touch +0.156 [+0.082,+0.222]
+   eval +24h touch=-2.94% | spot-touch +0.011 [-0.008,+0.032] | recheck-touch +0.030 [-0.004,+0.073] | close5-touch +0.036 [-0.000,+0.075] | close15-touch +0.081 [+0.029,+0.137] | close60-touch +0.128 [+0.050,+0.204] | hold-touch +0.565 [+0.332,+0.800]
+stop 3.0% 7d<=-10%   touched= 19859 ( 9.6% of entries) no15mClose24h= 7.2% no1hClose24h=13.4%
+   eval + 4h touch=-2.99% | spot-touch +0.004 [-0.020,+0.030] | recheck-touch -0.003 [-0.053,+0.042] | close5-touch +0.002 [-0.042,+0.039] | close15-touch +0.050 [-0.025,+0.115] | close60-touch +0.073 [-0.025,+0.170] | hold-touch +0.108 [-0.088,+0.285]
+   eval +24h touch=-2.99% | spot-touch +0.008 [-0.028,+0.046] | recheck-touch -0.003 [-0.063,+0.060] | close5-touch +0.009 [-0.046,+0.068] | close15-touch +0.049 [-0.041,+0.139] | close60-touch +0.118 [-0.025,+0.270] | hold-touch +0.346 [-0.316,+0.997]
+stop 3.0% -10<7d<10  touched= 52543 (25.4% of entries) no15mClose24h= 9.1% no1hClose24h=14.7%
+   eval + 4h touch=-2.96% | spot-touch -0.006 [-0.022,+0.012] | recheck-touch -0.011 [-0.036,+0.017] | close5-touch -0.013 [-0.041,+0.015] | close15-touch -0.000 [-0.042,+0.044] | close60-touch -0.021 [-0.073,+0.039] | hold-touch -0.018 [-0.109,+0.081]
+   eval +24h touch=-2.96% | spot-touch -0.019 [-0.037,+0.004] | recheck-touch -0.008 [-0.048,+0.037] | close5-touch -0.012 [-0.051,+0.031] | close15-touch -0.001 [-0.065,+0.059] | close60-touch -0.050 [-0.126,+0.036] | hold-touch +0.089 [-0.164,+0.360]
+stop 3.0% 7d>=+10%   touched= 26943 (13.0% of entries) no15mClose24h= 9.7% no1hClose24h=16.6%
+   eval + 4h touch=-2.89% | spot-touch +0.021 [-0.005,+0.047] | recheck-touch +0.022 [-0.025,+0.069] | close5-touch +0.067 [+0.021,+0.107] | close15-touch +0.150 [+0.085,+0.207] | close60-touch +0.250 [+0.150,+0.345] | hold-touch +0.531 [+0.382,+0.671]
+   eval +24h touch=-2.89% | spot-touch +0.070 [+0.018,+0.117] | recheck-touch +0.128 [+0.035,+0.220] | close5-touch +0.149 [+0.059,+0.237] | close15-touch +0.264 [+0.143,+0.383] | close60-touch +0.484 [+0.314,+0.679] | hold-touch +1.654 [+1.178,+2.162]
+stop 4.0% all        touched= 75484 (36.5% of entries) no15mClose24h= 9.2% no1hClose24h=15.1%
+   eval + 4h touch=-3.92% | spot-touch +0.005 [-0.012,+0.025] | recheck-touch -0.005 [-0.034,+0.024] | close5-touch +0.017 [-0.013,+0.047] | close15-touch +0.066 [+0.028,+0.109] | close60-touch +0.109 [+0.049,+0.169] | hold-touch +0.251 [+0.143,+0.347]
+   eval +24h touch=-3.92% | spot-touch +0.030 [+0.004,+0.061] | recheck-touch +0.036 [-0.009,+0.084] | close5-touch +0.051 [+0.007,+0.099] | close15-touch +0.097 [+0.035,+0.161] | close60-touch +0.152 [+0.066,+0.244] | hold-touch +0.743 [+0.422,+1.059]
+stop 4.0% 7d<=-10%   touched= 16217 ( 7.8% of entries) no15mClose24h= 7.8% no1hClose24h=13.6%
+   eval + 4h touch=-3.95% | spot-touch -0.008 [-0.040,+0.031] | recheck-touch -0.029 [-0.082,+0.041] | close5-touch -0.004 [-0.051,+0.058] | close15-touch +0.038 [-0.033,+0.123] | close60-touch +0.084 [-0.035,+0.209] | hold-touch +0.172 [-0.045,+0.396]
+   eval +24h touch=-3.95% | spot-touch +0.010 [-0.040,+0.072] | recheck-touch -0.015 [-0.098,+0.091] | close5-touch +0.011 [-0.067,+0.094] | close15-touch +0.032 [-0.072,+0.149] | close60-touch +0.132 [-0.029,+0.312] | hold-touch +0.531 [-0.274,+1.226]
+stop 4.0% -10<7d<10  touched= 37915 (18.3% of entries) no15mClose24h= 9.0% no1hClose24h=14.1%
+   eval + 4h touch=-3.95% | spot-touch +0.000 [-0.022,+0.028] | recheck-touch -0.012 [-0.047,+0.025] | close5-touch -0.012 [-0.050,+0.029] | close15-touch +0.007 [-0.041,+0.065] | close60-touch -0.003 [-0.074,+0.073] | hold-touch +0.036 [-0.076,+0.164]
+   eval +24h touch=-3.95% | spot-touch +0.001 [-0.033,+0.038] | recheck-touch -0.019 [-0.072,+0.044] | close5-touch -0.018 [-0.073,+0.042] | close15-touch -0.032 [-0.101,+0.046] | close60-touch -0.098 [-0.193,+0.015] | hold-touch +0.183 [-0.145,+0.507]
+stop 4.0% 7d>=+10%   touched= 21352 (10.3% of entries) no15mClose24h=10.8% no1hClose24h=18.1%
+   eval + 4h touch=-3.85% | spot-touch +0.023 [-0.014,+0.059] | recheck-touch +0.026 [-0.040,+0.094] | close5-touch +0.083 [+0.026,+0.145] | close15-touch +0.192 [+0.104,+0.286] | close60-touch +0.327 [+0.206,+0.451] | hold-touch +0.693 [+0.499,+0.868]
+   eval +24h touch=-3.85% | spot-touch +0.096 [+0.028,+0.157] | recheck-touch +0.174 [+0.046,+0.293] | close5-touch +0.206 [+0.099,+0.311] | close15-touch +0.376 [+0.220,+0.537] | close60-touch +0.610 [+0.399,+0.833] | hold-touch +1.898 [+1.347,+2.404]
+   year 2021 stop 3.0% eval +24h: touched= 22588 recheck-touch=+0.122 close5-touch=+0.106 close15-touch=+0.290 close60-touch=+0.522 hold-touch=+2.072
+   year 2022 stop 3.0% eval +24h: touched= 19489 recheck-touch=-0.029 close5-touch=-0.003 close15-touch=-0.042 close60-touch=-0.195 hold-touch=-0.693
+   year 2023 stop 3.0% eval +24h: touched= 15419 recheck-touch=+0.141 close5-touch=+0.165 close15-touch=+0.157 close60-touch=+0.253 hold-touch=+0.958
+   year 2024 stop 3.0% eval +24h: touched= 16317 recheck-touch=+0.008 close5-touch=+0.018 close15-touch=+0.086 close60-touch=+0.199 hold-touch=+0.688
+   year 2025 stop 3.0% eval +24h: touched= 15045 recheck-touch=-0.078 close5-touch=-0.045 close15-touch=-0.068 close60-touch=-0.071 hold-touch=-0.077
+   year 2026 stop 3.0% eval +24h: touched= 10487 recheck-touch=-0.033 close5-touch=-0.089 close15-touch=-0.046 close60-touch=-0.125 hold-touch=-0.191
