@@ -500,7 +500,11 @@ def _evaluate_delta_gate_trade_plans(
         if not pl_is_resting and stored_status in ("INVALIDATED", "TARGET_HIT"):
             pl_status = stored_status
         elif spot_px is not None and (inv_px is not None or tgt_px is not None):
-            pl_status = evaluate_trade_plan_status(pl_side, spot_px, inv_px, tgt_px, is_resting=pl_is_resting)
+            # A filled plan that needs a closed bar is invalidated by the snapshot's status, never by the spot here.
+            pl_status = evaluate_trade_plan_status(
+                pl_side, spot_px, inv_px, tgt_px, is_resting=pl_is_resting,
+                invalidation_close_min=pl.get("invalidation_close_min"),
+            )
         else:
             pl_status = stored_status or "ACTIVE"
         pl_key = f"{pl_ven}:{pl_sym}:{pl_side}"

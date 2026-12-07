@@ -1796,6 +1796,11 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                 verified_open_symbols=eff_verified_symbols,
             )) is not None:
                 snapshot.portfolio_summary["last_cycle_execution_status"] = last_exec_status
+            try:
+                cb_cfg = parse_intent_circuit_breaker_config(load_key_value_conf(workspace_dir))
+            except Exception:
+                cb_cfg = {}
+            plan_close_min = cb_cfg.get("plan_invalidation_close_min")
             if active_plans_out := summarize_active_ai_trade_plans(
                 intents_data,
                 scope,
@@ -1808,10 +1813,10 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                 verified_open_venues=eff_verified_venues,
                 verified_open_symbols=eff_verified_symbols,
                 price_bars_by_symbol=price_bars_by_symbol,
+                invalidation_close_min=plan_close_min,
             ):
                 snapshot.portfolio_summary["active_ai_trade_plans"] = active_plans_out
             try:
-                cb_cfg = parse_intent_circuit_breaker_config(load_key_value_conf(workspace_dir))
                 sc_prices = build_intent_live_price_map(
                     snapshot.prices_and_trends,
                     snapshot.portfolio_summary.get("tradable_positions"),
@@ -1840,6 +1845,7 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                     scope=scope,
                     newly_resolved_out=newly_resolved_plans,
                     fee_resolver=sc_fee_resolver,
+                    invalidation_close_min=plan_close_min,
                 )
                 if ai_cal.get("filled_total", 0) > 0 or ai_cal.get("venue_tca"):
                     snapshot.portfolio_summary["ai_calibration_feedback"] = ai_cal

@@ -319,6 +319,7 @@ from core.time_market import (  # noqa: E402
     timestampToTime,
     us_market_early_close_name,
     us_market_holiday_name,
+    us_rth_open_age_min,
 )
 from core.clock_sync import (  # noqa: E402
     ChronyOsClockProbe,

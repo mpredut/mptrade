@@ -173,6 +173,18 @@ def is_us_rth_open(now_ts: float | None = None) -> bool:
     return resolve_us_equity_session_state(now_ts) == "REGULAR"
 
 
+def us_rth_open_age_min(now_ts: float | None = None) -> float | None:
+    """Return minutes since today's US cash open (09:30 America/New_York) while the regular session is open, else ``None``."""
+    ts = resolve_now_ts(now_ts)
+    if not is_us_rth_open(ts):
+        return None
+    ny_dt = datetime.fromtimestamp(ts, tz=ET)
+    opened = ny_dt.replace(
+        hour=US_EQUITY_RTH_OPEN_ET.hour, minute=US_EQUITY_RTH_OPEN_ET.minute, second=0, microsecond=0
+    )
+    return (ny_dt - opened).total_seconds() / 60.0
+
+
 def is_us_extended_hours_open(now_ts: float | None = None) -> bool:
     """Return True if US equities extended trading hours (04:00-09:30 or 16:00-20:00 America/New_York, Mon-Fri) are open."""
     return resolve_us_equity_session_state(now_ts) in ("PRE", "POST")

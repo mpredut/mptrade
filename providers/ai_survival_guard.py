@@ -47,6 +47,7 @@ from .ai_circuit_breaker import (
     DEFAULT_SCORECARD_MAX_LOSS_STREAK,
     DEFAULT_SCORECARD_WINDOW_TRADES,
     DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
+    DEFAULT_STOP_LOSS_US_OPEN_GRACE_MIN,
     DEFAULT_TARGET_EV_FEE_MULT,
     DEFAULT_XSTOCK_SELL_COOLDOWN_HOURS,
     DEFAULT_XSTOCK_SELL_CRASH_MIN_CONFIDENCE,
@@ -892,9 +893,15 @@ def evaluate_ai_stop_loss_deferral(
     owner_entry_grace_min: Optional[Mapping[str, float]] = None,
     vel_5m: Optional[float] = None,
     margin_pct: Optional[float] = None,
+    us_open_age_min: Optional[float] = None,
+    us_open_grace_min: float = DEFAULT_STOP_LOSS_US_OPEN_GRACE_MIN,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Pure deferral verdict for a by=AI stop-loss (a SELL below the profit gate). Returns ``(allowed, reason, metrics)``.
 
+    - US cash open: no stop-loss in the first ``us_open_grace_min`` minutes after 09:30 New York
+      (``us_open_age_min`` is the time since that open, None outside the regular session). The opening flush
+      often reverses: on 2021-2026 one-minute data a fall of 2% or more that ended inside the first 15 minutes
+      was followed by +0.1% to +0.3% one hour later on BTC, ETH, SOL, ARB and TAO (owner's rule, 7 Dec 2026).
     - Bot-entry grace: a position a bot bought less than ``bot_entry_grace_min`` ago is the bot's to manage.
       Right after a drawdown buy "structure broken" is always true, so an immediate stop only sells the low.
       ``owner_buys`` holds the latest BUY of each bot owner with its own grace in ``owner_entry_grace_min``
@@ -905,6 +912,15 @@ def evaluate_ai_stop_loss_deferral(
     Missing or stale inputs never defer: an exit is not blocked by a failed read.
     """
     metrics: dict[str, Any] = {}
+    open_age = safe_nonneg_float(us_open_age_min, default=None)
+    open_grace = safe_nonneg_float(us_open_grace_min, default=DEFAULT_STOP_LOSS_US_OPEN_GRACE_MIN)
+    if open_age is not None and open_age < open_grace:
+        metrics.update(us_open_age_min=round(open_age, 1), us_open_grace_min=open_grace)
+        return (
+            False,
+            f"ai_stop_loss_us_open_grace({symbol}@{venue}: US cash open {open_age:.1f}m ago < {open_grace:g}m)",
+            metrics,
+        )
     graces = [(None, recent_bot_buy, safe_nonneg_float(bot_entry_grace_min, default=DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN))]
     graces += [
         (owner, buy, safe_nonneg_float((owner_entry_grace_min or {}).get(owner), default=0.0))
@@ -2185,8 +2201,12 @@ def evaluate_filled_trade_plans(
     newly_resolved_out: Optional[dict[str, str]] = None,
     row_outcomes_out: Optional[list[dict[str, Any]]] = None,
     now_ts: Optional[float] = None,
+    invalidation_close_min: Any = 0.0,
 ) -> tuple[dict[str, int], dict[str, dict[str, int]], int]:
-    """Evaluate every filled intent with a trade plan against frozen status, chronological bars, subsequent fills, and live spot."""
+    """Evaluate every filled intent with a trade plan against frozen status, chronological bars, subsequent fills, and live spot.
+
+    ``invalidation_close_min`` is the bar whose close invalidates a plan on the price path (0 = a touch does).
+    """
     prices_map = live_prices if isinstance(live_prices, Mapping) else {}
     eff_now = resolve_now_ts(now_ts)
     empty_side = lambda: {"TARGET_HIT": 0, "INVALIDATED": 0, "CLOSED_EARLY": 0, "ACTIVE": 0}
@@ -2229,6 +2249,7 @@ def evaluate_filled_trade_plans(
                             end_ts=nxt_ts if nxt_ts > prev_ts else None,
                             price_bars=sym_bars,
                             check_spot=False,
+                            invalidation_close_min=invalidation_close_min,
                         )
                         if path_st in ("TARGET_HIT", "INVALIDATED"):
                             final_st = path_st
@@ -2260,6 +2281,7 @@ def evaluate_filled_trade_plans(
                         end_ts=eff_now + 60.0,
                         price_bars=sym_bars,
                         check_spot=(spot_px_cached is not None and spot_px_cached > 0.0),
+                        invalidation_close_min=invalidation_close_min,
                     )
                     final_st = st if st in ("TARGET_HIT", "INVALIDATED", "ACTIVE") else "ACTIVE"
                     if final_st in ("TARGET_HIT", "INVALIDATED"):
@@ -2293,6 +2315,7 @@ def evaluate_filled_trade_plans(
                             end_ts=hor_end_ts,
                             price_bars=sym_bars,
                             check_spot=(in_win and sp is not None and sp > 0.0),
+                            invalidation_close_min=invalidation_close_min,
                         )
                         within_hor_st = h_st if h_st in ("TARGET_HIT", "INVALIDATED") else ("EXPIRED" if eff_now > hor_end_ts else "ACTIVE")
                     elif final_st in ("TARGET_HIT", "INVALIDATED") and (resolved_ts is None or resolved_ts <= hor_end_ts):
@@ -2318,6 +2341,7 @@ def evaluate_ai_calibration_feedback(
     scope: str = "all",
     newly_resolved_out: Optional[dict[str, str]] = None,
     fee_resolver: Optional[Callable[[str, str, str], Optional[float]]] = None,
+    invalidation_close_min: Any = 0.0,
 ) -> dict[str, Any]:
     """Compute 0ms closed-loop BUY/SELL trade-plan calibration and per-venue execution TCA for Section 3C."""
     eff_now = resolve_now_ts(now_ts)
@@ -2417,6 +2441,7 @@ def evaluate_ai_calibration_feedback(
         price_bars_by_symbol=price_bars_by_symbol,
         newly_resolved_out=newly_resolved_out,
         now_ts=eff_now,
+        invalidation_close_min=invalidation_close_min,
     )
     resolved_n = status_counts["TARGET_HIT"] + status_counts["INVALIDATED"]
     hit_rate = round((status_counts["TARGET_HIT"] / resolved_n) * 100.0, 1) if resolved_n > 0 else None

@@ -96,6 +96,7 @@ _ACTIVE_PLAN_SPOT_RE = re.compile(r"\bspot=([0-9.]+)")
 _ACTIVE_PLAN_TGT_RE = re.compile(r"\btarget=([0-9.]+)(?:\s*\(([+-]?[0-9.]+)%\s*(vs_spot|vs_limit)\))?")
 _ACTIVE_PLAN_INV_RE = re.compile(r"\binvalidation=([0-9.]+)(?:\s*\(([+-]?[0-9.]+)%\s*(vs_spot|vs_limit)\))?")
 _ACTIVE_PLAN_RR_RE = re.compile(r"\bRR(?:@(spot|limit))?=([0-9.]+)x\b")
+_ACTIVE_PLAN_UNCONFIRMED_RE = re.compile(r"\bno_[0-9.]+m_close_beyond\b")
 _VENUE_CASH_BD_RE = re.compile(r"\b([a-z0-9_]+)\s+([A-Z]+)=\$([0-9,]+\.?\d*)\s*\(([^)]+)\)")
 _VENUE_FREE_CASH_ITEM_RE = re.compile(r"\b([a-z0-9_]+)\s+[A-Z]+=\$([0-9,]+\.?\d*)")
 _VENUE_LOCKED_QUOTE_RE = re.compile(r"\[locked_quote_usd=\$([0-9,]+\.?\d*)\]")
@@ -2190,11 +2191,13 @@ def audit_rendered_prompt_text(
                     )
                 )
         if not is_resting_p and "[ACTIVE]" in body_p and spot_p is not None:
+            # A plan that needs a closed bar stays ACTIVE through a wick; the line says so and that is no breach.
+            inv_chk = None if _ACTIVE_PLAN_UNCONFIRMED_RE.search(body_p) else inv_p
             breached_buy = side_p == "BUY" and (
-                (inv_p is not None and spot_p < inv_p * 0.999) or (tgt_p is not None and spot_p > tgt_p * 1.001)
+                (inv_chk is not None and spot_p < inv_chk * 0.999) or (tgt_p is not None and spot_p > tgt_p * 1.001)
             )
             breached_sell = side_p == "SELL" and (
-                (inv_p is not None and spot_p > inv_p * 1.001) or (tgt_p is not None and spot_p < tgt_p * 0.999)
+                (inv_chk is not None and spot_p > inv_chk * 1.001) or (tgt_p is not None and spot_p < tgt_p * 0.999)
             )
             if breached_buy or breached_sell:
                 violations.append(

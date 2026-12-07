@@ -273,7 +273,9 @@ def _isolate_binance_rest_credentials(_isolation_patch):
 def _ai_guard_lanes_off_by_default(_isolation_patch):
     """Gateway tests drive mock instruments and predate the two-lane AI policy: keep the guarded/override
     lanes and the per-symbol risk budget off unless a test turns them on (``gw.guard_override_min_confidence``,
-    ``gw.risk_budget_nav_pct``). The live order_guard.conf values are asserted by the config snapshot tests."""
+    ``gw.risk_budget_nav_pct``). The stop-loss grace after the US cash open reads the wall clock, so it is off
+    as well unless a test sets ``gw.stop_loss_us_open_grace_min``: a stop-loss test must pass at any hour.
+    The live order_guard.conf values are asserted by the config snapshot tests."""
     import orchestratorTrade.autonomous_intent_gateway as gw_mod
 
     real_parse = gw_mod.parse_intent_circuit_breaker_config
@@ -282,6 +284,7 @@ def _ai_guard_lanes_off_by_default(_isolation_patch):
         cfg = real_parse(conf)
         cfg["guard_override_min_confidence"] = 0.0
         cfg["risk_budget_nav_pct"] = 0.0
+        cfg["stop_loss_us_open_grace_min"] = 0.0
         return cfg
 
     _isolation_patch.setattr(gw_mod, "parse_intent_circuit_breaker_config", _parse_without_lanes)

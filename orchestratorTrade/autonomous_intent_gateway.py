@@ -57,6 +57,7 @@ from botcore import (
     safe_nonneg_float,
     safe_pos_float,
     split_csv,
+    us_rth_open_age_min,
 )
 from cachetrend import CacheShortTrendManager
 from cachepaths import (
@@ -101,6 +102,7 @@ from providers.ai_circuit_breaker import (
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
     DEFAULT_RISK_BUDGET_NAV_PCT,
     DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
+    DEFAULT_STOP_LOSS_US_OPEN_GRACE_MIN,
     DEFAULT_SCORECARD_COOLDOWN_HOURS,
     DEFAULT_SCORECARD_MAX_LOSS_STREAK,
     DEFAULT_SCORECARD_WINDOW_TRADES,
@@ -261,6 +263,7 @@ class AutonomousIntentGateway:
         self.risk_budget_nav_pct: float = cb_cfg["risk_budget_nav_pct"]
         self.stop_loss_bot_entry_grace_min: float = cb_cfg["stop_loss_bot_entry_grace_min"]
         self.stop_loss_owner_entry_grace_min: Dict[str, float] = cb_cfg["stop_loss_owner_entry_grace_min"]
+        self.stop_loss_us_open_grace_min: float = cb_cfg["stop_loss_us_open_grace_min"]
         self.scorecard_window_trades: int = cb_cfg["scorecard_window_trades"]
         self.scorecard_max_loss_streak: int = cb_cfg["scorecard_max_loss_streak"]
         self.scorecard_cooldown_hours: float = cb_cfg["scorecard_cooldown_hours"]
@@ -1595,6 +1598,7 @@ class AutonomousIntentGateway:
                 except Exception:
                     margin_pct = None
                 owner_grace_min = getattr(self, "stop_loss_owner_entry_grace_min", {})
+                us_open_grace_min = getattr(self, "stop_loss_us_open_grace_min", DEFAULT_STOP_LOSS_US_OPEN_GRACE_MIN)
                 sl_ok, sl_reason, sl_metrics = evaluate_ai_stop_loss_deferral(
                     symbol=symbol,
                     venue=venue,
@@ -1617,6 +1621,8 @@ class AutonomousIntentGateway:
                     owner_entry_grace_min=owner_grace_min,
                     vel_5m=vel_5m,
                     margin_pct=margin_pct,
+                    us_open_age_min=us_rth_open_age_min(now_ts) if us_open_grace_min > 0.0 else None,
+                    us_open_grace_min=us_open_grace_min,
                 )
                 if not sl_ok:
                     return _block(sl_reason, sl_metrics)

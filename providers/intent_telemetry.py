@@ -902,14 +902,22 @@ def evaluate_trade_plan_status(
     target_px: Optional[float],
     *,
     is_resting: bool = False,
+    invalidation_close_min: Any = 0.0,
 ) -> str:
-    """Evaluate live status ('ACTIVE' | 'TARGET_HIT' | 'INVALIDATED') of a structured AI trade plan."""
+    """Evaluate live status ('ACTIVE' | 'TARGET_HIT' | 'INVALIDATED') of a structured AI trade plan from the spot price.
+
+    With ``invalidation_close_min`` set, the spot does not invalidate a filled plan: that takes a closed bar of
+    that length beyond ``invalidation_px`` (see ``evaluate_trade_plan_path_status``). A resting plan is still
+    invalidated by a touch.
+    """
     s_norm = (clean_upper_scalar(side) or "").strip()
     px = safe_pos_float(spot_px, default=None)
     inv = safe_pos_float(invalidation_px, default=None)
     tgt = safe_pos_float(target_px, default=None)
     if px is None or s_norm not in ("BUY", "SELL"):
         return "ACTIVE"
+    if not is_resting and safe_pos_float(invalidation_close_min, default=None) is not None:
+        inv = None
     if s_norm == "BUY":
         if inv is not None and px <= inv:
             return "INVALIDATED"
@@ -967,6 +975,15 @@ def resolve_symbol_price_bars(
 TERMINAL_TRADE_PLAN_STATUSES: frozenset[str] = frozenset({"TARGET_HIT", "INVALIDATED", "CLOSED_EARLY"})
 
 
+def _is_beyond_invalidation(side: str, px: float, invalidation_px: Optional[float], *, touch: bool = False) -> bool:
+    """True when ``px`` is beyond the plan's invalidation (under it for a BUY, over it for a SELL); ``touch`` counts the level itself."""
+    if invalidation_px is None:
+        return False
+    if side == "BUY":
+        return px <= invalidation_px if touch else px < invalidation_px
+    return px >= invalidation_px if touch else px > invalidation_px
+
+
 def extract_frozen_trade_plan_status(item: Any) -> str:
     """Return persisted terminal trade-plan status (TARGET_HIT / INVALIDATED / CLOSED_EARLY) or empty string."""
     if not isinstance(item, Mapping):
@@ -986,24 +1003,35 @@ def evaluate_trade_plan_path_status(
     price_bars: Optional[Sequence[Any]] = None,
     is_resting: bool = False,
     check_spot: bool = True,
+    invalidation_close_min: Any = 0.0,
 ) -> str:
     """Evaluate chronological trade-plan status over ``(start_ts, end_ts]`` bars before checking live ``spot_px``.
 
     Prevents already-resolved plans from resurrecting as ``ACTIVE`` after price rebounds back into the
     ``[target_px, invalidation_px]`` band, while avoiding pre-fill wick contamination on bars straddling ``start_ts``.
+
+    With ``invalidation_close_min`` set, a filled plan is invalidated only by a closed bar of that length beyond
+    ``invalidation_px`` (the playbook's "stop out on a close"), not by a wick or a tick: the rows are grouped into
+    clock-aligned buckets and the last price of a bucket is its close once a later row, or the bar that ends the
+    bucket, has arrived. The target stays a touch. Without any price rows the spot decides, as before.
     """
     s_norm = (clean_upper_scalar(side) or "").strip()
     inv = safe_pos_float(invalidation_px, default=None)
     tgt = safe_pos_float(target_px, default=None)
     if s_norm not in ("BUY", "SELL") or (inv is None and tgt is None):
         return "ACTIVE"
+    close_sec = (safe_pos_float(invalidation_close_min, default=None) or 0.0) * 60.0
+    spot_close_min = 0.0
     if price_bars and not is_resting:
         parsed: list[tuple[float, float, float, float, bool]] = []
         for row in price_bars:
             if (bar := _extract_price_bar_ts_hi_lo(row)) is not None:
                 parsed.append(bar)
         parsed.sort(key=lambda b: b[0])
+        if parsed:
+            spot_close_min = close_sec / 60.0
         prev_ts: Optional[float] = None
+        bucket: Optional[tuple[int, float, bool]] = None  # (clock bucket, its last price, that row ends the bucket)
         for bt, c_v, hi_v, lo_v, has_hl in parsed:
             bar_span = 0.0
             if has_hl:
@@ -1017,18 +1045,21 @@ def evaluate_trade_plan_path_status(
             use_hl = has_hl and (start_ts <= 0.0 or (bt - bar_span) >= start_ts)
             eff_hi = hi_v if use_hl else c_v
             eff_lo = lo_v if use_hl else c_v
-            if s_norm == "BUY":
-                if inv is not None and eff_lo <= inv:
+            if close_sec > 0.0:
+                b_key = math.floor(bt / close_sec)
+                if bucket is not None and b_key > bucket[0] and _is_beyond_invalidation(s_norm, bucket[1], inv):
                     return "INVALIDATED"
-                if tgt is not None and eff_hi >= tgt:
-                    return "TARGET_HIT"
-            else:
-                if inv is not None and eff_hi >= inv:
-                    return "INVALIDATED"
-                if tgt is not None and eff_lo <= tgt:
-                    return "TARGET_HIT"
+                bucket = (b_key, c_v, has_hl and bt + 1.0 >= (b_key + 1) * close_sec)
+            elif _is_beyond_invalidation(s_norm, eff_lo if s_norm == "BUY" else eff_hi, inv, touch=True):
+                return "INVALIDATED"
+            if tgt is not None and (eff_hi >= tgt if s_norm == "BUY" else eff_lo <= tgt):
+                return "TARGET_HIT"
+        if bucket is not None and bucket[2] and _is_beyond_invalidation(s_norm, bucket[1], inv):
+            return "INVALIDATED"
     if check_spot:
-        return evaluate_trade_plan_status(s_norm, spot_px, inv, tgt, is_resting=is_resting)
+        return evaluate_trade_plan_status(
+            s_norm, spot_px, inv, tgt, is_resting=is_resting, invalidation_close_min=spot_close_min
+        )
     return "ACTIVE"
 
 
@@ -1046,11 +1077,14 @@ def summarize_active_ai_trade_plans(
     verified_open_symbols: Optional[Any] = None,
     price_bars_by_symbol: Optional[Mapping[str, Sequence[Any]]] = None,
     max_age_days: float = 14.0,
+    invalidation_close_min: Any = 0.0,
 ) -> list[dict[str, Any]]:
     """Build compact persistent exit/invalidation memory for active executed/resting AI trade plans.
 
     Retains at most one latest active plan per ``(venue, symbol)``, clearing superseded plans on
     newer AI actions or exited spot positions so structured exit memory survives ``/compact``.
+    ``invalidation_close_min`` is the bar whose close invalidates a filled plan (0 = a touch does); each filled
+    plan record carries it so the readers of the snapshot judge the spot by the same rule.
     """
     scoped_intents = _filter_intents_by_scope(intents_data, scope)
     if not scoped_intents:
@@ -1211,6 +1245,7 @@ def summarize_active_ai_trade_plans(
                 end_ts=eff_now + 60.0,
                 price_bars=sym_bars,
                 is_resting=is_resting,
+                invalidation_close_min=invalidation_close_min,
             )
         if (
             side == "SELL"
@@ -1239,6 +1274,8 @@ def summarize_active_ai_trade_plans(
         }
         if is_resting and det.get("order_id"):
             plan_rec["order_id"] = str(det["order_id"])
+        if not is_resting and (close_min := safe_pos_float(invalidation_close_min, default=None)) is not None:
+            plan_rec["invalidation_close_min"] = close_min
         if entry_px is not None:
             plan_rec["entry_px"] = round(entry_px, 6)
         if spot_px is not None:

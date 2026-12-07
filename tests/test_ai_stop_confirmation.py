@@ -1,0 +1,264 @@
+"""A filled AI trade plan is invalidated by a closed bar, not by a wick, and no by=AI stop-loss goes out right after the US cash open.
+
+The price path is the TAOUSDC sequence of 7 Dec 2026: a BUY at 158.40 with the stop at 152.20, a touch of the
+stop at 16:27 EET, a wick to 151.40 at the US cash open (16:30-16:32) and a 15-minute close at 153.05.
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime
+from unittest.mock import patch
+
+import pytest
+
+from botcore import ET, load_key_value_conf, us_rth_open_age_min
+from intelligence.sentiment.evaluators.prompt_invariants_evaluator import audit_rendered_prompt_text
+from orchestratorOS.supervisor.crypto_executor_delta_gate import _evaluate_delta_gate_trade_plans
+from orchestratorOS.supervisor.prompt_formatters import (
+    _format_crypto_supervisor_rules,
+    _format_equity_supervisor_rules,
+)
+from orchestratorOS.supervisor.prompt_sections import _format_portfolio_section
+from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
+from providers.ai_circuit_breaker import parse_intent_circuit_breaker_config
+from providers.ai_survival_guard import evaluate_ai_calibration_feedback, evaluate_ai_stop_loss_deferral
+from providers.intent_state import extract_intent_notional
+from providers.intent_telemetry import (
+    evaluate_trade_plan_path_status,
+    evaluate_trade_plan_status,
+    summarize_active_ai_trade_plans,
+)
+from tests.test_autonomous_intent_gateway import _lane_intent, _make_mock_inst, temp_workspace  # noqa: F401
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+T_OPEN = 1_796_653_800.0  # 2026-12-07 16:30:00 EET = 09:30:00 New York, a 15-minute boundary
+T_FILL = T_OPEN - 5 * 3600.0
+INV, TGT = 152.2, 172.0
+
+
+def _bar(end_offset_s: float, close: float, high: float, low: float) -> list:
+    """A 5-minute OHLC row as the 24h cache stores it: ``[close_ts_ms, close, volume, high, low]``."""
+    return [int((T_OPEN + end_offset_s) * 1000) - 1, close, 100.0, high, low]
+
+
+WICK_BARS = [
+    _bar(-300.0, 153.00, 153.40, 152.70),  # 16:20-16:25
+    _bar(0.0, 152.55, 152.90, 152.20),     # 16:25-16:30, the low touches the stop
+    _bar(300.0, 152.35, 152.55, 151.40),   # 16:30-16:35, the wick under the stop
+    _bar(600.0, 152.30, 153.05, 152.15),   # 16:35-16:40
+    _bar(900.0, 153.05, 153.20, 152.15),   # 16:40-16:45, the 15-minute bar closes above the stop
+]
+
+
+def _status(bars, spot, **kw):
+    return evaluate_trade_plan_path_status("BUY", spot, INV, TGT, start_ts=T_FILL, price_bars=bars, **kw)
+
+
+def test_a_wick_through_the_stop_leaves_the_plan_active_until_a_bar_closes_beyond_it():
+    close15 = {"invalidation_close_min": 15.0}
+    # The touch, then the wick: the old rule invalidates at once, the closed-bar rule waits
+    assert _status(WICK_BARS[:2], 152.20) == "INVALIDATED"
+    assert _status(WICK_BARS[:2], 152.20, **close15) == "ACTIVE"
+    assert _status(WICK_BARS[:3], 151.80) == "INVALIDATED"
+    assert _status(WICK_BARS[:3], 151.80, **close15) == "ACTIVE"
+    assert _status(WICK_BARS, 153.05, **close15) == "ACTIVE"
+
+    # A 15-minute bar that closes under the stop invalidates the plan, even after the spot recovers
+    closed_under = WICK_BARS[:4] + [_bar(900.0, 151.90, 152.60, 151.80)]
+    assert _status(closed_under, 151.90, **close15) == "INVALIDATED"
+    assert _status(closed_under + [[int((T_OPEN + 960.0) * 1000), 152.60]], 152.60, **close15) == "INVALIDATED"
+    # A close exactly on the level is not beyond it
+    assert _status(WICK_BARS[:4] + [_bar(900.0, 152.20, 152.60, 152.00)], 152.20, **close15) == "ACTIVE"
+
+    # Ticks after the last OHLC row: the last tick of a bucket is its close once a tick lands in the next bucket
+    ticks = WICK_BARS[:4] + [[int((T_OPEN + 610.0) * 1000), 151.90], [int((T_OPEN + 890.0) * 1000), 151.95]]
+    assert _status(ticks, 151.95, **close15) == "ACTIVE"
+    assert _status(ticks + [[int((T_OPEN + 901.0) * 1000), 152.50]], 152.50, **close15) == "INVALIDATED"
+    only_ticks = [[int((T_OPEN + s) * 1000), px] for s, px in ((30.0, 151.70), (95.0, 151.40), (880.0, 153.05), (905.0, 153.10))]
+    assert _status(only_ticks, 153.10, **close15) == "ACTIVE"
+
+    # The target stays a touch; with no price rows at all the spot decides, so a failed read never hides a stop
+    assert _status(WICK_BARS + [_bar(1200.0, 171.0, 172.5, 153.0)], 171.0, **close15) == "TARGET_HIT"
+    assert _status(None, 151.80, **close15) == "INVALIDATED"
+    assert _status([], 151.80, **close15) == "INVALIDATED"
+    # Rows from before the fill are not the plan's path
+    assert _status([_bar(-6 * 3600.0, 150.0, 151.0, 149.0), _bar(-6 * 3600.0 + 900.0, 150.5, 151.0, 150.0)], 158.0, **close15) == "ACTIVE"
+
+
+def test_closed_bar_rule_is_symmetric_and_leaves_resting_plans_on_a_touch():
+    close15 = {"invalidation_close_min": 15.0}
+    sell_wick = [_bar(300.0, 159.0, 161.0, 158.5), _bar(900.0, 159.4, 159.8, 158.9)]
+    sell = dict(start_ts=T_FILL)
+    assert evaluate_trade_plan_path_status("SELL", 159.4, 160.0, 150.0, price_bars=sell_wick, **sell) == "INVALIDATED"
+    assert evaluate_trade_plan_path_status("SELL", 159.4, 160.0, 150.0, price_bars=sell_wick, **sell, **close15) == "ACTIVE"
+    sell_closed = [_bar(300.0, 159.0, 161.0, 158.5), _bar(900.0, 160.5, 160.8, 158.9)]
+    assert evaluate_trade_plan_path_status("SELL", 160.5, 160.0, 150.0, price_bars=sell_closed, **sell, **close15) == "INVALIDATED"
+
+    # The spot alone: a filled plan is never invalidated by it under the closed-bar rule, a resting one still is
+    assert evaluate_trade_plan_status("BUY", 151.8, INV, TGT) == "INVALIDATED"
+    assert evaluate_trade_plan_status("BUY", 151.8, INV, TGT, **close15) == "ACTIVE"
+    assert evaluate_trade_plan_status("BUY", 151.8, INV, TGT, invalidation_close_min=None) == "INVALIDATED"
+    assert evaluate_trade_plan_status("BUY", 172.5, INV, TGT, **close15) == "TARGET_HIT"
+    assert evaluate_trade_plan_status("BUY", 151.8, INV, TGT, is_resting=True, **close15) == "INVALIDATED"
+    assert evaluate_trade_plan_path_status("BUY", 151.8, INV, TGT, price_bars=WICK_BARS, is_resting=True, **close15) == "INVALIDATED"
+
+
+def _buy_intent() -> dict:
+    return {
+        "intent_id": "intent_tao_buy",
+        "timestamp": T_FILL,
+        "decision": "BUY",
+        "symbol": "TAOUSDC",
+        "venue": "binance",
+        "order_type": "LIMIT",
+        "limit_price": 158.4,
+        "invalidation_px": INV,
+        "target_px": TGT,
+        "confidence": 0.92,
+        "suggested_notional_usd": 400.0,
+        "status": "EXECUTED",
+        "execution_payload": {"orderId": "735430438", "status": "FILLED", "avgPrice": "158.4", "executedQty": "2.5252"},
+    }
+
+
+def _plans(bars, spot, now_ts, **kw):
+    return summarize_active_ai_trade_plans(
+        [_buy_intent()],
+        "crypto",
+        now_ts,
+        extract_intent_notional,
+        tradable_positions=[{"venue": "binance", "symbol": "TAOUSDC", "price": spot, "value_usd": 598.0}],
+        price_bars_by_symbol={"TAOUSDC": bars},
+        **kw,
+    )
+
+
+def test_plan_line_wake_trigger_and_frozen_status_follow_the_closed_bar():
+    now_wick = T_OPEN + 167.0  # 16:32:47, the snapshot the AI sold on
+    old = _plans(WICK_BARS[:3], 151.8, now_wick)
+    assert old[0]["status"] == "INVALIDATED" and "invalidation_close_min" not in old[0]
+    new = _plans(WICK_BARS[:3], 151.8, now_wick, invalidation_close_min=15.0)
+    assert new[0]["status"] == "ACTIVE" and new[0]["invalidation_close_min"] == 15.0
+
+    old_line = "\n".join(_format_portfolio_section({"active_ai_trade_plans": old}, "crypto"))
+    new_line = "\n".join(_format_portfolio_section({"active_ai_trade_plans": new}, "crypto"))
+    assert "invalidation=152.2 (+0.26% vs_spot) [INVALIDATED]" in old_line
+    assert "invalidation=152.2 (+0.26% vs_spot), no_15m_close_beyond [ACTIVE]" in new_line
+    # An ACTIVE plan whose spot sits under the stop is expected under this rule, not a prompt defect
+    assert not [v for v in audit_rendered_prompt_text(new_line) if "active_status_breach" in str(v)]
+    stale_line = new_line.replace(", no_15m_close_beyond", "")
+    assert [v for v in audit_rendered_prompt_text(stale_line) if "active_status_breach" in str(v)]
+    # Above the stop the note is gone
+    calm = _plans(WICK_BARS, 153.05, T_OPEN + 960.0, invalidation_close_min=15.0)
+    assert "no_15m_close_beyond" not in "\n".join(_format_portfolio_section({"active_ai_trade_plans": calm}, "crypto"))
+
+    # The delta gate wakes the AI on the closed-bar status, not on the spot crossing the stop
+    prev = {"binance:TAOUSDC:BUY": "ACTIVE"}
+    assert _evaluate_delta_gate_trade_plans({"active_ai_trade_plans": new}, {"TAOUSDC": 151.8}, prev) == (
+        {"binance:TAOUSDC:BUY": "ACTIVE"},
+        "",
+    )
+    legacy = [{k: v for k, v in new[0].items() if k != "invalidation_close_min"}]
+    assert _evaluate_delta_gate_trade_plans({"active_ai_trade_plans": legacy}, {"TAOUSDC": 151.8}, prev)[1] == (
+        "trade_plan_invalidated(TAOUSDC)"
+    )
+    closed_under = WICK_BARS[:4] + [_bar(900.0, 151.90, 152.60, 151.80)]
+    confirmed = _plans(closed_under, 151.9, T_OPEN + 905.0, invalidation_close_min=15.0)
+    assert confirmed[0]["status"] == "INVALIDATED"
+    assert _evaluate_delta_gate_trade_plans({"active_ai_trade_plans": confirmed}, {"TAOUSDC": 151.9}, prev)[1] == (
+        "trade_plan_invalidated(TAOUSDC)"
+    )
+    assert "invalidation=152.2 (+0.20% vs_spot) [INVALIDATED]" in "\n".join(
+        _format_portfolio_section({"active_ai_trade_plans": confirmed}, "crypto")
+    )
+
+    # The write-once status the calibration freezes follows the same rule
+    def _resolved(bars, spot, now_ts, **kw):
+        out: dict = {}
+        evaluate_ai_calibration_feedback(
+            [_buy_intent()], now_ts=now_ts, live_prices={"TAOUSDC": spot}, price_bars_by_symbol={"TAOUSDC": bars},
+            scope="crypto", newly_resolved_out=out, **kw,
+        )
+        return out
+
+    assert _resolved(WICK_BARS[:3], 151.8, now_wick) == {"intent_tao_buy": "INVALIDATED"}
+    assert _resolved(WICK_BARS[:3], 151.8, now_wick, invalidation_close_min=15.0) == {}
+    assert _resolved(WICK_BARS, 153.05, T_OPEN + 960.0, invalidation_close_min=15.0) == {}
+    assert _resolved(closed_under, 151.9, T_OPEN + 905.0, invalidation_close_min=15.0) == {"intent_tao_buy": "INVALIDATED"}
+
+
+def test_stop_rule_text_names_the_closing_bar_from_config():
+    conf = parse_intent_circuit_breaker_config(load_key_value_conf(REPO_ROOT))
+    assert conf["plan_invalidation_close_min"] == 15.0 and conf["stop_loss_us_open_grace_min"] == 15.0
+    assert "us_open" not in conf["stop_loss_owner_entry_grace_min"]
+    assert parse_intent_circuit_breaker_config({})["plan_invalidation_close_min"] == 0.0
+    assert parse_intent_circuit_breaker_config({})["stop_loss_us_open_grace_min"] == 0.0
+
+    crypto = dict(override_conf=0.92, budget_nav_pct=45.0, sl_grace_min=60.0, annual_low_pos52w_pct=20.0, xs_exception_sfx="")
+    equity = dict(annual_low_pos52w_pct=20.0, annual_low_min_conf=0.92)
+    for render, kw in ((_format_crypto_supervisor_rules, crypto), (_format_equity_supervisor_rules, equity)):
+        assert "on a 15m close beyond it on volume, SELL with" in render(compact=False, stop_close_min=15.0, **kw)
+        assert "stop out on a 15m close beyond `invalidation_px`" in render(compact=True, stop_close_min=15.0, **kw)
+        assert "when price closes beyond it on volume, SELL with" in render(compact=False, **kw)
+        assert "stop out on a close beyond `invalidation_px`" in render(compact=True, **kw)
+
+
+def _et_ts(year: int, month: int, day: int, hour: int, minute: int, second: int = 0) -> float:
+    return datetime(year, month, day, hour, minute, second, tzinfo=ET).timestamp()
+
+
+def test_us_cash_open_age_and_pure_stop_loss_grace():
+    assert us_rth_open_age_min(T_OPEN + 287.0) == pytest.approx(4.78, abs=0.01)  # the sale of 7 Dec 2026, 16:34:47 EET
+    assert us_rth_open_age_min(T_OPEN) == 0.0
+    assert us_rth_open_age_min(T_OPEN - 1.0) is None  # pre-market
+    assert us_rth_open_age_min(_et_ts(2026, 7, 6, 9, 31)) == pytest.approx(1.0)  # daylight time: 13:31 UTC
+    assert us_rth_open_age_min(_et_ts(2026, 12, 5, 9, 35)) is None  # Saturday
+    assert us_rth_open_age_min(_et_ts(2026, 11, 26, 9, 35)) is None  # Thanksgiving
+    assert us_rth_open_age_min(_et_ts(2026, 12, 7, 16, 0)) is None  # after the close
+
+    base = dict(symbol="TAOUSDC", venue="binance", now_ts=T_OPEN + 287.0, margin_pct=1.15)
+    ok, rsn, m = evaluate_ai_stop_loss_deferral(us_open_age_min=4.78, us_open_grace_min=15.0, **base)
+    assert not ok and rsn == "ai_stop_loss_us_open_grace(TAOUSDC@binance: US cash open 4.8m ago < 15m)"
+    assert m == {"us_open_age_min": 4.8, "us_open_grace_min": 15.0}
+    assert evaluate_ai_stop_loss_deferral(us_open_age_min=15.0, us_open_grace_min=15.0, **base)[0]
+    assert evaluate_ai_stop_loss_deferral(us_open_age_min=None, us_open_grace_min=15.0, **base)[0]
+    assert evaluate_ai_stop_loss_deferral(us_open_age_min=4.78, us_open_grace_min=0.0, **base)[0]
+    assert evaluate_ai_stop_loss_deferral(us_open_age_min=4.78, **base)[0]  # off unless configured
+
+
+def test_gateway_defers_ai_stop_loss_in_the_first_minutes_after_the_us_cash_open(temp_workspace):  # noqa: F811
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    assert gw.stop_loss_us_open_grace_min == 0.0
+    gw.guard_override_min_confidence = 0.92
+    gw.stop_loss_us_open_grace_min = 15.0
+    inst = _make_mock_inst(price=50000.0, free_balance=0.5, place_return={"orderId": "sl_ord", "status": "NEW"})
+    inst.probe_entry_gates.return_value = "profit_guard"  # a SELL below the profit gate rides the stop-loss lane
+
+    def _run(intent, *, open_age):
+        with patch.object(gw, "_dispatch_notify", return_value=True), \
+             patch.object(gw, "_resolve_recent_bot_opposite_fill", return_value=None), \
+             patch.object(gw, "_resolve_live_kinematics_5m", return_value=(None, None)), \
+             patch("orchestratorTrade.autonomous_intent_gateway.us_rth_open_age_min", return_value=open_age) as age_fn:
+            return gw.process_intent(intent, instruments_map={"BTC": inst}), age_fn
+
+    rec, _ = _run(_lane_intent("SELL", conf=0.91, px=50100.0), open_age=4.78)
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"] == "ai_stop_loss_us_open_grace(BTCUSDC@binance: US cash open 4.8m ago < 15m)"
+    inst.place.assert_not_called()
+
+    # After the grace, and outside the regular session, the stop-loss goes out
+    rec, _ = _run(_lane_intent("SELL", conf=0.91, px=50090.0), open_age=15.2)
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override"
+    rec, _ = _run(_lane_intent("SELL", conf=0.91, px=50080.0), open_age=None)
+    assert rec["status"] == "EXECUTED"
+
+    # A take-profit (guarded lane) is never deferred, and with the rule off the clock is not even read
+    inst.probe_entry_gates.return_value = None
+    rec, _ = _run(_lane_intent("SELL", conf=0.88, px=50070.0), open_age=4.78)
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "guarded"
+    inst.probe_entry_gates.return_value = "profit_guard"
+    gw.stop_loss_us_open_grace_min = 0.0
+    rec, age_fn = _run(_lane_intent("SELL", conf=0.91, px=50060.0), open_age=4.78)
+    assert rec["status"] == "EXECUTED"
+    age_fn.assert_not_called()

@@ -227,12 +227,17 @@ def _render_supervisor_rules(
     compact_entries: str,
     compact_stops: str,
     compact: bool,
+    stop_close_min: float = 0.0,
 ) -> str:
-    """Shared SSOT template for regime-first crypto and equities supervisor judgment rules (cold + compact warm)."""
+    """Shared SSOT template for regime-first crypto and equities supervisor judgment rules (cold + compact warm).
+
+    ``stop_close_min`` is the bar whose close flags a plan ``[INVALIDATED]``; the stop rule names it when set.
+    """
+    close_lbl = f"{stop_close_min:g}m " if stop_close_min > 0.0 else ""
     if compact:
         return (
             f"- Playbook: (1) Regime first: {compact_regime}; "
-            f"(2) Exits: stop out on a close beyond `invalidation_px`, never widen it or average down; {compact_exits_extra}{compact_tp}, runner while 4h holds; "
+            f"(2) Exits: stop out on a {close_lbl}close beyond `invalidation_px`, never widen it or average down; {compact_exits_extra}{compact_tp}, runner while 4h holds; "
             f"(3) {compact_orders}; "
             f"(4) Entries: {compact_entries}; "
             f"(5) Stops: {compact_stops}; "
@@ -249,7 +254,7 @@ def _render_supervisor_rules(
         f"RANGE: buy support{regime_range_buy}, sell resistance. UP: buy pullbacks, never chase. "
         f"{regime_tail}\n"
         f"   - {exits_hdr}: Stop-loss: {exits_stop_intro} {stop_clause}; "
-        f"when price closes beyond it on volume, SELL with `urgency:\"HIGH\"`; {exits_stop_verbs}; "
+        f"{f'on a {close_lbl}close' if close_lbl else 'when price closes'} beyond it on volume, SELL with `urgency:\"HIGH\"`; {exits_stop_verbs}; "
         f"being below cost is no reason to hold{exits_stop_tail}"
         f"Take-profit: {exits_tp}, keep a runner only while 4h structure holds, "
         f"scale `target_px`/`horizon_h` to `atr`/`swing_wave`{exits_extra}\n"
@@ -266,9 +271,11 @@ def _format_equity_supervisor_rules(
     annual_low_pos52w_pct: float,
     annual_low_min_conf: float,
     compact: bool,
+    stop_close_min: float = 0.0,
 ) -> str:
     """Render the equities supervisor judgment rules using the shared regime-first template with T212 specifics."""
     return _render_supervisor_rules(
+        stop_close_min=stop_close_min,
         role=(
             "You are the primary portfolio manager for `t212` US equities (`t212_bot` is observe-only and reconciles fills/positions; "
             "no competing bot profit/trend gates). You own entries, take-profits, and stop-losses. Maximize risk-adjusted net NAV after FX and spread."
@@ -324,6 +331,7 @@ def _format_crypto_supervisor_rules(
     xs_exception_sfx: str,
     compact: bool,
     resting_bid_pct: Optional[float] = None,
+    stop_close_min: float = 0.0,
 ) -> str:
     """Render the crypto supervisor judgment rules (two-lane policy) using the shared regime-first template."""
     # The short-trend gate exempts a bid at least the venue profit margin under the spot: say how deep that is.
@@ -345,6 +353,7 @@ def _format_crypto_supervisor_rules(
         else ""
     )
     return _render_supervisor_rules(
+        stop_close_min=stop_close_min,
         role=(
             "Bots open positions and take profits behind profit and trend gates. You decide what they cannot: "
             "loss exits, wrong orders, exceptional entries. Maximize risk-adjusted net NAV after fees."
@@ -1021,6 +1030,7 @@ def build_supervisor_prompt(
     override_conf = gw_th["guard_override_min_confidence"]
     budget_nav_pct = gw_th["risk_budget_nav_pct"]
     sl_grace_min = gw_th["stop_loss_bot_entry_grace_min"]
+    stop_close_min = gw_th["plan_invalidation_close_min"]
     near_ttl_m, deep_cap_h = _default_crypto_ttl_params()
     crypto_exec_spec, crypto_compact_spec = _format_crypto_exec_clauses(
         market_min_conf=mkt_min_conf,
@@ -1085,6 +1095,7 @@ def build_supervisor_prompt(
                 annual_low_pos52w_pct=ann_pos52w,
                 annual_low_min_conf=ann_min_conf,
                 compact=False,
+                stop_close_min=stop_close_min,
             )
             limit_px_hint = (
                 "Set numeric `limit_price` for `LIMIT` (`null` only for `urgency:\"HIGH\"` defensive exits), "
@@ -1103,6 +1114,7 @@ def build_supervisor_prompt(
                 xs_exception_sfx=xs_exception_sfx,
                 compact=False,
                 resting_bid_pct=gw_th["profit_margin_pct"],
+                stop_close_min=stop_close_min,
             )
             limit_px_hint = (
                 "Numeric `limit_price` (`null` only for `MARKET`), "
@@ -1171,6 +1183,7 @@ def build_supervisor_prompt(
                 annual_low_pos52w_pct=ann_pos52w,
                 annual_low_min_conf=ann_min_conf,
                 compact=True,
+                stop_close_min=stop_close_min,
             )
             if is_equities
             else (
@@ -1181,6 +1194,7 @@ def build_supervisor_prompt(
                     annual_low_pos52w_pct=ann_pos52w,
                     xs_exception_sfx="",
                     compact=True,
+                    stop_close_min=stop_close_min,
                 )
                 if crypto_lanes
                 else _format_crypto_entry_playbook_clauses(round(max_usd * 0.5), round(max_usd), compact=True)

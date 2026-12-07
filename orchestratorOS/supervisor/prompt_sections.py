@@ -3048,6 +3048,15 @@ def _format_portfolio_section(
                 rr_lbl = "RR@limit" if is_lim_anc else "RR@spot"
                 if (rr_u := compute_order_plan_rr(anc_px, pl.get("side"), pl.get("target_px"), pl.get("invalidation_px"))) is not None:
                     p_parts.append(f"{rr_lbl}={rr_u:.2f}x")
+                # The spot is through the invalidation, but no bar of the required length has closed beyond it yet.
+                if (
+                    (close_min := safe_pos_float(pl.get("invalidation_close_min"), default=None)) is not None
+                    and evaluate_trade_plan_status(
+                        pl.get("side"), pl.get("spot_px"), pl.get("invalidation_px"), pl.get("target_px")
+                    )
+                    == "INVALIDATED"
+                ):
+                    p_parts.append(f"no_{close_min:g}m_close_beyond")
             elif not is_lim_anc and pl_st in ("INVALIDATED", "TARGET_HIT") and pl.get("spot_px") is not None:
                 if (
                     evaluate_trade_plan_status(
