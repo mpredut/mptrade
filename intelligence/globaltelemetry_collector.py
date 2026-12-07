@@ -34,7 +34,7 @@ from botcore import (
     normalize_epoch_sec,
     parse_symbol_list,
     pos_float_env,
-    resolve_llm_hard_timeout_sec,
+    resolve_llm_executor_outer_timeout_sec,
     resolve_now_ts,
     safe_float,
     safe_int,
@@ -1097,13 +1097,13 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
                 {"ts": eff_now, "symbols": shocked},
                 indent=2,
             )
-            fallback_exec_timeout = resolve_llm_hard_timeout_sec() + 60.0
+            fallback_exec_timeout = resolve_llm_executor_outer_timeout_sec()
             exec_timeout_sec = str(
                 max(
                     30,
                     safe_pos_int(
                         round(safe_pos_float(getattr(self, "ai_impulse_exec_timeout_sec", None), fallback_exec_timeout)),
-                        default=safe_pos_int(round(fallback_exec_timeout), default=780),
+                        default=safe_pos_int(round(fallback_exec_timeout), default=1860),
                     ),
                 )
             )

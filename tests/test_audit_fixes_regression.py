@@ -1432,17 +1432,22 @@ def test_llm_timeout_140s_topic_auto_rotation_and_archive_sanitizers(tmp_path):
     from kraken.market_data import load_archive_ohlc_candles
     from verify_tools.sanitize_price_archives import sanitize_jsonl_price_archive
 
-    # 1. Topic timeout defaults configurable via LLM_DEFAULT_TIMEOUT_SEC (default 240s)
+    # 1. Topic timeout defaults: 240s latency-sensitive tier vs 1800s long-running tier
     for k in (
         "auto_cryptotrade_executor",
         "auto_sharetrade_executor",
-        "macro_geopolitical",
-        "macro_sentiment",
         "guard_high_stake",
         "guard_post_stop",
     ):
         assert topic_spec(k).default_timeout_sec == pytest.approx(240.0)
-    assert topic_spec("auto_technical_repair").default_timeout_sec == pytest.approx(240.0)
+        assert topic_spec(k).long_running is False
+    for k in (
+        "auto_technical_repair",
+        "macro_geopolitical",
+        "macro_sentiment",
+    ):
+        assert topic_spec(k).default_timeout_sec == pytest.approx(1800.0)
+        assert topic_spec(k).long_running is True
 
     # 2. Consecutive resume timeouts auto-rotate the stuck conversation while preserving rolling_history
     reg_path = str(tmp_path / "llm_topic_threads.json")
@@ -1716,25 +1721,29 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
     from orchestratorOS.agy import topics as agy_topics
     from orchestratorOS.lib import watchdog_common
 
-    # 1. Dynamic timeout configurability from 4 core anchors + per-topic override (zero redundant keys)
+    # 1. Dynamic timeout configurability across latency-sensitive (240s), long-running (1800s), and per-topic overrides
     monkeypatch.setenv("LLM_DEFAULT_TIMEOUT_SEC", "300")
+    monkeypatch.setenv("LLM_LONG_RUNNING_TIMEOUT_SEC", "2100")
     monkeypatch.setenv("LLM_TOPIC_TIMEOUT_AUTO_CRYPTOTRADE_EXECUTOR", "195")
     assert topic_spec("auto_sharetrade_executor").default_timeout_sec == pytest.approx(300.0)
-    assert topic_spec("auto_technical_repair").default_timeout_sec == pytest.approx(300.0)
+    assert topic_spec("auto_technical_repair").default_timeout_sec == pytest.approx(2100.0)
+    assert topic_spec("macro_sentiment").default_timeout_sec == pytest.approx(2100.0)
+    assert topic_spec("macro_geopolitical").default_timeout_sec == pytest.approx(2100.0)
     assert topic_spec("auto_cryptotrade_executor").default_timeout_sec == pytest.approx(195.0)
     monkeypatch.setenv("LLM_TOPIC_TIMEOUT_AUTO_TECHNICAL_REPAIR", "360")
     assert topic_spec("auto_technical_repair").default_timeout_sec == pytest.approx(360.0)
-    # Outer impulse timeout derives automatically from T_soft * M_ext + 60 (300 * 3 + 60 = 960s)
-    assert resolve_derived_telemetry_intervals(executor_interval_sec=360.0)["ai_impulse_exec_timeout_sec"] >= 960.0
+    # Outer impulse timeout derives automatically from max(T_soft * M_ext, T_long) + 60 (2100 + 60 = 2160s)
+    assert resolve_derived_telemetry_intervals(executor_interval_sec=360.0)["ai_impulse_exec_timeout_sec"] >= 2160.0
     observed_to = []
     dummy_cli = LlmClient(custom_runner=lambda _p, _m, t: (observed_to.append(t), '{"ok": true}')[1])
     assert HighStakeGuard(llm_client=dummy_cli).timeout_sec == pytest.approx(300.0)
     assert PostStopReentryGuard(llm_client=dummy_cli, notify_enabled=False).timeout_sec == pytest.approx(300.0)
     query_topic_json(dummy_cli, "macro_sentiment", "ping")
-    assert observed_to == [pytest.approx(300.0)]
+    assert observed_to == [pytest.approx(2100.0)]
     monkeypatch.delenv("LLM_TOPIC_TIMEOUT_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
     monkeypatch.delenv("LLM_TOPIC_TIMEOUT_AUTO_TECHNICAL_REPAIR", raising=False)
     monkeypatch.setenv("LLM_DEFAULT_TIMEOUT_SEC", "240")
+    monkeypatch.setenv("LLM_LONG_RUNNING_TIMEOUT_SEC", "1800")
 
     # 2. Bug Fix #1: BaseException during extended wait kills & reaps child process cleanly
     killed_flags = []
@@ -1965,23 +1974,31 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
     )
     assert "latency_demoted_models" not in snap_restored
 
-    # 5. Bug Fix #4: Outer timeout alignment (>= 240s * 3 = 720s) + unified /compact soft-extend flow.
-    #    The nightly audit additionally budgets one fallback hard wait (2 * 720 + 60 = 1500s): it runs once
-    #    daily with no cadence pressure, so a fallback killed by a tight cap loses the whole day's audit.
-    #    The frequent executors keep the single-wait 780s cap (kill-and-retry on the next tick is fine).
-    from core.llm_topics import DEFAULT_LLM_TIMEOUT_SEC, resolve_llm_hard_timeout_sec
+    # 5. Bug Fix #4: Outer timeout alignment with 30m long-running / xhigh budget + unified /compact soft-extend flow.
+    #    The nightly audit budgets primary + one fallback 30m wait (2 * 1800 + 60 = 3660s): it runs once daily
+    #    with no cadence pressure. Crypto/share executors budget one 30m xhigh wait + margin (1800 + 60 = 1860s).
+    from core.llm_topics import (
+        resolve_llm_executor_outer_timeout_sec,
+        resolve_llm_repair_outer_timeout_sec,
+    )
 
     derived = resolve_derived_telemetry_intervals(executor_interval_sec=360.0)
-    assert derived["ai_impulse_exec_timeout_sec"] >= 780.0
-    repair_timeout = round(2 * resolve_llm_hard_timeout_sec(DEFAULT_LLM_TIMEOUT_SEC) + 60.0)
-    assert repair_timeout == 1500
-    cron_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "systemd", "crontab.prod.txt")
+    exec_timeout = round(resolve_llm_executor_outer_timeout_sec())
+    repair_timeout = round(resolve_llm_repair_outer_timeout_sec())
+    assert exec_timeout == 1860
+    assert repair_timeout == 3660
+    assert derived["ai_impulse_exec_timeout_sec"] >= exec_timeout
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cron_path = os.path.join(repo_root, "systemd", "crontab.prod.txt")
     cron_txt = open(cron_path, encoding="utf-8").read()
     for job_key in ("auto_technical_repair", "auto_cryptotrade_executor", "auto_sharetrade_executor"):
         matching = [ln for ln in cron_txt.splitlines() if f"--topic-key {job_key}" in ln]
         assert len(matching) == 1
-        expected = repair_timeout if job_key == "auto_technical_repair" else 780
+        expected = repair_timeout if job_key == "auto_technical_repair" else exec_timeout
         assert f"/usr/bin/timeout {expected} " in matching[0]
+    procs_txt = open(os.path.join(repo_root, "procs.conf"), encoding="utf-8").read()
+    macro_row = next(ln for ln in procs_txt.splitlines() if ln.startswith("macro_analyzer.py|"))
+    assert int(macro_row.split("|")[5]) >= 2100
 
     # 6. /compact uses the exact same soft-extend flow without killing and schedules next-turn rotation when slow
     compact_calls = []

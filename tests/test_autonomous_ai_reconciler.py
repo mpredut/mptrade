@@ -5647,26 +5647,31 @@ def test_per_topic_neon_high_vs_medium_vs_low_routing_and_120s_timeouts():
     cfg_repair = os.environ.get("LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR", "").strip()
     cfg_fbs = [m.strip() for m in os.environ["LLM_FALLBACK_MODELS"].split(",") if m.strip()]
 
-    # 1. Nightly auto_technical_repair uses explicit override when set, otherwise LLM_HIGH_STAKE_MODEL (agy fallback)
+    # 1. Nightly auto_technical_repair uses explicit override when set, otherwise LLM_HIGH_STAKE_MODEL (agy fallback), with 30m long-running timeout
     repair_spec = topic_spec("auto_technical_repair")
     assert repair_spec.preferred_model == (cfg_repair or cfg_high)
-    assert repair_spec.default_timeout_sec == 240.0
+    assert repair_spec.default_timeout_sec == 1800.0
+    assert repair_spec.long_running is True
 
-    for high_topic in ("guard_high_stake", "macro_sentiment"):
-        spec = topic_spec(high_topic)
-        assert spec.preferred_model == cfg_high
-        assert spec.default_timeout_sec == 240.0
+    # macro_sentiment is non-latency-critical (30m long-running); guard_high_stake is inline pre-trade (240s)
+    assert topic_spec("macro_sentiment").preferred_model == cfg_high
+    assert topic_spec("macro_sentiment").default_timeout_sec == 1800.0
+    assert topic_spec("macro_sentiment").long_running is True
+    assert topic_spec("guard_high_stake").preferred_model == cfg_high
+    assert topic_spec("guard_high_stake").default_timeout_sec == 240.0
+    assert topic_spec("guard_high_stake").long_running is False
 
-    # 2. Crypto/share executors (dynamic medium base -> high on strong signals) and post-stop guard use LLM_DEFAULT_MODEL
+    # 2. Crypto/share executors (dynamic medium base -> high on strong signals, 30m on xhigh) and post-stop guard use LLM_DEFAULT_MODEL
     for med_120_topic in ("auto_cryptotrade_executor", "auto_sharetrade_executor", "guard_post_stop"):
         spec = topic_spec(med_120_topic)
         assert spec.preferred_model == cfg_med
         assert spec.default_timeout_sec == 240.0
 
-    # 3. RSS news triage (macro_geopolitical) uses LLM_LOW_STAKE_MODEL and 240.0s timeout
+    # 3. RSS news triage (macro_geopolitical) uses LLM_LOW_STAKE_MODEL and 30m background long-running timeout
     geo_spec = topic_spec("macro_geopolitical")
     assert geo_spec.preferred_model == cfg_low
-    assert geo_spec.default_timeout_sec == 240.0
+    assert geo_spec.default_timeout_sec == 1800.0
+    assert geo_spec.long_running is True
 
     # 4. Weak -low and Flash models are permanently excluded from LLM_FALLBACK_MODELS (Neon + Carbon + Claude only)
     assert cfg_fbs == [cfg_med, "gemini-4-carbon-medium", "claude-sonnet-5-5-medium"]

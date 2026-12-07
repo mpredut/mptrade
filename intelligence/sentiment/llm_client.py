@@ -22,9 +22,12 @@ from botcore import (
     is_cache_fresh,
     is_gemini_llm_disabled,
     is_unmocked_llm_query_allowed,
+    is_xhigh_effort_call,
     load_dotenv,
     optional_env,
     required_env,
+    resolve_llm_call_timeout_sec,
+    resolve_llm_long_running_timeout_sec,
     resolve_llm_soft_extend_mult,
     resolve_llm_timeout_sec,
     safe_float,
@@ -326,7 +329,12 @@ class LlmClient(LlmQuotaRouterMixin):
             return subprocess.run(cmd, capture_output=True, text=True, timeout=call_timeout,
                                   check=False, env=run_env)
         exec_cwd = _ROOT_DIR if (use_repo_rules and os.path.isdir(_ROOT_DIR)) else bot_cli_base
-        extend_mult = resolve_llm_soft_extend_mult(3.0) if allow_soft_extend else 1.0
+        long_timeout_cap = resolve_llm_long_running_timeout_sec()
+        extend_mult = (
+            resolve_llm_soft_extend_mult(3.0)
+            if (allow_soft_extend and call_timeout < long_timeout_cap)
+            else 1.0
+        )
         effective_max_wait = call_timeout * extend_mult
         lock_path = os.path.join(bot_cli_base, ".agy_bot_cli.lock")
         lock_wait = max(90.0, effective_max_wait) if call_timeout >= 30.0 else min(call_timeout * 0.5, 5.0)
@@ -708,7 +716,16 @@ class LlmClient(LlmQuotaRouterMixin):
             compact_slow = False
             main_turn_slow = bool(schedule_rotation or count_slow_rotation)
             if session.compact and turn_cid and not replaced_conversation and not schedule_rotation:
-                compact_timeout = max(timeout_sec, resolve_llm_timeout_sec())
+                base_compact_to = timeout_sec
+                if topic_key:
+                    try:
+                        base_compact_to = safe_pos_float(
+                            getattr(topic_spec(topic_key), "default_timeout_sec", None),
+                            timeout_sec,
+                        )
+                    except Exception:
+                        base_compact_to = timeout_sec
+                compact_timeout = max(base_compact_to, resolve_llm_timeout_sec())
                 compact_snap = (
                     snapshot_conversation_state(bot_cli_base, turn_cid)
                     if not is_mocked
@@ -831,6 +848,7 @@ class LlmClient(LlmQuotaRouterMixin):
         include_repo_rules: bool,
         require_json: bool,
         cli_mocked: bool,
+        escalate_xhigh: bool = False,
     ) -> tuple[bool, Optional[str]]:
         """Invoke the authenticated local agy CLI runner; return (handled_terminal, response_text)."""
         topic_lock: Optional[threading.Lock] = None
@@ -929,6 +947,12 @@ class LlmClient(LlmQuotaRouterMixin):
             timed_out_models: list[str] = []
             tried_detached_models: set[str] = set()
             exhausted_in_call: set[str] = set()
+            topic_is_long_running = False
+            if topic_key:
+                try:
+                    topic_is_long_running = bool(getattr(topic_spec(topic_key), "long_running", False))
+                except Exception:
+                    topic_is_long_running = False
             # Derive abandoned-resume cap as 3/8 of primary budget (e.g. 45s @ 120s, 90s @ 240s; 5/8 + 3/8 = 1.0x)
             abandoned_resume_cap = timeout_sec * 0.375
 
@@ -1004,6 +1028,10 @@ class LlmClient(LlmQuotaRouterMixin):
                 if eff_conv_id is None:
                     tried_detached_models.add(model_candidate)
                 non_json_rejected = False
+                long_running_attempt = bool(
+                    topic_is_long_running
+                    or is_xhigh_effort_call(model=model_candidate, escalate_xhigh=escalate_xhigh)
+                )
                 try:
                     proc, output, turn_cid, exceeded_soft_timeout, non_json_rejected = self._run_validated_cli_attempt(
                         resume=eff_conv_id,
@@ -1014,7 +1042,7 @@ class LlmClient(LlmQuotaRouterMixin):
                         run_env=run_env,
                         is_mocked=is_mocked,
                         require_json=require_json,
-                        allow_soft_extend=(use_topic_session and not resume_abandoned),
+                        allow_soft_extend=(use_topic_session and not resume_abandoned and not long_running_attempt),
                     )
                     if resume_abandoned and output and use_topic_session and turn_cid:
                         replaced_conversation = turn_cid != session.conversation_id
@@ -1515,7 +1543,7 @@ class LlmClient(LlmQuotaRouterMixin):
         prompt: str,
         *,
         model: Optional[str] = None,
-        timeout_sec: float = 15.0,
+        timeout_sec: Optional[float] = None,
         cache_ttl_sec: float = 0.0,
         thread_title: Optional[str] = None,
         topic_key: Optional[str] = None,
@@ -1562,7 +1590,17 @@ class LlmClient(LlmQuotaRouterMixin):
             if exec_route.is_external and exec_route.transport_ready and exec_route.model:
                 selected_model = exec_route.model
                 allow_cli_fallback = True
-        timeout_sec = safe_pos_float(timeout_sec, 15.0)
+        if timeout_sec is None:
+            if topic_key or is_xhigh_effort_call(model=selected_model, escalate_xhigh=escalate_xhigh):
+                timeout_sec = resolve_llm_call_timeout_sec(
+                    topic_key,
+                    model=selected_model,
+                    escalate_xhigh=escalate_xhigh,
+                )
+            else:
+                timeout_sec = 15.0
+        else:
+            timeout_sec = safe_pos_float(timeout_sec, 15.0)
         cache_ttl_sec = safe_pos_float(cache_ttl_sec, 0.0)
         require_json = bool(getattr(self._JSON_MODE_LOCAL, "require_json", False))
 
@@ -1832,6 +1870,7 @@ class LlmClient(LlmQuotaRouterMixin):
                 include_repo_rules=include_repo_rules,
                 require_json=require_json,
                 cli_mocked=cli_mocked,
+                escalate_xhigh=bool(include_repo_rules or escalate_xhigh),
             )
             if handled:
                 return _finalize(cli_out)
@@ -1933,7 +1972,7 @@ class LlmClient(LlmQuotaRouterMixin):
         prompt: str,
         *,
         model: Optional[str] = None,
-        timeout_sec: float = 15.0,
+        timeout_sec: Optional[float] = None,
         cache_ttl_sec: float = 0.0,
         thread_title: Optional[str] = None,
         topic_key: Optional[str] = None,
@@ -2030,9 +2069,10 @@ def query_topic_json(
     base_title = str(getattr(spec, "title", "") or topic_key).strip()
     sub = str(subtitle or "").strip()
     thread_title = f"{base_title} \u2014 {sub}" if sub else base_title
-    default_timeout = safe_pos_float(
-        getattr(spec, "default_timeout_sec", None),
-        resolve_llm_timeout_sec(),
+    default_timeout = resolve_llm_call_timeout_sec(
+        topic_key,
+        model=model,
+        escalate_xhigh=escalate_xhigh,
     )
     eff_timeout = safe_pos_float(timeout_sec, default_timeout)
     call_kwargs: Dict[str, Any] = {

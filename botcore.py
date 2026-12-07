@@ -405,12 +405,18 @@ from core.heartbeat_runtime import (  # noqa: E402
     touch_module_heartbeat,
 )
 from core.llm_topics import (  # noqa: E402
+    DEFAULT_LLM_LONG_RUNNING_TIMEOUT_SEC,
     DEFAULT_LLM_TIMEOUT_SEC,
     TOPIC_ALIASES,
     TOPIC_SPECS,
     TopicSpec,
     canonical_topic_key,
+    is_xhigh_effort_call,
+    resolve_llm_call_timeout_sec,
+    resolve_llm_executor_outer_timeout_sec,
     resolve_llm_hard_timeout_sec,
+    resolve_llm_long_running_timeout_sec,
+    resolve_llm_repair_outer_timeout_sec,
     resolve_llm_soft_extend_mult,
     resolve_llm_timeout_sec,
     topic_spec,

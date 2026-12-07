@@ -44,7 +44,7 @@ from botcore import (
     optional_env,
     parse_pos_cli_float,
     parse_symbol_list,
-    resolve_llm_timeout_sec,
+    resolve_llm_call_timeout_sec,
     safe_nonneg_float,
     safe_pos_float,
     topic_spec,
@@ -685,7 +685,11 @@ class AutonomousAIReconciler:
             )
             self._last_temporal_invariant_anchor = extract_temporal_invariant_anchor(sensors)
 
-        call_timeout = safe_pos_float(getattr(spec, "default_timeout_sec", None), default=None) or resolve_llm_timeout_sec()
+        call_timeout = resolve_llm_call_timeout_sec(
+            resolved_topic,
+            model=effective_target_model,
+            escalate_xhigh=effective_extreme,
+        )
         now_ts_str = time.strftime("%Y-%m-%d %H:%M:%S %Z").strip()
         self._last_model_used = ""
         self._last_query_succeeded = False

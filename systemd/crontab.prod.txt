@@ -23,10 +23,12 @@ SHELL=/bin/bash
 # 6-hour read-only venue API credentials/agent-wallet & PIA VPN subscription/DIP expiry monitor
 24 */6 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.credentials_health_monitor.lock /usr/bin/timeout 90 ./orchestratorOS/run_python.sh orchestratorOS/admin/monitor_credentials_health.py >> logs/credentials_health_monitor.log 2>&1
 # Nightly technical audit + verified self-heal on the permanent auto_technical_repair thread (never trades).
-# Outer timeout budgets primary + one fallback LLM hard wait (2 * 240 * 3 + 60 = 1500s): the audit runs once
-# daily with no cadence pressure, so a fallback killed by a tight 780s cap loses the whole day's audit.
-35 3 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_technical_repair.lock /usr/bin/timeout 1500 nice -n 10 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_technical_repair >> logs/auto_technical_repair.log 2>&1; nice -n 15 ./orchestratorOS/admin/manage_agy.sh ui-sync >> logs/manage_agy.log 2>&1
-# 6-min 24/7 crypto trade executor on the permanent auto_cryptotrade_executor thread (Binance, Kraken, Hyperliquid)
-*/6 * * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_cryptotrade_executor.lock /usr/bin/timeout 780 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_cryptotrade_executor >> logs/auto_trade_executor.log 2>&1
-# 30-min staggered US RTH share trade executor on the permanent auto_sharetrade_executor thread (Trading212 SPCX, NVDA, RGNT)
-3,33 * * * 1-5 cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_sharetrade_executor.lock /usr/bin/timeout 780 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_sharetrade_executor >> logs/auto_sharetrade_executor.log 2>&1
+# Outer timeout budgets primary + one fallback 30m long-running wait (2 * 1800 + 60 = 3660s): the audit runs once
+# daily with no cadence pressure, so a fallback killed by a tight cap loses the whole day's audit.
+35 3 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_technical_repair.lock /usr/bin/timeout 3660 nice -n 10 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_technical_repair >> logs/auto_technical_repair.log 2>&1; nice -n 15 ./orchestratorOS/admin/manage_agy.sh ui-sync >> logs/manage_agy.log 2>&1
+# 6-min 24/7 crypto trade executor on the permanent auto_cryptotrade_executor thread (Binance, Kraken, Hyperliquid;
+# outer timeout 1860s = 1800 + 60 covers extreme-stakes xhigh escalation without interrupting an active run)
+*/6 * * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_cryptotrade_executor.lock /usr/bin/timeout 1860 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_cryptotrade_executor >> logs/auto_trade_executor.log 2>&1
+# 30-min staggered US RTH share trade executor on the permanent auto_sharetrade_executor thread (Trading212 SPCX, NVDA, RGNT;
+# outer timeout 1860s = 1800 + 60 covers extreme-stakes xhigh escalation without interrupting an active run)
+3,33 * * * 1-5 cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_sharetrade_executor.lock /usr/bin/timeout 1860 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_sharetrade_executor >> logs/auto_sharetrade_executor.log 2>&1

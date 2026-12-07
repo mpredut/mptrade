@@ -10,6 +10,7 @@ from cachepaths import safe_pos_float
 
 
 DEFAULT_LLM_TIMEOUT_SEC: float = 240.0
+DEFAULT_LLM_LONG_RUNNING_TIMEOUT_SEC: float = 1800.0
 
 LLM_CONFIG_ENV_KEYS: tuple[str, ...] = (
     "LLM_DEFAULT_MODEL",
@@ -57,6 +58,36 @@ def resolve_llm_timeout_sec(
     return fallback
 
 
+def resolve_llm_long_running_timeout_sec(
+    default: float = DEFAULT_LLM_LONG_RUNNING_TIMEOUT_SEC,
+) -> float:
+    """Resolve the long-running / xhigh LLM timeout (seconds) from ``LLM_LONG_RUNNING_TIMEOUT_SEC`` (default 1800s)."""
+    return resolve_llm_timeout_sec("LLM_LONG_RUNNING_TIMEOUT_SEC", default)
+
+
+def is_xhigh_effort_call(
+    *,
+    model: str | None = None,
+    effort: str | None = None,
+    escalate_xhigh: bool = False,
+) -> bool:
+    """Return True when an LLM call runs at xhigh/max reasoning effort."""
+    if escalate_xhigh:
+        return True
+    eff = effort.strip().lower() if isinstance(effort, str) else ""
+    if eff in ("xhigh", "max"):
+        return True
+    m = model.strip().lower() if isinstance(model, str) else ""
+    if not m:
+        return False
+    if m.endswith("-xhigh"):
+        return True
+    env_xh = os.environ.get("LLM_XHIGH_STAKE_MODEL")
+    if isinstance(env_xh, str) and env_xh.strip() and m == env_xh.strip().lower():
+        return True
+    return False
+
+
 def resolve_llm_soft_extend_mult(default: float = 3.0) -> float:
     """Return bounded ``LLM_SOFT_TIMEOUT_EXTEND_MULT`` (>= 1.0, default 3.0)."""
     fallback = max(1.0, safe_pos_float(default, 3.0))
@@ -67,10 +98,58 @@ def resolve_llm_soft_extend_mult(default: float = 3.0) -> float:
     return max(1.0, raw_val) if raw_val is not None else fallback
 
 
-def resolve_llm_hard_timeout_sec(soft_timeout_sec: float | None = None) -> float:
-    """Return extended hard LLM timeout ``T_soft * LLM_SOFT_TIMEOUT_EXTEND_MULT`` (default 240 * 3 = 720s)."""
+def resolve_llm_hard_timeout_sec(
+    soft_timeout_sec: float | None = None,
+    *,
+    long_running: bool = False,
+) -> float:
+    """Return extended hard LLM timeout.
+
+    For latency-sensitive topics (``long_running=False``): ``T_soft * LLM_SOFT_TIMEOUT_EXTEND_MULT`` (default 240 * 3 = 720s).
+    For long-running / xhigh calls (``long_running=True``): the full ``LLM_LONG_RUNNING_TIMEOUT_SEC`` ceiling (default 1800s) without extra multiplication.
+    """
+    if long_running:
+        return safe_pos_float(soft_timeout_sec, default=None) or resolve_llm_long_running_timeout_sec()
     t_soft = safe_pos_float(soft_timeout_sec, default=None) or resolve_llm_timeout_sec()
     return t_soft * resolve_llm_soft_extend_mult(3.0)
+
+
+def resolve_llm_executor_outer_timeout_sec(margin_sec: float = 60.0) -> float:
+    """Return outer process timeout (seconds) covering either a standard hard wait or an xhigh long-running wait."""
+    eff_margin = max(0.0, safe_pos_float(margin_sec, default=60.0) or 0.0)
+    return max(resolve_llm_hard_timeout_sec(), resolve_llm_long_running_timeout_sec()) + eff_margin
+
+
+def resolve_llm_repair_outer_timeout_sec(margin_sec: float = 60.0) -> float:
+    """Return outer process timeout (seconds) for ``auto_technical_repair`` budgeting primary + one fallback wait."""
+    eff_margin = max(0.0, safe_pos_float(margin_sec, default=60.0) or 0.0)
+    return 2.0 * topic_spec("auto_technical_repair").hard_timeout_sec + eff_margin
+
+
+def resolve_llm_call_timeout_sec(
+    topic_key: str | None = None,
+    *,
+    model: str | None = None,
+    effort: str | None = None,
+    escalate_xhigh: bool = False,
+) -> float:
+    """Resolve effective timeout (seconds) for an LLM call from topic policy and xhigh/max effort."""
+    spec: TopicSpec | None = None
+    if isinstance(topic_key, str) and topic_key.strip():
+        resolved_key = canonical_topic_key(topic_key)
+        spec = TOPIC_SPECS.get(resolved_key)
+    base_timeout = spec.default_timeout_sec if spec is not None else resolve_llm_timeout_sec()
+    if spec is not None and spec.long_running:
+        return base_timeout
+    eff_model = model.strip() if isinstance(model, str) and model.strip() else ""
+    if not eff_model and spec is not None:
+        try:
+            eff_model = (spec.preferred_model or "").strip()
+        except Exception:
+            eff_model = ""
+    if is_xhigh_effort_call(model=eff_model, effort=effort, escalate_xhigh=escalate_xhigh):
+        return max(base_timeout, resolve_llm_long_running_timeout_sec())
+    return base_timeout
 
 
 _BRACKET_TAG_RE = re.compile(r"(\[[^\]]+\])")
@@ -84,6 +163,7 @@ class TopicSpec:
     title: str
     can_trade: bool = False
     can_self_heal: bool = False
+    long_running: bool = False
     asset_scope: str = "all"
     base_timeout_sec: float = DEFAULT_LLM_TIMEOUT_SEC
     model_env_key: str | None = None
@@ -94,12 +174,17 @@ class TopicSpec:
 
     @property
     def default_timeout_sec(self) -> float:
-        """Dynamic soft timeout (seconds) resolved from per-topic env -> global env -> base fallback."""
+        """Dynamic timeout (seconds) resolved from per-topic env -> tier env -> base fallback."""
         return resolve_llm_timeout_sec(
             self.timeout_env_key,
             self.base_timeout_sec,
             override_env_key=self.timeout_override_env_key,
         )
+
+    @property
+    def hard_timeout_sec(self) -> float:
+        """Maximum single-attempt wait (seconds): exact budget for long-running topics, soft-extended for short topics."""
+        return resolve_llm_hard_timeout_sec(self.default_timeout_sec, long_running=self.long_running)
 
     @property
     def preferred_model(self) -> str | None:
@@ -160,18 +245,19 @@ TOPIC_SPECS: dict[str, TopicSpec] = {
     "auto_technical_repair": TopicSpec(
         "\U0001f6e0 [auto_technical_repair] System Audit & Code Self-Heal (03:35)",
         can_self_heal=True,
-        base_timeout_sec=240.0,
+        long_running=True,
+        base_timeout_sec=DEFAULT_LLM_LONG_RUNNING_TIMEOUT_SEC,
         model_env_key="LLM_HIGH_STAKE_MODEL",
         override_env_key="LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR",
         fallback_override_env_key="LLM_TOPIC_FALLBACK_MODELS_AUTO_TECHNICAL_REPAIR",
-        timeout_env_key="LLM_DEFAULT_TIMEOUT_SEC",
+        timeout_env_key="LLM_LONG_RUNNING_TIMEOUT_SEC",
         timeout_override_env_key="LLM_TOPIC_TIMEOUT_AUTO_TECHNICAL_REPAIR",
     ),
     "auto_cryptotrade_executor": TopicSpec(
         "\U0001f3af [auto_cryptotrade_executor] Autonomous Crypto Trade Decisions (Binance/Kraken/HL 6m)",
         can_trade=True,
         asset_scope="crypto",
-        base_timeout_sec=240.0,
+        base_timeout_sec=DEFAULT_LLM_TIMEOUT_SEC,
         model_env_key="LLM_DEFAULT_MODEL",
         override_env_key="LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR",
         timeout_env_key="LLM_DEFAULT_TIMEOUT_SEC",
@@ -181,7 +267,7 @@ TOPIC_SPECS: dict[str, TopicSpec] = {
         "\U0001f4c8 [auto_sharetrade_executor] Autonomous Share Trade Decisions (Trading212 RTH 30m)",
         can_trade=True,
         asset_scope="equities",
-        base_timeout_sec=240.0,
+        base_timeout_sec=DEFAULT_LLM_TIMEOUT_SEC,
         model_env_key="LLM_DEFAULT_MODEL",
         override_env_key="LLM_TOPIC_MODEL_AUTO_SHARETRADE_EXECUTOR",
         timeout_env_key="LLM_DEFAULT_TIMEOUT_SEC",
@@ -189,23 +275,25 @@ TOPIC_SPECS: dict[str, TopicSpec] = {
     ),
     "macro_geopolitical": TopicSpec(
         "\U0001f30d [auto_macro_geopolitical] Geopolitical Crisis & Breaking News Brake",
-        base_timeout_sec=240.0,
+        long_running=True,
+        base_timeout_sec=DEFAULT_LLM_LONG_RUNNING_TIMEOUT_SEC,
         model_env_key="LLM_LOW_STAKE_MODEL",
         override_env_key="LLM_TOPIC_MODEL_MACRO_GEOPOLITICAL",
-        timeout_env_key="LLM_DEFAULT_TIMEOUT_SEC",
+        timeout_env_key="LLM_LONG_RUNNING_TIMEOUT_SEC",
         timeout_override_env_key="LLM_TOPIC_TIMEOUT_MACRO_GEOPOLITICAL",
     ),
     "macro_sentiment": TopicSpec(
         "\U0001f9ed [auto_macro_sentiment] Fear & Greed, Breadth & Market Bias (3h)",
-        base_timeout_sec=240.0,
+        long_running=True,
+        base_timeout_sec=DEFAULT_LLM_LONG_RUNNING_TIMEOUT_SEC,
         model_env_key="LLM_HIGH_STAKE_MODEL",
         override_env_key="LLM_TOPIC_MODEL_MACRO_SENTIMENT",
-        timeout_env_key="LLM_DEFAULT_TIMEOUT_SEC",
+        timeout_env_key="LLM_LONG_RUNNING_TIMEOUT_SEC",
         timeout_override_env_key="LLM_TOPIC_TIMEOUT_MACRO_SENTIMENT",
     ),
     "guard_high_stake": TopicSpec(
         "\U0001f6e1 [auto_guard_large_order] Pre-Trade Veto for Large Orders (>=700 EUR)",
-        base_timeout_sec=240.0,
+        base_timeout_sec=DEFAULT_LLM_TIMEOUT_SEC,
         model_env_key="LLM_HIGH_STAKE_MODEL",
         override_env_key="LLM_TOPIC_MODEL_GUARD_HIGH_STAKE",
         timeout_env_key="LLM_DEFAULT_TIMEOUT_SEC",
@@ -213,7 +301,7 @@ TOPIC_SPECS: dict[str, TopicSpec] = {
     ),
     "guard_post_stop": TopicSpec(
         "\U0001f6e1 [auto_guard_post_stop] Pre-Trade Veto for Post-Stop Re-Buy Bounce",
-        base_timeout_sec=240.0,
+        base_timeout_sec=DEFAULT_LLM_TIMEOUT_SEC,
         model_env_key="LLM_DEFAULT_MODEL",
         override_env_key="LLM_TOPIC_MODEL_GUARD_POST_STOP",
         timeout_env_key="LLM_DEFAULT_TIMEOUT_SEC",

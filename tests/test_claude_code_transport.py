@@ -987,3 +987,203 @@ def test_three_tier_effort_scaling_and_daily_repair_rotation(dual_transport_env,
     assert out_fb == '{"ok":"agy"}'
     assert calls_fail["qwen"] == []
     assert calls_fail["agy"] == ["gemini-4-neon-xhigh"]
+
+
+def test_long_running_30m_timeout_policy_across_topics_xhigh_and_transports(dual_transport_env, tmp_path, monkeypatch):
+    """Verify 30m (1800s) timeouts for long-running topics and xhigh/max calls vs 240s for latency-critical paths."""
+    from core.llm_topics import (
+        is_xhigh_effort_call,
+        resolve_llm_call_timeout_sec,
+        resolve_llm_hard_timeout_sec,
+        topic_spec,
+    )
+    from intelligence.macro_sentiment_ssot import TelemetrySensorSnapshot
+    from intelligence.sentiment.llm_client import query_topic_json
+    from orchestratorOS.agy import topics as agy_topics
+    from orchestratorOS.supervisor.autonomous_ai_reconciler import AutonomousAIReconciler, LogEventSummary
+
+    monkeypatch.setenv("LLM_DEFAULT_TIMEOUT_SEC", "240")
+    monkeypatch.setenv("LLM_LONG_RUNNING_TIMEOUT_SEC", "1800")
+    monkeypatch.setenv("LLM_SOFT_TIMEOUT_EXTEND_MULT", "3.0")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "")
+    monkeypatch.setenv("CLAUDE_CODE_PRIMARY_TOPICS", "all")
+    monkeypatch.setenv("CLAUDE_CODE_MODELS", "opus,sonnet")
+    monkeypatch.setenv("CLAUDE_CODE_EXTREME_MODEL", "claude-fable-5-2")
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_MODELS", "claude_code:opus,gemini-4-neon-medium")
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_BLOCK_HOURS", "12")
+    monkeypatch.setenv("LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR", "gemini-4-neon-xhigh")
+    monkeypatch.setenv("LLM_TOPIC_ROTATION_MODELS_AUTO_TECHNICAL_REPAIR", "gemini-4-neon-xhigh,claude_code:claude-fable-5-2")
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_SHARETRADE_EXECUTOR", raising=False)
+
+    # 1. SSOT topic tiering & xhigh/max effort detection
+    for long_key in ("auto_technical_repair", "macro_sentiment", "macro_geopolitical"):
+        sp = topic_spec(long_key)
+        assert sp.long_running is True
+        assert sp.default_timeout_sec == pytest.approx(1800.0)
+        assert sp.hard_timeout_sec == pytest.approx(1800.0)
+        assert resolve_llm_call_timeout_sec(long_key) == pytest.approx(1800.0)
+
+    for short_key in ("auto_cryptotrade_executor", "auto_sharetrade_executor", "guard_high_stake", "guard_post_stop"):
+        sp = topic_spec(short_key)
+        assert sp.long_running is False
+        assert sp.default_timeout_sec == pytest.approx(240.0)
+        assert sp.hard_timeout_sec == pytest.approx(720.0)
+        assert resolve_llm_call_timeout_sec(short_key) == pytest.approx(240.0)
+
+    assert is_xhigh_effort_call(model="gemini-4-neon-xhigh") is True
+    assert is_xhigh_effort_call(effort="xhigh") is True
+    assert is_xhigh_effort_call(effort="max") is True
+    assert is_xhigh_effort_call(escalate_xhigh=True) is True
+    assert is_xhigh_effort_call(model="gemini-4-neon-high", effort="high") is False
+    assert resolve_llm_call_timeout_sec("auto_cryptotrade_executor", model="gemini-4-neon-xhigh") == pytest.approx(1800.0)
+    assert resolve_llm_call_timeout_sec("auto_sharetrade_executor", model="claude_code:claude-fable-5-2", escalate_xhigh=True) == pytest.approx(1800.0)
+    assert resolve_llm_hard_timeout_sec(1800.0, long_running=True) == pytest.approx(1800.0)
+    assert resolve_llm_hard_timeout_sec(240.0, long_running=False) == pytest.approx(720.0)
+
+    # 2. Reconciler passes 1800s for repair (both AGY & Claude nights) and xhigh trading escalations, 240s for calm/high
+    healthy_q = {
+        "available_credits": 0.0,
+        "buckets": {"gemini-4-neon-medium": 0.80, "gemini-4-neon-high": 0.80, "gemini-4-neon-xhigh": 0.80},
+        "runtime_exhausted": {},
+    }
+    sys_dir = tmp_path / "cachedb" / "llm"
+    sys_dir.mkdir(parents=True, exist_ok=True)
+    (sys_dir / "llm_quota_status.json").write_text(json.dumps(healthy_q), encoding="utf-8")
+
+    captured: list[tuple[str | None, str | None, float | None]] = []
+
+    class _MockTimeoutAuditor:
+        _explicit_model = False
+        model = "gemini-4-neon-medium"
+        fallback_models = ("gemini-4-neon-medium",)
+        last_model_used = ""
+
+        def query_json(self, prompt, **kwargs):
+            captured.append((kwargs.get("topic_key"), kwargs.get("model"), kwargs.get("timeout_sec")))
+            self.last_model_used = kwargs.get("model") or self.model
+            return {"summary": "OK", "market_trading_decisions": [{"decision": "HOLD", "confidence": 0.0, "thesis": "flat"}]}
+
+    rec = AutonomousAIReconciler(
+        workspace_dir=str(tmp_path),
+        cache_dir=str(tmp_path / "cachedb"),
+        mode="shadow",
+        gemini_auditor=_MockTimeoutAuditor(),
+        notify_enabled=False,
+    )
+    logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
+    t_block0 = 40000.0 * 43200.0 + 600.0  # claude_code:opus
+    t_block1 = 40001.0 * 43200.0 + 600.0  # gemini-4-neon-medium
+    day0 = 20000.0 * 86400.0 + 3.5 * 3600.0
+    day1 = 20001.0 * 86400.0 + 3.5 * 3600.0
+
+    rec.synthesize_and_diagnose(TelemetrySensorSnapshot(evaluated_at_ts=day0), logs, topic_key="auto_technical_repair")
+    assert captured[-1] == ("auto_technical_repair", "gemini-4-neon-xhigh", 1800.0)
+    rec.synthesize_and_diagnose(TelemetrySensorSnapshot(evaluated_at_ts=day1), logs, topic_key="auto_technical_repair")
+    assert captured[-1] == ("auto_technical_repair", "claude_code:claude-fable-5-2", 1800.0)
+
+    s_cc = SimpleNamespace(
+        evaluated_at_ts=t_block0,
+        prices_and_trends={"BTCUSDC": {"price": 70000.0}},
+        portfolio_summary={"positions": []},
+        microstructure={},
+        geopolitical_threat={},
+        sentiment_advisor={},
+        source_timestamps={},
+    )
+    s_agy = SimpleNamespace(**{**s_cc.__dict__, "evaluated_at_ts": t_block1})
+    rec.synthesize_and_diagnose(s_cc, logs, topic_key="auto_cryptotrade_executor", escalate_high_effort=False, extreme_escalation=False)
+    assert captured[-1] == ("auto_cryptotrade_executor", "claude_code:opus", 240.0)
+    rec.synthesize_and_diagnose(s_cc, logs, topic_key="auto_cryptotrade_executor", escalate_high_effort=True, extreme_escalation=False)
+    assert captured[-1] == ("auto_cryptotrade_executor", "claude_code:opus", 240.0)
+    rec.synthesize_and_diagnose(s_cc, logs, topic_key="auto_cryptotrade_executor", escalate_high_effort=True, extreme_escalation=True)
+    assert captured[-1] == ("auto_cryptotrade_executor", "claude_code:claude-fable-5-2", 1800.0)
+    rec.synthesize_and_diagnose(s_agy, logs, topic_key="auto_cryptotrade_executor", escalate_high_effort=True, extreme_escalation=False)
+    assert captured[-1] == ("auto_cryptotrade_executor", "gemini-4-neon-high", 240.0)
+    rec.synthesize_and_diagnose(s_agy, logs, topic_key="auto_cryptotrade_executor", escalate_high_effort=True, extreme_escalation=True)
+    assert captured[-1] == ("auto_cryptotrade_executor", "gemini-4-neon-xhigh", 1800.0)
+
+    # 3. End-to-end headless Claude Code + AGY CLI subprocess timeout propagation
+    seen_timeouts: list[tuple[str, float]] = []
+    cli = LlmClient(cli_path="/bin/sh", model="gemini-4-neon-medium", fallback_models=("gemini-4-neon-medium",))
+    cli._explicit_model = False
+
+    def _spy_run(argv, **kwargs):
+        prog = os.path.basename(str(argv[0]))
+        seen_timeouts.append((prog, float(kwargs.get("timeout", -1.0))))
+        return subprocess.CompletedProcess(
+            argv, 0, json.dumps({"type": "result", "is_error": False, "result": '{"decision":"HOLD"}'}), "",
+        )
+
+    monkeypatch.setattr(gc_mod.subprocess, "run", _spy_run)
+    assert query_topic_json(cli, "macro_sentiment", "synthesize macro") == {"decision": "HOLD"}
+    assert seen_timeouts[-1] == ("claude", 1800.0)
+    assert query_topic_json(cli, "macro_geopolitical", "assess headlines") == {"decision": "HOLD"}
+    assert seen_timeouts[-1] == ("claude", 1800.0)
+    assert query_topic_json(cli, "guard_high_stake", "vet large buy") == {"decision": "HOLD"}
+    assert seen_timeouts[-1] == ("claude", 240.0)
+    assert query_topic_json(cli, "auto_cryptotrade_executor", "calm tick") == {"decision": "HOLD"}
+    assert seen_timeouts[-1] == ("claude", 240.0)
+    assert query_topic_json(
+        cli, "auto_cryptotrade_executor", "extreme tick", model="claude_code:claude-fable-5-2", escalate_xhigh=True
+    ) == {"decision": "HOLD"}
+    assert seen_timeouts[-1] == ("claude", 1800.0)
+    assert query_topic_json(
+        cli, "auto_technical_repair", "nightly sre", model="claude_code:claude-fable-5-2"
+    ) == {"decision": "HOLD"}
+    assert seen_timeouts[-1] == ("claude", 1800.0)
+
+    # 4. AGY _execute_cli caps soft-extend at long-running timeout (exact 1800s, never 5400s) while keeping 240s -> 720s
+    bot_base = tmp_path / "agy_bot_base"
+    bot_base.mkdir()
+    soft_extend_calls: list[tuple[float, float]] = []
+    direct_run_timeouts: list[float] = []
+
+    def _spy_soft_extend(cmd, *, soft_timeout, extend_mult, **_kw):
+        soft_extend_calls.append((soft_timeout, extend_mult))
+        return subprocess.CompletedProcess(cmd, 0, '{"response":"ok"}', ""), False
+
+    def _spy_direct_run(cmd, **kw):
+        direct_run_timeouts.append(float(kw.get("timeout", -1.0)))
+        return subprocess.CompletedProcess(cmd, 0, '{"response":"ok"}', "")
+
+    monkeypatch.setattr(cli, "_run_subprocess_with_soft_extend", _spy_soft_extend)
+    monkeypatch.setattr(gc_mod.subprocess, "run", _spy_direct_run)
+
+    cli._execute_cli("cid-1", "long prompt", 1800.0, "gemini-4-neon-xhigh", str(bot_base), {}, is_mocked=False, allow_soft_extend=True)
+    assert soft_extend_calls == []
+    assert direct_run_timeouts == [1800.0]
+
+    cli._execute_cli("cid-1", "short prompt", 240.0, "gemini-4-neon-medium", str(bot_base), {}, is_mocked=False, allow_soft_extend=True)
+    assert soft_extend_calls == [(240.0, 3.0)]
+
+    # 5. /compact after an xhigh crypto turn stays on the topic's base 240s budget (never holds 6m lock for an extra 30m)
+    compact_timeouts: list[float] = []
+    monkeypatch.setattr(
+        cli,
+        "_execute_cli",
+        lambda resume, text, call_timeout, cli_model, *a, **kw: (
+            compact_timeouts.append(call_timeout),
+            subprocess.CompletedProcess(["agy-bot"], 0, json.dumps({"response": "COMPACT_OK", "conversation_id": resume}), ""),
+        )[1],
+    )
+    monkeypatch.setattr(gc_mod, "snapshot_conversation_state", lambda *_a, **_k: None)
+    monkeypatch.setattr(gc_mod, "record_topic_turn", lambda **kw: None)
+    cli._finalize_topic_turn(
+        topic_key="auto_cryptotrade_executor",
+        session=agy_topics.TopicSession("cid-xh", "", True),
+        turn_cid="cid-xh",
+        output='{"decision":"HOLD"}',
+        replaced_conversation=False,
+        timeout_sec=1800.0,
+        models_to_try=["gemini-4-neon-xhigh"],
+        attempt_idx=0,
+        enable_pre_quota=False,
+        bot_cli_base=str(bot_base),
+        run_env={},
+        is_mocked=False,
+        include_repo_rules=False,
+        topic_lock=None,
+        effective_model_used="gemini-4-neon-xhigh",
+    )
+    assert compact_timeouts == [240.0]
