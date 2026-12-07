@@ -71,6 +71,8 @@ RISE_OWNER = "vexecutor_rise"
 # The rise entry skips the same four: its backtest took every sharp rise, with no flow or book filter,
 # and an ask wall stands in front of almost every upward break. Its profit gate is off in order_guard.conf
 # (``vexecutor_rise_buy_reference``): a sharp rise is above the recent sells by construction.
+# GLLM3 (geopolitical risk) is not bypassed (owner decision, 7 Dec 2026): at ELEVATED risk it halves both
+# orders. It is the fleet's macro dial, and a real shock is the tail a bid under a sharp fall is exposed to.
 BYPASS_GUARDS = frozenset({"G_QLIMIT1", "GI_WHALE", "GLLM1", "GI_OBOOK"})
 BUDGET_KEY = "vexecutor.fall_usd"
 FALL_PCT_KEY = "vexecutor.fall_pct"

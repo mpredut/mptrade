@@ -253,6 +253,7 @@ class BuyReferenceSwitchTest(unittest.TestCase):
                 patch.object(order_guard, "_symbol_trend", return_value=price_trend), \
                 patch.object(order_guard, "load_cached_sentiment_advisor_eval", return_value=verdict):
             allowed = order_guard.profit_guard(provider, "TAOUSDC", side, 293.0, 1.15, window_ref=None)
+            asked[:] = [max(asked)]  # The regime's window is the widest one read; the shorter ones are nested in it.
             # The window the venue reference is built with (Instrument.place) is the same one.
             asked.append(order_guard.get_window_cfg("binance", "TAOUSDC", side) / 3600.0)
         order_guard._AI_BIAS_MEMO.clear()
@@ -280,6 +281,34 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         self.assertEqual(self._ai_window_case("enforce", defensive, price_trend="bull")[1], [72.0, 72.0])
         self.assertEqual(self._ai_window_case("enforce", defensive, side="SELL")[1], [48.0, 48.0])
         self.assertEqual(order_guard.ai_bias_buy_trend(margins=_margins(dynamic_window_ai_bias_mode="off")), (None, "off"))
+
+    def test_a_wider_dynamic_window_is_never_more_permissive_than_a_narrower_one(self):
+        import time
+        now_ms = time.time() * 1000.0
+        # The low sale 30h ago was bought back 10h ago; the high one 60h ago was not.
+        fills = [(60.0, "SELL", 120.0, 10.0), (30.0, "SELL", 95.0, 5.0), (10.0, "BUY", 105.0, 5.0)]
+
+        class _Fills:
+            name = "binance"
+
+            def get_orders(self, symbol, side, window_s):
+                return [
+                    {"side": s, "price": px, "quantity": qty, "timestamp": now_ms - age_h * 3600e3}
+                    for age_h, s, px, qty in fills if s == side and age_h * 3600.0 <= window_s
+                ]
+
+        provider = _Fills()
+        wide_s = 72.0 * 3600.0
+        # Alone, the 72h window sees only the lot still open at 120 and would pass a BUY the 48h window refuses.
+        alone = order_guard._resolve_window_ref_from_orders(
+            provider, "X", "BUY", wide_s, provider.get_orders("X", "SELL", wide_s), eff_mode="strict"
+        )
+        self.assertEqual(alone, 120.0)
+        tiers = dict(dynamic_window_favorable_h=8, dynamic_window_flat_h=48, dynamic_window_adverse_h=72)
+        with patch.object(order_guard, "_MARGINS", _margins(**tiers)):
+            self.assertEqual(order_guard._nested_dynamic_window_ref(provider, "X", "BUY", 48.0 * 3600.0), 95.0)
+            self.assertEqual(order_guard._nested_dynamic_window_ref(provider, "X", "BUY", wide_s), 95.0)
+            self.assertIsNone(order_guard._nested_dynamic_window_ref(provider, "X", "BUY", 8.0 * 3600.0))
 
     def test_the_repository_enforces_the_advisor_window(self):
         self.assertEqual(order_guard._load_margins()["dynamic_window_ai_bias_mode"], "enforce")

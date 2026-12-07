@@ -72,3 +72,10 @@ per symbol on a notional of 1,000 USD per trade, fee 0.1% per leg, summed over t
 `dynamic_window_flat_h` went from 24 to 48 in `order_guard.conf` on 7 Dec 2026 (owner decision). Only BUY reads
 that window; every SELL reference is hybrid, last or strict. Both replays point the same way: 48h over 24h, and
 no case for 72h.
+
+The reference of a window is the lowest sale not yet bought back, not the lowest sale, so a wider window can be
+the more permissive one: on 7 Dec at 15:07, with a bear read selecting 72h, a BTC BUY passed at 50,582 under
+72h and at 41,755 under 48h, and an ARB BUY at 0.1177 against 0.0940. It was rare on the real fills (2 of 822
+buys were refused by 48h and passed by 72h). Since that evening the dynamic windows are nested in
+`order_guard._nested_dynamic_window_ref`: a regime's reference is the strictest of its own window and of the
+shorter ones. Both scripts here still judge each window alone.
