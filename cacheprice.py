@@ -96,6 +96,7 @@ from cachepaths import (
     normalize_venue_name,
     resolve_cache_dir_path,
     resolve_cachedb_filepath,
+    resolve_workspace_dir_from_cachedb,
     split_symbol_assets,
     telemetry_cache_file_path,
 )
@@ -103,6 +104,7 @@ import instrument_registry as sym
 from instrument_registry import (
     _DEFAULT_USD_QUOTES,
     casefold_get,
+    disabled_registry_symbols,
     is_equity_symbol,
     is_symbol_market_open,
     tracked_price_instruments,
@@ -1510,6 +1512,57 @@ class Cache24PriceManager(CachePriceManagerBase):
                     return False
             save_json_state(target_path, {"ts": now_w, "symbol": sym_clean, "points": pts_list})
             return True
+
+    @classmethod
+    def prune_disabled_ohlc_24h_files(
+        cls,
+        cache_dir: str,
+        *,
+        active_symbols: Sequence[str] = (),
+        disabled_symbols: Optional[Sequence[str]] = None,
+    ) -> int:
+        """Remove stale orphan ``cache_ohlc_24h_<SYM>.json`` rolling files for disabled registry symbols.
+
+        Durable historical archives (``cache_sparse_price_*.jsonl``, ``cache_365_price_*.jsonl``) are preserved.
+        """
+        if not cache_dir:
+            return 0
+        if disabled_symbols is None:
+            ws_dir = resolve_workspace_dir_from_cachedb(cache_dir)
+            disabled_syms = disabled_registry_symbols(ws_dir) if ws_dir else disabled_registry_symbols()
+        else:
+            disabled_syms = frozenset(str(s).strip().upper() for s in disabled_symbols if str(s).strip())
+        if not disabled_syms:
+            return 0
+        active_upper = {str(s).strip().upper() for s in (active_symbols or ()) if str(s).strip()}
+        removed = 0
+        prices_dir = os.path.join(cache_dir, "prices")
+        scan_dirs = [d for d in (prices_dir, cache_dir) if os.path.isdir(d)]
+        for sym_d in sorted(disabled_syms):
+            if sym_d.upper() in active_upper:
+                continue
+            cand_names = {
+                cache_ohlc_24h_filename(sym_d),
+                cache_ohlc_24h_filename(sym_d, preserve_case=True),
+            }
+            for sdir in scan_dirs:
+                try:
+                    entries = os.listdir(sdir)
+                except OSError:
+                    continue
+                for fname in entries:
+                    low = fname.lower()
+                    base_match = any(low == cn.lower() or low == f"{cn.lower()}.previous" for cn in cand_names)
+                    if not base_match:
+                        continue
+                    target = os.path.join(sdir, fname)
+                    try:
+                        if os.path.isfile(target):
+                            os.remove(target)
+                            removed += 1
+                    except OSError:
+                        pass
+        return removed
 
     def refresh_equity_ohlc_series(
         self,

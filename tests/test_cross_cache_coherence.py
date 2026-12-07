@@ -2826,6 +2826,111 @@ def test_pass37_account_bridge_merge_failure_backoff_gen_guard_and_hook_isolatio
         hb.stop(timeout=1.0)
 
 
+def test_ohlc_24h_coherence_freshness_orphan_detection_and_owner_prune(tmp_path):
+    """check_cache_coherence detects frozen active and stale disabled-symbol cache_ohlc_24h files; Cache24PriceManager prunes disabled orphans."""
+    from cacheprice import Cache24PriceManager
+
+    now_s = 1_796_677_000.0
+    cdir = tmp_path / "cachedb"
+    pdir = cdir / "prices"
+    pdir.mkdir(parents=True)
+
+    # Active fresh crypto + active illiquid RTH equity (refreshed 2m ago, last trade bar 45m ago)
+    atomic_write_json(
+        str(pdir / "cache_ohlc_24h_BTCUSDC.json"),
+        {"ts": now_s - 60.0, "symbol": "BTCUSDC", "points": [[(now_s - 300.0) * 1000.0, 47500.0, 10.0, 47600.0, 47400.0]]},
+    )
+    atomic_write_json(
+        str(pdir / "cache_ohlc_24h_RGNT_US_EQ.json"),
+        {"ts": now_s - 120.0, "symbol": "RGNT_US_EQ", "points": [[(now_s - 2700.0) * 1000.0, 2.5, 100.0, 2.6, 2.4]]},
+    )
+    # Stale active crypto (> 900s old)
+    atomic_write_json(
+        str(pdir / "cache_ohlc_24h_TAOUSDC.json"),
+        {"ts": now_s - 60.0, "symbol": "TAOUSDC", "points": [[(now_s - 7200.0) * 1000.0, 153.0, 10.0, 154.0, 152.0]]},
+    )
+    # 5-day-old disabled-symbol orphans (including mixed-case ANTxUSD) + durable archive (which prune must NEVER remove)
+    atomic_write_json(
+        str(pdir / "cache_ohlc_24h_HYPEUSD.json"),
+        {"ts": now_s - 5 * 86400.0, "symbol": "HYPEUSD", "points": [[(now_s - 5 * 86400.0) * 1000.0, 60.0, 1.0, 61.0, 59.0]]},
+    )
+    atomic_write_json(
+        str(pdir / "cache_ohlc_24h_ANTxUSD.json"),
+        {"ts": now_s - 5 * 86400.0, "symbol": "ANTxUSD", "points": [[(now_s - 5 * 86400.0) * 1000.0, 510.0, 1.0, 515.0, 505.0]]},
+    )
+    (pdir / "cache_ohlc_24h_HYPEUSD.json.previous").write_text("{}", encoding="utf-8")
+    (pdir / "cache_sparse_price_HYPEUSD.jsonl").write_text("{}\n", encoding="utf-8")
+
+    probs = ccc.check_ohlc_24h_coherence(
+        str(cdir),
+        ["BTCUSDC", "TAOUSDC"],
+        now_s=now_s,
+        disabled_syms=frozenset({"HYPEUSD", "ADAUSDC", "ANTXUSD"}),
+        require_expected=True,
+    )
+    assert any("ohlc_24h TAOUSDC" in p for p in probs)
+    assert any("ohlc_24h_orphan HYPEUSD" in p for p in probs)
+    assert any("ohlc_24h_orphan ANTxUSD" in p for p in probs)
+    assert not any("BTCUSDC" in p for p in probs)
+    assert not any("RGNT_US_EQ" in p for p in probs)
+
+    # Single owner Cache24PriceManager prunes disabled-symbol cache_ohlc_24h files (incl. mixed-case & .previous) while preserving archives & active files
+    removed = Cache24PriceManager.prune_disabled_ohlc_24h_files(
+        str(cdir),
+        active_symbols=["BTCUSDC", "TAOUSDC", "RGNT_US_EQ"],
+        disabled_symbols=["HYPEUSD", "ADAUSDC", "ANTXUSD"],
+    )
+    assert removed == 3
+    assert not (pdir / "cache_ohlc_24h_HYPEUSD.json").exists()
+    assert not (pdir / "cache_ohlc_24h_ANTxUSD.json").exists()
+    assert not (pdir / "cache_ohlc_24h_HYPEUSD.json.previous").exists()
+    assert (pdir / "cache_ohlc_24h_BTCUSDC.json").exists()
+    assert (pdir / "cache_sparse_price_HYPEUSD.jsonl").exists()
+
+    # Re-check after pruning + refreshing TAOUSDC -> zero problems
+    atomic_write_json(
+        str(pdir / "cache_ohlc_24h_TAOUSDC.json"),
+        {"ts": now_s - 60.0, "symbol": "TAOUSDC", "points": [[(now_s - 200.0) * 1000.0, 153.0, 10.0, 154.0, 152.0]]},
+    )
+    probs_clean = ccc.check_ohlc_24h_coherence(
+        str(cdir),
+        ["BTCUSDC", "TAOUSDC"],
+        now_s=now_s,
+        disabled_syms=frozenset({"HYPEUSD", "ADAUSDC", "ANTXUSD"}),
+        require_expected=True,
+    )
+    assert probs_clean == []
+
+    # Verify technical_repair_ssot surfaces persistent ERROR: cache_coherence PROBLEMS from logs/cache_coherence.log
+    # and clears unresolved_at_tail once a subsequent run logs OK.
+    import time as _time
+    from orchestratorOS.lib.technical_repair_ssot import harvest_log_anomalies_from_dirs
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    coh_log = log_dir / "cache_coherence.log"
+    ts_now = _time.strftime("%Y-%m-%d %H:%M:%S")
+    coh_log.write_text(
+        f"=== cache coherence @ {ts_now} ===\n"
+        f"ERROR: cache_coherence PROBLEMS (1): ['ohlc_24h_orphan HYPEUSD age=124.5h (disabled)']\n",
+        encoding="utf-8",
+    )
+    res_fail = harvest_log_anomalies_from_dirs([str(log_dir)], lookback_hours=24.0)
+    assert res_fail.error_count >= 1
+    assert any("cache_coherence PROBLEMS" in ev for ev in res_fail.critical_events)
+    assert any(pe.get("unresolved_at_tail") for pe in res_fail.persistent_errors)
+
+    coh_log.write_text(
+        f"=== cache coherence @ {ts_now} ===\n"
+        f"ERROR: cache_coherence PROBLEMS (1): ['ohlc_24h_orphan HYPEUSD age=124.5h (disabled)']\n"
+        f"=== cache coherence @ {ts_now} ===\n"
+        f"OK \u2014 every cache is FRESH and coherent for all symbols\n",
+        encoding="utf-8",
+    )
+    res_rec = harvest_log_anomalies_from_dirs([str(log_dir)], lookback_hours=24.0)
+    assert not any(pe.get("unresolved_at_tail") for pe in res_rec.persistent_errors)
+
+
 
 
 

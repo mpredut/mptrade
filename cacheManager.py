@@ -38,7 +38,7 @@ from cacheInterface import (
     _coerce_symbol_list,
     _monotonic_time,
 )
-from cachepaths import CACHE_SHORT_TREND_FILENAME
+from cachepaths import CACHE_SHORT_TREND_FILENAME, get_cachedb_dir
 from cacheaccount import (
     ASSET_VALUE_SYNC_INTERVAL_SEC,
     BALANCE_SYNC_INTERVAL_SEC,
@@ -760,6 +760,16 @@ if __name__ == "__main__":
         builtins.print(
             f"[cacheManager] tracking multi-venue instruments uniformly in CurrentPrice: {_trend_syms}"
         )
+    try:
+        _pruned_ohlc = Cache24PriceManager.prune_disabled_ohlc_24h_files(
+            get_cachedb_dir(), active_symbols=_trend_syms
+        )
+        if _pruned_ohlc:
+            builtins.print(
+                f"[cacheManager] pruned {_pruned_ohlc} stale orphan cache_ohlc_24h file(s) for disabled symbols"
+            )
+    except Exception as _prune_exc:
+        builtins.print(f"[cacheManager][Warn] prune_disabled_ohlc_24h_files failed: {_prune_exc}")
 
     def _attach_producer_price_ws():
         cpm = CacheFactory.get(

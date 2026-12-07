@@ -1317,6 +1317,7 @@ _LOG_DAEMON_RECOVERED_RE = re.compile(
     r"Starting MacroAnalyzer|Macro analyzer cycle active:|"
     r"Starting Autonomous AI Supervisor cycle|\[INTENT GATEWAY\]|"
     r"\[TRADEALL\]\s+[A-Z0-9_]+\s+resolved trend:|"
+    r"OK\s+(?:\u2014|-|--)\s+every cache is FRESH and coherent for all symbols|"
     r"OK \(tun0 \+ HTTPS through the tunnel\)|PIA healthy \(tun0 \+ DNS \+ HTTPS\)|\[order_(?:retry|executor(?::retry)?)\]\s+(?:start|ACCEPTED\b|FILLED\b|\{'attempted':)|\.env loaded from .*hyperliquid)",
     re.IGNORECASE,
 )

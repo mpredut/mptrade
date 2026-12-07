@@ -34,13 +34,23 @@ from orchestratorOS.lib.technical_repair_ssot import (  # noqa: E402
 from cachepaths import (  # noqa: E402
     CACHE_ACCOUNT_HEALTH_FILENAME,
     CACHE_CURRENT_PRICE_FILENAME,
+    CACHE_OHLC_24H_PREFIX,
     CACHE_SHORT_TREND_FILENAME,
+    cache_ohlc_24h_filename,
     cache_symbol_variants,
     get_cachedb_dir,
     has_equity_suffix,
     is_equity_venue,
+    resolve_cachedb_filepath,
+    resolve_workspace_dir_from_cachedb,
 )
-from instrument_registry import casefold_get, is_symbol_market_open, monitored_order_symbols, symbols_for  # noqa: E402
+from instrument_registry import (  # noqa: E402
+    casefold_get,
+    disabled_registry_symbols,
+    is_symbol_market_open,
+    monitored_order_symbols,
+    symbols_for,
+)
 from state_io import read_json_dict  # noqa: E402
 from verify_tools.account_cache_coherence import (  # noqa: E402
     evaluate_account_cache_coherence,
@@ -53,6 +63,9 @@ SHORT_TREND_STALE_S = SHORT_TREND_FRESHNESS_MAX_AGE_SEC
 CURRENT_PRICE_STALE_S = PRICE_FRESHNESS_MAX_AGE_SEC
 STALE_S = SHORT_TREND_STALE_S
 CURRENT_PRICE_STREAM_STALE_S = CURRENT_PRICE_STALE_S
+OHLC_24H_STALE_S = 900.0
+OHLC_24H_CLOSED_MAX_AGE_S = 4.0 * 86400.0
+OHLC_24H_ORPHAN_STALE_S = 3600.0
 
 
 def _effective_cachedb_dir() -> str:
@@ -128,6 +141,138 @@ def check_clock_sync_coherence(
     )
     clock_problems = [] if healthy else [f"clock_sync {'; '.join(reasons)}"]
     return tel if isinstance(tel, dict) else {}, clock_problems
+
+
+def _scan_ohlc_24h_disk_files(cache_dir: str) -> dict[str, str]:
+    """Return ``{symbol_from_filename: full_path}`` for all ``cache_ohlc_24h_*.json`` files in ``cache_dir``."""
+    found: dict[str, str] = {}
+    for sub in ("prices", ""):
+        scan_dir = os.path.join(cache_dir, sub) if sub else cache_dir
+        if not os.path.isdir(scan_dir):
+            continue
+        try:
+            names = sorted(os.listdir(scan_dir))
+        except OSError:
+            continue
+        for fname in names:
+            if not (fname.startswith(CACHE_OHLC_24H_PREFIX) and fname.endswith(".json")):
+                continue
+            sym = fname[len(CACHE_OHLC_24H_PREFIX) : -len(".json")].strip()
+            if sym and sym not in found:
+                found[sym] = os.path.join(scan_dir, fname)
+    return found
+
+
+def check_ohlc_24h_coherence(
+    cache_dir: str,
+    expected_syms: list[str],
+    *,
+    now_s: float,
+    disabled_syms: Optional[frozenset[str]] = None,
+    require_expected: bool = False,
+    max_age_sec: float = OHLC_24H_STALE_S,
+) -> list[str]:
+    """Check freshness of active ``cache_ohlc_24h_<SYM>.json`` bars and detect stale disabled-symbol orphan files."""
+    disk_files = _scan_ohlc_24h_disk_files(cache_dir)
+    if not require_expected and not disk_files:
+        return []
+
+    if disabled_syms is None:
+        ws_dir = resolve_workspace_dir_from_cachedb(cache_dir)
+        disabled_set = {s.upper() for s in (disabled_registry_symbols(ws_dir) if ws_dir else disabled_registry_symbols())}
+    else:
+        disabled_set = {str(s).strip().upper() for s in disabled_syms if str(s).strip()}
+
+    problems: list[str] = []
+    checked_upper: set[str] = set()
+    active_list = list(dict.fromkeys(expected_syms))
+    active_upper = {s.upper() for s in active_list}
+    for sym_disk in sorted(disk_files):
+        if sym_disk.upper() not in active_upper and sym_disk.upper() not in disabled_set:
+            active_list.append(sym_disk)
+            active_upper.add(sym_disk.upper())
+
+    print(f"-- {CACHE_OHLC_24H_PREFIX}*.json (open<{max_age_sec:.0f}s, closed<{OHLC_24H_CLOSED_MAX_AGE_S / 3600:.0f}h):")
+    for sym in active_list:
+        checked_upper.add(sym.upper())
+        fpath = casefold_get(disk_files, sym)
+        if fpath is None:
+            cand_path = str(resolve_cachedb_filepath(os.path.join(cache_dir, cache_ohlc_24h_filename(sym))))
+            if os.path.isfile(cand_path):
+                fpath = cand_path
+        if fpath is None:
+            if require_expected:
+                problems.append(f"ohlc_24h MISSING {sym}")
+                print(f"   {sym:12} IS MISSING")
+            continue
+        doc = read_json_dict(fpath, default=None, recover_previous=True, repair_files=False)
+        pts = doc.get("points") if isinstance(doc, dict) else None
+        if not isinstance(pts, list) or not pts:
+            problems.append(f"ohlc_24h EMPTY {sym}")
+            print(f"   {sym:12} points=0 -> INVALID/EMPTY")
+            continue
+        last_pt = pts[-1]
+        last_bar_ts = first_epoch_sec(
+            last_pt[0] if isinstance(last_pt, (list, tuple)) and last_pt else None,
+            default=0.0,
+            allow_iso=True,
+        ) or 0.0
+        doc_ts = first_epoch_sec(doc.get("ts") if isinstance(doc, dict) else None, default=0.0, allow_iso=True) or 0.0
+        bar_age = (now_s - last_bar_ts) if last_bar_ts > 0.0 else 1e9
+        doc_age = (now_s - doc_ts) if doc_ts > 0.0 else bar_age
+        market_open = is_symbol_market_open(sym, now_s)
+        is_eq = has_equity_suffix(sym)
+        if not market_open:
+            lim_s = OHLC_24H_CLOSED_MAX_AGE_S
+            ok = last_bar_ts > 0.0 and -60.0 <= bar_age < lim_s
+            eff_age = bar_age
+        elif is_eq:
+            # Illiquid RTH equities (e.g. RGNT) can have multi-hour zero-trade gaps while Yahoo refresh stays healthy.
+            if bar_age >= 86400.0 or bar_age < -60.0:
+                lim_s = 86400.0
+                ok = False
+                eff_age = bar_age
+            else:
+                lim_s = max_age_sec
+                ok = last_bar_ts > 0.0 and -60.0 <= doc_age < lim_s
+                eff_age = doc_age
+        else:
+            lim_s = max_age_sec
+            ok = last_bar_ts > 0.0 and -60.0 <= bar_age < lim_s
+            eff_age = bar_age
+        if not ok:
+            problems.append(f"ohlc_24h {sym} age={eff_age:.1f}s>={lim_s:.0f}s")
+        print(
+            f"   {sym:12} bars={len(pts):3d} last_bar_age={_fmt_age(bar_age if last_bar_ts > 0.0 else None):>8} "
+            f"({'open' if market_open else 'closed'}) -> {'OK' if ok else 'STALE/INVALID'}"
+        )
+
+    # Detect stale orphan files belonging to disabled registry symbols (prevents dead caches poisoning consumers).
+    for sym_disk, fpath in sorted(disk_files.items()):
+        if sym_disk.upper() in checked_upper:
+            continue
+        doc = read_json_dict(fpath, default=None, recover_previous=False, repair_files=False)
+        pts = doc.get("points") if isinstance(doc, dict) else None
+        last_bar_ts = (
+            first_epoch_sec(
+                pts[-1][0] if isinstance(pts, list) and pts and isinstance(pts[-1], (list, tuple)) and pts[-1] else None,
+                doc.get("ts") if isinstance(doc, dict) else None,
+                default=0.0,
+                allow_iso=True,
+            )
+            or 0.0
+        )
+        if last_bar_ts <= 0.0:
+            try:
+                last_bar_ts = os.path.getmtime(fpath)
+            except OSError:
+                last_bar_ts = 0.0
+        age = (now_s - last_bar_ts) if last_bar_ts > 0.0 else 1e9
+        if age >= OHLC_24H_ORPHAN_STALE_S:
+            age_h = age / 3600.0
+            problems.append(f"ohlc_24h_orphan {sym_disk} age={age_h:.1f}h (disabled)")
+            print(f"   {sym_disk:12} ORPHAN/DISABLED age={age_h:.1f}h -> STALE_ORPHAN")
+    return problems
 
 
 def main() -> int:
@@ -246,6 +391,18 @@ def main() -> int:
                 f"(>={stream_ceil:.1f}s SSOT freshness threshold)"
             )
 
+    # 2b. 24h 5m OHLCV rolling caches (active freshness + stale disabled-symbol orphan detection)
+    eff_cache_dir = _effective_cachedb_dir()
+    is_default_cache = os.path.abspath(eff_cache_dir) == os.path.abspath(_DEFAULT_CACHEDB)
+    problems.extend(
+        check_ohlc_24h_coherence(
+            eff_cache_dir,
+            exp,
+            now_s=now,
+            require_expected=is_default_cache,
+        )
+    )
+
     # 3. multi-venue account cache health
     health_path = _resolve_account_health_path()
     if health_path is not None:
@@ -271,8 +428,6 @@ def main() -> int:
         print(f"-- {CACHE_ACCOUNT_HEALTH_FILENAME}: MISSING")
 
     # 4. cross-cache event reflection coherence (open/filled/trade/balance/ledger/health)
-    eff_cache_dir = _effective_cachedb_dir()
-    is_default_cache = os.path.abspath(eff_cache_dir) == os.path.abspath(_DEFAULT_CACHEDB)
     coh_snap = load_account_cache_coherence_snapshot(
         eff_cache_dir,
         now_s=now,
@@ -303,7 +458,7 @@ def main() -> int:
         problems.extend(clock_problems)
 
     if problems:
-        print(f"\nPROBLEMS ({len(problems)}): {problems}")
+        print(f"\nERROR: cache_coherence PROBLEMS ({len(problems)}): {problems}")
     else:
         print("\nOK — every cache is FRESH and coherent for all symbols")
     return 1 if problems else 0
