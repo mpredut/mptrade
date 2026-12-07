@@ -36,6 +36,7 @@ from guard_hierarchy import (
     is_intelligence_master_off,
     profit_release_active,
     resolve_effective_bypass_guards,
+    resolve_qlimit2_sub_bypasses,
     validate_guard_mode_cfg,
 )
 from instrument_registry import casefold_get, resolve_symbol_identity
@@ -66,6 +67,9 @@ from intelligence.macro.geopolitical_guard import GeopoliticalShockGuard
 from intelligence.macro_sentiment_ssot import (
     is_geopolitical_threat_market_absorbed,
     load_cached_geopolitical_raw_dict,
+)
+from intelligence.sentiment.collectors.macro_telemetry_collector import (
+    load_cached_macro_benchmarks,
 )
 
 
@@ -250,15 +254,20 @@ def probe_deterministic_guards(
     intel_master_on = not is_intelligence_master_off(m) and _mode_enforced(m, "intelligence_guards_mode")
 
     # 2. G_QLIMIT2: Parabolic surge & Weibull exhaustion
-    qlimit2_full_bypass = is_category_bypassed("internal", bypassed) or GUARD_REGISTRY["G_QLIMIT2"].is_bypassed(bypassed)
+    _, parabolic_only, weibull_only = resolve_qlimit2_sub_bypasses(bypassed)
+    qlimit2_full_bypass = is_category_bypassed("internal", bypassed) or (
+        GUARD_REGISTRY["G_QLIMIT2"].is_bypassed(bypassed) and not parabolic_only and not weibull_only
+    )
+    parabolic_bypassed = qlimit2_full_bypass or parabolic_only
+    weibull_bypassed = qlimit2_full_bypass or weibull_only
     if intel_master_on and _mode_enforced(m, "internal_guard_mode") and not qlimit2_full_bypass:
         hist = price_history
-        if hist is None and allow_disk_cache and "parabolic_surge" not in bypassed:
+        if hist is None and allow_disk_cache and not parabolic_bypassed:
             try:
                 hist = _read_cached_price_history(sym_s, window_seconds=7200.0, now=eff_now)
             except Exception:
                 hist = None
-        if hist and "parabolic_surge" not in bypassed:
+        if hist and not parabolic_bypassed:
             try:
                 p_guard = ParabolicSurgeGuard(
                     surge_threshold_pct=safe_pos_float(m.get("parabolic_surge_pct"), default=15.0) or 15.0,
@@ -274,7 +283,7 @@ def probe_deterministic_guards(
         p90_d: Optional[float] = None
         med_d: Optional[float] = None
         gauss_h: Optional[float] = None
-        if "weibull_exhaustion" not in bypassed:
+        if not weibull_bypassed:
             if isinstance(price_info, Mapping):
                 lt_h = safe_pos_float(price_info.get("long_trend_hours"), default=None)
                 if lt_h is not None:
@@ -289,7 +298,7 @@ def probe_deterministic_guards(
                     p90_d, med_d, gauss_h = resolve_cached_gaussian_horizon(sym_s)
                 except Exception:
                     pass
-        if dur_sec > 0.0 and "weibull_exhaustion" not in bypassed:
+        if dur_sec > 0.0 and not weibull_bypassed:
             try:
                 e_guard = WeibullExhaustionGuard(
                     default_p90_days=safe_pos_float(m.get("weibull_p90_days"), default=7.0) or 7.0,
@@ -471,7 +480,12 @@ def probe_deterministic_guards(
         if geo_assess is not None and _is_snapshot_fresh(geo_assess, ("ts", "timestamp"), eff_now, 86400.0):
             try:
                 market_absorbed = (
-                    is_geopolitical_threat_market_absorbed(sym_s, geo_assess, eff_now)
+                    is_geopolitical_threat_market_absorbed(
+                        sym_s,
+                        geo_assess,
+                        eff_now,
+                        load_macro_benchmarks_fn=load_cached_macro_benchmarks,
+                    )
                     if allow_disk_cache
                     else False
                 )

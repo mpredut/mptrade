@@ -4555,3 +4555,109 @@ def test_audit_scorecard_temporal_and_flat_tradable_recent_fills_lifo_parity() -
     assert audit_rendered_prompt_text(flat_lifo_prompt) == []
     bad_flat_lifo = flat_lifo_prompt.replace("subcycle_lifo_pnl=+$50.00", "subcycle_lifo_pnl=+$10.00")
     assert any(v.subject == "Section1.subcycle_lifo_pnl" for v in audit_rendered_prompt_text(bad_flat_lifo))
+
+
+def test_reverify_p0_cancel_unscoped_sentinel_delayed_fill_and_multivenue_lifo() -> None:
+    """Re-verification regressions A1, A2, A11:
+    - Standalone CANCEL / reason with ';' / sentinel id=0 must NEVER raise NameError or AttributeError.
+    - Delayed limit fills executing in (t_early, t_late] must NOT fire false SCORECARD_TEMPORAL_STABILITY.
+    - Multi-venue tradable symbols (binance + hyperliquid HYPEUSDC) prefix bare recent_orders so LIFO sums cleanly.
+    """
+    from intelligence.sentiment.evaluators.prompt_invariants_evaluator import (
+        audit_scorecard_temporal_invariants,
+    )
+    from orchestratorOS.supervisor.prompt_sections import _format_portfolio_section
+
+    # A1: CANCEL line, semicolon inside reason=(...), and sentinel id=0 must not crash and must catch same-venue conflict.
+    cancel_prompt = (
+        "LIVE TELEMETRY SNAPSHOT:\n"
+        "### 1. PORTFOLIO, OPEN ORDERS & TRADE PLANS:\n"
+        "  * Active Open Orders & Linked Trade Plans (Locking Liquidity) \u2014 open_limit_orders:\n"
+        "    | Venue | Symbol | Side | Price | Qty | Filled | ID | Actor | Age | Dist | Fill1h | Plan (Tgt/Inv) | Note |\n"
+        "    |---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+        "    | binance | BTCUSDC | BUY | 50000 | 0.01 | 0 | 100 | AI | 5.0m | -1.00% | 50% | - | - |\n"
+        "    | binance | ETHUSDC | BUY | 1500 | 0.1 | 0 | 0 | AI | 5.0m | -1.00% | 50% | - | - |\n"
+        "  * Last Cycle Execution Status \u2014 last_cycle_execution_status: "
+        "[hyperliquid] ETHUSDC CANCEL CANCELED (reason=stale; replaced, id=100); "
+        "[binance] ETHUSDC BUY FILLED (id=0)\n"
+        "### 2. MACRO, REGIME & CROSS-MARKET:\n"
+    )
+    assert audit_rendered_prompt_text(cancel_prompt) == []
+    # Same-venue CANCEL for open order 100 IS caught (no NameError, real violation emitted)
+    bad_cancel = cancel_prompt.replace("[hyperliquid] ETHUSDC CANCEL", "[binance] BTCUSDC CANCEL")
+    assert any(v.code == "PROMPT_ORDER_LIFECYCLE_CONSISTENCY" and "100" in v.detail for v in audit_rendered_prompt_text(bad_cancel))
+    # Unscoped status line without [venue] SYMBOL must not raise NameError on open_order_ids_by_bare
+    unscoped_cancel = cancel_prompt.replace("[hyperliquid] ETHUSDC CANCEL CANCELED (reason=stale; replaced, id=100)", "CANCELED (id=100)")
+    assert any(v.code == "PROMPT_ORDER_LIFECYCLE_CONSISTENCY" and "100" in v.detail for v in audit_rendered_prompt_text(unscoped_cancel))
+
+    # A2: Resting SELL created at base < t_early and filled in (t_early + 60, t_late] must NOT trip SCORECARD_TEMPORAL_STABILITY
+    delayed_intents = [
+        {
+            "venue": "binance",
+            "symbol": "BTCUSDC",
+            "decision": "BUY",
+            "status": "EXECUTED",
+            "timestamp": 1796600000.0,
+            "execution_payload": {"orderId": "b1", "status": "FILLED", "price": 100.0, "executedQty": 1.0},
+        },
+        {
+            "venue": "binance",
+            "symbol": "BTCUSDC",
+            "decision": "SELL",
+            "status": "EXECUTED",
+            "timestamp": 1796601000.0,
+            "execution_payload": {"orderId": "s1", "status": "FILLED", "price": 110.0, "executedQty": 1.0, "filled_at": 1796601500.0},
+        },
+    ]
+    assert audit_scorecard_temporal_invariants(
+        delayed_intents, t_early=1796601200.0, t_late=1796601800.0, scope="crypto"
+    ) == []
+
+    # A11: Multi-venue tradable HYPEUSDC (binance + hyperliquid) prefixes bare hyperliquid recent_orders line
+    now_s = 1_796_670_000.0
+    ps_mv = {
+        "portfolio_risk_engine": {
+            "unified_nav_usd": 5000.0,
+            "invested_usd": 1000.0,
+            "free_cash_usd": 4000.0,
+            "global_free_cash_pct": 80.0,
+            "venues": {"binance": 3000.0, "hyperliquid": 2000.0},
+            "subcycle_lifo_realized_pnl_usd": 15.0,
+        },
+        "tradable_positions": [
+            {
+                "venue": "binance",
+                "symbol": "HYPEUSDC",
+                "base_asset": "HYPE",
+                "free_qty": 10.0,
+                "value_usd": 600.0,
+                "price": 60.0,
+                "lifo_realized_pnl_usd": 10.0,
+                "effective_max_buy_usd": 2000.0,
+                "effective_max_sell_usd": 600.0,
+            },
+            {
+                "venue": "hyperliquid",
+                "symbol": "HYPEUSDC",
+                "base_asset": "HYPE",
+                "free_qty": 0.0,
+                "value_usd": 0.0,
+                "price": 60.0,
+                "lifo_realized_pnl_usd": None,
+                "effective_max_buy_usd": 2000.0,
+                "effective_max_sell_usd": 0.0,
+            },
+        ],
+        "recent_orders": {
+            "HYPEUSDC": {
+                "venue": "hyperliquid",
+                "last_action_side": "SELL",
+                "last_buy": {"price": 59.0, "qty": 5.0, "ts_ms": int((now_s - 600) * 1000)},
+                "last_sell": {"price": 60.0, "qty": 5.0, "ts_ms": int((now_s - 300) * 1000)},
+                "lifo_realized_pnl_usd": 5.0,
+            }
+        },
+    }
+    mv_txt = "\n".join(_format_portfolio_section(ps_mv, asset_scope="crypto", now_ts=now_s))
+    assert "hyperliquid:HYPEUSDC Last Action=" in mv_txt
+    assert not any(v.subject == "Section1.subcycle_lifo_pnl" for v in audit_rendered_prompt_text(mv_txt))

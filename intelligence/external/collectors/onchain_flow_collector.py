@@ -693,15 +693,22 @@ class OnChainFlowCollector:
         telemetry.sort(key=lambda t: str(t.get("feed_name", "")))
 
         any_feed_ok = any(t.get("status") in ("ok", "partial") for t in telemetry)
+        core_feed_ok = any(
+            t.get("feed_name") in ("coinmetrics_flows", "esplora_wallets")
+            and t.get("status") in ("ok", "partial")
+            for t in telemetry
+        )
         all_feeds_ok = all(t.get("status") in ("ok", "skipped") for t in telemetry)
-        eff_collected_ts = ts if any_feed_ok else (safe_float(prev_collect.get("collected_ts"), default=None) or ts)
+        eff_collected_ts = ts if core_feed_ok else (safe_float(prev_collect.get("collected_ts"), default=None) or ts)
         eff_collected_utc = (
             utc_now
-            if any_feed_ok
+            if core_feed_ok
             else str(prev_collect.get("collected_utc") or utc_now)
         )
         # Preserve prior valid feed data on individual feed timeout/error so transient API hiccups never
-        # overwrite active GI_ONCHAIN protection with empty arrays.
+        # overwrite active GI_ONCHAIN protection with empty arrays. Only bump collected_ts / eval.ts when
+        # at least one core GI_ONCHAIN feed (coinmetrics_flows or esplora_wallets) succeeded so DefiLlama-only
+        # refreshes cannot keep stale whale/exchange snapshots artificially fresh forever.
         collect_doc: Dict[str, Any] = {
             "schema_version": "1.0",
             "collected_ts": eff_collected_ts,
@@ -726,14 +733,14 @@ class OnChainFlowCollector:
             "mempool": merged.get("mempool") if "mempool" in merged else prev_collect.get("mempool"),
             "feed_telemetry": telemetry,
         }
-        if any_feed_ok or not prev_collect:
+        if core_feed_ok or not prev_collect:
             atomic_write_json(self.collect_path, collect_doc)
             eval_snap = OnChainFlowEvaluator.evaluate(collect_doc, cfg, now_ts=ts)
             atomic_write_json(self.eval_path, eval_snap.to_dict())
         else:
             eval_snap = OnChainFlowEvaluator.evaluate(collect_doc, cfg, now_ts=ts)
 
-        status_lbl = "ok" if all_feeds_ok else ("partial" if any_feed_ok else "error")
+        status_lbl = "ok" if all_feeds_ok else ("partial" if core_feed_ok else ("degraded" if any_feed_ok else "error"))
         hb_path = os.path.join(self.cachedb_dir, f"{self.MODULE_NAME}.heartbeat") if self.cachedb_dir else None
         touch_module_heartbeat(
             self.MODULE_NAME,

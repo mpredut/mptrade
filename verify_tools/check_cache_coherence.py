@@ -227,9 +227,11 @@ def check_ohlc_24h_coherence(
             ok = last_bar_ts > 0.0 and -60.0 <= bar_age < lim_s
             eff_age = bar_age
         elif is_eq:
-            # Illiquid RTH equities (e.g. RGNT) can have multi-hour zero-trade gaps while Yahoo refresh stays healthy.
-            if bar_age >= 86400.0 or bar_age < -60.0:
-                lim_s = 86400.0
+            # Illiquid RTH equities (e.g. RGNT) can have multi-hour intraday gaps AND weekend/3-day-holiday gaps
+            # (up to 89.5h; plus normalize_yahoo_5d_chart_bars trims <15m after a >2h gap), so enforce 15m refresh SLA
+            # on doc_age while bounding bar_age by OHLC_24H_CLOSED_MAX_AGE_S (96h).
+            if bar_age >= OHLC_24H_CLOSED_MAX_AGE_S or bar_age < -60.0:
+                lim_s = OHLC_24H_CLOSED_MAX_AGE_S
                 ok = False
                 eff_age = bar_age
             else:

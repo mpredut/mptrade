@@ -389,18 +389,34 @@ def _delta_gate_open_order_key(oo: Mapping[str, Any]) -> Tuple[str, str]:
 
 
 def _open_order_ids_equivalent(cur_ids: Sequence[str], prev_ids: Sequence[str]) -> bool:
-    """Compare scoped ``open_order_ids`` against persisted ``prev_ids`` with seamless one-time legacy bare migration."""
+    """Compare scoped ``open_order_ids`` against persisted ``prev_ids`` with strict mixed-scope & Kraken case migration."""
     cur_s = sorted(cur_ids)
     prev_s = sorted(prev_ids)
     if cur_s == prev_s:
         return True
     if len(cur_s) != len(prev_s):
         return False
-    if any(":" not in p for p in prev_s):
-        cur_bare = sorted(c.rsplit(":", 1)[-1] for c in cur_s)
-        prev_bare = sorted(p.rsplit(":", 1)[-1] for p in prev_s)
-        return cur_bare == prev_bare
-    return False
+    prev_scoped = [p for p in prev_s if ":" in p]
+    prev_bare = [p for p in prev_s if ":" not in p]
+    if not prev_bare:
+        return False
+    # All already-scoped or fallback (ven:sym:side:px) keys in prev_ids must match verbatim in cur_ids
+    # so mixed-scope venue moves or BUY->SELL fallback flips can NEVER be masked during legacy migration.
+    cur_pool = list(cur_s)
+    for ps in prev_scoped:
+        if ps in cur_pool:
+            cur_pool.remove(ps)
+        else:
+            return False
+    if len(cur_pool) != len(prev_bare):
+        return False
+    # Only non-fallback keys (<= 2 colons: bare / ven:oid / ven:SYM:oid) may match legacy bare IDs, case-insensitively
+    # (Kraken IDs like OZKX3K-SCPNP-TNHPAL were persisted uppercase pre-migration and lowercased by make_order_key).
+    if any(c.count(":") > 2 for c in cur_pool):
+        return False
+    cur_bare = sorted(c.rsplit(":", 1)[-1].lower() for c in cur_pool)
+    prev_bare_l = sorted(p.lower() for p in prev_bare)
+    return cur_bare == prev_bare_l
 
 
 def _collect_open_order_attention(
@@ -417,6 +433,7 @@ def _collect_open_order_attention(
     active_plans = raw_plans if isinstance(raw_plans, list) else []
     eff_min_rr = max(0.0, safe_float(min_target_rr, default=DEFAULT_MIN_TARGET_RR) or 0.0)
     prev_flags = prev_order_flags if isinstance(prev_order_flags, Mapping) else {}
+    prev_flags_ci = {str(k).strip().lower(): str(v).strip() for k, v in prev_flags.items() if str(k).strip()}
     open_order_ids: List[str] = []
     order_attention_flags: Dict[str, str] = {}
     attention_reason = ""
@@ -442,6 +459,8 @@ def _collect_open_order_attention(
         prev_flag = prev_flags.get(okey)
         if prev_flag is None and bare_oid and bare_oid != okey and bare_oid_counts.get(bare_oid, 0) == 1:
             prev_flag = prev_flags.get(bare_oid)
+            if prev_flag is None:
+                prev_flag = prev_flags_ci.get(bare_oid.lower())
         st = str(oo.get("status") or "").strip().upper()
         filled_q = _extract_open_order_filled_qty(oo)
         dist_pct = safe_float(oo.get("dist_from_spot_pct"), default=None)

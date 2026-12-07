@@ -688,3 +688,37 @@ def test_wave1_p0_p1_guard_cache_key_esplora_resilience_stale_series_and_bare_eq
                 geopolitical_assessment=elev_geo, now_ts=now_ts, allow_disk_cache=True,
             )
         assert not any(f["guard"] == "GLLM3" for f in p_abs["flags"])
+
+        # A7: DefiLlama-only refresh when both core feeds fail must NOT stamp eval as fresh or pin stale unconfirmed_btc forever
+        stale_t = now_ts + 3 * 86400.0
+        stale_unconf_doc = {
+            "schema_version": "1.0",
+            "collected_ts": now_ts,
+            "asset": "BTC",
+            "wallets": [{"address": "W1", "category": "satoshi_whale", "unconfirmed_btc": -100.0, "ts": now_ts}],
+            "movements_24h": [],
+            "exchange_flows_daily": [],
+            "stablecoin_liquidity": {"total_stablecoin_usd": 280e9, "stable_d24h_usd": 0.0, "stable_d7d_usd": 0.0},
+            "mempool": {"fastest_fee_sat_vb": 5},
+        }
+        ev_stale_unconf = OnChainFlowEvaluator.evaluate(stale_unconf_doc, cfg, now_ts=stale_t)
+        assert ev_stale_unconf.is_stale is True
+        assert ev_stale_unconf.whale_state == "CLEAR"
+        dec_stale_u = OnChainFlowGuard(max_stale_sec=cfg.max_stale_sec).check("BTCUSDC", "BUY", snapshot=ev_stale_unconf, now=stale_t)
+        assert dec_stale_u.allowed is True and dec_stale_u.suggested_scale == 1.0
+
+        # A9: G_QLIMIT2 sub-guard bypass (parabolic_surge) must NOT suppress Weibull exhaustion in guard_probe_collector
+        m_ql = dict(
+            m_enf2,
+            internal_guard_mode="enforce",
+            weibull_exhaustion_policy="downscale",
+            weibull_p90_days=5.0,
+            weibull_exhausted_scale=0.25,
+        )
+        p_weib = probe_deterministic_guards(
+            "BTCUSDC", "BUY", 47000.0, venue="binance", margins=m_ql,
+            price_info={"long_trend_hours": 240.0, "long_trend_dir": "UP", "weibull_p90_d": 5.0},
+            now_ts=now_ts, allow_disk_cache=False, bypass_guards={"parabolic_surge"},
+        )
+        assert p_weib["overall"] == "SCALE" and abs(p_weib["suggested_scale"] - 0.25) < 1e-6
+        assert [f["guard"] for f in p_weib["flags"]] == ["G_QLIMIT2:weibull"]

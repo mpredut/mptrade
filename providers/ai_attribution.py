@@ -788,6 +788,8 @@ def evaluate_ai_attribution(
             end_ts=safe_float(exit_row.get("ts"), default=0.0) or None,
             price_bars=sym_bars,
             invalidation_close_min=invalidation_close_min,
+            symbol=str(entry_row.get("symbol") or ""),
+            venue=str(entry_row.get("venue") or ""),
         )
         return st if st in ("TARGET_HIT", "INVALIDATED") else "CLOSED_EARLY"
 
@@ -818,6 +820,8 @@ def evaluate_ai_attribution(
                     end_ts=eff_now + 60.0,
                     price_bars=sym_bars,
                     invalidation_close_min=invalidation_close_min,
+                    symbol=str(entry_row.get("symbol") or ""),
+                    venue=str(entry_row.get("venue") or ""),
                 )
         gross_pct = compute_signed_price_edge_pct(side, entry_row["px"], spot_px)
         rt_bps = entry_row["rt_fee_bps"]

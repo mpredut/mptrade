@@ -692,15 +692,21 @@ def _build_section0_trigger_context(
         seen_lces_ts: Dict[Tuple[str, str, str], float] = {}
 
         def _fill_seen(ven: str, sym_u: str, side_u: str, *, cand_ts: Optional[float] = None, actor_u: str = "") -> bool:
+            matched_keys: List[Tuple[str, str, str]] = []
             if (ven, sym_u, side_u) in seen_fills:
-                # Allow a genuinely newer BOT/MANUAL fill (>60s after an older AI lces fill) to surface on Trigger.
-                prev_ts = seen_lces_ts.get((ven, sym_u, side_u), 0.0)
-                if actor_u in ("BOT", "MANUAL") and cand_ts is not None and prev_ts > 0.0 and (cand_ts - prev_ts) > 60.0:
+                matched_keys.append((ven, sym_u, side_u))
+            elif not ven:
+                matched_keys.extend(k for k in seen_fills if k[1] == sym_u and k[2] == side_u)
+            elif ("", sym_u, side_u) in seen_fills:
+                matched_keys.append(("", sym_u, side_u))
+            if not matched_keys:
+                return False
+            # Allow a genuinely newer BOT/MANUAL fill (>60s after an older AI lces fill) to surface on Trigger.
+            if actor_u in ("BOT", "MANUAL") and cand_ts is not None:
+                ref_ts_list = [seen_lces_ts[mk] for mk in matched_keys if mk in seen_lces_ts and seen_lces_ts[mk] > 0.0]
+                if ref_ts_list and all((cand_ts - rt) > 60.0 for rt in ref_ts_list):
                     return False
-                return True
-            if not ven:
-                return any(s == sym_u and sd == side_u for _, s, sd in seen_fills)
-            return ("", sym_u, side_u) in seen_fills and not actor_u
+            return True
 
         def _fmt_fill_sym(ven: str, sym_s: str) -> str:
             if ven and len(fill_venues_by_sym.get(sym_s.upper(), ())) > 1:
@@ -725,7 +731,9 @@ def _build_section0_trigger_context(
             act_s = f"({actor_u})" if actor_u in ("BOT", "MANUAL") else ""
             parts.append(f"{_fmt_fill_sym(ro_ven, ro_sym_s)} {leg_side} FILLED{px_s}{act_s}")
             trigger_syms.add(ro_sym_s)
-            seen_fills.add((ro_ven, ro_sym_s.upper(), leg_side))
+            ro_key3 = (ro_ven, ro_sym_s.upper(), leg_side)
+            seen_fills.add(ro_key3)
+            seen_lces_ts[ro_key3] = max(seen_lces_ts.get(ro_key3, 0.0), leg_ts)
 
     if ("invalidat" in wake_lc or "target_hit" in wake_lc) and isinstance(portfolio_summary, dict):
         raw_plans = portfolio_summary.get("active_ai_trade_plans")

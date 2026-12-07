@@ -546,3 +546,139 @@ def test_wave2_kraken_bucket_stale_bars_clock_skew_partial_notional_and_wall_tra
         },
     }
     assert _intent_executed_notional_usd(partial_it) == pytest.approx(400.0)
+
+
+def test_reverify_yahoo_open_bars_historical_stopout_kraken_migration_and_trigger() -> None:
+    """Re-verification regressions A3, A6, A8, A10:
+    - Yahoo Finance US equity bar-open 5m timestamps align to true 15m close boundaries.
+    - Historical (>24h) stop-out exits without bars in span classify as INVALIDATED (never frozen as CLOSED_EARLY).
+    - Delta-gate handles Kraken uppercase legacy IDs and never masks mixed-scope or fallback side flips.
+    - Section 0 Trigger surfaces newer legacy bare BOT fills and avoids duplicating unscoped AI fills.
+    """
+    from orchestratorOS.supervisor.crypto_executor_delta_gate import (
+        _collect_open_order_attention,
+        _open_order_ids_equivalent,
+    )
+    from orchestratorOS.supervisor.prompt_formatters import _build_section0_trigger_context
+    from providers.ai_survival_guard import evaluate_filled_trade_plans
+
+    # A3: Yahoo Finance US equity bars (stamped at bar OPEN: 14:30, 14:35, 14:40, 14:45)
+    t_1430 = 1_796_653_800.0  # 2026-12-07 14:30:00 UTC (exact 15m boundary)
+    nvda_bars = [
+        [int(t_1430 * 1000), 128.08, 1000.0, 128.50, 127.90],
+        [int((t_1430 + 300.0) * 1000), 127.48, 1000.0, 128.10, 127.40],
+        [int((t_1430 + 600.0) * 1000), 128.925, 1000.0, 129.00, 127.50],  # true 14:30-14:45 close
+        [int((t_1430 + 900.0) * 1000), 129.245, 1000.0, 129.40, 128.90],  # next 15m bucket [14:45, 14:50)
+    ]
+    assert evaluate_trade_plan_path_status(
+        "BUY", 129.245, 128.50, 135.0,
+        start_ts=t_1430 - 60.0, end_ts=t_1430 + 1200.0,
+        price_bars=nvda_bars, invalidation_close_min=15.0,
+        symbol="NVDA_US_EQ", venue="t212",
+    ) == "ACTIVE"
+    assert evaluate_trade_plan_path_status(
+        "BUY", 129.245, 129.00, 135.0,
+        start_ts=t_1430 + 60.0, end_ts=t_1430 + 1200.0,
+        price_bars=nvda_bars, invalidation_close_min=15.0,
+        symbol="NVDA_US_EQ", venue="t212",
+    ) == "INVALIDATED"
+
+    # A8: Historical stop-out outside 24h bar coverage classifies as INVALIDATED, not CLOSED_EARLY
+    from providers.ai_survival_guard import build_normalized_filled_ai_intent_row
+
+    now_s = t_1430 + 36 * 3600.0
+    hist_rows = [
+        build_normalized_filled_ai_intent_row(
+            {
+                "intent_id": "i1",
+                "venue": "binance",
+                "symbol": "BTCUSDC",
+                "decision": "BUY",
+                "status": "EXECUTED",
+                "timestamp": now_s - 36 * 3600.0,
+                "invalidation_px": 95.0,
+                "target_px": 110.0,
+                "execution_payload": {"orderId": "1", "status": "FILLED", "price": 100.0, "executedQty": 1.0},
+            },
+            venue="binance",
+            symbol="BTCUSDC",
+            side="BUY",
+            ts_s=now_s - 36 * 3600.0,
+            px=100.0,
+        ),
+        build_normalized_filled_ai_intent_row(
+            {
+                "intent_id": "i2",
+                "venue": "binance",
+                "symbol": "BTCUSDC",
+                "decision": "SELL",
+                "status": "EXECUTED",
+                "timestamp": now_s - 30 * 3600.0,
+                "execution_payload": {"orderId": "2", "status": "FILLED", "price": 90.0, "executedQty": 1.0},
+            },
+            venue="binance",
+            symbol="BTCUSDC",
+            side="SELL",
+            ts_s=now_s - 30 * 3600.0,
+            px=90.0,
+        ),
+    ]
+    bars_last_24h = {"BTCUSDC": [[int((now_s - 600.0) * 1000), 102.0, 1.0, 103.0, 101.0]]}
+    newly_res: dict[str, str] = {}
+    res_counts = evaluate_filled_trade_plans(
+        hist_rows, now_ts=now_s, price_bars_by_symbol=bars_last_24h,
+        invalidation_close_min=15.0, newly_resolved_out=newly_res,
+    )[0]
+    assert res_counts["INVALIDATED"] == 1 and res_counts["CLOSED_EARLY"] == 0
+    assert newly_res.get("i1") == "INVALIDATED"
+
+    # A6: Kraken uppercase legacy order ID migration + mixed-scope & fallback BUY->SELL protection
+    assert _open_order_ids_equivalent(["kraken:HYPEUSD:ozkx3k-scpnp-tnhpal"], ["OZKX3K-SCPNP-TNHPAL"]) is True
+    assert _open_order_ids_equivalent(
+        ["binance:BTCUSDC:1001", "hyperliquid:ETHUSDC:2002"],
+        ["1001", "binance:BTCUSDC:2002"],
+    ) is False
+    assert _open_order_ids_equivalent(
+        ["binance:BTCUSDC:1001", "binance:BTCUSDC:SELL:50000"],
+        ["1001", "binance:BTCUSDC:BUY:50000"],
+    ) is False
+    _, k_flags, k_rsn = _collect_open_order_attention(
+        {
+            "open_orders": [
+                {
+                    "order_id": "OZKX3K-SCPNP-TNHPAL",
+                    "venue": "kraken",
+                    "symbol": "HYPEUSD",
+                    "side": "BUY",
+                    "status": "NEW",
+                    "dist_from_spot_pct": -6.0,
+                    "fill_prob_1h_pct": 2.0,
+                }
+            ]
+        },
+        prev_order_flags={"OZKX3K-SCPNP-TNHPAL": "open_order_stale_or_far"},
+    )
+    assert k_rsn == "" and k_flags == {"kraken:HYPEUSD:ozkx3k-scpnp-tnhpal": "open_order_stale_or_far"}
+
+    # A10: Trigger surfaces newer bare BOT fill and does not duplicate unscoped AI fill
+    ps_bot = {
+        "last_cycle_execution_status": [
+            {"venue": "binance", "symbol": "BTCUSDC", "side": "BUY", "status": "FILLED", "fill_px": 50000.0, "age_min": 10.0}
+        ],
+        "recent_orders": {
+            "BTCUSDC": {"last_buy": {"price": 49500.0, "ts": now_s - 60.0, "actor": "BOT"}},
+        },
+    }
+    trig_bot, _ = _build_section0_trigger_context("new_fill", None, ps_bot, ["BTCUSDC"], now_ts=now_s)
+    assert trig_bot is not None and "49500" in trig_bot and "(BOT)" in trig_bot
+
+    ps_ai_dup = {
+        "last_cycle_execution_status": [
+            {"symbol": "BTCUSDC", "side": "BUY", "status": "FILLED", "fill_px": 50000.0, "age_min": 2.0}
+        ],
+        "recent_orders": {
+            "binance:BTCUSDC": {"venue": "binance", "last_buy": {"price": 50000.0, "ts": now_s - 120.0, "actor": "AI"}},
+        },
+    }
+    trig_dup, _ = _build_section0_trigger_context("new_fill", None, ps_ai_dup, ["BTCUSDC"], now_ts=now_s)
+    assert trig_dup is not None and trig_dup.count("50000") == 1

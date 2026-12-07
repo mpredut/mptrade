@@ -1969,7 +1969,15 @@ def is_geopolitical_threat_market_absorbed(
     """Return True when an ``ELEVATED`` geopolitical threat (>=30m old) has been absorbed by bullish macro/cross-asset flow."""
     if geo_assessment is None:
         return False
-    geo_ts = _botcore.normalize_epoch_sec(_botcore.obj_attr(geo_assessment, "ts", None), allow_iso=True) or 0.0
+    geo_ts = (
+        _botcore.first_epoch_sec(
+            _botcore.obj_attr(geo_assessment, "ts", None),
+            _botcore.obj_attr(geo_assessment, "timestamp", None),
+            default=0.0,
+            allow_iso=True,
+        )
+        or 0.0
+    )
     if geo_ts <= 0.0 or geo_ts > now_ts + 60.0:
         return False
     geo_level = _botcore.clean_upper_scalar(_botcore.obj_attr(geo_assessment, "threat_level", "NORMAL")) or "NORMAL"

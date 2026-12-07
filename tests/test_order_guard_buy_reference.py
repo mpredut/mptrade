@@ -321,6 +321,21 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             self.assertEqual(v_looser.reason, "profit_guard")
             self.assertLess(v_looser.diff_pct, 0.0)
 
+        # A5: Monotonic profit_depth + no stale expired out-of-window anchor leak in dynamic mode
+        prov_recent = _OrdersProvider([{"price": 110.0, "qty": 1.0, "timestamp": now_ms - 3600e3}])
+        with patch.object(order_guard, "_MARGINS", _margins(binance_buy_reference="dynamic", **tiers)), \
+                patch.object(order_guard, "_symbol_trend", return_value="bull"):
+            v_hi = order_guard.evaluate_math_profit_reference(prov_recent, "X", "BUY", 98.5, 2.0, window_ref=100.0)
+            v_lo = order_guard.evaluate_math_profit_reference(prov_recent, "X", "BUY", 97.5, 2.0, window_ref=100.0)
+            self.assertTrue(v_hi.allowed and v_lo.allowed)
+            self.assertGreater(v_lo.profit_depth, v_hi.profit_depth)
+        prov_empty = _OrdersProvider([])
+        with patch.object(order_guard, "_MARGINS", _margins(binance_buy_reference="dynamic", **tiers)), \
+                patch.object(order_guard, "_symbol_trend", return_value="bull"):
+            v_empty = order_guard.evaluate_math_profit_reference(prov_empty, "X", "BUY", 90.0, 2.0, window_ref=100.0)
+            self.assertTrue(v_empty.allowed)
+            self.assertIsNone(v_empty.profit_depth)
+
     def test_the_repository_enforces_the_advisor_window(self):
         self.assertEqual(order_guard._load_margins()["dynamic_window_ai_bias_mode"], "enforce")
 

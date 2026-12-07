@@ -461,11 +461,18 @@ class WhaleLiquidationPillarEvaluator(OnChainPillarBase):
             return PillarScore(self.pillar_name, 45.0, "UNKNOWN", {"watched_whales_count": 0}, ("no_whale_wallets_tracked",), ())
 
         score, reasons = cfg.whale_dormant_base_score, []
-        unconf_out = sum(
-            abs(safe_float(w.get("unconfirmed_btc"), 0.0) or 0.0)
-            for w in wallets
-            if (safe_float(w.get("unconfirmed_btc"), 0.0) or 0.0) < -1.0
-        )
+        unconf_max_age_s = max(cfg.max_stale_sec, 3600.0)
+        doc_collected_ts = safe_float(collect_doc.get("collected_ts"), default=None)
+        unconf_out = 0.0
+        for w in wallets:
+            u_val = safe_float(w.get("unconfirmed_btc"), 0.0) or 0.0
+            if u_val >= -1.0:
+                continue
+            w_ts = safe_float(w.get("ts"), default=None)
+            eff_w_ts = w_ts if (w_ts is not None and w_ts > 0.0) else doc_collected_ts
+            if eff_w_ts is not None and eff_w_ts > 0.0 and (now_ts - eff_w_ts) > unconf_max_age_s:
+                continue
+            unconf_out += abs(u_val)
         if unconf_out > 0.0:
             score += min(35.0, 15.0 + math.log1p(unconf_out) * 5.0)
             reasons.append(f"Watched whale unconfirmed mempool outflow: {unconf_out:,.2f} BTC")

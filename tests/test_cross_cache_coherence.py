@@ -2874,6 +2874,28 @@ def test_ohlc_24h_coherence_freshness_orphan_detection_and_owner_prune(tmp_path)
     assert not any("BTCUSDC" in p for p in probs)
     assert not any("RGNT_US_EQ" in p for p in probs)
 
+    # A4: Monday 09:34 ET open with fresh Yahoo refresh (doc_age=10s) and 65.5h weekend bar gap must NOT false-alarm
+    mon_open_ts = 1_796_654_040.0  # 2026-12-07 14:34:00 UTC (Mon 09:34 EST)
+    mon_cdir = tmp_path / "mon_cachedb"
+    mon_pdir = mon_cdir / "prices"
+    mon_pdir.mkdir(parents=True)
+    atomic_write_json(
+        str(mon_pdir / "cache_ohlc_24h_RGNT_US_EQ.json"),
+        {
+            "ts": mon_open_ts - 10.0,
+            "symbol": "RGNT_US_EQ",
+            "points": [[(mon_open_ts - 65.5 * 3600.0) * 1000.0, 2.5, 100.0, 2.6, 2.4]],
+        },
+    )
+    probs_mon = ccc.check_ohlc_24h_coherence(
+        str(mon_cdir),
+        ["RGNT_US_EQ"],
+        now_s=mon_open_ts,
+        disabled_syms=frozenset(),
+        require_expected=True,
+    )
+    assert not any("RGNT_US_EQ" in p for p in probs_mon)
+
     # Single owner Cache24PriceManager prunes disabled-symbol cache_ohlc_24h files (incl. mixed-case & .previous) while preserving archives & active files
     removed = Cache24PriceManager.prune_disabled_ohlc_24h_files(
         str(cdir),

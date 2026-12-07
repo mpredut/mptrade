@@ -198,10 +198,10 @@ _LIQ_CLUSTER_ITEM_RE = re.compile(
     r"\b(long_liq|short_liq|deep_long|deep_short)=\$([0-9.,]+)\[\$[^,]+,\s*([+-]?[0-9.]+)%\]"
 )
 _INTENT_STATUS_ID_RE = re.compile(
-    r"\b(FILLED|PARTIALLY_FILLED|OPEN_RESTING|CANCELED|CANCELLED|EXPIRED)\b[^\n;]*?\bid=([A-Za-z0-9_-]+)"
+    r"\b(FILLED|PARTIALLY_FILLED|OPEN_RESTING|CANCELED|CANCELLED|EXPIRED)\b(?:[^\n;(]*\([^)\n]*?|[^\n;]*?)\bid=([A-Za-z0-9_-]+)"
 )
 _INTENT_VEN_SYM_CTX_RE = re.compile(
-    r"\[([a-z0-9_]+)\]\s+([A-Za-z0-9_]+)(?:\s+(?:BUY|SELL)\b|\s*$)"
+    r"(?:^|[\s:;,-])\[([a-z0-9_]+)\]\s+([A-Za-z0-9_]+)(?:\s+(?:BUY|SELL|CANCEL|HOLD_CANCEL|REPLACE|MODIFY|OPEN_RESTING|FILLED|PARTIALLY_FILLED|CANCELED|CANCELLED|EXPIRED)\b|\s*$)"
 )
 _TERMINAL_ORDER_STATUS_TOKS: frozenset[str] = frozenset({"FILLED", "CANCELED", "CANCELLED", "EXPIRED"})
 _WARM_OMITTED_LINE_RE = re.compile(
@@ -1590,7 +1590,9 @@ def audit_scorecard_temporal_invariants(
             side = extract_intent_side(it)
             if side not in ("BUY", "SELL"):
                 continue
-            ts_s = _extract_intent_exec_ts(it, max_ts=ts_limit + 60.0)
+            # Bound clock-skew against t_late (audit 'now'), never t_early: a resting order filled in (t_early, t_late]
+            # must stay excluded from rows_early rather than falling back to its pre-t_early placement timestamp.
+            ts_s = _extract_intent_exec_ts(it, max_ts=t_late + 60.0)
             px = _extract_intent_exec_price(it)
             if ts_s <= 0.0 or ts_s > ts_limit + 60.0 or px <= 0.0:
                 continue
@@ -1646,10 +1648,26 @@ def audit_scorecard_temporal_invariants(
     return []
 
 
-def _extract_scoped_order_key_from_ctx(text: str, match_start: int, oid: str) -> OrderKey:
+def _last_top_level_semicolon(line_prefix: str) -> int:
+    """Return the index of the last ';' outside parentheses in ``line_prefix``, or -1."""
+    depth = 0
+    last_semi = -1
+    for idx, ch in enumerate(line_prefix):
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif ch == ";" and depth == 0:
+            last_semi = idx
+    return last_semi
+
+
+def _extract_scoped_order_key_from_ctx(text: str, match_start: int, oid: str) -> Optional[OrderKey]:
     """Extract canonical ``OrderKey(venue, symbol, oid)`` from the nearest ``[venue] SYMBOL`` header before ``match_start``."""
-    seg_start = max(text.rfind("\n", 0, match_start), text.rfind(";", 0, match_start)) + 1
-    prefix = text[seg_start:match_start]
+    line_start = text.rfind("\n", 0, match_start) + 1
+    line_prefix = text[line_start:match_start]
+    semi_pos = _last_top_level_semicolon(line_prefix)
+    prefix = line_prefix[semi_pos + 1 :] if semi_pos >= 0 else line_prefix
     ven_s = ""
     sym_s = ""
     last_m = None
@@ -2063,7 +2081,6 @@ def audit_rendered_prompt_text(
 
     open_order_rows: list[tuple[str, str, str, float, Optional[float], str]] = []
     open_order_ids: dict[OrderKey, str] = {}
-    open_order_ids_by_bare: dict[str, list[OrderKey]] = {}
     buy_open_notional = 0.0
     sell_open_qty_by_vs: dict[tuple[str, str], float] = {}
     for m_oo in _OPEN_ORDER_ROW_RE.finditer(prompt_text):
@@ -2077,8 +2094,8 @@ def audit_rendered_prompt_text(
         note_cell = (m_oo.group(10) or "").strip()
         if oid_cell and oid_cell != "-":
             oo_key = make_order_key(normalize_venue_name(ven_o, default=""), sym_o.upper(), oid_cell)
-            open_order_ids[oo_key] = f"{ven_o}:{sym_o}"
-            open_order_ids_by_bare.setdefault(oo_key.order_id, []).append(oo_key)
+            if oo_key is not None:
+                open_order_ids[oo_key] = f"{ven_o}:{sym_o}"
         rem_qty_o = qty_o
         if qty_o is not None and (m_rem := _FILLED_REM_RE.match(filled_cell)) is not None:
             f_v = safe_nonneg_float(m_rem.group(1), default=None)
@@ -3148,16 +3165,26 @@ def _audit_prompt_cross_section_math(
 
     # Order lifecycle consistency across Section 1 (venue/symbol-scoped OrderKey so cross-venue native IDs never collide)
     sec1_body = prompt_text.split("### 2.", 1)[0]
+    oo_by_bare: dict[str, list[OrderKey]] = {}
+    for oo_k in open_order_ids:
+        if isinstance(oo_k, OrderKey):
+            oo_by_bare.setdefault(oo_k.order_id, []).append(oo_k)
+        elif isinstance(oo_k, str) and (ok_str := make_order_key("", "", oo_k)) is not None:
+            oo_by_bare.setdefault(ok_str.order_id, []).append(ok_str)
     seen_oid_statuses: dict[OrderKey, set[str]] = {}
     for m_is in _INTENT_STATUS_ID_RE.finditer(sec1_body):
         st_tok, oid_tok = m_is.group(1), m_is.group(2)
         okey = _extract_scoped_order_key_from_ctx(sec1_body, m_is.start(), oid_tok)
+        if okey is None:
+            continue
         seen_oid_statuses.setdefault(okey, set()).add(st_tok)
-        matched_oo: Optional[OrderKey] = None
+        matched_oo: Optional[Any] = None
         if okey in open_order_ids:
             matched_oo = okey
+        elif okey.order_id in open_order_ids:
+            matched_oo = okey.order_id
         elif not okey.venue and not okey.symbol:
-            bare_hits = open_order_ids_by_bare.get(okey.order_id) or []
+            bare_hits = oo_by_bare.get(okey.order_id) or []
             if bare_hits:
                 matched_oo = bare_hits[0]
         if matched_oo is not None and st_tok in _TERMINAL_ORDER_STATUS_TOKS:
@@ -3312,6 +3339,8 @@ def _audit_prompt_cross_section_math(
             if (m_foid := _INTENT_ID_ONLY_RE.search(ex_body)) is not None:
                 f_oid = m_foid.group(1)
                 f_okey = _extract_scoped_order_key_from_ctx(sec1_body, m_ex.start(), f_oid)
+                if f_okey is None:
+                    continue
                 cur_fv: dict[str, float] = {}
                 if "fill_px" in kv and (v_fp := _parse_money(kv["fill_px"].lstrip("$"))) is not None:
                     cur_fv["fill_px"] = v_fp
@@ -3701,6 +3730,8 @@ def _audit_prompt_section1_parity_and_structure(
         for m_rid in _INTENT_ID_ONLY_RE.finditer(ra_seg):
             rid = m_rid.group(1)
             r_okey = _extract_scoped_order_key_from_ctx(ra_seg, m_rid.start(), rid)
+            if r_okey is None:
+                continue
             if r_okey in seen_ra_ids:
                 violations.append(
                     InvariantViolation(

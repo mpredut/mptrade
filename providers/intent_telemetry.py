@@ -1106,6 +1106,9 @@ def evaluate_trade_plan_path_status(
     is_resting: bool = False,
     check_spot: bool = True,
     invalidation_close_min: Any = 0.0,
+    symbol: str = "",
+    venue: str = "",
+    bar_ts_is_open: Optional[bool] = None,
 ) -> str:
     """Evaluate chronological trade-plan status over ``(start_ts, end_ts]`` bars before checking live ``spot_px``.
 
@@ -1123,6 +1126,11 @@ def evaluate_trade_plan_path_status(
     if s_norm not in ("BUY", "SELL") or (inv is None and tgt is None):
         return "ACTIVE"
     close_sec = (safe_pos_float(invalidation_close_min, default=None) or 0.0) * 60.0
+    eff_bar_ts_is_open = (
+        bool(symbol or venue) and is_equity_venue_or_suffix(symbol, venue)
+        if bar_ts_is_open is None
+        else bool(bar_ts_is_open)
+    )
     spot_close_min = 0.0
     if price_bars and not is_resting:
         parsed: list[tuple[float, float, float, float, bool]] = []
@@ -1130,14 +1138,30 @@ def evaluate_trade_plan_path_status(
             if (bar := _extract_price_bar_ts_hi_lo(row)) is not None:
                 parsed.append(bar)
         parsed.sort(key=lambda b: b[0])
+        default_open_span = 300.0
+        if eff_bar_ts_is_open and len(parsed) >= 2:
+            step_diffs = [
+                parsed[k + 1][0] - parsed[k][0]
+                for k in range(len(parsed) - 1)
+                if parsed[k + 1][0] > parsed[k][0]
+            ]
+            if step_diffs:
+                min_step = min(step_diffs)
+                if 60.0 <= min_step <= 14400.0:
+                    default_open_span = min_step
+        last_close_ts = (
+            parsed[-1][0] + (default_open_span if (eff_bar_ts_is_open and parsed[-1][4]) else 0.0)
+            if parsed
+            else 0.0
+        )
         stale_ref_ts = end_ts if (end_ts is not None and end_ts > 0.0) else start_ts
         has_fresh_bars = bool(
             parsed
-            and not (stale_ref_ts > 0.0 and (stale_ref_ts - parsed[-1][0]) > max(3600.0, close_sec * 4.0))
+            and not (stale_ref_ts > 0.0 and (stale_ref_ts - last_close_ts) > max(3600.0, close_sec * 4.0))
             and not (
                 start_ts > 0.0
-                and parsed[-1][0] <= start_ts
-                and (end_ts is None or end_ts <= 0.0 or (end_ts - parsed[-1][0]) > max(close_sec, 900.0))
+                and last_close_ts <= start_ts
+                and (end_ts is None or end_ts <= 0.0 or (end_ts - last_close_ts) > max(close_sec, 900.0))
             )
         )
         if has_fresh_bars:
@@ -1145,25 +1169,33 @@ def evaluate_trade_plan_path_status(
         prev_ts: Optional[float] = None
         bucket: Optional[tuple[int, float, bool]] = None  # (clock bucket, its last price, that row ends the bucket)
         for bt, c_v, hi_v, lo_v, has_hl in parsed:
-            bar_span = 0.0
-            if has_hl:
-                dt_prev = (bt - prev_ts) if (prev_ts is not None and bt > prev_ts) else 300.0
-                bar_span = min(14400.0, max(60.0, dt_prev))
+            if eff_bar_ts_is_open and has_hl:
+                # Yahoo Finance US equity 5m bars stamp bar OPEN time (e.g. 14:30 = [14:30, 14:35)),
+                # so shift to bar CLOSE time before applying close-boundary bucket math.
+                bar_open_ts = bt
+                bar_close_ts = bt + default_open_span
+            else:
+                bar_span = 0.0
+                if has_hl:
+                    dt_prev = (bt - prev_ts) if (prev_ts is not None and bt > prev_ts) else 300.0
+                    bar_span = min(14400.0, max(60.0, dt_prev))
+                bar_close_ts = bt
+                bar_open_ts = bt - bar_span
             prev_ts = bt
-            if start_ts > 0.0 and bt <= start_ts:
+            if start_ts > 0.0 and bar_close_ts <= start_ts:
                 continue
-            if end_ts is not None and end_ts > 0.0 and bt > end_ts:
+            if end_ts is not None and end_ts > 0.0 and bar_close_ts > end_ts:
                 break
-            use_hl = has_hl and (start_ts <= 0.0 or (bt - bar_span) >= start_ts)
+            use_hl = has_hl and (start_ts <= 0.0 or bar_open_ts >= start_ts)
             eff_hi = hi_v if use_hl else c_v
             eff_lo = lo_v if use_hl else c_v
             if close_sec > 0.0:
-                # OHLC bars closing on an exact boundary (e.g. Kraken :15:00.000) close the bucket that ended at bt,
-                # matching Binance/Hyperliquid ...999ms timestamps without advancing into bucket k+1 early.
-                b_key = math.floor((bt - 0.001) / close_sec) if has_hl else math.floor(bt / close_sec)
+                # OHLC bars closing on an exact boundary (e.g. Kraken :15:00.000, shifted Yahoo :45:00) close the
+                # bucket that ended at bar_close_ts, matching Binance/Hyperliquid ...999ms timestamps.
+                b_key = math.floor((bar_close_ts - 0.001) / close_sec) if has_hl else math.floor(bar_close_ts / close_sec)
                 if bucket is not None and b_key > bucket[0] and _is_beyond_invalidation(s_norm, bucket[1], inv):
                     return "INVALIDATED"
-                bucket = (b_key, c_v, has_hl and bt + 1.0 >= (b_key + 1) * close_sec)
+                bucket = (b_key, c_v, has_hl and bar_close_ts + 1.0 >= (b_key + 1) * close_sec)
             elif _is_beyond_invalidation(s_norm, eff_lo if s_norm == "BUY" else eff_hi, inv, touch=True):
                 return "INVALIDATED"
             if tgt is not None and (eff_hi >= tgt if s_norm == "BUY" else eff_lo <= tgt):
@@ -1360,6 +1392,8 @@ def summarize_active_ai_trade_plans(
                 price_bars=sym_bars,
                 is_resting=is_resting,
                 invalidation_close_min=invalidation_close_min,
+                symbol=sym,
+                venue=venue,
             )
         if (
             side == "SELL"

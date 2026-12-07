@@ -1819,6 +1819,8 @@ def evaluate_ai_decision_scorecard(
                 end_ts=eff_now + 60.0,
                 price_bars=sym_bars,
                 invalidation_close_min=invalidation_close_min,
+                symbol=buy_row["symbol"],
+                venue=buy_row["venue"],
             )
             is_invalidated = plan_st == "INVALIDATED"
         if not is_invalidated and (eff_now - buy_row["ts"]) < mature_sec:
@@ -2254,10 +2256,33 @@ def evaluate_filled_trade_plans(
             else:
                 prev_ts = entry_ts
                 final_st = None
+                had_bars_in_closed_span = False
+                row_sym = str(row.get("symbol") or "")
+                row_ven = str(row.get("venue") or "")
                 for nxt in inst_rows[idx + 1:]:
                     nxt_ts = safe_float(nxt.get("ts"), default=0.0) or 0.0
                     is_opp = normalize_side(nxt.get("side")) != side_k
+                    span_has_bars = False
                     if sym_bars and is_opp and nxt_ts > prev_ts:
+                        for _b in sym_bars:
+                            _bt = (
+                                normalize_epoch_sec(_b[0], default=0.0, allow_iso=True)
+                                if isinstance(_b, (list, tuple)) and _b
+                                else (
+                                    normalize_epoch_sec(
+                                        _b.get("ts") or _b.get("timestamp") or _b.get("t"),
+                                        default=0.0,
+                                        allow_iso=True,
+                                    )
+                                    if isinstance(_b, Mapping)
+                                    else 0.0
+                                )
+                            ) or 0.0
+                            if prev_ts < _bt <= nxt_ts:
+                                span_has_bars = True
+                                break
+                        if span_has_bars:
+                            had_bars_in_closed_span = True
                         path_st = evaluate_trade_plan_path_status(
                             side_k,
                             None,
@@ -2268,17 +2293,22 @@ def evaluate_filled_trade_plans(
                             price_bars=sym_bars,
                             check_spot=False,
                             invalidation_close_min=invalidation_close_min,
+                            symbol=row_sym,
+                            venue=row_ven,
                         )
                         if path_st in ("TARGET_HIT", "INVALIDATED"):
                             final_st = path_st
                             resolved_ts = nxt_ts
                             break
+                    # When an opposite-side exit closed the trade outside the available OHLC bar history (e.g. >24h old),
+                    # evaluate the exit price directly (invalidation_close_min=0.0) so stop-outs aren't mislabeled CLOSED_EARLY.
+                    nxt_close_min = 0.0 if (is_opp and not span_has_bars) else invalidation_close_min
                     st_nxt = evaluate_trade_plan_status(
                         side_k,
                         nxt.get("px"),
                         row.get("invalidation_px"),
                         row.get("target_px"),
-                        invalidation_close_min=invalidation_close_min,
+                        invalidation_close_min=nxt_close_min,
                     )
                     if st_nxt in ("TARGET_HIT", "INVALIDATED"):
                         final_st = st_nxt
@@ -2290,7 +2320,7 @@ def evaluate_filled_trade_plans(
                         break
                 if final_st is None:
                     spot_px_cached = _resolve_live_price_for_symbol(
-                        prices_map, str(row.get("venue") or ""), str(row.get("symbol") or "")
+                        prices_map, row_ven, row_sym
                     )
                     st = evaluate_trade_plan_path_status(
                         side_k,
@@ -2302,6 +2332,8 @@ def evaluate_filled_trade_plans(
                         price_bars=sym_bars,
                         check_spot=(spot_px_cached is not None and spot_px_cached > 0.0),
                         invalidation_close_min=invalidation_close_min,
+                        symbol=row_sym,
+                        venue=row_ven,
                     )
                     final_st = st if st in ("TARGET_HIT", "INVALIDATED", "ACTIVE") else "ACTIVE"
                     if final_st in ("TARGET_HIT", "INVALIDATED"):
@@ -2309,7 +2341,7 @@ def evaluate_filled_trade_plans(
                 if (
                     newly_resolved_out is not None
                     and final_st in TERMINAL_TRADE_PLAN_STATUSES
-                    and (final_st != "CLOSED_EARLY" or bool(sym_bars))
+                    and (final_st != "CLOSED_EARLY" or had_bars_in_closed_span)
                     and (row_iid := clean_scalar_str(row.get("intent_id")))
                 ):
                     newly_resolved_out[row_iid] = final_st
@@ -2336,6 +2368,8 @@ def evaluate_filled_trade_plans(
                             price_bars=sym_bars,
                             check_spot=(in_win and sp is not None and sp > 0.0),
                             invalidation_close_min=invalidation_close_min,
+                            symbol=str(row.get("symbol") or ""),
+                            venue=str(row.get("venue") or ""),
                         )
                         within_hor_st = h_st if h_st in ("TARGET_HIT", "INVALIDATED") else ("EXPIRED" if eff_now > hor_end_ts else "ACTIVE")
                     elif final_st in ("TARGET_HIT", "INVALIDATED") and (resolved_ts is None or resolved_ts <= hor_end_ts):

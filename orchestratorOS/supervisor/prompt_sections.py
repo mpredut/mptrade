@@ -3231,7 +3231,7 @@ def _format_portfolio_section(
             disp_ro_sym = str(sym)
             if not key_sep and ro_ven:
                 ro_venues_for_sym = ro_venues_by_sym.get(s_u) or (ro_venues_by_sym.get(s_k) if s_k else None) or set()
-                if len(ro_venues_for_sym) > 1 or (pos_venues_for_sym and ro_ven not in pos_venues_for_sym):
+                if len(ro_venues_for_sym) > 1 or len(pos_venues_for_sym) > 1 or (pos_venues_for_sym and ro_ven not in pos_venues_for_sym):
                     disp_ro_sym = f"{ro_ven}:{disp_ro_sym}"
             ro_line = _format_recent_order_line(
                 disp_ro_sym,
