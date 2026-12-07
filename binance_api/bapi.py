@@ -195,15 +195,16 @@ def _cancel_and_resolve(symbol, order_id) -> bool:
 
 
 def cancel_order(symbol, order_id):
+    """Cancel one order; return the venue cancel payload (it carries ``origQty``/``executedQty``), else True; False on failure."""
     try:
         if (symbol := clean_upper_scalar(symbol)) is None:
             return False
         oid_arg = normalize_scalar_order_id(order_id)
         if oid_arg is None:
             return False
-        client.cancel_order(symbol=symbol, orderId=oid_arg)
+        res = client.cancel_order(symbol=symbol, orderId=oid_arg)
         print(f"The order with ID {order_id} was cancelled.")
-        return True
+        return res if isinstance(res, dict) and res else True
     except Exception as e:
         print(f"Error canceling order {order_id}: {e}")
         return False

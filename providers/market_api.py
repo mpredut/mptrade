@@ -621,8 +621,8 @@ class MarketApi:
                 f"{provider.name}: order_status returned {type(status).__name__}")
         return status
 
-    def cancel_order(self, symbol: str, order_id: str, *, provider_name=None) -> None:
-        """Cancel through the provider-neutral adapter contract."""
+    def cancel_order(self, symbol: str, order_id: str, *, provider_name=None) -> Optional[dict]:
+        """Cancel through the provider-neutral adapter contract; return the venue cancel payload when the adapter exposes one."""
         provider, method = self._require_reconciliation_method(
             symbol, provider_name, "cancel_by_order_id", "cancel_order"
         )
@@ -636,7 +636,7 @@ class MarketApi:
             src="market_api",
         )
         try:
-            method(symbol, oid_str)
+            cancel_res = method(symbol, oid_str)
         except Exception as exc:
             ledger.record_event(
                 OrderEventType.CANCEL_FAILED,
@@ -654,6 +654,7 @@ class MarketApi:
             vid=oid_str,
             src="market_api",
         )
+        return cancel_res if isinstance(cancel_res, dict) else None
 
     def _validate_open_order_side_and_symbol(
         self, order_type: str, symbol: str, *, provider_name=None

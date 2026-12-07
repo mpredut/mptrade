@@ -1032,9 +1032,9 @@ class BinanceProvider(MarketDataProvider):
             orig_qty=orig_val,
         )
 
-    def cancel_order(self, symbol: str, order_id: str) -> None:
+    def cancel_order(self, symbol: str, order_id: str) -> Any:
         oid = require_int_order_id(order_id, f"cancel_order({order_id})")
-        self._execute_confirmed_cancel(order_id, lambda: _get_bapi().cancel_order(symbol, oid))
+        return self._execute_confirmed_cancel(order_id, lambda: _get_bapi().cancel_order(symbol, oid))
 
     resolve_default_api_client = staticmethod(bind_module_importer("binance_api.bapi"))
     resolve_allorders_module = staticmethod(bind_module_importer("binance_api.bapi_allorders"))

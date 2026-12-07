@@ -1531,3 +1531,72 @@ def test_wave_h_cross_venue_order_maps_audit_dup_and_preempt_cancel_merge(tmp_pa
 
 
 
+def test_wave_i_binance_cancel_payload_reaches_preempt_snapshot_through_real_facade(tmp_path, monkeypatch):
+    """[WAVE-I] A partial fill between the open-order scan and the cancel must shrink the credited and restorable remainder.
+
+    Runs the production chain (Instrument -> MarketApi -> BinanceProvider -> bapi.cancel_order) over a fake SDK client:
+    a fake instrument that returns the cancel payload directly cannot see a facade that drops it.
+    """
+    import order_retry
+    from binance_api import bapi
+    from instrument import Instrument
+    from order_guard import compute_symbol_risk_budget
+    from order_lifecycle import extract_order_restore_params
+    from providers.binance_provider import BinanceProvider
+    from providers.intent_execution import cancel_existing_ai_open_orders
+    from providers.market_api import MarketApi
+    from providers.order_ohlc_utils import extract_remaining_qty
+
+    q_path = str(tmp_path / "order_retry_wave_i.jsonl")
+    monkeypatch.setattr(order_retry, "QUEUE_FILE", q_path)
+    monkeypatch.setattr(order_retry, "resolve_queue_filepath", lambda p=None: q_path)
+    cdb = tmp_path / "cachedb"
+    (cdb / "orders").mkdir(parents=True)
+    monkeypatch.setenv("MPTRADE_CACHEDB_DIR", str(cdb))
+
+    class _FakeSdk:
+        """Binance REST shapes: a resting 300 USD bid at scan time, 200 USD of it filled before the cancel lands."""
+
+        def get_open_orders(self, symbol=None):
+            return [{
+                "symbol": "BTCUSDC", "orderId": 777, "clientOrderId": "AI_wave_i", "side": "BUY", "type": "LIMIT",
+                "price": "50000.00", "origQty": "0.00600000", "executedQty": "0.00000000", "status": "NEW",
+                "time": 1796600000000,
+            }]
+
+        def cancel_order(self, symbol=None, orderId=None):
+            return {
+                "symbol": symbol, "orderId": orderId, "origClientOrderId": "AI_wave_i", "clientOrderId": "cancel_1",
+                "price": "50000.00", "origQty": "0.00600000", "executedQty": "0.00400000", "status": "CANCELED",
+                "side": "BUY",
+            }
+
+    monkeypatch.setattr(bapi, "client", _FakeSdk())
+    provider = BinanceProvider()
+    api = MarketApi([provider])
+    inst = Instrument("btc", "BTCUSDC", "binance", api=api)
+
+    # Each layer hands the venue payload up instead of collapsing it to True / None.
+    assert bapi.cancel_order("BTCUSDC", 777)["executedQty"] == "0.00400000"
+    assert provider.cancel_order("BTCUSDC", "777")["executedQty"] == "0.00400000"
+    assert api.cancel_order("BTCUSDC", "777", provider_name="binance")["executedQty"] == "0.00400000"
+
+    snaps: list[dict] = []
+    canceled = cancel_existing_ai_open_orders(inst, "BUY", known_ai_order_ids={"777"}, canceled_orders_out=snaps)
+    assert canceled == ["777"] and len(snaps) == 1
+    assert extract_remaining_qty(snaps[0]) == pytest.approx(0.002)  # 100 USD left, not the 300 USD the scan saw
+    assert extract_order_restore_params(snaps[0])["qty"] == pytest.approx(0.002)  # a rollback restores the true remainder
+
+    # Budget 5100 USD with 5200 USD already bought (the 200 USD partial included): only the canceled 100 USD is reusable.
+    fills = [{"side": "BUY", "price": 50000.0, "qty": 0.1}, {"side": "BUY", "price": 50000.0, "qty": 0.004}]
+    budget = compute_symbol_risk_budget(fills, [], 50000.0, 17000.0, 30.0, replaced_buys=snaps)
+    assert budget["used_usd"] == pytest.approx(5200.0)
+    assert budget["left_usd"] == pytest.approx(100.0)
+
+    # An adapter without a payload (non-dict response) keeps the facade contract: None, never a bare truthy value.
+    quiet_prov = MagicMock()
+    quiet_prov.name = "kraken"
+    quiet_prov.supports_symbol.return_value = True
+    quiet_prov.reconciliation_capabilities.return_value = provider.reconciliation_capabilities()
+    quiet_prov.cancel_order.return_value = True
+    assert MarketApi([quiet_prov]).cancel_order("HYPEUSD", "OABC-1", provider_name="kraken") is None

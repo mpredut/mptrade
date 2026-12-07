@@ -489,13 +489,14 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
             raise SubmissionRefused(message or f"real execution is disabled on {self.name}")
 
     @staticmethod
-    def _execute_confirmed_cancel(order_id: Any, cancel_fn: Any) -> None:
-        """Execute ``cancel_fn()`` and raise ``ProviderError`` unless cancellation is confirmed."""
+    def _execute_confirmed_cancel(order_id: Any, cancel_fn: Any) -> Any:
+        """Execute ``cancel_fn()`` and return its confirmed response; raise ``ProviderError`` unless cancellation is confirmed."""
         try:
-            if not cancel_fn():
+            if not (res := cancel_fn()):
                 raise ProviderError(
                     f"cancel_order({order_id}): the venue did not confirm the cancellation"
                 )
+            return res
         except ProviderError:
             raise
         except Exception as e:  # noqa: BLE001
