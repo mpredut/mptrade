@@ -25,6 +25,7 @@ from botcore import (
     safe_nonneg_int,
     safe_pos_float,
 )
+from cachepaths import canonical_symbol_key, normalize_venue_name
 from instrument_registry import canonical_display_symbol
 import notify_engine.ntfyapi as _ntfyapi
 from .ai_circuit_breaker import DEFAULT_MARKET_MIN_CONFIDENCE
@@ -861,10 +862,28 @@ def find_duplicate_ai_open_limit_order(
         if isinstance(intents, dict):
             intents = intents.get("intents")
         intent_notional_by_id: dict[str, tuple[float, float]] = {}
+        inst_venue_norm = (
+            ""
+            if inst_venue is None or isinstance(inst_venue, bool) or hasattr(inst_venue, "_mock_name")
+            else normalize_venue_name(clean_scalar_str(inst_venue), default="")
+        )
+        inst_sym_key = (
+            ""
+            if inst_sym is None or isinstance(inst_sym, bool) or hasattr(inst_sym, "_mock_name")
+            else canonical_symbol_key(inst_sym)
+        )
         if req_notional and isinstance(intents, list):
             for item in intents:
                 if not isinstance(item, dict):
                     continue
+                if inst_venue_norm:
+                    item_v = normalize_venue_name(clean_scalar_str(item.get("venue")), default="")
+                    if item_v and item_v != inst_venue_norm:
+                        continue
+                if inst_sym_key:
+                    item_sym = canonical_symbol_key(item.get("symbol"))
+                    if item_sym and item_sym != inst_sym_key:
+                        continue
                 p_sug = safe_pos_float(item.get("suggested_notional_usd"), default=None)
                 p_clamp = safe_pos_float(item.get("clamped_notional_usd"), default=None)
                 if p_clamp is None and isinstance(item.get("history"), list):

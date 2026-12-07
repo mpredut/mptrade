@@ -1393,3 +1393,141 @@ def test_wave_g_paper_isolation_spot_engine_watchdog_tradeall_cancel_xstock_and_
     assert parsed_capped is not None and parsed_capped["text"].endswith("...")
 
 
+def test_wave_h_cross_venue_order_maps_audit_dup_and_preempt_cancel_merge(tmp_path, monkeypatch):
+    """[WAVE-H] Regressions for cross-venue order-ID collisions across order_retry maps/owner/audit/dup-check
+    and cancel-response partial-fill merge in order_lifecycle.preempt_lower_priority_open_orders."""
+    import order_lifecycle
+    import order_retry
+    from providers.execution_audit import find_order_audit_record
+    from providers.intent_execution import find_duplicate_ai_open_limit_order
+    from providers.order_ohlc_utils import extract_remaining_qty
+
+    # 1. Cross-venue order_id="42" isolation across get_accepted_order_ids_for_owner, get_accepted_order_maps,
+    #    and single-pass resolve_tracked_order_owner
+    q_path = str(tmp_path / "order_retry_wave_h.jsonl")
+    monkeypatch.setattr(order_retry, "QUEUE_FILE", q_path)
+    monkeypatch.setattr(order_retry, "resolve_queue_filepath", lambda p=None: q_path)
+    seed = [
+        {
+            "id": "rec_bn_42",
+            "symbol": "BTCUSDC",
+            "provider_name": "binance",
+            "side": "BUY",
+            "lifecycle": "accepted",
+            "order_id": "42",
+            "prefix": "TA",
+            "ttl_sec": 1800.0,
+            "place_kwargs": {"client_order_id": "TA_OR_bn_42"},
+            "qty": 0.01,
+            "price": 50000.0,
+            "created_at": 1.0,
+        },
+        {
+            "id": "rec_hl_42",
+            "symbol": "BTCUSDC",
+            "provider_name": "hyperliquid",
+            "side": "BUY",
+            "lifecycle": "accepted",
+            "order_id": "42",
+            "prefix": "AI",
+            "ttl_sec": 7200.0,
+            "place_kwargs": {"client_order_id": "AI_hl_42"},
+            "qty": 0.01,
+            "price": 50000.0,
+            "created_at": 2.0,
+        },
+        {
+            "id": "rec_hl_ta_99",
+            "symbol": "BTCUSDC",
+            "provider_name": "hyperliquid",
+            "side": "BUY",
+            "lifecycle": "accepted",
+            "order_id": "99",
+            "prefix": "TA",
+            "place_kwargs": {"client_order_id": "TA_OR_hl_99"},
+            "qty": 0.01,
+            "price": 50000.0,
+            "created_at": 3.0,
+        },
+    ]
+    with open(q_path, "w", encoding="utf-8") as fh:
+        for r in seed:
+            fh.write(json.dumps(r) + "\n")
+
+    assert order_retry.get_accepted_order_ids_for_owner("BTCUSDC", "tradeall", provider_name="binance") == ["42"]
+    assert order_retry.get_accepted_order_ids_for_owner("BTCUSDC", "tradeall", provider_name="hyperliquid") == ["99"]
+    assert order_retry.get_accepted_order_ids_for_owner("BTCUSDC", "tradeall", provider_name=True) == []
+
+    bn_ttl, bn_own, _ = order_retry.get_accepted_order_maps(provider_name="binance")
+    hl_ttl, hl_own, _ = order_retry.get_accepted_order_maps(provider_name="hyperliquid")
+    assert bn_ttl["42"] == pytest.approx(1800.0) and bn_own["42"] == "tradeall"
+    assert hl_ttl["42"] == pytest.approx(7200.0) and hl_own["42"] == "ai_executor"
+
+    # Single-pass unscoped map resolves exact venue owner via venue-scoped keys without extra disk reads
+    shared_owner_map = order_retry.get_accepted_order_owner_map()
+    assert order_retry.resolve_tracked_order_owner("42", "", provider_name="binance", accepted_owner_map=shared_owner_map) == "tradeall"
+    assert order_retry.resolve_tracked_order_owner("42", "", provider_name="hyperliquid", accepted_owner_map=shared_owner_map) == "ai_executor"
+
+    # 2. find_order_audit_record scopes by venue so Hyperliquid order 42 cannot shadow Binance order 42
+    audit_dir = tmp_path / "audit"
+    audit_dir.mkdir()
+    audit_file = audit_dir / "execution_audit_2026-12-07.jsonl"
+    audit_rows = [
+        {"event": "submit_accepted", "ts": 1_796_600_000.0, "venue": "binance", "symbol": "BTCUSDC", "order_id": "42", "client_order_id": "TA_bn_42", "intent_id": "i_bn"},
+        {"event": "submit_accepted", "ts": 1_796_600_010.0, "venue": "hyperliquid", "symbol": "BTCUSDC", "order_id": "42", "client_order_id": "AI_hl_42", "intent_id": "i_hl"},
+    ]
+    audit_file.write_text("\n".join(json.dumps(r) for r in audit_rows) + "\n", encoding="utf-8")
+    bn_rec = find_order_audit_record("42", symbol="BTCUSDC", venue="binance", audit_dir=str(audit_dir))
+    hl_rec = find_order_audit_record("42", symbol="BTCUSDC", venue="hyperliquid", audit_dir=str(audit_dir))
+    assert bn_rec is not None and bn_rec["client_order_id"] == "TA_bn_42"
+    assert hl_rec is not None and hl_rec["client_order_id"] == "AI_hl_42"
+
+    # 3. find_duplicate_ai_open_limit_order scopes intent_notional_by_id by venue & symbol
+    inst_dup = SimpleNamespace(
+        symbol="BTCUSDC",
+        provider_name="binance",
+        open_orders=lambda: [
+            {"orderId": "42", "clientOrderId": "AI_bn_42", "side": "BUY", "price": "50000", "origQty": "0.004", "executedQty": "0"}
+        ],
+    )
+    hl_other_intent = [
+        {
+            "symbol": "BTCUSDC",
+            "venue": "hyperliquid",
+            "suggested_notional_usd": 1000.0,
+            "clamped_notional_usd": 200.0,
+            "execution_payload": {"orderId": "42"},
+        }
+    ]
+    # Hyperliquid's order 42 ($1000 -> $200 clamp) must NOT make Binance order 42 ($200) match a $1000 Binance BUY
+    assert (
+        find_duplicate_ai_open_limit_order(
+            inst_dup, "BUY", 50000.0, 1000.0, intents=hl_other_intent, require_notional_match=True
+        )
+        is None
+    )
+
+    # 4. preempt_lower_priority_open_orders overlays cancel-response partial fills before rollback capture
+    inst_pre = SimpleNamespace(
+        symbol="BTCUSDC",
+        provider_name="binance",
+        open_orders=lambda: [
+            {"orderId": "BOT-1", "clientOrderId": "TO_bot_1", "side": "BUY", "price": "50000", "origQty": "0.01", "executedQty": "0.0"}
+        ],
+        cancel_order=lambda _oid: {"orderId": "BOT-1", "origQty": "0.01", "executedQty": "0.007", "status": "CANCELED"},
+    )
+    canceled_snaps: list[dict] = []
+    cids = order_lifecycle.preempt_lower_priority_open_orders(
+        inst_pre,
+        "BTCUSDC",
+        "BUY",
+        "assetguardian",
+        canceled_orders_out=canceled_snaps,
+        log_fn=lambda _m: None,
+    )
+    assert cids == ["BOT-1"]
+    assert len(canceled_snaps) == 1
+    assert extract_remaining_qty(canceled_snaps[0]) == pytest.approx(0.003)
+
+
+

@@ -502,7 +502,14 @@ _ORIG_GET_OWNER_MAP = order_retry.get_accepted_order_owner_map
 def _resolve_accepted_order_maps(
     custom_ttl_map: dict | None = None,
     accepted_owner_map: dict | None = None,
+    *,
+    provider_name: str | None = None,
 ) -> tuple[dict, dict, dict]:
+    prov_arg = (
+        None
+        if provider_name is None or isinstance(provider_name, bool) or hasattr(provider_name, "_mock_name")
+        else clean_scalar_str(provider_name)
+    )
     if (
         custom_ttl_map is None
         and accepted_owner_map is None
@@ -510,17 +517,34 @@ def _resolve_accepted_order_maps(
         and order_retry.get_accepted_order_owner_map is _ORIG_GET_OWNER_MAP
     ):
         try:
+            if prov_arg is not None:
+                try:
+                    return order_retry.get_accepted_order_maps(provider_name=prov_arg)
+                except TypeError:
+                    pass
             return order_retry.get_accepted_order_maps()
         except Exception:
             return {}, {}, {}
     if custom_ttl_map is None:
         try:
-            custom_ttl_map = order_retry.get_accepted_order_ttl_map()
+            if prov_arg is not None:
+                try:
+                    custom_ttl_map = order_retry.get_accepted_order_ttl_map(provider_name=prov_arg)
+                except TypeError:
+                    custom_ttl_map = order_retry.get_accepted_order_ttl_map()
+            else:
+                custom_ttl_map = order_retry.get_accepted_order_ttl_map()
         except Exception:
             custom_ttl_map = {}
     if accepted_owner_map is None:
         try:
-            accepted_owner_map = order_retry.get_accepted_order_owner_map()
+            if prov_arg is not None:
+                try:
+                    accepted_owner_map = order_retry.get_accepted_order_owner_map(provider_name=prov_arg)
+                except TypeError:
+                    accepted_owner_map = order_retry.get_accepted_order_owner_map()
+            else:
+                accepted_owner_map = order_retry.get_accepted_order_owner_map()
         except Exception:
             accepted_owner_map = {}
     return (
@@ -1462,10 +1486,17 @@ def monitor_open_orders_by_type(
     replace_post_only = not use_crossing
 
     initial_prices = initial_sell_prices if order_type == "SELL" else initial_buy_prices
+    prov_key = normalize_venue_name(provider_name, default="") if provider_name else ""
     if isinstance(_cycle_maps, list) and custom_ttl_map is None and accepted_owner_map is None:
         if not _cycle_maps:
-            _cycle_maps.append(_resolve_accepted_order_maps())
-        cached_maps = _cycle_maps[0]
+            _cycle_maps.append({})
+        slot0 = _cycle_maps[0]
+        if isinstance(slot0, dict):
+            if prov_key not in slot0:
+                slot0[prov_key] = _resolve_accepted_order_maps(provider_name=prov_key or None)
+            cached_maps = slot0[prov_key]
+        else:
+            cached_maps = slot0
         if len(cached_maps) == 3:
             custom_ttl_map, accepted_owner_map, accepted_cid_map = cached_maps
         else:
@@ -1473,7 +1504,7 @@ def monitor_open_orders_by_type(
             accepted_cid_map = {}
     else:
         custom_ttl_map, accepted_owner_map, accepted_cid_map = _resolve_accepted_order_maps(
-            custom_ttl_map, accepted_owner_map
+            custom_ttl_map, accepted_owner_map, provider_name=prov_key or None
         )
 
     replace_bypass_guards = sorted(REPLACE_BYPASS_GUARDS)
@@ -1498,6 +1529,7 @@ def monitor_open_orders_by_type(
             oid_str,
             cid,
             symbol=symbol,
+            provider_name=provider_name,
             event_ts_s=order_ts if order_ts > 0 else None,
             accepted_owner_map=accepted_owner_map,
         )

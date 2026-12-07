@@ -864,9 +864,9 @@ def _active_order_keys(r: dict) -> tuple[str, ...]:
     )
 
 
-def get_accepted_order_ttl_map() -> dict:
+def get_accepted_order_ttl_map(*, provider_name=None) -> dict:
     """Return a mapping of order_id and client_order_id to custom ttl_sec for active accepted orders."""
-    return get_accepted_order_maps()[0]
+    return get_accepted_order_maps(provider_name=provider_name)[0]
 
 
 def _is_concrete_owner(owner: object) -> bool:
@@ -960,37 +960,58 @@ def infer_concrete_record_owner(rec: dict) -> str:
     return owner if _is_concrete_owner(owner) else ""
 
 
-def get_accepted_order_maps() -> tuple[dict, dict, dict]:
-    """Return ``(ttl_map, owner_map, cid_map)`` for active accepted orders from a single queue pass."""
+def get_accepted_order_maps(*, provider_name=None) -> tuple[dict, dict, dict]:
+    """Return ``(ttl_map, owner_map, cid_map)`` for active accepted orders from a single queue pass.
+
+    When ``provider_name`` is given, filters strictly to matching venue records. When omitted, also populates
+    ``"<venue>:<key>"`` entries alongside bare keys so single-pass multi-venue callers can look up without
+    cross-venue order-ID collisions.
+    """
+    if isinstance(provider_name, bool):
+        return {}, {}, {}
+    want_prov = (
+        normalize_venue_name(clean_scalar_str(provider_name), default="")
+        if provider_name is not None
+        else ""
+    )
     ttl_map: dict = {}
     owner_map: dict = {}
     cid_map: dict = {}
     for r in _safe_load_all():
+        if not isinstance(r, dict) or not _provider_matches_filter(r, want_prov):
+            continue
         keys = _active_order_keys(r)
         if not keys:
             continue
         ttl_val = safe_pos_float(r.get("ttl_sec"), default=None)
         inferred = infer_concrete_record_owner(r)
         rec_cid = record_client_order_id(r)
+        rec_prov = (
+            ""
+            if want_prov
+            else normalize_venue_name(clean_scalar_str(r.get("provider_name")), default="")
+        )
         for k in keys:
-            if ttl_val is not None:
-                ttl_map[k] = ttl_val
-            if inferred:
-                owner_map[k] = inferred
-            if rec_cid:
-                cid_map[k] = rec_cid
+            scoped_keys = (k, f"{rec_prov}:{k}") if rec_prov else (k,)
+            for mk in scoped_keys:
+                if ttl_val is not None:
+                    ttl_map[mk] = ttl_val
+                if inferred:
+                    owner_map[mk] = inferred
+                if rec_cid:
+                    cid_map[mk] = rec_cid
     return ttl_map, owner_map, cid_map
 
 
-def get_accepted_order_ttl_and_owner_maps() -> tuple[dict, dict]:
+def get_accepted_order_ttl_and_owner_maps(*, provider_name=None) -> tuple[dict, dict]:
     """Return ``(ttl_map, owner_map)`` for active accepted orders from a single queue pass."""
-    ttl_map, owner_map, _ = get_accepted_order_maps()
+    ttl_map, owner_map, _ = get_accepted_order_maps(provider_name=provider_name)
     return ttl_map, owner_map
 
 
-def get_accepted_order_owner_map() -> dict:
+def get_accepted_order_owner_map(*, provider_name=None) -> dict:
     """Return a mapping of order_id and client_order_id to logical bot owner for active accepted orders."""
-    return get_accepted_order_maps()[1]
+    return get_accepted_order_maps(provider_name=provider_name)[1]
 
 
 def resolve_tracked_order_owner(
@@ -998,6 +1019,7 @@ def resolve_tracked_order_owner(
     client_order_id=None,
     *,
     symbol=None,
+    provider_name=None,
     event_ts_s: Optional[float] = None,
     accepted_owner_map: Optional[dict] = None,
     audit_dir: Optional[str] = None,
@@ -1005,6 +1027,11 @@ def resolve_tracked_order_owner(
     """Resolve the logical bot owner for an order across clientOrderId, outbox, and execution audit."""
     oid_str = clean_order_id(order_id) or extract_order_id(order_id, default="")
     cid_str = clean_order_id(client_order_id) or ""
+    want_prov = (
+        ""
+        if provider_name is None or isinstance(provider_name, bool) or hasattr(provider_name, "_mock_name")
+        else normalize_venue_name(clean_scalar_str(provider_name), default="")
+    )
     owner = "unspecified"
     if cid_str:
         try:
@@ -1013,16 +1040,33 @@ def resolve_tracked_order_owner(
             owner = "unspecified"
         if _is_concrete_owner(owner) and owner.lower() != "monitororder":
             return owner
-    owner_map = accepted_owner_map if isinstance(accepted_owner_map, dict) else get_accepted_order_owner_map()
+    owner_map = (
+        accepted_owner_map
+        if isinstance(accepted_owner_map, dict)
+        else get_accepted_order_owner_map(provider_name=want_prov or None)
+    )
+    lookup_keys: list[str] = []
+    if want_prov:
+        for key in (oid_str, cid_str):
+            if key:
+                lookup_keys.append(f"{want_prov}:{key}")
     for key in (oid_str, cid_str):
-        if key and key in owner_map:
+        if key:
+            lookup_keys.append(key)
+    for key in lookup_keys:
+        if key in owner_map:
             mapped = clean_scalar_str(owner_map.get(key)) or ""
             if _is_concrete_owner(mapped):
                 return mapped
     if oid_str or cid_str:
         try:
             audit_rec = find_order_audit_record(
-                oid_str, cid_str, symbol=symbol, event_ts_s=event_ts_s, audit_dir=audit_dir
+                oid_str,
+                cid_str,
+                symbol=symbol,
+                venue=want_prov or None,
+                event_ts_s=event_ts_s,
+                audit_dir=audit_dir,
             )
             if isinstance(audit_rec, dict):
                 audit_owner = infer_record_owner(audit_rec)
@@ -1033,17 +1077,26 @@ def resolve_tracked_order_owner(
     return owner
 
 
-def get_accepted_order_ids_for_owner(symbol: str, owner: str) -> list:
-    """Return active accepted order_ids for ``symbol`` belonging to logical ``owner``."""
+def get_accepted_order_ids_for_owner(symbol: str, owner: str, *, provider_name=None) -> list:
+    """Return active accepted order_ids for ``symbol`` belonging to logical ``owner`` (venue-scoped when given)."""
+    if isinstance(provider_name, bool):
+        return []
     target_sym = _canonical_queue_symbol(symbol)
     target_owner = (clean_scalar_str(owner) or "").lower()
     if not target_sym or not target_owner:
         return []
+    want_prov = (
+        normalize_venue_name(clean_scalar_str(provider_name), default="")
+        if provider_name is not None
+        else ""
+    )
     out = []
     for r in _safe_load_all():
         if (
-            record_lifecycle(r, default="") == "accepted"
+            isinstance(r, dict)
+            and record_lifecycle(r, default="") == "accepted"
             and _canonical_queue_symbol(r.get("symbol")) == target_sym
+            and _provider_matches_filter(r, want_prov)
         ):
             oid_str = extract_order_id(r.get("order_id"))
             if oid_str and infer_record_owner(r) == target_owner and oid_str not in out:

@@ -404,14 +404,30 @@ class ProviderSsotBridgeMixin:
         return list(fn(*args, **kwargs)) if callable(fn) else []
 
     @classmethod
-    def get_accepted_retry_order_owner_map(cls) -> dict[str, str]:
-        """Return accepted retry-outbox owner map via bound ``order_retry`` hook."""
+    def get_accepted_retry_order_owner_map(cls, *, provider_name: Any = None) -> dict[str, str]:
+        """Return accepted retry-outbox owner map via bound ``order_retry`` hook (venue-scoped when given)."""
+        prov = (
+            None
+            if provider_name is None or isinstance(provider_name, bool) or hasattr(provider_name, "_mock_name")
+            else clean_scalar_str(provider_name)
+        )
+
+        def _invoke(fn: Any) -> dict[str, str]:
+            if not callable(fn):
+                return {}
+            if prov is not None:
+                try:
+                    res_p = fn(provider_name=prov)
+                    return res_p if isinstance(res_p, dict) else {}
+                except TypeError:
+                    pass
+            res = fn()
+            return res if isinstance(res, dict) else {}
+
         if callable(patched := cls._patched_mdp_attr("get_accepted_retry_order_owner_map")):
-            res_p = patched()
-            return res_p if isinstance(res_p, dict) else {}
+            return _invoke(patched)
         fn = cls._resolve_order_retry_hook("get_accepted_order_owner_map", "_retry_accepted_owner_map_fn")
-        res = fn() if callable(fn) else {}
-        return res if isinstance(res, dict) else {}
+        return _invoke(fn)
 
     @classmethod
     def resolve_accepted_retry_order(

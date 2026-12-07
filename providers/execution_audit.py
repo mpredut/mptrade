@@ -596,6 +596,7 @@ def find_order_audit_record(
     client_order_id: Any = None,
     *,
     symbol: Any = None,
+    venue: Any = None,
     event_ts_s: Optional[float] = None,
     audit_dir: Optional[str] = None,
     cachedb_dir: Optional[str] = None,
@@ -606,12 +607,21 @@ def find_order_audit_record(
     if not target_oid and not target_cid:
         return None
     target_sym = canonical_symbol_key(symbol) if symbol and not isinstance(symbol, bool) else ""
+    target_venue = (
+        ""
+        if venue is None or isinstance(venue, bool) or hasattr(venue, "_mock_name")
+        else normalize_venue_name(clean_scalar_str(venue), default="")
+    )
     ref_ts = safe_pos_float(event_ts_s, default=None)
 
     def _matches_rec(rec: dict[str, Any]) -> bool:
         if target_sym:
             rec_sym = canonical_symbol_key(rec.get("symbol"))
             if rec_sym and rec_sym != target_sym:
+                return False
+        if target_venue:
+            rec_venue = normalize_venue_name(clean_scalar_str(rec.get("venue") or rec.get("provider_name")), default="")
+            if rec_venue and rec_venue != target_venue:
                 return False
         if ref_ts is not None and ref_ts > 0.0:
             rec_ts = safe_pos_float(rec.get("ts"), default=None)

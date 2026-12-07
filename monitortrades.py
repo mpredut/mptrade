@@ -203,11 +203,26 @@ def check_and_notify_executed_trades(maxage_trade_s=4 * 24 * 3600, symbols_list=
                 )
                 trade_ts_ms = extract_timestamp_ms(first, default=0) or 0
                 trade_ts_s = trade_ts_ms / 1000.0 if trade_ts_ms > 0 else None
+                trade_venue = (
+                    clean_scalar_str(first.get("venue") or first.get("provider_name"))
+                    if isinstance(first, dict)
+                    else None
+                )
+                if trade_venue is None:
+                    p_fn = getattr(apitrades, "provider_name_for", None)
+                    if callable(p_fn):
+                        try:
+                            raw_p = p_fn(sym_name)
+                            if not hasattr(raw_p, "_mock_name"):
+                                trade_venue = clean_scalar_str(raw_p)
+                        except Exception:
+                            trade_venue = None
                 try:
                     owner = order_retry.resolve_tracked_order_owner(
                         oid,
                         cid,
                         symbol=sym_name,
+                        provider_name=trade_venue,
                         event_ts_s=trade_ts_s,
                         accepted_owner_map=accepted_owner_map,
                     )

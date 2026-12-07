@@ -683,13 +683,21 @@ class MarketApi:
         )
         sym_clean = canonical_display_symbol(symbol, venue=provider_name) or symbol.strip().upper()
         try:
+            eff_prov = clean_scalar_str(provider_name)
+            if eff_prov is None:
+                try:
+                    eff_prov = clean_scalar_str(
+                        getattr(self._provider_explicit_or_routed(sym_clean, provider_name=provider_name), "name", None)
+                    )
+                except Exception:
+                    eff_prov = None
             open_list = self.open_orders(sym_clean, provider_name=provider_name)
             return filter_and_normalize_open_orders(
                 open_list,
                 side,
                 allowed_owners=allowed_owners,
                 rc_mod=rc,
-                owner_map_fn=MarketDataProvider.get_accepted_retry_order_owner_map,
+                owner_map_fn=lambda: MarketDataProvider.get_accepted_retry_order_owner_map(provider_name=eff_prov),
             )
         except Exception as exc:
             print(f"Error getting open {side} orders: {exc}")

@@ -44,6 +44,7 @@ from verify_tools.ssot_ast_audit import (
     audit_import_cycles_ast,
     audit_layer_dag_ast,
     audit_producer_only_caches_ast,
+    audit_removed_shim_imports_ast,
     audit_repo_ssot_ast,
     audit_signed_zero_format_ast,
     audit_state_file_owners_ast,
@@ -78,6 +79,26 @@ OPERATIONAL_THRESHOLD_RUNTIME_FILES = frozenset({
     "verify_tools/check_cache_coherence.py",
     "verify_tools/monitor_night.py",
 })
+SHARED_ROOT_SECRET_KEYS = frozenset({
+    "SMTP_USERNAME",
+    "SMTP_PASSWORD",
+    "ALERT_TO_EMAIL",
+    "PHONE_ALERT_URL",
+    "NTFY_TOPIC",
+    "CMC_API_KEY",
+    "PIA_USER",
+    "PIA_PASS",
+})
+FORBIDDEN_ROOT_VENUE_KEY_PREFIXES: tuple[str, ...] = (
+    "BINANCE_BNB_",
+    "CM_BINANCE_",
+    "PLACE_ORDER_",
+    "KRAKEN_",
+    "HL_",
+    "T212_",
+    "STRAT_",
+)
+LEGACY_VENUE_CONFIG_FILENAMES: tuple[str, ...] = ("config.env", "runtime.env", "trailing.conf")
 
 
 @dataclass
@@ -251,9 +272,33 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
         if raw is None:
             continue
         try:
-            tomllib.loads(raw)
+            parsed_toml = tomllib.loads(raw)
         except Exception as exc:
             violations.append(f"{rel_s}: invalid TOML ({exc})")
+            continue
+        if rel_s == "pyproject.toml" and isinstance(parsed_toml, dict):
+            proj = parsed_toml.get("project") if isinstance(parsed_toml.get("project"), dict) else {}
+            if proj.get("requires-python") != ">=3.12":
+                violations.append(f"pyproject.toml: project.requires-python must be '>=3.12' (got {proj.get('requires-python')!r})")
+            tool_cfg = parsed_toml.get("tool") if isinstance(parsed_toml.get("tool"), dict) else {}
+            black_tv = (tool_cfg.get("black") or {}).get("target-version") if isinstance(tool_cfg.get("black"), dict) else None
+            ruff_tv = (tool_cfg.get("ruff") or {}).get("target-version") if isinstance(tool_cfg.get("ruff"), dict) else None
+            mypy_pv = (tool_cfg.get("mypy") or {}).get("python_version") if isinstance(tool_cfg.get("mypy"), dict) else None
+            if black_tv != ["py312"] or ruff_tv != "py312" or mypy_pv != "3.12":
+                violations.append(
+                    f"pyproject.toml: black/ruff/mypy Python 3.12 targets misaligned (black={black_tv!r}, ruff={ruff_tv!r}, mypy={mypy_pv!r})"
+                )
+            setuptools_cfg = tool_cfg.get("setuptools") if isinstance(tool_cfg.get("setuptools"), dict) else {}
+            find_inc = set(
+                ((setuptools_cfg.get("packages") or {}).get("find") or {}).get("include") or ()
+            )
+            py_mods = set(setuptools_cfg.get("py-modules") or ())
+            for retired_pkg in ("shmem*", "lock*"):
+                if retired_pkg in find_inc:
+                    violations.append(f"pyproject.toml: retired package pattern {retired_pkg!r} must stay removed")
+            for retired_mod in ("utils", "tradeCacheManager"):
+                if retired_mod in py_mods:
+                    violations.append(f"pyproject.toml: retired py-module {retired_mod!r} must stay removed")
 
     if check_config_env and (root / "config.env").is_file():
         proc = subprocess.run(
@@ -279,6 +324,9 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
         missing_keys = sorted(REQUIRED_OPERATIONAL_CONFIG_KEYS - configured)
         if missing_keys:
             violations.append(f"config.env: missing required SSOT operational key(s): {missing_keys}")
+        leaked_venue_keys = sorted(k for k in configured if k.startswith(FORBIDDEN_ROOT_VENUE_KEY_PREFIXES))
+        if leaked_venue_keys:
+            violations.append(f"config.env: venue-specific key(s) must live in venue configs: {leaked_venue_keys}")
 
     for rel_s in check_runtime_fallbacks:
         text = read_text_file(str(root / rel_s), default="") or ""
@@ -335,6 +383,54 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
                 violations.append(f"{rel_s}: contains strategy-only key(s) {strat_leaks} (belong in *_bot.conf)")
         except Exception as exc:
             violations.append(f"{rel_s}: invalid provider config ({exc})")
+
+    venue_env_example_rels = [
+        f"{caps.code_dir}/.env.example"
+        for caps in VENUE_CAPABILITIES.values()
+        if caps.code_dir
+    ]
+    env_ex_targets = (
+        [r for r in venue_env_example_rels if r in rel_set and (root / r).is_file()]
+        if rel_paths is not None
+        else [r for r in venue_env_example_rels if (root / r).is_file()]
+    )
+    for rel_s in env_ex_targets:
+        raw_ex = read_text_file(str(root / rel_s), default="") or ""
+        defined = {
+            ln.split("=", 1)[0].strip()
+            for ln in raw_ex.splitlines()
+            if "=" in ln and not ln.lstrip().startswith("#")
+        }
+        overlap = sorted(defined & SHARED_ROOT_SECRET_KEYS)
+        if overlap:
+            violations.append(f"{rel_s}: duplicates root shared secret key(s): {overlap}")
+
+    for venue, caps in VENUE_CAPABILITIES.items():
+        if not caps.code_dir:
+            continue
+        vdir = root / caps.code_dir
+        if not vdir.is_dir():
+            continue
+        dir_prefix = f"{caps.code_dir}/"
+        if rel_paths is not None and not any(r.startswith(dir_prefix) for r in rel_paths):
+            continue
+        for legacy_name in LEGACY_VENUE_CONFIG_FILENAMES:
+            if (vdir / legacy_name).exists():
+                violations.append(f"{caps.code_dir}/{legacy_name}: legacy venue config must not exist")
+        for split_cfg in sorted(vdir.glob("config.*.env*")):
+            violations.append(f"{caps.code_dir}/{split_cfg.name}: legacy split venue config must not exist")
+        if rel_paths is None:
+            for cfg_name in (caps.bot_config_filename, caps.trailing_config_filename):
+                if not cfg_name:
+                    continue
+                cfg_path = vdir / cfg_name
+                mod_path = vdir / f"{Path(cfg_name).stem}.py"
+                if not cfg_path.is_file():
+                    violations.append(f"{caps.code_dir}/{cfg_name}: missing 1:1 venue config for {venue}")
+                elif not mod_path.is_file():
+                    violations.append(
+                        f"{caps.code_dir}/{cfg_name}: missing matching 1:1 module {caps.code_dir}/{mod_path.name}"
+                    )
 
     return violations
 
@@ -465,6 +561,13 @@ DETERMINISTIC_GATES: tuple[DeterministicGate, ...] = (
         "dataclass_slots_assignments_ast",
         "Verify every attribute write to a @dataclass(slots=True) targets a declared slot field",
         lambda ctx: audit_dataclass_slots_assignments_ast(
+            ctx.root, rel_paths=ctx.python_rels, _parsed_cache=ctx.parsed_cache
+        ),
+    ),
+    DeterministicGate(
+        "removed_shim_imports_ast",
+        "Block imports of retired compatibility shims (e.g. providers.tracked_order)",
+        lambda ctx: audit_removed_shim_imports_ast(
             ctx.root, rel_paths=ctx.python_rels, _parsed_cache=ctx.parsed_cache
         ),
     ),

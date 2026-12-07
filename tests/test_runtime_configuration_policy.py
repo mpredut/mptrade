@@ -1172,6 +1172,27 @@ def test_pre_commit_gate_runs_all_deterministic_checks_and_blocks_violations(tmp
     assert "venue_balances_single_writer_ast" in rogue_failures
     assert len(rogue_failures["venue_balances_single_writer_ast"]) >= 2
 
+    # New static policy gates: root venue leak, venue .env.example root-secret dup, legacy venue config,
+    # pyproject.toml Python 3.12 alignment, and retired shim import (gate #21).
+    assert len(DETERMINISTIC_GATES) >= 21
+    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.11"\n', encoding="utf-8")
+    (tmp_path / "kraken").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "kraken" / ".env.example").write_text("SMTP_PASSWORD=secret\n", encoding="utf-8")
+    (tmp_path / "kraken" / "runtime.env").write_text("FOO=1\n", encoding="utf-8")
+    (tmp_path / "shim_user.py").write_text("import providers.tracked_order\nX = providers.tracked_order\n", encoding="utf-8")
+    extra_ctx = gate.GateContext(
+        root=tmp_path,
+        mode="pre-commit",
+        rel_paths=("pyproject.toml", "kraken/.env.example", "kraken/runtime.env", "shim_user.py"),
+        python_rels=("shim_user.py",),
+        explicit_files=True,
+    )
+    extra_failures = gate.run_gates(extra_ctx)
+    assert "config_policy" in extra_failures
+    cfg_msgs = "\n".join(extra_failures["config_policy"])
+    assert "pyproject.toml" in cfg_msgs and "SMTP_PASSWORD" in cfg_msgs and "kraken/runtime.env" in cfg_msgs
+    assert "removed_shim_imports_ast" in extra_failures
+
     # Clean staged files across shell, JSON, TOML, and SSOT-delegating Python pass with exit code 0.
     (tmp_path / "ok.sh").write_text("#!/usr/bin/env bash\nset -euo pipefail\necho ok\n", encoding="utf-8")
     (tmp_path / "ok.json").write_text('{"ok": true}\n', encoding="utf-8")

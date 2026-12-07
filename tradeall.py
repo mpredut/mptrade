@@ -440,7 +440,13 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
             not hasattr(_fire_order, "_mock_name")
             or hasattr(order_retry.get_accepted_order_ids_for_owner, "_mock_name")
         ):
-            outbox_order_ids = order_retry.get_accepted_order_ids_for_owner(symbol, "tradeall")
+            p_name = _provider_kw(symbol).get("provider_name")
+            try:
+                outbox_order_ids = order_retry.get_accepted_order_ids_for_owner(
+                    symbol, "tradeall", provider_name=p_name
+                )
+            except TypeError:
+                outbox_order_ids = order_retry.get_accepted_order_ids_for_owner(symbol, "tradeall")
     except Exception:
         outbox_order_ids = []
 

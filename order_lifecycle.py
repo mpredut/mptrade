@@ -53,6 +53,7 @@ from providers.ssot_bridge import invoke_resolve_accepted_order
 from providers.order_ohlc_utils import (
     extract_orig_qty,
     extract_remaining_qty,
+    merge_cancel_response_into_order_snapshot,
 )
 from providers.order_status_ssot import STALE_ACCOUNT_CACHE_REASONS
 from providers.ohlc_utils import ProviderError
@@ -1019,7 +1020,14 @@ def _collect_preemptible_open_orders(
     ):
         try:
             import order_retry as _oq
-            eff_owner_map = _oq.get_accepted_order_owner_map()
+            prov_arg = None if prov_v is None or isinstance(prov_v, bool) or hasattr(prov_v, "_mock_name") else clean_scalar_str(prov_v)
+            if prov_arg is not None:
+                try:
+                    eff_owner_map = _oq.get_accepted_order_owner_map(provider_name=prov_arg)
+                except TypeError:
+                    eff_owner_map = _oq.get_accepted_order_owner_map()
+            else:
+                eff_owner_map = _oq.get_accepted_order_owner_map()
         except Exception:
             eff_owner_map = None
 
@@ -1093,11 +1101,12 @@ def preempt_lower_priority_open_orders(
     canceled_ids: list[str] = []
     for _rank, oid, oo, target_owner in candidates:
         try:
-            if cancel_fn(oid) is False:
+            cancel_res = cancel_fn(oid)
+            if cancel_res is False:
                 continue
             canceled_ids.append(oid)
             if canceled_orders_out is not None:
-                canceled_orders_out.append(dict(oo))
+                canceled_orders_out.append(merge_cancel_response_into_order_snapshot(oo, cancel_res))
             _log(
                 f"[{sym_str}] Preempted lower-priority {target_owner} {want_side} order {oid} "
                 f"for {caller_bot} balance unlock."
