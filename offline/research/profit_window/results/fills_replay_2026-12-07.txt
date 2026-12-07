@@ -1,0 +1,64 @@
+== Real BUY fills by class: 821 lots, cost 481172 USD, from 28 Aug 2025 to 07 Dec 2026
+-- all history
+  clear         n  475  cost   253316 USD | 24h:     +396 USD (+0.16%) win  60% | 72h:    +1336 USD (+0.58%) win  61% | 168h:    +1535 USD (+0.67%) win  59% | to date:    -1604 USD (-0.63%) win  55%
+  late 24-48h   n   61  cost    47026 USD | 24h:     -161 USD (-0.38%) win  41% | 72h:     -929 USD (-2.15%) win  39% | 168h:     -857 USD (-2.28%) win  40% | to date:    -1005 USD (-2.14%) win  44%
+  late 48-72h   n   36  cost    17649 USD | 24h:     +132 USD (+0.76%) win  71% | 72h:     +303 USD (+1.81%) win  71% | 168h:     +378 USD (+2.14%) win  72% | to date:     +398 USD (+2.26%) win  72%
+  above         n  249  cost   163181 USD | 24h:     -488 USD (-0.32%) win  44% | 72h:    -1205 USD (-0.85%) win  49% | 168h:     -908 USD (-0.78%) win  47% | to date:    -2518 USD (-1.54%) win  49%
+-- last 60 days
+  clear         n  174  cost   103143 USD | 24h:     +181 USD (+0.18%) win  54% | 72h:     -401 USD (-0.46%) win  54% | 168h:     -235 USD (-0.29%) win  55% | to date:     -743 USD (-0.72%) win  52%
+  late 24-48h   n   35  cost    28291 USD | 24h:     -197 USD (-0.82%) win  36% | 72h:     -237 USD (-0.97%) win  36% | 168h:     -416 USD (-2.06%) win  32% | to date:     -410 USD (-1.45%) win  43%
+  late 48-72h   n   10  cost     6329 USD | 24h:      +39 USD (+0.62%) win  80% | 72h:      +10 USD (+0.15%) win  50% | 168h:      -32 USD (-0.51%) win  50% | to date:      -32 USD (-0.51%) win  50%
+  above         n  131  cost   107086 USD | 24h:     -592 USD (-0.59%) win  51% | 72h:     -886 USD (-1.01%) win  52% | 168h:     -308 USD (-0.51%) win  59% | to date:    -1597 USD (-1.49%) win  47%
+-- late 24-48h by symbol, all history
+  BTC           n   12  cost    10275 USD | 24h:     -130 USD (-1.29%) win  10% | 72h:     -171 USD (-1.69%) win  10% | 168h:     -245 USD (-2.69%) win  11% | to date:     -247 USD (-2.41%) win  25%
+  TAO           n   39  cost    29578 USD | 24h:      -72 USD (-0.25%) win  42% | 72h:     -798 USD (-2.73%) win  39% | 168h:     -649 USD (-2.60%) win  41% | to date:     -757 USD (-2.56%) win  44%
+  ARB           n    6  cost     4267 USD | 24h:       -6 USD (-0.42%) win  75% | 72h:       -6 USD (-0.42%) win  75% | 168h:      -10 USD (-0.76%) win  67% | to date:      -58 USD (-1.35%) win  50%
+  HYPE          n    4  cost     2905 USD | 24h:      +47 USD (+2.02%) win 100% | 72h:      +47 USD (+2.02%) win 100% | 168h:      +47 USD (+2.02%) win 100% | to date:      +57 USD (+1.96%) win 100%
+== Counterfactual: flat window 48h instead of 24h (walked in order, sells of dropped lots removed)
+  dropped       n   65  cost    55496 USD | 24h:     -218 USD (-0.44%) win  39% | 72h:     -975 USD (-1.95%) win  38% | 168h:     -904 USD (-2.02%) win  38% | to date:    -1050 USD (-1.89%) win  45%
+    recent      n   39  cost    36761 USD | 24h:     -254 USD (-0.82%) win  33% | 72h:     -284 USD (-0.91%) win  33% | 168h:     -463 USD (-1.70%) win  30% | to date:     -455 USD (-1.24%) win  44%
+    BTC         n   14  cost    11146 USD | 24h:     -181 USD (-1.91%) win   0% | 72h:     -211 USD (-2.23%) win   0% | 168h:     -285 USD (-3.36%) win   0% | to date:     -286 USD (-2.56%) win  29%
+    TAO         n   39  cost    29578 USD | 24h:      -72 USD (-0.25%) win  42% | 72h:     -798 USD (-2.73%) win  39% | 168h:     -649 USD (-2.60%) win  41% | to date:     -757 USD (-2.56%) win  44%
+    ARB         n    8  cost    11867 USD | 24h:      -12 USD (-0.14%) win  67% | 72h:      -12 USD (-0.14%) win  67% | 168h:      -16 USD (-0.18%) win  60% | to date:      -64 USD (-0.54%) win  50%
+    HYPE        n    4  cost     2905 USD | 24h:      +47 USD (+2.02%) win 100% | 72h:      +47 USD (+2.02%) win 100% | 168h:      +47 USD (+2.02%) win 100% | to date:      +57 USD (+1.96%) win 100%
+  the account would be +1050 USD to date without them (+975 USD at 72h marks)
+  dropped in the last 30 days:
+    09 Nov 22:13 UTC BTCUSDC   74993.8       202 USD  72h  -4.82%  to date -15.15%
+    10 Nov 08:19 UTC BTCUSDC   74686.5       268 USD  72h  -8.29%  to date -14.80%
+    10 Nov 09:05 UTC BTCUSDC   74341.9       337 USD  72h  -7.53%  to date -14.41%
+    17 Nov 09:58 UTC TAOUSDC   191           422 USD  72h  +1.83%  to date  +1.83%
+    19 Nov 17:27 UTC TAOUSDC   194.3         988 USD  72h  -3.56%  to date  -3.56%
+    19 Nov 17:27 UTC TAOUSDC   194.3         986 USD  72h  -3.32%  to date  -3.32%
+    23 Nov 02:41 UTC HYPEUSDC  61.606        800 USD  72h  +2.18%  to date  +2.18%
+    23 Nov 02:41 UTC TAOUSDC   187.8         800 USD  72h  +1.44%  to date  +1.43%
+    23 Nov 16:38 UTC BTCUSDC   62350         800 USD  72h  -3.36%  to date  -3.47%
+    23 Nov 18:03 UTC BTCUSDC   61616.2      1592 USD  72h  -1.34%  to date  -1.34%
+    23 Nov 18:03 UTC BTCUSDC   61605.1      2089 USD  72h  -1.05%  to date  -1.05%
+    23 Nov 18:03 UTC ARBUSDC   0.1146        531 USD  72h  +0.61%  to date  +0.61%
+    24 Nov 07:28 UTC ARBUSDC   0.1148       4751 USD  72h  -0.20%  to date  -0.20%
+    24 Nov 07:37 UTC ARBUSDC   0.1147       2848 USD  72h  +0.11%  to date  +0.11%
+    24 Nov 08:35 UTC BTCUSDC   60076.8       897 USD  72h  -0.36%  to date  -0.36%
+    26 Nov 13:31 UTC ARBUSDC   0.1125        300 USD  72h  +1.80%  to date  +1.80%
+    27 Nov 02:16 UTC BTCUSDC   61220        1500 USD  72h  -3.07%  to date  -3.07%
+    27 Nov 21:13 UTC TAOUSDC   187.4        1200 USD  72h  -1.12%  to date  -1.12%
+    29 Nov 15:25 UTC HYPEUSDC  64.5         1500 USD  72h  +1.94%  to date  +1.94%
+    02 Dec 04:00 UTC ARBUSDC   0.1156        197 USD  72h  +1.73%  to date  +1.73%
+    02 Dec 13:00 UTC BTCUSDC   59845         999 USD  72h  -0.75%  to date  -0.75%
+    04 Dec 10:05 UTC TAOUSDC   167.1        2978 USD  72h  +1.36%  to date  +1.36%
+    05 Dec 23:12 UTC TAOUSDC   143.3         319 USD  72h    n/a  to date  +1.80%
+    06 Dec 14:49 UTC BTCUSDC   46053         126 USD  72h    n/a  to date  +3.41%
+    06 Dec 14:51 UTC BTCUSDC   45901.2        63 USD  72h    n/a  to date  +1.71%
+    06 Dec 15:19 UTC HYPEUSDC  61.872        106 USD  72h    n/a  to date  +0.19%
+    07 Dec 01:01 UTC HYPEUSDC  61.2          499 USD  72h    n/a  to date  +2.07%
+    07 Dec 05:04 UTC ARBUSDC   0.109017     2307 USD  72h    n/a  to date  -1.94%
+    07 Dec 05:27 UTC BTCUSDC   47888         974 USD  72h    n/a  to date  +0.06%
+    07 Dec 08:09 UTC ARBUSDC   0.1083        512 USD  72h    n/a  to date  -1.29%
+    07 Dec 10:36 UTC BTCUSDC   47500         500 USD  72h    n/a  to date  +0.26%
+== Counterfactual: flat window 72h instead of 24h (walked in order, sells of dropped lots removed)
+  dropped       n   96  cost    79480 USD | 24h:      -82 USD (-0.11%) win  47% | 72h:     -710 USD (-0.96%) win  46% | 168h:     -637 USD (-0.96%) win  47% | to date:     -721 USD (-0.91%) win  50%
+    recent      n   55  cost    47544 USD | 24h:      -16 USD (-0.04%) win  48% | 72h:     -222 USD (-0.53%) win  39% | 168h:     -459 USD (-1.28%) win  37% | to date:     -409 USD (-0.86%) win  45%
+    BTC         n   18  cost    14153 USD | 24h:     -165 USD (-1.32%) win  29% | 72h:     -235 USD (-1.88%) win   7% | 168h:     -349 USD (-3.04%) win   8% | to date:     -349 USD (-2.47%) win  28%
+    TAO         n   58  cost    45158 USD | 24h:     -153 USD (-0.34%) win  44% | 72h:     -575 USD (-1.28%) win  49% | 168h:     -367 USD (-0.91%) win  51% | to date:     -456 USD (-1.01%) win  52%
+    ARB         n   10  cost    12517 USD | 24h:      +11 USD (+0.11%) win  75% | 72h:      +11 USD (+0.11%) win  75% | 168h:       +8 USD (+0.08%) win  71% | to date:      -40 USD (-0.32%) win  60%
+    HYPE        n   10  cost     7653 USD | 24h:     +225 USD (+3.20%) win  75% | 72h:      +88 USD (+1.25%) win  62% | 168h:      +72 USD (+1.48%) win  67% | to date:     +125 USD (+1.63%) win  70%
+  the account would be +721 USD to date without them (+710 USD at 72h marks)
