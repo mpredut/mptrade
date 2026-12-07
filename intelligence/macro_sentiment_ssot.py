@@ -733,6 +733,7 @@ def resolve_derived_telemetry_intervals(
         "etf_flows_interval_sec": _sec("etf_flows_interval_mult", 20.0),
         "long_horizon_interval_sec": _sec("long_horizon_interval_mult", 60.0),
         "ohlc_intraday_archive_interval_sec": _sec("ohlc_intraday_archive_interval_mult", 10.0),
+        "onchain_flow_interval_sec": _sec("onchain_flow_interval_mult", 5.0 / 3.0),
         "fear_greed_interval_sec": _sec("fear_greed_interval_mult", 5.0),
         "sensor_stale_age_min": round(
             exec_min * _parse_cfg_ratio(_raw_interval("sensor_stale_age_mult"), 11.0 / 12.0),

@@ -1211,6 +1211,7 @@ _READONLY_COLLECTOR_SINGLETONS: Dict[str, Any] = {
     "_whale_collector": None,
     "_orderbook_collector": None,
     "_derivatives_collector": None,
+    "_onchain_flow_collector": None,
 }
 _READONLY_COLLECTOR_LOCK = threading.RLock()
 _ORIG_COLLECTOR_GETTERS: Dict[str, Any] = {}
@@ -1268,10 +1269,18 @@ get_derivatives_collector = partial(
     "intelligence.external.collectors.derivatives_telemetry_collector",
     "DerivativesTelemetryCollector",
 )
+get_onchain_flow_collector = partial(
+    _resolve_readonly_collector,
+    "get_onchain_flow_collector",
+    "_onchain_flow_collector",
+    "intelligence.external.collectors.onchain_flow_collector",
+    "OnChainFlowCollector",
+)
 
 
 _ORIG_COLLECTOR_GETTERS.update({
     "get_whale_collector": get_whale_collector,
     "get_orderbook_collector": get_orderbook_collector,
     "get_derivatives_collector": get_derivatives_collector,
+    "get_onchain_flow_collector": get_onchain_flow_collector,
 })

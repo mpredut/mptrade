@@ -72,12 +72,15 @@ NOTIFICATION_DELIVERY_STATE_FILENAME = "notification_delivery_state.json"
 OS_RESOURCES_WATCHDOG_STATE_FILENAME = "os_resources_watchdog_state.json"
 CREDENTIALS_HEALTH_STATE_FILENAME = "credentials_health_state.json"
 PRICE_WATCHER_STATE_FILENAME = "price_watcher_state.json"
+ONCHAIN_WATCHLIST_STATE_FILENAME = "onchain_watchlist_state.json"
 
 CACHE_ORDERBOOK_DEPTH_PREFIX = "orderbook_depth_"
 CACHE_DERIVATIVES_TELEMETRY_PREFIX = "derivatives_telemetry_"
 CACHE_WHALE_SNAPSHOT_PREFIX = "whale_snapshot_"
 MICROSTRUCTURE_CYCLE_HISTORY_FILENAME = "microstructure_cycle_history.json"
 CACHE_REALIZED_LIQUIDATIONS_FILENAME = "realized_liquidations.json"
+CACHE_ONCHAIN_FLOW_COLLECT_FILENAME = "onchain_flow_collect.json"
+CACHE_ONCHAIN_FLOW_EVAL_FILENAME = "onchain_flow_eval.json"
 CACHE_FEAR_GREED_FILENAME = "fear_greed_collect.json"
 CACHE_MARKET_BREADTH_FILENAME = "market_breadth_collect.json"
 CACHE_MACRO_BENCHMARKS_FILENAME = "macro_benchmarks_collect.json"
@@ -275,6 +278,8 @@ CACHEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
             MICROSTRUCTURE_CYCLE_HISTORY_FILENAME,
             CACHE_REALIZED_LIQUIDATIONS_FILENAME,
             KINEMATIC_IMPULSE_SIGNAL_FILENAME,
+            CACHE_ONCHAIN_FLOW_COLLECT_FILENAME,
+            CACHE_ONCHAIN_FLOW_EVAL_FILENAME,
         ),
         "prefixes": (
             "orderbook_depth_",
@@ -283,6 +288,7 @@ CACHEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
             "microstructure_cycle_history.",
             "realized_liquidations.",
             "kinematic_impulse_signal.",
+            "onchain_flow_",
         ),
         "suffixes": (),
     },
@@ -414,6 +420,7 @@ STATEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
             NOTIFICATION_DELIVERY_STATE_FILENAME,
             OS_RESOURCES_WATCHDOG_STATE_FILENAME,
             CREDENTIALS_HEALTH_STATE_FILENAME,
+            ONCHAIN_WATCHLIST_STATE_FILENAME,
         ),
         "prefixes": (
             "notify_queue_state.",
@@ -421,6 +428,7 @@ STATEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
             "notification_delivery_state.",
             "os_resources_watchdog_state.",
             "credentials_health_state.",
+            "onchain_watchlist_state.",
         ),
         "suffixes": (),
     },

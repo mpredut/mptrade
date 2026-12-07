@@ -1228,6 +1228,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         self.assertIsInstance(GUARD_REGISTRY["GI_WHALE"], IntelligenceGuard)
         self.assertIsInstance(GUARD_REGISTRY["GI_FUNDING"], IntelligenceGuard)
         self.assertIs(GUARD_REGISTRY["GI_CROWD"], GUARD_REGISTRY["GI_FUNDING"])
+        self.assertIsInstance(GUARD_REGISTRY["GI_ONCHAIN"], IntelligenceGuard)
         self.assertIsInstance(GUARD_REGISTRY["GLLM1"], LLMGuard)
         self.assertIsInstance(GUARD_REGISTRY["GLLM2"], LLMGuard)
         self.assertIsInstance(GUARD_REGISTRY["GLLM3"], LLMGuard)
@@ -1242,7 +1243,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         self.assertEqual(len(GUARD_CATEGORIES["trend"]), 3)
         self.assertEqual(len(GUARD_CATEGORIES["profit"]), 1)
         self.assertEqual(len(GUARD_CATEGORIES["qlimit"]), 2)
-        self.assertEqual(len(GUARD_CATEGORIES["intelligence"]), 3)
+        self.assertEqual(len(GUARD_CATEGORIES["intelligence"]), 4)
         self.assertEqual(len(GUARD_CATEGORIES["llm"]), 3)
 
         # Category bypass: 'trend' bypasses GT_S, GT_M & GT_L, but not G_PROF or G_QLIMIT2

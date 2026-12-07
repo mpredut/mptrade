@@ -61,6 +61,7 @@ from cachepaths import (
     telemetry_cache_file_path,
 )
 from intelligence.external.collectors.base_collector import collector_used_stale_fallback
+from intelligence.external.collectors.onchain_flow_collector import OnChainFlowCollector
 from intelligence.external.collectors.bybit_liquidations_collector import (
     BinanceFuturesLiquidationCollector,
     BybitLiquidationCollector,
@@ -443,6 +444,7 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
         etf_flows_interval_sec: Optional[float] = None,
         long_horizon_interval_sec: Optional[float] = None,
         ohlc_intraday_archive_interval_sec: Optional[float] = None,
+        onchain_flow_interval_sec: Optional[float] = None,
         venue_balances_interval_sec: Optional[float] = None,
         skip_news: bool = False,
         skip_external: bool = False,
@@ -476,6 +478,9 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
         self.ohlc_intraday_archive_interval_sec = safe_pos_float(
             ohlc_intraday_archive_interval_sec, derived["ohlc_intraday_archive_interval_sec"]
         )
+        self.onchain_flow_interval_sec = safe_pos_float(
+            onchain_flow_interval_sec, derived["onchain_flow_interval_sec"]
+        )
         self.pretrade_caches_interval_sec = max(60.0, self.orderbook_interval_sec * 3.0)
         self.venue_balances_interval_sec = safe_pos_float(venue_balances_interval_sec, self.pretrade_caches_interval_sec)
         self.skip_news = _parse_bool_flag(skip_news, False)
@@ -503,6 +508,12 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
             cache_ttl_sec=max(60.0, self.breadth_interval_sec * 0.5),
             start_sync=True,
         )
+        is_default_cache = os.path.normpath(str(self.cache_dir or "cachedb")) == "cachedb"
+        self.onchain_flow_collector = OnChainFlowCollector(
+            start_sync=True,
+            cachedb_dir=None if is_default_cache else self.cache_dir,
+            statedb_dir=None if is_default_cache else os.path.join(self.cache_dir, "statedb"),
+        )
 
         self._last_news_ts: float = 0.0
         self._last_fear_greed_ts: float = 0.0
@@ -510,6 +521,7 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
         self._last_macro_benchmarks_ts: float = 0.0
         self._last_macro_calendar_ts: float = 0.0
         self._last_etf_flows_ts: float = 0.0
+        self._last_onchain_flow_ts: float = 0.0
         self._last_pretrade_caches_ts: float = 0.0
         self._last_venue_balances_ts: float = 0.0
         self._last_ai_impulse_ts: float = 0.0
@@ -773,6 +785,38 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
             and all(_parse_bool_flag(v, False) for k, v in snap.items() if isinstance(k, str) and k.endswith("_ok")),
             on_success_log=lambda snap: logger.debug("Spot ETF flows updated: %s", snap.get("summary_line", "")),
         )
+
+    def update_onchain_flow(self, force: bool = False, now: Optional[float] = None) -> bool:
+        """Collect Bitcoin exchange netflows, stablecoin liquidity, and watched whale addresses into cachedb/telemetry/."""
+        eff_now = resolve_now_ts(self._resolve_step_now(now))
+        fresh_guard = resolve_macro_fresh_guard_sec(
+            getattr(self, "onchain_flow_interval_sec", None),
+            default_interval_sec=600.0,
+        )
+        try:
+            if not _parse_bool_flag(force, False):
+                existing = self.onchain_flow_collector.fetch(allow_network=False)
+                if existing is not None and is_cache_fresh(existing.ts, eff_now, ttl_sec=fresh_guard):
+                    return True
+            collect_doc, eval_snap = self.onchain_flow_collector.run_once(now_ts=eff_now)
+            feed_tels = collect_doc.get("feed_telemetry") if isinstance(collect_doc, dict) else []
+            any_ok = any(
+                isinstance(t, dict) and t.get("status") in ("ok", "partial")
+                for t in (feed_tels or ())
+            )
+            if any_ok:
+                logger.debug(
+                    "On-chain flow updated: score=%.2f (%s) regime=%s z=%s whale=%s",
+                    eval_snap.composite_score,
+                    eval_snap.risk_level,
+                    eval_snap.regime,
+                    eval_snap.exchange_flow_zscore,
+                    eval_snap.whale_state,
+                )
+                return True
+        except Exception as exc:
+            logger.warning("Failed updating on-chain flow: %s", exc)
+        return False
 
     def update_long_horizon(self, force: bool = False, now: Optional[float] = None) -> bool:
         """Fetch configurable multi-month/annual daily OHLCV bars and persist to cachedb/macro/long_horizon_collect.json."""
@@ -1112,6 +1156,7 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
             macro_benchmarks_updated=False,
             macro_calendar_updated=False,
             etf_flows_updated=False,
+            onchain_flow_updated=False,
             pretrade_caches_updated=False,
             venue_balances_updated=False,
         )
@@ -1152,6 +1197,7 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
                 (not self.skip_external, "_last_macro_benchmarks_ts", eff_mb_itv, self.update_macro_benchmarks, (force,), 15.0, "macro_benchmarks", "macro_benchmarks_updated", None),
                 (not self.skip_external and hasattr(self, "macro_calendar_interval_sec"), "_last_macro_calendar_ts", getattr(self, "macro_calendar_interval_sec", 21600.0), self.update_macro_calendar, (force,), 12.0, "macro_calendar", "macro_calendar_updated", None),
                 (not self.skip_external and hasattr(self, "etf_flows_interval_sec"), "_last_etf_flows_ts", getattr(self, "etf_flows_interval_sec", 7200.0), self.update_etf_flows, (force,), 12.0, "etf_flows", "etf_flows_updated", None),
+                (not self.skip_external and hasattr(self, "onchain_flow_interval_sec"), "_last_onchain_flow_ts", getattr(self, "onchain_flow_interval_sec", 600.0), self.update_onchain_flow, (force,), 25.0, "onchain_flow", "onchain_flow_updated", None),
                 (not self.skip_external and hasattr(self, "long_horizon_interval_sec"), "_last_long_horizon_ts", getattr(self, "long_horizon_interval_sec", 21600.0), self.update_long_horizon, (force,), 20.0, "long_horizon", "long_horizon_updated", None),
                 (not self.skip_external and hasattr(self, "ohlc_intraday_archive_interval_sec"), "_last_ohlc_intraday_archive_ts", getattr(self, "ohlc_intraday_archive_interval_sec", 3600.0), self.update_intraday_ohlc_archives, (force,), 24.0, "ohlc_intraday_archive", "ohlc_intraday_archive_updated", None),
                 (not self.skip_external and bool(self._active_liquidation_collectors()), "_last_realized_liq_ts", getattr(self, "derivatives_interval_sec", 30.0), self.update_realized_liquidations, (force,), 5.0, "realized_liquidations", "realized_liquidations_updated", None),
@@ -1237,6 +1283,7 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
                 "macro_benchmarks": getattr(self, "macro_benchmarks_interval_sec", None),
                 "macro_calendar": getattr(self, "macro_calendar_interval_sec", None),
                 "etf_flows": getattr(self, "etf_flows_interval_sec", None),
+                "onchain_flow": getattr(self, "onchain_flow_interval_sec", None),
                 "long_horizon": getattr(self, "long_horizon_interval_sec", None),
                 "ohlc_intraday_archive": getattr(self, "ohlc_intraday_archive_interval_sec", None),
                 "venue_balances": getattr(self, "venue_balances_interval_sec", None),

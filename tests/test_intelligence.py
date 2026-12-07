@@ -2635,8 +2635,8 @@ def test_iter59_parabolic_ms_timestamps_persistence_pairs_and_percent_scales(tmp
     gtc.whale_collector.fetch = lambda sym, allow_network=True, now=None: None
     gtc.fear_greed_collector.fetch = lambda force_refresh=False, now_ts=None: None
     gtc.breadth_collector.fetch = lambda force_refresh=False, now_ts=None: None
-    for net_step in ("update_macro_benchmarks", "update_macro_calendar", "update_etf_flows", "update_long_horizon",
-                     "update_intraday_ohlc_archives"):
+    for net_step in ("update_macro_benchmarks", "update_macro_calendar", "update_etf_flows", "update_onchain_flow",
+                     "update_long_horizon", "update_intraday_ohlc_archives"):
         setattr(gtc, net_step, lambda *_a, **_kw: True)
     gtc.run_cycle(force=True, now=1700012345.0)
     assert seen_ob_now == [1700012345.0]

@@ -449,6 +449,7 @@ def make_test_margins(*, disable_external_pillars: bool = False, strip_venue_ref
             "whale_guard_mode": "off",
             "orderbook_wall_guard_mode": "off",
             "funding_guard_mode": "off",
+            "onchain_flow_guard_mode": "off",
             "geopolitical_guard_mode": "off",
             "weibull_exhaustion_policy": "off",
         })

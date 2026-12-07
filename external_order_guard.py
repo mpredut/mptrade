@@ -38,10 +38,12 @@ from guard_hierarchy import (
 from intelligence.external.collectors.base_collector import (
     _READONLY_COLLECTOR_SINGLETONS,
     get_derivatives_collector,
+    get_onchain_flow_collector,
     get_orderbook_collector,
     get_whale_collector,
 )
 import intelligence.external.guards.funding_crowding_guard as fcg
+import intelligence.external.guards.onchain_flow_guard as ofg
 import intelligence.external.guards.orderbook_wall_guard as owg
 import intelligence.external.guards.whale_divergence_guard as wdg
 from intelligence.internal.guards.guard_decision import (
@@ -58,6 +60,7 @@ import notify_engine.ntfyapi as _ntfyapi
 _whale_collector = _READONLY_COLLECTOR_SINGLETONS.get("_whale_collector")
 _orderbook_collector = _READONLY_COLLECTOR_SINGLETONS.get("_orderbook_collector")
 _derivatives_collector = _READONLY_COLLECTOR_SINGLETONS.get("_derivatives_collector")
+_onchain_flow_collector = _READONLY_COLLECTOR_SINGLETONS.get("_onchain_flow_collector")
 _MICRO_SHADOW_NOTIFY_COOLDOWN: Dict[Tuple[str, str, str], float] = {}
 
 
@@ -228,6 +231,21 @@ def check_external_order_guards(
             crowded_scale=m["funding_crowded_scale"],
         ),
         "telemetry", "FUNDING", "funding", log_scale=True,
+    )) is not None:
+        return veto
+
+    # 4. GI_ONCHAIN: Bitcoin On-Chain Exchange-Inflow & Whale Liquidation Guard (0 ms cachedb read)
+    if "onchain_flow_guard_mode" in m and (veto := _eval_ext_guard(
+        "onchain_flow_guard_mode", "GI_ONCHAIN", get_onchain_flow_collector,
+        lambda: ofg.OnChainFlowGuard(
+            inflow_elevated_z=m["onchain_inflow_elevated_z"],
+            inflow_high_z=m["onchain_inflow_high_z"],
+            inflow_elevated_scale=m["onchain_inflow_elevated_scale"],
+            inflow_high_scale=m["onchain_inflow_high_scale"],
+            whale_warn_btc=m["onchain_whale_warn_btc"],
+            whale_critical_btc=m["onchain_whale_critical_btc"],
+        ),
+        "snapshot", "ONCHAIN", "onchain", log_scale=True, use_brake_value_in_title=True,
     )) is not None:
         return veto
 

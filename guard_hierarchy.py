@@ -192,6 +192,7 @@ GUARD_INSTANCES: tuple[BaseGuard, ...] = (
     IntelligenceGuard("GI_OBOOK", "orderbook_wall", {"gi_obook", "orderbook_wall", "orderbook", "obook"}, "External Microstructure: Spot Orderbook depth imbalance and Ask/Bid whale walls"),
     IntelligenceGuard("GI_WHALE", "whale_flow", {"gi_whale", "whale_flow", "whale_divergence", "whale"}, "External Microstructure: Whale Top-Trader L/S ratio, Taker flow, and OI cascades"),
     IntelligenceGuard("GI_FUNDING", "funding_crowding", {"gi_funding", "gi_crowd", "funding_crowding", "funding", "crowd"}, "External Microstructure: Perpetual derivatives funding rate crowding"),
+    IntelligenceGuard("GI_ONCHAIN", "onchain_flow", {"gi_onchain", "onchain_flow", "onchain", "exchange_inflow"}, "External On-Chain: BTC real exchange inflows & Satoshi/whale liquidation monitor"),
     LLMGuard("GLLM1", "llm_high_stake", {"gllm1", "llm_high_stake", "high_stake", "ai", "llm"}, "Live pre-trade LLM validation for high-stake orders (>= 700 USD) and post-stop re-entry"),
     LLMGuard("GLLM2", "llm_sentiment", {"gllm2", "llm_sentiment", "sentiment_advisor"}, "Periodic 3h LLM Macro Sentiment Advisor (Fear & Greed, Market Breadth, Crypto News)"),
     LLMGuard("GLLM3", "llm_geopolitical", {"gllm3", "llm_geopolitical", "geopolitical"}, "Periodic 4.5h LLM Geopolitical & Energy Black Swan shock shield"),
@@ -512,6 +513,9 @@ _REQUIRED_ORDER_GUARD_KEYS = frozenset(
         "whale_wall_usd_limit", "min_buy_imbalance", "max_sell_imbalance",
         "high_stake_min_notional_usd", "funding_guard_mode", "funding_max_long_rate",
         "funding_min_short_rate", "funding_crowding_policy", "funding_crowded_scale",
+        "onchain_flow_guard_mode", "onchain_inflow_elevated_z", "onchain_inflow_high_z",
+        "onchain_inflow_elevated_scale", "onchain_inflow_high_scale",
+        "onchain_whale_warn_btc", "onchain_whale_critical_btc",
         "profit_release_diff_mult", "profit_release_scale",
         # Pillar 2 Sub-Module: Smart Stop-Loss
         "smart_sl_mode", "smart_sl_max_threshold_pct", "smart_sl_grace_seconds",
@@ -534,6 +538,7 @@ VALID_GUARD_MODES = frozenset({"off", "shadow", "enforce"})
 _GUARD_MODE_KEYS = (
     "internal_guard_mode", "intelligence_guards_mode", "external_guard_mode",
     "whale_guard_mode", "orderbook_wall_guard_mode", "funding_guard_mode",
+    "onchain_flow_guard_mode",
     "smart_sl_mode", "llm_guard_mode", "post_stop_reentry_mode",
     "geopolitical_guard_mode", "supervisor_mode", "autonomous_trading_mode",
 )
