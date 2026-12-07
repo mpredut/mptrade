@@ -6,7 +6,7 @@ Validates that order_guard:
 - Preserves the exact dynamic BUY lookback windows:
     * Bull: 4h - 12h (default 8h)
     * Bear: 48h - 168h (default 72h)
-    * Sideways / Flat / Unknown: 12h - 48h (default 24h)
+    * Sideways / Flat / Unknown: 12h - 48h (48h in order_guard.conf)
 - Safely maps 'sideways' regime to 'flat' for backward compatibility.
 """
 
@@ -110,7 +110,7 @@ class OrderGuardMarketRegimeCharacterizationTest(unittest.TestCase):
         )
         self.assertEqual(sell_window_s, 8.0 * 3600.0)
 
-    def test_weak_signal_produces_sideways_regime_mapped_to_flat_and_24h_window(self):
+    def test_weak_signal_produces_sideways_regime_mapped_to_flat_and_the_flat_window(self):
         # abs(gradient) / epsilon = 0.15 / 0.1 = 1.5 <= strength_threshold 2.0 -> sideways
         snap = {
             "gradient_recent": 0.15,
@@ -132,7 +132,7 @@ class OrderGuardMarketRegimeCharacterizationTest(unittest.TestCase):
         window_s = order_guard.get_dynamic_window_sec_cfg(
             "BTCUSDT", order_type="BUY", now=self.now, snapshot_resolver=resolver,
         )
-        self.assertEqual(window_s, 24.0 * 3600.0)
+        self.assertEqual(window_s, 48.0 * 3600.0)
 
     def test_stale_snapshot_rejected_and_falls_back_to_provider_ohlc(self):
         # Snapshot is 300s old (> default max age 120s) -> stale
@@ -170,7 +170,7 @@ class OrderGuardMarketRegimeCharacterizationTest(unittest.TestCase):
         )
         self.assertEqual(window_s, 8.0 * 3600.0)
 
-    def test_stale_snapshot_without_fallback_becomes_unknown_and_uses_24h_window(self):
+    def test_stale_snapshot_without_fallback_becomes_unknown_and_uses_the_flat_window(self):
         stale_snap = {
             "gradient_recent": 0.5,
             "epsilon": 0.1,
@@ -194,7 +194,7 @@ class OrderGuardMarketRegimeCharacterizationTest(unittest.TestCase):
             "BTCUSDT", provider=None, order_type="BUY", now=self.now,
             snapshot_resolver=resolver,
         )
-        self.assertEqual(window_s, 24.0 * 3600.0)
+        self.assertEqual(window_s, 48.0 * 3600.0)
 
     def test_ohlc_candle_gap_fails_closed_to_unknown(self):
         stale_snap = {
@@ -308,7 +308,7 @@ class OrderGuardMarketRegimeCharacterizationTest(unittest.TestCase):
 
         self.assertFalse(hasattr(order_guard, "cacheManager"))
         self.assertFalse(hasattr(order_guard, "MarketApi"))
-        self.assertEqual(window_s, 24.0 * 3600.0)
+        self.assertEqual(window_s, 48.0 * 3600.0)
 
     def test_profit_guard_dynamic_mode_respects_bull_and_bear_regimes(self):
         bull_snap = {

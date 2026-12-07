@@ -172,7 +172,7 @@ class BuyReferenceSwitchTest(unittest.TestCase):
                 self.assertEqual(len(p.placed), 0)
 
     def test_dynamic_window_scaling_by_trend(self):
-        # Favorable: 8h (BUY in bull / SELL in bear), Flat: 24h, Adverse: 72h (BUY in bear / SELL in bull)
+        # Favorable: 8h (BUY in bull / SELL in bear), Flat: 48h, Adverse: 72h (BUY in bear / SELL in bull)
         with patch.object(order_guard, "_symbol_trend", return_value="bull"):
             self.assertEqual(order_guard.get_dynamic_window_sec_cfg("TAOUSDC", order_type="BUY"), 8.0 * 3600.0)
             self.assertEqual(order_guard.get_dynamic_window_sec_cfg("TAOUSDC", order_type="SELL"), 72.0 * 3600.0)
@@ -184,13 +184,13 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             self.assertEqual(order_guard.get_window_cfg("binance", "TAOUSDC", "BUY"), 72.0 * 3600.0)
 
         with patch.object(order_guard, "_symbol_trend", return_value="flat"):
-            self.assertEqual(order_guard.get_dynamic_window_sec_cfg("TAOUSDC", order_type="BUY"), 24.0 * 3600.0)
-            self.assertEqual(order_guard.get_dynamic_window_sec_cfg("TAOUSDC", order_type="SELL"), 24.0 * 3600.0)
-            self.assertEqual(order_guard.get_window_cfg("binance", "TAOUSDC", "BUY"), 24.0 * 3600.0)
+            self.assertEqual(order_guard.get_dynamic_window_sec_cfg("TAOUSDC", order_type="BUY"), 48.0 * 3600.0)
+            self.assertEqual(order_guard.get_dynamic_window_sec_cfg("TAOUSDC", order_type="SELL"), 48.0 * 3600.0)
+            self.assertEqual(order_guard.get_window_cfg("binance", "TAOUSDC", "BUY"), 48.0 * 3600.0)
 
         with patch.object(order_guard, "_symbol_trend", return_value="unknown"):
-            self.assertEqual(order_guard.get_dynamic_window_sec_cfg("TAOUSDC", order_type="BUY"), 24.0 * 3600.0)
-            self.assertEqual(order_guard.get_dynamic_window_sec_cfg("TAOUSDC", order_type="SELL"), 24.0 * 3600.0)
+            self.assertEqual(order_guard.get_dynamic_window_sec_cfg("TAOUSDC", order_type="BUY"), 48.0 * 3600.0)
+            self.assertEqual(order_guard.get_dynamic_window_sec_cfg("TAOUSDC", order_type="SELL"), 48.0 * 3600.0)
 
     def test_dynamic_window_bounds_clamping(self):
         # Configured extreme values are safely clamped into user-defined bands
@@ -237,7 +237,7 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         provider = _OrdersProvider(last_fill=216.28)
         with patch.object(order_guard, "_MARGINS", _margins(binance_buy_reference="dynamic")):
             with patch.object(order_guard, "_symbol_trend", return_value="flat"):
-                # In flat trend (24h window), 10-day-old anchor 216.28 is outside 24h -> BUY at 298 is permitted!
+                # In flat trend (48h window), 10-day-old anchor 216.28 is outside 48h -> BUY at 298 is permitted!
                 self.assertTrue(order_guard.profit_guard(
                     provider, "TAOUSDC", "BUY", 298.0, 1.15, window_ref=216.28))
 
@@ -264,21 +264,21 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         defensive = {"recommended_action": "DEFENSIVE", "market_bias": "BEARISH", "risk_level": "HIGH", "ts": time.time()}
         cautious = {"recommended_action": "HOLD", "market_bias": "CAUTION", "risk_level": "HIGH", "ts": time.time()}
         stale = {**bullish, "ts": time.time() - order_guard._AI_BIAS_MAX_AGE_SEC - 60.0}
-        # Shadow and off leave the price-trend window (flat, 24h) in force; enforce applies the advisor's.
-        self.assertEqual(self._ai_window_case("off", bullish)[1], [24.0, 24.0])
-        self.assertEqual(self._ai_window_case("shadow", bullish)[1], [24.0, 24.0])
+        # Shadow and off leave the price-trend window (flat, 48h) in force; enforce applies the advisor's.
+        self.assertEqual(self._ai_window_case("off", bullish)[1], [48.0, 48.0])
+        self.assertEqual(self._ai_window_case("shadow", bullish)[1], [48.0, 48.0])
         self.assertEqual(self._ai_window_case("enforce", bullish)[1], [8.0, 8.0])
         self.assertEqual(self._ai_window_case("enforce", defensive)[1], [72.0, 72.0])
         # A cautious, stale or missing verdict never moves the window, whatever the price trend reads;
         # a SELL never reads the advisor.
         for verdict in (cautious, stale, None):
-            self.assertEqual(self._ai_window_case("enforce", verdict)[1], [24.0, 24.0])
+            self.assertEqual(self._ai_window_case("enforce", verdict)[1], [48.0, 48.0])
             self.assertEqual(self._ai_window_case("enforce", verdict, price_trend="bear")[1], [72.0, 72.0])
             self.assertEqual(self._ai_window_case("enforce", verdict, price_trend="bull")[1], [8.0, 8.0])
         # A directional verdict replaces the price trend in both directions.
         self.assertEqual(self._ai_window_case("enforce", bullish, price_trend="bear")[1], [8.0, 8.0])
         self.assertEqual(self._ai_window_case("enforce", defensive, price_trend="bull")[1], [72.0, 72.0])
-        self.assertEqual(self._ai_window_case("enforce", defensive, side="SELL")[1], [24.0, 24.0])
+        self.assertEqual(self._ai_window_case("enforce", defensive, side="SELL")[1], [48.0, 48.0])
         self.assertEqual(order_guard.ai_bias_buy_trend(margins=_margins(dynamic_window_ai_bias_mode="off")), (None, "off"))
 
     def test_the_repository_enforces_the_advisor_window(self):
@@ -425,7 +425,7 @@ class BuyReferenceSwitchTest(unittest.TestCase):
     def test_dynamic_window_recomputes_ref_from_recent_fills_ignoring_older_14d_anchor(self):
         """When caller passes a 14d static window_ref (e.g. 216.28) that is older than dyn_window_s,
         and a newer SELL at 300.0 exists inside dyn_window_s, dynamic mode must use min(recent_prices)=300.0."""
-        # Inside the 8h/24h dynamic window, only the 300.0 sell exists
+        # Inside the 8h/48h dynamic window, only the 300.0 sell exists
         provider = _OrdersProvider([{"price": 300.0, "qty": 1.0, "timestamp": 5000.0}])
         with patch.object(order_guard, "_MARGINS", _margins(binance_buy_reference="dynamic")):
             with patch.object(order_guard, "_symbol_trend", return_value="flat"):
