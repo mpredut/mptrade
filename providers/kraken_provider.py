@@ -1054,7 +1054,7 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
                 return {"orderId": clean_oid, "status": raw.get("status")}
         return None
 
-    def cancel_order(self, symbol: str, order_id: str) -> None:
+    def cancel_order(self, symbol: str, order_id: str) -> Optional[dict]:
         """Cancel by id, treating an already closed or missing order as success."""
         clean_id = require_clean_order_id(order_id, f"cancel_order {order_id}", str_only=True)
         try:
@@ -1063,7 +1063,7 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
             msg = str(e).lower()
             if "unknown order" in msg or "already" in msg:
                 self._invalidate_fills_cache(symbol)
-                return                       # Idempotent: already closed or canceled.
+                return {"remainingQty": 0.0}  # Idempotent: already terminal, so this cancel freed 0 qty.
             raise ProviderError(f"cancel_order {order_id}: {e}") from e
         if not isinstance(result, dict) or "count" not in result:
             raise ProviderError(
@@ -1074,6 +1074,7 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
                 f"cancel_order {order_id}: Kraken did not confirm the cancellation ({result})"
             )
         self._invalidate_fills_cache(symbol)
+        return None
 
     def replace_order(self, symbol: str, order_id: str, side: str, price: float, qty: float, **kwargs):
         """Atomically amend a resting Kraken limit order's price in place via AmendOrder.

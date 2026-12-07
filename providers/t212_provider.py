@@ -888,14 +888,14 @@ class T212Provider(MarketDataProvider):
             orig_qty=orig_qty,
         )
 
-    def cancel_order(self, symbol: str, order_id: str) -> None:
+    def cancel_order(self, symbol: str, order_id: str) -> Optional[dict]:
         clean_oid = require_clean_order_id(order_id, f"cancel_order({order_id})")
         if not self.execution_enabled():
             raise ProviderError("T212_LIVE_ORDERS is not true; the real cancellation is blocked")
         try:
             if self._client().cancel_order(clean_oid):
                 self._invalidate_fills_cache(symbol)
-                return
+                return None
         except Exception as e:  # noqa: BLE001
             raise ProviderError(f"cancel_order({order_id}): {e}") from e
 
@@ -913,6 +913,8 @@ class T212Provider(MarketDataProvider):
             )
         # order_status() above already invoked _invalidate_fills_cache_on_terminal_order()
         # with exact status/filled_qty/order_id, avoiding unconditional fetchtime erasure.
+        # Already terminal before DELETE, so this cancel freed 0 remaining qty.
+        return {"remainingQty": 0.0}
 
     def open_orders_by_symbol(self, symbols: Sequence[str]) -> dict[str, List[dict]]:
         """Fetch all Trading 212 active orders in ONE API call and bucket by requested ``symbols``."""

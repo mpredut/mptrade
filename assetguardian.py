@@ -18,7 +18,10 @@ from providers.order_id_context import (
 from providers.market_api import api as mkt   # Single guarded proxy (Instrument.place).
 api = mkt
 from providers.execution_audit import ExecutionAudit
-from providers.order_ohlc_utils import extract_remaining_qty
+from providers.order_ohlc_utils import (
+    extract_remaining_qty,
+    merge_cancel_response_into_order_snapshot,
+)
 from providers.ssot_bridge import invoke_resolve_accepted_order
 from providers.strategy_executor import SubmissionRefused
 from order_executor import build_producer_place_kwargs
@@ -1742,9 +1745,10 @@ def _resolve_blocking_sell_orders(symbol, open_sells, *, canceled_orders_out: li
         oid = extract_order_id(order, default=None)
         if oid:
             try:
-                if mkt.cancel_order(symbol, oid, provider_name=_provider_name_for(symbol)) is not False:
+                cancel_res = mkt.cancel_order(symbol, oid, provider_name=_provider_name_for(symbol))
+                if cancel_res is not False:
                     if canceled_orders_out is not None and isinstance(order, dict):
-                        canceled_orders_out.append(dict(order))
+                        canceled_orders_out.append(merge_cancel_response_into_order_snapshot(order, cancel_res))
                     print(
                         f"[{symbol}] Preemptively canceled blocking rtrade SELL order {oid} "
                         f"(cid={extract_client_order_id(order, default='')}) after {elapsed:.1f}s."

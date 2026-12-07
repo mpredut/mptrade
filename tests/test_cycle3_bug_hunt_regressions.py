@@ -1600,3 +1600,157 @@ def test_wave_i_binance_cancel_payload_reaches_preempt_snapshot_through_real_fac
     quiet_prov.reconciliation_capabilities.return_value = provider.reconciliation_capabilities()
     quiet_prov.cancel_order.return_value = True
     assert MarketApi([quiet_prov]).cancel_order("HYPEUSD", "OABC-1", provider_name="kraken") is None
+
+
+def test_terminal_idempotent_cancel_zeros_credit_and_rollback_on_kraken_t212_and_assetguardian(
+    tmp_path, monkeypatch
+):
+    """Already-terminal idempotent cancels on Kraken/T212 must zero remaining qty, and AssetGuardian must merge cancel payloads."""
+    import assetguardian as ag
+    import order_retry
+    from instrument import Instrument
+    from order_guard import compute_symbol_risk_budget
+    from order_lifecycle import extract_order_restore_params
+    from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
+    from providers.intent_execution import cancel_existing_ai_open_orders
+    from providers.kraken_provider import KrakenProvider
+    from providers.market_api import MarketApi
+    from providers.order_ohlc_utils import extract_remaining_qty
+    from providers.t212_provider import T212Provider
+
+    q_path = str(tmp_path / "order_retry_cancel_zero.jsonl")
+    monkeypatch.setattr(order_retry, "QUEUE_FILE", q_path)
+    monkeypatch.setattr(order_retry, "resolve_queue_filepath", lambda p=None: q_path)
+    cdb = tmp_path / "cachedb"
+    (cdb / "orders").mkdir(parents=True)
+    monkeypatch.setenv("MPTRADE_CACHEDB_DIR", str(cdb))
+
+    # 1. Kraken: order fills during the 5s OpenOrders cache window -> CancelOrder raises Unknown order.
+    class _FakeKrakenClient:
+        def __init__(self):
+            self.cancel_exc = None
+
+        def open_orders(self):
+            return {
+                "O-KRK-1": {
+                    "status": "open",
+                    "vol": "6.0",
+                    "vol_exec": "0.0",
+                    "cl_ord_id": "AI_krk_1",
+                    "descr": {"pair": "HYPEUSD", "type": "buy", "price": "50.0"},
+                }
+            }
+
+        def cancel_order(self, txid):
+            if self.cancel_exc is not None:
+                raise self.cancel_exc
+            return {"count": 1}
+
+    krk_cli = _FakeKrakenClient()
+    krk_prov = KrakenProvider(client=krk_cli)
+    monkeypatch.setattr(krk_prov, "_invalidate_fills_cache", lambda _sym: None)
+    assert krk_prov.cancel_order("HYPEUSD", "O-KRK-1") is None
+
+    krk_cli.cancel_exc = RuntimeError("EOrder:Unknown order")
+    krk_api = MarketApi([krk_prov])
+    krk_inst = Instrument("hype", "HYPEUSD", "Kraken", api=krk_api)
+    krk_snaps: list[dict] = []
+    krk_canceled = cancel_existing_ai_open_orders(
+        krk_inst, "BUY", known_ai_order_ids={"O-KRK-1"}, canceled_orders_out=krk_snaps
+    )
+    assert krk_canceled == ["O-KRK-1"] and len(krk_snaps) == 1
+    assert extract_remaining_qty(krk_snaps[0]) == pytest.approx(0.0)
+    assert extract_order_restore_params(krk_snaps[0])["qty"] == pytest.approx(0.0)
+    assert AutonomousIntentGateway._sum_canceled_buy_quote(krk_snaps) == pytest.approx(0.0)
+    fills = [{"side": "BUY", "price": 50.0, "qty": 100.0}, {"side": "BUY", "price": 50.0, "qty": 6.0}]
+    budget = compute_symbol_risk_budget(fills, [], 50.0, 17000.0, 30.0, replaced_buys=krk_snaps)
+    assert budget["replaced_usd"] == pytest.approx(0.0)
+    assert budget["left_usd"] == pytest.approx(0.0)
+
+    # 2. T212: order fills during the 6s _ord_cache window -> DELETE returns 404, order_status confirms FILLED.
+    class _FakeT212Client:
+        def __init__(self):
+            self.cancel_ok = True
+
+        def list_active_orders(self):
+            return [{
+                "id": 9101,
+                "ticker": "NVDA_US_EQ",
+                "quantity": 2.0,
+                "filledQuantity": 0.0,
+                "limitPrice": 150.0,
+                "status": "NEW",
+                "type": "LIMIT",
+            }]
+
+        def cancel_order(self, order_id):
+            return self.cancel_ok
+
+        def get_order_status(self, order_id):
+            return {
+                "id": 9101,
+                "ticker": "NVDA_US_EQ",
+                "status": "FILLED",
+                "quantity": 2.0,
+                "filledQuantity": 2.0,
+                "filledValue": 300.0,
+                "currency": "USD",
+            }
+
+    t212_cli = _FakeT212Client()
+    t212_prov = T212Provider(client=t212_cli, live_enabled=True)
+    monkeypatch.setattr(t212_prov, "_invalidate_fills_cache", lambda _sym: None)
+    monkeypatch.setattr(t212_prov, "_invalidate_fills_cache_on_terminal_order", lambda *_a, **_kw: None)
+    assert t212_prov.cancel_order("NVDA_US_EQ", "9101") is None
+
+    t212_cli.cancel_ok = False
+    t212_api = MarketApi([t212_prov])
+    t212_inst = Instrument("nvda", "NVDA_US_EQ", "T212", api=t212_api)
+    t212_snaps: list[dict] = []
+    t212_canceled = cancel_existing_ai_open_orders(
+        t212_inst, "BUY", known_ai_order_ids={"9101"}, canceled_orders_out=t212_snaps
+    )
+    assert t212_canceled == ["9101"] and len(t212_snaps) == 1
+    assert extract_remaining_qty(t212_snaps[0]) == pytest.approx(0.0)
+    assert extract_order_restore_params(t212_snaps[0])["qty"] == pytest.approx(0.0)
+    assert AutonomousIntentGateway._sum_canceled_buy_quote(t212_snaps) == pytest.approx(0.0)
+
+    # 3. AssetGuardian._resolve_blocking_sell_orders merges cancel payloads into canceled_orders_out.
+    rtrade_sell_partial = {
+        "orderId": "AG-1",
+        "clientOrderId": "RT_sell_1",
+        "side": "SELL",
+        "price": "100.0",
+        "origQty": "1.0",
+        "executedQty": "0.0",
+    }
+    rtrade_sell_filled = {
+        "orderId": "AG-2",
+        "clientOrderId": "RT_sell_2",
+        "side": "SELL",
+        "price": "100.0",
+        "origQty": "1.0",
+        "executedQty": "0.0",
+    }
+    monkeypatch.setattr(ag, "_rtrade_sell_block_since", {"BTCUSDC": 0.0})
+    monkeypatch.setattr(ag, "_resolve_order_owner_map", lambda _orders: {})
+    monkeypatch.setattr(ag, "_provider_name_for", lambda _sym: "binance")
+    monkeypatch.setattr(ag, "resolve_accepted_order", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        ag.mkt,
+        "cancel_order",
+        lambda _sym, oid, **_kw: (
+            {"orderId": oid, "origQty": "1.0", "executedQty": "0.7", "status": "CANCELED"}
+            if oid == "AG-1"
+            else {"remainingQty": 0.0}
+        ),
+    )
+    ag_snaps: list[dict] = []
+    rem = ag._resolve_blocking_sell_orders(
+        "BTCUSDC", [rtrade_sell_partial, rtrade_sell_filled], canceled_orders_out=ag_snaps
+    )
+    assert rem == [] and len(ag_snaps) == 2
+    assert extract_remaining_qty(ag_snaps[0]) == pytest.approx(0.3)
+    assert extract_order_restore_params(ag_snaps[0])["qty"] == pytest.approx(0.3)
+    assert extract_remaining_qty(ag_snaps[1]) == pytest.approx(0.0)
+    assert extract_order_restore_params(ag_snaps[1])["qty"] == pytest.approx(0.0)
