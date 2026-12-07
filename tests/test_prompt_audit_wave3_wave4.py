@@ -74,7 +74,7 @@ def test_wave3_p2_1_prompt_reframing_tca_rubric_and_size_bounds():
 
     # Actionable TCA rules per scope
     assert "knife-gate" not in cr_cold
-    assert "the trend gate always refuses a BUY near spot while the short trend falls (a deep resting bid is exempt)" in cr_cold
+    assert "the trend gate always refuses a BUY near spot while the short trend falls (a resting bid `>=1.15%` under spot is exempt)" in cr_cold
     assert "when `unf_miss1h>+30bp` & `FR<50%`, place `limit_price` <=15-25bp from spot" in eq_cold
 
     # Equities header must not mention crypto derivatives in structure/macro rule

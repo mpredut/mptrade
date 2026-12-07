@@ -7,6 +7,7 @@ and order_guard.conf thresholds in 0 ms with zero network calls or extra disk st
 from __future__ import annotations
 
 from bisect import bisect_left
+import math
 from statistics import median
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -957,6 +958,7 @@ def evaluate_ai_guard_lane(
     override_min_confidence: float = DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE,
     risk_budget: Optional[Mapping[str, Any]] = None,
     risk_budget_required: bool = False,
+    gate_pass_px: Optional[float] = None,
 ) -> tuple[bool, float, str, dict[str, Any]]:
     """Pure two-lane verdict for a by=AI order. Returns ``(allowed, effective_usd, reason, metrics)``.
 
@@ -972,6 +974,8 @@ def evaluate_ai_guard_lane(
       rides the override lane; an exhausted budget blocks, a partial one clamps ``effective_usd``.
     - ``override_min_confidence <= 0`` disables the lanes (legacy bypass-all); ``risk_budget_required``
       with no usable budget fails closed on BUY.
+    - ``gate_pass_px``: the price at which a BUY the gate refused would pass it. The refusal names it, rounded
+      down, so the next cycle can re-issue the bid on the right side of the line instead of guessing it.
     """
     usd = safe_nonneg_float(effective_usd, default=0.0) or 0.0
     thr = safe_nonneg_float(override_min_confidence, default=DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE)
@@ -981,12 +985,24 @@ def evaluate_ai_guard_lane(
     refusal = clean_scalar_str(gate_reason)
     metrics: dict[str, Any] = {}
     lane = "guarded"
+    pass_px = safe_pos_float(gate_pass_px, default=None) if side == "BUY" and refusal is not None else None
+    pass_hint = ""
+    if pass_px is not None:
+        metrics["gate_pass_px"] = pass_px
+        step = 10.0 ** (math.floor(math.log10(pass_px)) - 5)  # Six significant digits, rounded down.
+        who = "a resting bid passes" if refusal == "trend_deferred" else "passes"
+        pass_hint = f"; {who} at <={math.floor(pass_px / step) * step:.6g}"
     if thr > 0.0:
         conf = safe_nonneg_float(confidence, default=0.0) or 0.0
         if refusal is not None:
             metrics["gate_reason"] = refusal
             if refusal in NON_OVERRIDABLE_GATE_REASONS:
-                return False, usd, f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, not overridable)", metrics
+                return (
+                    False,
+                    usd,
+                    f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, not overridable{pass_hint})",
+                    metrics,
+                )
             if refusal in GATE_READ_FAILURE_REASONS:
                 if side == "BUY":
                     return False, usd, f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, fail-closed)", metrics
@@ -996,7 +1012,7 @@ def evaluate_ai_guard_lane(
                     return (
                         False,
                         usd,
-                        f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, conf={conf:.2f}<override={thr:g})",
+                        f"ai_guard_lane({symbol}@{venue}:{side} refused by {refusal}, conf={conf:.2f}<override={thr:g}{pass_hint})",
                         metrics,
                     )
                 lane = "override"

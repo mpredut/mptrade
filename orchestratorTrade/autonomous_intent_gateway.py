@@ -602,6 +602,20 @@ class AutonomousIntentGateway:
             or resolve_symbol_identity(symbol, venue=venue).is_tokenized_equity
         )
 
+    @staticmethod
+    def _probe_ai_gate_pass_price(
+        inst: Any, decision: str, price: float, spot_price: float, gate_reason: Optional[str],
+    ) -> Optional[float]:
+        """The price at which a BUY refused by a deterministic gate would pass it; the refusal shows it to the AI."""
+        probe = getattr(inst, "entry_gate_pass_price", None)
+        if decision != "BUY" or not gate_reason or not callable(probe):
+            return None
+        try:
+            pass_px = probe(decision, price, gate_reason, spot_price=spot_price)
+        except Exception:
+            return None
+        return pass_px if isinstance(pass_px, float) and pass_px > 0.0 else None
+
     def _probe_ai_entry_gates(self, inst: Any, decision: str, price: float, spot_price: float) -> Optional[str]:
         """Ask the instrument which deterministic gate (short trend, profit) would refuse this order; None = pass."""
         probe = getattr(inst, "probe_entry_gates", None)
@@ -1471,12 +1485,14 @@ class AutonomousIntentGateway:
         lanes_on = self._is_guard_lane_scope(symbol, venue)
         budget_on = self._is_risk_budget_enabled(decision, symbol, venue)
         if lanes_on or budget_on:
+            gate_reason = self._probe_ai_entry_gates(inst, decision, price, live_spot_px) if lanes_on else None
             lane_ok, lane_usd, lane_reason, lane_metrics = evaluate_ai_guard_lane(
                 decision=decision,
                 symbol=symbol,
                 venue=venue,
                 confidence=confidence,
-                gate_reason=self._probe_ai_entry_gates(inst, decision, price, live_spot_px) if lanes_on else None,
+                gate_reason=gate_reason,
+                gate_pass_px=self._probe_ai_gate_pass_price(inst, decision, price, live_spot_px, gate_reason),
                 effective_usd=effective_usd,
                 min_notional_usd=self.min_notional_usd,
                 override_min_confidence=(

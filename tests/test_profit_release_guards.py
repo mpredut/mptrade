@@ -50,6 +50,29 @@ def test_sell_gate_read_failure_proceeds_without_override_label(reason):
     assert metrics["guard_lane"] == "gate_read_failure"
 
 
+def test_a_refused_buy_names_the_price_that_passes_rounded_down():
+    common = dict(symbol="BTC", venue="binance", effective_usd=800.0, min_notional_usd=10.0, override_min_confidence=0.92)
+    ok, _usd, rsn, metrics = evaluate_ai_guard_lane(
+        decision="BUY", confidence=0.86, gate_reason="profit_guard", gate_pass_px=45767.55, **common
+    )
+    assert ok is False
+    assert rsn == "ai_guard_lane(BTC@binance:BUY refused by profit_guard, conf=0.86<override=0.92; passes at <=45767.5)"
+    assert metrics["gate_pass_px"] == 45767.55
+    _ok, _usd, rsn, _metrics = evaluate_ai_guard_lane(
+        decision="BUY", confidence=0.99, gate_reason="trend_deferred", gate_pass_px=0.10834567, **common
+    )
+    assert rsn == "ai_guard_lane(BTC@binance:BUY refused by trend_deferred, not overridable; a resting bid passes at <=0.108345)"
+    # A SELL below the profit gate rides the stop-loss lane, and a BUY the gates pass has nothing to name.
+    ok, _usd, rsn, metrics = evaluate_ai_guard_lane(
+        decision="SELL", confidence=0.50, gate_reason="profit_guard", gate_pass_px=45767.55, **common
+    )
+    assert ok is True and rsn == "" and "gate_pass_px" not in metrics
+    ok, _usd, rsn, metrics = evaluate_ai_guard_lane(
+        decision="BUY", confidence=0.86, gate_reason=None, gate_pass_px=45767.55, **common
+    )
+    assert ok is True and rsn == "" and "gate_pass_px" not in metrics
+
+
 @pytest.mark.parametrize("reason", sorted(NON_OVERRIDABLE_GATE_REASONS))
 @pytest.mark.parametrize("side", ("BUY", "SELL"))
 def test_non_overridable_reasons_block_both_sides_at_any_confidence(reason, side):

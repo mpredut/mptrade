@@ -1690,17 +1690,8 @@ class Instrument:
         resting = order_guard.is_resting_bid(self._provider.name, side_u, px, spot_price)
         if side_u == "BUY" and not resting and self._short_trend_defers(side_u):
             return "trend_deferred"
-        regime_ctx = self._resolve_regime_context()
         if order_guard.get_profit_guard_mode_cfg(self._provider.name, side_u) != "off":
-            window_ref = self._call_profit_guard_window_ref(self.symbol, side_u, None, regime_context=regime_ctx)
-            verdict = order_guard.resolve_math_profit_reference_verdict(
-                self._provider,
-                self.symbol,
-                side_u,
-                px,
-                margin_pct,
-                **self._build_profit_guard_kwargs(window_ref, regime_ctx, None, None, None, None, include_qty=False),
-            )
+            verdict = self._entry_profit_verdict(side_u, px, margin_pct)
             if not verdict.allowed:
                 if verdict.reason == "history_unavailable":
                     return "gate_unavailable"
@@ -1708,6 +1699,46 @@ class Instrument:
                     return "invalid_order"
                 return "profit_guard"
         return None
+
+    def _entry_profit_verdict(self, side_u: str, px: float, margin_pct: float):
+        """The profit-reference verdict of a candidate order as ``probe_entry_gates`` judges it (read-only)."""
+        regime_ctx = self._resolve_regime_context()
+        window_ref = self._call_profit_guard_window_ref(self.symbol, side_u, None, regime_context=regime_ctx)
+        return order_guard.resolve_math_profit_reference_verdict(
+            self._provider,
+            self.symbol,
+            side_u,
+            px,
+            margin_pct,
+            **self._build_profit_guard_kwargs(window_ref, regime_ctx, None, None, None, None, include_qty=False),
+        )
+
+    def entry_gate_pass_price(
+        self, side: str, price: float, gate_reason: Optional[str], *, spot_price: Optional[float] = None,
+    ) -> Optional[float]:
+        """The price at which a BUY that ``probe_entry_gates`` refused for ``gate_reason`` passes that gate.
+
+        ``trend_deferred``: the highest resting bid the short-trend gate exempts, the venue profit margin under
+        ``spot_price``, lowered to the line of the profit gate when that bid would still face it.
+        ``profit_guard``: that margin under the reference the profit gate judged the order against.
+        None for a SELL, for another reason, or when the reference is not known. Read-only.
+        """
+        px = safe_pos_float(price, default=None)
+        if normalize_side(side) != "BUY" or px is None:
+            return None
+        margin_pct = order_guard.get_margin_cfg(self._provider.name)
+        if gate_reason == "trend_deferred":
+            spot = safe_pos_float(spot_price, default=None)
+            if spot is None:
+                return None
+            rest_px = spot * (1.0 - margin_pct / 100.0)
+            profit_px = order_guard.profit_gate_pass_price(
+                "BUY", rest_px, self._entry_profit_verdict("BUY", rest_px, margin_pct)
+            )
+            return rest_px if profit_px is None else min(rest_px, profit_px)
+        if gate_reason != "profit_guard":
+            return None
+        return order_guard.profit_gate_pass_price("BUY", px, self._entry_profit_verdict("BUY", px, margin_pct))
 
     def min_qty(self) -> float:
         """Return the venue minimum order quantity; ``0`` means no known minimum."""

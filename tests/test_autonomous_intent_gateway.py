@@ -7204,6 +7204,14 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
     assert inst.probe_entry_gates.call_args.args == ("BUY", 49900.0)
     assert inst.probe_entry_gates.call_args.kwargs == {"spot_price": pytest.approx(50000.0)}
 
+    # The refusal names the price the instrument says would pass, so the next cycle can re-issue the bid there
+    inst.entry_gate_pass_price.return_value = 49426.0
+    rec = _run(_lane_intent("BUY", conf=0.88, px=49900.0))
+    assert rec["circuit_breaker_reason"].endswith("; passes at <=49426)")
+    assert inst.entry_gate_pass_price.call_args.args == ("BUY", 49900.0, "profit_guard")
+    assert inst.entry_gate_pass_price.call_args.kwargs == {"spot_price": pytest.approx(50000.0)}
+    inst.entry_gate_pass_price.return_value = None
+
     # A short-trend refusal is final: even a very sure BUY is rejected
     inst.probe_entry_gates.return_value = "trend_deferred"
     rec = _run(_lane_intent("BUY", conf=0.95, px=49950.0))

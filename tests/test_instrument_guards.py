@@ -1492,6 +1492,41 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             [(97.0, True, "VX_"), (100.1, False, "VR_")],
         )
 
+    def test_entry_gate_pass_price_names_the_line_of_each_gate(self):
+        """A BUY the profit gate refuses passes the venue margin under the reference it was judged against;
+        one the short-trend gate defers passes as a resting bid that margin under the spot."""
+        self._clear_state()
+        p = _FakeProvider(price=100.0)
+        p.seed_trade("SELL", age_sec=400.0, price=99.5)
+        inst = self._inst(p)
+        margin = order_guard.get_margin_cfg(p.name) / 100.0
+        calm = MagicMock()
+        calm.should_wait.return_value = False
+        with patch("cacheManager.get_short_trend_manager", return_value=calm):
+            self.assertEqual(inst.probe_entry_gates("BUY", 99.0, spot_price=100.0), "profit_guard")
+            pass_px = inst.entry_gate_pass_price("BUY", 99.0, "profit_guard", spot_price=100.0)
+            self.assertAlmostEqual(pass_px, 99.5 * (1.0 - margin))
+            self.assertIsNone(inst.probe_entry_gates("BUY", pass_px * 0.9999, spot_price=100.0))
+            self.assertEqual(inst.probe_entry_gates("BUY", pass_px * 1.0001, spot_price=100.0), "profit_guard")
+            # A resting bid the trend gate exempts still faces the profit gate: the line named clears both.
+            self.assertAlmostEqual(
+                inst.entry_gate_pass_price("BUY", 99.9, "trend_deferred", spot_price=100.0), 99.5 * (1.0 - margin)
+            )
+            no_sales = self._inst(_FakeProvider(price=100.0))
+            self.assertAlmostEqual(
+                no_sales.entry_gate_pass_price("BUY", 99.9, "trend_deferred", spot_price=100.0), 100.0 * (1.0 - margin)
+            )
+        self.assertIsNone(inst.entry_gate_pass_price("BUY", 99.9, "trend_deferred"))
+        self.assertIsNone(inst.entry_gate_pass_price("SELL", 101.0, "profit_guard", spot_price=100.0))
+        self.assertIsNone(inst.entry_gate_pass_price("BUY", 99.0, "gate_unavailable", spot_price=100.0))
+        # The pure rule behind it, symmetric for a SELL and silent for a verdict that carries no reference.
+        refused = order_guard.ProfitRefVerdict(False, diff_pct=(46300.0 - 45950.0) / 46300.0 * 100.0, threshold_pct=1.15)
+        self.assertAlmostEqual(order_guard.profit_gate_pass_price("BUY", 45950.0, refused), 46300.0 * (1.0 - 0.0115))
+        sell = order_guard.ProfitRefVerdict(False, diff_pct=(100.5 - 100.0) / 100.0 * 100.0, threshold_pct=1.15)
+        self.assertAlmostEqual(order_guard.profit_gate_pass_price("SELL", 100.5, sell), 101.15)
+        self.assertIsNone(order_guard.profit_gate_pass_price("BUY", 45950.0, order_guard.ProfitRefVerdict(False)))
+        self.assertIsNone(order_guard.profit_gate_pass_price("BUY", 45000.0, order_guard.ProfitRefVerdict(True, 2.8, 1.15)))
+
     def test_gt_s_respects_bypass_guards_and_sell_enforcement_policy(self):
         """GT_S honors bypass_guards ('GT_S' or 'all') and GT_S_ENFORCE_SELL policy in Instrument.place."""
         self._clear_state()

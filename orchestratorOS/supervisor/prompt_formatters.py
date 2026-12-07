@@ -323,8 +323,11 @@ def _format_crypto_supervisor_rules(
     annual_low_pos52w_pct: float,
     xs_exception_sfx: str,
     compact: bool,
+    resting_bid_pct: Optional[float] = None,
 ) -> str:
     """Render the crypto supervisor judgment rules (two-lane policy) using the shared regime-first template."""
+    # The short-trend gate exempts a bid at least the venue profit margin under the spot: say how deep that is.
+    resting_bid = f"a resting bid `>={resting_bid_pct:g}%` under spot" if resting_bid_pct else "a deep resting bid"
     _ = annual_low_pos52w_pct
     budget_compact = (
         f"first tranche <= 1/3 of the {budget_nav_pct:g}%-NAV symbol budget, " if budget_nav_pct > 0.0 else ""
@@ -377,7 +380,7 @@ def _format_crypto_supervisor_rules(
             f"A BUY with `confidence>={override_conf:g}` bypasses the profit gate only: your lane for a completed base above `last_sell_px` "
             "(buy the pullback holding the reclaimed high/`VAH`, its negative 5m/15m flow is no veto; "
             "a loss streak shrinks the tranche, not the lane); "
-            "the trend gate always refuses a BUY near spot while the short trend falls (a deep resting bid is exempt). "
+            f"the trend gate always refuses a BUY near spot while the short trend falls ({resting_bid} is exempt). "
             f"{budget_full}never add at the same level twice and never while your previous add is beyond its `invalidation_px`. "
             "Do not enter on 90s/5m kinematics (stale by execution, reversing within minutes); "
             "use 15m/1h structure, `flow_horizons` (1h, 4h) and `spot_cvd_15m[real_spot]`."
@@ -691,6 +694,7 @@ def _resolve_gateway_survival_prompt_thresholds(
         conf = {}
     th = dict(parse_intent_circuit_breaker_config(conf))
     th["bot_flip_cooldown_min"] = min(th["flip_cooldown_min"], _MAX_BOT_FLIP_COOLDOWN_SEC / 60.0)
+    th["profit_margin_pct"] = safe_pos_float(conf.get("default"), default=None)
     th["annual_low_sell_pos52w_pct"] = DEFAULT_ANNUAL_LOW_SELL_POS52W_PCT
     th["annual_low_sell_min_confidence"] = DEFAULT_ANNUAL_LOW_SELL_MIN_CONFIDENCE
     return th
@@ -1092,6 +1096,7 @@ def build_supervisor_prompt(
                 annual_low_pos52w_pct=ann_pos52w,
                 xs_exception_sfx=xs_exception_sfx,
                 compact=False,
+                resting_bid_pct=gw_th["profit_margin_pct"],
             )
             limit_px_hint = (
                 "Numeric `limit_price` (`null` only for `MARKET`), "
