@@ -115,6 +115,7 @@ from providers.intent_telemetry import (
     compute_order_plan_rr,
     evaluate_trade_plan_status,
     match_open_order_resting_plan,
+    normalize_recent_order_entry_key,
 )
 from orchestratorOS.supervisor.crypto_executor_delta_gate import (
     _extract_open_order_filled_qty,
@@ -3197,10 +3198,9 @@ def _format_portfolio_section(
     for _r_sym, _r_info in raw_ro_map.items():
         if not isinstance(_r_info, dict):
             continue
-        _rk_v, _rk_sep, _rk_s = str(_r_sym or "").partition(":")
-        _r_bare = (_rk_s if _rk_sep else _rk_v).strip().upper()
+        _r_ven, _r_bare_raw = normalize_recent_order_entry_key(_r_sym, _r_info)
+        _r_bare = _r_bare_raw.upper()
         _r_clean = clean_symbol_key(_r_bare) or _r_bare
-        _r_ven = normalize_venue_name(_r_info.get("venue") or (_rk_v if _rk_sep else ""))
         if _r_ven:
             if _r_bare:
                 ro_venues_by_sym.setdefault(_r_bare, set()).add(_r_ven)
@@ -3208,10 +3208,9 @@ def _format_portfolio_section(
                 ro_venues_by_sym.setdefault(_r_clean, set()).add(_r_ven)
     for sym, oinfo in sorted(raw_ro_map.items()):
         if isinstance(oinfo, dict):
-            key_pfx, key_sep, key_bare = str(sym or "").partition(":")
-            bare_sym = key_bare if key_sep else key_pfx
-            ro_ven = normalize_venue_name(oinfo.get("venue") or (key_pfx if key_sep else ""))
-            s_u = str(bare_sym or "").strip().upper()
+            key_sep = ":" in str(sym or "")
+            ro_ven, bare_sym = normalize_recent_order_entry_key(sym, oinfo)
+            s_u = bare_sym.upper()
             s_k = clean_symbol_key(bare_sym) or ""
             if (
                 obs_only_syms

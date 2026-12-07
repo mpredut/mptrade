@@ -1807,25 +1807,16 @@ def evaluate_ai_decision_scorecard(
             is_invalidated = True
         else:
             sym_bars = resolve_symbol_price_bars(price_bars_by_symbol, buy_row["venue"], buy_row["symbol"])
-            if sym_bars:
-                plan_st = evaluate_trade_plan_path_status(
-                    "BUY",
-                    spot_px,
-                    buy_row["invalidation_px"],
-                    buy_row["target_px"],
-                    start_ts=buy_row["ts"],
-                    end_ts=eff_now + 60.0,
-                    price_bars=sym_bars,
-                    invalidation_close_min=invalidation_close_min,
-                )
-            else:
-                plan_st = evaluate_trade_plan_status(
-                    "BUY",
-                    spot_px,
-                    buy_row["invalidation_px"],
-                    buy_row["target_px"],
-                    invalidation_close_min=invalidation_close_min,
-                )
+            plan_st = evaluate_trade_plan_path_status(
+                "BUY",
+                spot_px,
+                buy_row["invalidation_px"],
+                buy_row["target_px"],
+                start_ts=buy_row["ts"],
+                end_ts=eff_now + 60.0,
+                price_bars=sym_bars,
+                invalidation_close_min=invalidation_close_min,
+            )
             is_invalidated = plan_st == "INVALIDATED"
         if not is_invalidated and (eff_now - buy_row["ts"]) < mature_sec:
             continue

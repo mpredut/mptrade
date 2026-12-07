@@ -37,7 +37,7 @@ from intelligence.external.collectors.base_collector import (
     get_whale_collector,
 )
 from intelligence.external.guards.funding_crowding_guard import FundingCrowdingGuard
-from intelligence.external.guards.onchain_flow_guard import OnChainFlowGuard
+from intelligence.external.guards.onchain_flow_guard import build_onchain_flow_guard
 from intelligence.external.guards.orderbook_wall_guard import OrderbookWallGuard
 from intelligence.external.guards.whale_divergence_guard import WhaleDivergenceGuard
 from intelligence.internal.guards.exhaustion_guard import WeibullExhaustionGuard
@@ -374,16 +374,9 @@ def probe_deterministic_guards(
                 oc_snap = fetch_guard_snapshot(get_onchain_flow_collector(), sym_s, now=eff_now, allow_network=False)
             except Exception:
                 oc_snap = None
-        if oc_snap is not None and _is_snapshot_fresh(oc_snap, ("ts", "collected_ts"), eff_now, 1800.0):
+        if oc_snap is not None:
             try:
-                oc_guard = OnChainFlowGuard(
-                    inflow_elevated_z=safe_pos_float(m.get("onchain_inflow_elevated_z"), default=1.0) or 1.0,
-                    inflow_high_z=safe_pos_float(m.get("onchain_inflow_high_z"), default=2.0) or 2.0,
-                    inflow_elevated_scale=clean_scale(m.get("onchain_inflow_elevated_scale"), default=0.50, min_positive=True),
-                    inflow_high_scale=clean_scale(m.get("onchain_inflow_high_scale"), default=0.25, min_positive=True),
-                    whale_warn_btc=safe_pos_float(m.get("onchain_whale_warn_btc"), default=50.0) or 50.0,
-                    whale_critical_btc=safe_pos_float(m.get("onchain_whale_critical_btc"), default=250.0) or 250.0,
-                )
+                oc_guard = build_onchain_flow_guard(m)
                 oc_dec = oc_guard.check(sym_s, side_u, snapshot=oc_snap, now=eff_now)
                 min_scale = min(min_scale, _record_decision_flag(flags, "GI_ONCHAIN", oc_dec, "onchain_flow"))
             except Exception:

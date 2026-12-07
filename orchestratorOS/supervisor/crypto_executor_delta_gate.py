@@ -29,6 +29,7 @@ from providers.intent_state import eval_doc_was_actionable
 from providers.intent_telemetry import (
     evaluate_open_order_front_run_rr,
     evaluate_trade_plan_status,
+    extract_latest_execution_event_ts,
 )
 
 _ATR_15M_DELTA_GATE_MULT = 0.75
@@ -297,44 +298,8 @@ def _extract_delta_gate_latest_fill_ts(
     *,
     max_ts: Optional[float] = None,
 ) -> float:
-    """Extract the newest fill/execution epoch-second timestamp across recent_orders and last_cycle_execution_status."""
-    latest = 0.0
-    recent_orders = portfolio_summary.get("recent_orders")
-    if isinstance(recent_orders, Mapping):
-        for oinfo in recent_orders.values():
-            if not isinstance(oinfo, Mapping):
-                continue
-            for cand in (
-                oinfo.get("ts_ms"),
-                oinfo.get("ts"),
-                (oinfo.get("last_buy") or {}).get("ts_ms") if isinstance(oinfo.get("last_buy"), Mapping) else None,
-                (oinfo.get("last_buy") or {}).get("ts") if isinstance(oinfo.get("last_buy"), Mapping) else None,
-                (oinfo.get("last_sell") or {}).get("ts_ms") if isinstance(oinfo.get("last_sell"), Mapping) else None,
-                (oinfo.get("last_sell") or {}).get("ts") if isinstance(oinfo.get("last_sell"), Mapping) else None,
-            ):
-                ts_v = _bounded_past_epoch_s(cand, max_ts=max_ts)
-                if ts_v > latest:
-                    latest = ts_v
-    raw_lces = portfolio_summary.get("last_cycle_execution_status")
-    lces_items = raw_lces if isinstance(raw_lces, list) else ([raw_lces] if isinstance(raw_lces, Mapping) else [])
-    for item in lces_items:
-        if not isinstance(item, Mapping):
-            continue
-        st = str(item.get("status") or "").strip().upper()
-        if st not in ("FILLED", "PARTIALLY_FILLED", "REJECTED", "FAILED"):
-            continue
-        for cand in (
-            item.get("filled_ts"),
-            item.get("updated_ts"),
-            item.get("ts_ms"),
-            item.get("ts"),
-        ):
-            ts_v = _bounded_past_epoch_s(cand, max_ts=max_ts)
-            if ts_v > 0.0:
-                if ts_v > latest:
-                    latest = ts_v
-                break
-    return latest
+    """Extract the newest fill/rejection epoch-second timestamp across recent_orders and last_cycle_execution_status."""
+    return extract_latest_execution_event_ts(portfolio_summary, include_rejections=True, max_ts=max_ts)
 
 
 _prev_eval_was_actionable = eval_doc_was_actionable

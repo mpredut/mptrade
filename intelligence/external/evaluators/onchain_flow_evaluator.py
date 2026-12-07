@@ -14,6 +14,7 @@ from typing import Any, Dict, Mapping, Tuple
 
 from botcore import (
     LazyPluginRegistryFactory,
+    _parse_bool_flag,
     clean_scale,
     is_cache_fresh,
     safe_float,
@@ -128,6 +129,7 @@ class OnChainFlowEvalSnapshot:
     weights: Dict[str, float]
     flags: Tuple[str, ...]
     reasons: Tuple[str, ...]
+    whale_unconfirmed_outflow_btc: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -151,6 +153,7 @@ class OnChainFlowEvalSnapshot:
             "exchange_flow_zscore": self.exchange_flow_zscore,
             "whale_state": self.whale_state,
             "whale_to_exchange_24h_btc": self.whale_to_exchange_24h_btc,
+            "whale_unconfirmed_outflow_btc": self.whale_unconfirmed_outflow_btc,
             "stablecoin_state": self.stablecoin_state,
             "filters": {k: v.to_dict() for k, v in self.pillars.items()},
             "weights": dict(self.weights),
@@ -197,12 +200,131 @@ class OnChainFlowEvalSnapshot:
             exchange_flow_zscore=safe_float(raw.get("exchange_flow_zscore"), default=None),
             whale_state=str(raw.get("whale_state", "UNKNOWN")),
             whale_to_exchange_24h_btc=safe_nonneg_float(raw.get("whale_to_exchange_24h_btc"), 0.0) or 0.0,
+            whale_unconfirmed_outflow_btc=safe_nonneg_float(
+                raw.get("whale_unconfirmed_outflow_btc")
+                if raw.get("whale_unconfirmed_outflow_btc") is not None
+                else (pillars.get("whale_liquidation").metrics.get("unconfirmed_out_btc") if "whale_liquidation" in pillars else 0.0),
+                0.0,
+            ) or 0.0,
             stablecoin_state=str(raw.get("stablecoin_state", "UNKNOWN")),
             pillars=pillars,
             weights={str(k): safe_float(v, 0.0) or 0.0 for k, v in (raw.get("weights") or {}).items()},
             flags=tuple(str(x) for x in (raw.get("flags") or ())),
             reasons=tuple(str(x) for x in (raw.get("reasons") or ())),
         )
+
+
+_WHALE_SOURCE_PRIORITY: Dict[str, int] = {
+    "satoshi_whale": 3,
+    "custom_whale": 2,
+    "p2pk_satoshi": 1,
+    "external": 0,
+}
+_WHALE_DIRECTION_PRIORITY: Dict[str, int] = {
+    "outflow": 3,
+    "satoshi_migration": 2,
+    "inflow": 1,
+}
+
+
+def normalize_whale_movements(movements: Any) -> list[Dict[str, Any]]:
+    """Canonical SSOT output-level normalizer & deduplicator keyed by ``(txid, vout_index)``.
+
+    Prevents transactions with multiple watched inputs from double-counting the same output while
+    preserving explicit confirmation state (``confirmed: bool``) and merging ``source_addresses``.
+    """
+    deduped: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+    order: list[Tuple[Any, ...]] = []
+    for raw in movements or ():
+        if not isinstance(raw, Mapping):
+            continue
+        txid = str(raw.get("txid") or "").strip()
+        vout_idx = safe_int(raw.get("vout_index"), default=None)
+        if vout_idx is not None and vout_idx < 0:
+            vout_idx = None
+        direction = str(raw.get("direction") or "outflow").strip().lower()
+        dest = str(raw.get("dest_address") or "").strip()
+        amt = round(safe_nonneg_float(raw.get("amount_btc"), 0.0) or 0.0, 8)
+        if amt <= 0.0:
+            continue
+        src_addr = str(raw.get("source_address") or "").strip()
+        src_addrs: list[str] = []
+        raw_src_list = raw.get("source_addresses")
+        if isinstance(raw_src_list, (list, tuple)):
+            for a in raw_src_list:
+                s_a = str(a or "").strip()
+                if s_a and s_a not in src_addrs:
+                    src_addrs.append(s_a)
+        if src_addr and src_addr not in src_addrs:
+            src_addrs.append(src_addr)
+        src_cat = str(raw.get("source_category") or "external").strip().lower()
+        dest_is_ex = _parse_bool_flag(raw.get("dest_is_exchange"), False)
+        confirmed = _parse_bool_flag(raw.get("confirmed"), True) if "confirmed" in raw else True
+        is_p2pk = _parse_bool_flag(raw.get("is_p2pk_legacy"), False)
+        tx_ts = safe_float(raw.get("tx_ts"), 0.0) or 0.0
+        block_height = safe_int(raw.get("block_height"), default=None)
+
+        if txid and vout_idx is not None:
+            key: Tuple[Any, ...] = ("vout", txid, vout_idx)
+        elif txid:
+            key = ("tx_fallback", txid, dest, amt)
+        else:
+            key = ("anon", len(order), direction, dest, amt)
+
+        existing = deduped.get(key)
+        if existing is None:
+            rec: Dict[str, Any] = {
+                "tx_ts": tx_ts,
+                "txid": txid,
+                "vout_index": vout_idx,
+                "direction": direction,
+                "source_address": src_addrs[0] if src_addrs else src_addr,
+                "source_addresses": src_addrs,
+                "source_category": src_cat,
+                "dest_address": dest,
+                "dest_is_exchange": dest_is_ex,
+                "amount_btc": amt,
+                "confirmed": confirmed,
+                "is_p2pk_legacy": is_p2pk,
+            }
+            if block_height is not None:
+                rec["block_height"] = block_height
+            deduped[key] = rec
+            order.append(key)
+        else:
+            for a in src_addrs:
+                if a not in existing["source_addresses"]:
+                    existing["source_addresses"].append(a)
+            if _WHALE_SOURCE_PRIORITY.get(src_cat, -1) > _WHALE_SOURCE_PRIORITY.get(existing["source_category"], -1):
+                existing["source_category"] = src_cat
+                if src_addr:
+                    existing["source_address"] = src_addr
+            if _WHALE_DIRECTION_PRIORITY.get(direction, -1) > _WHALE_DIRECTION_PRIORITY.get(existing["direction"], -1):
+                existing["direction"] = direction
+            existing["dest_is_exchange"] = bool(existing["dest_is_exchange"] or dest_is_ex)
+            existing["confirmed"] = bool(existing["confirmed"] or confirmed)
+            existing["is_p2pk_legacy"] = bool(existing["is_p2pk_legacy"] or is_p2pk)
+            if tx_ts > existing["tx_ts"]:
+                existing["tx_ts"] = tx_ts
+            if block_height is not None and existing.get("block_height") is None:
+                existing["block_height"] = block_height
+    return [deduped[k] for k in order]
+
+
+def is_onchain_snapshot_fresh(snapshot: Any, now_ts: float, max_stale_sec: float) -> bool:
+    """Single SSOT freshness contract for onchain_flow_eval snapshots across collector, guard, probe, and summaries."""
+    if snapshot is None:
+        return False
+    if isinstance(snapshot, Mapping):
+        gate = snapshot.get("decision_gate") if isinstance(snapshot.get("decision_gate"), Mapping) else {}
+        if _parse_bool_flag(snapshot.get("is_stale"), False) or _parse_bool_flag(gate.get("is_stale"), False):
+            return False
+        raw_ts = snapshot.get("ts") if snapshot.get("ts") is not None else snapshot.get("collected_ts")
+    else:
+        if _parse_bool_flag(getattr(snapshot, "is_stale", False), False):
+            return False
+        raw_ts = getattr(snapshot, "ts", None)
+    return is_cache_fresh(raw_ts, now_ts, max_stale_sec)
 
 
 class OnChainPillarContract(ABC):
@@ -327,28 +449,36 @@ class WhaleLiquidationPillarEvaluator(OnChainPillarBase):
             reasons.append(f"Watched whale unconfirmed mempool outflow: {unconf_out:,.2f} BTC")
 
         cutoff = now_ts - cfg.whale_lookback_hours * 3600.0
-        to_ex = non_ex = 0.0
-        for mv in collect_doc.get("movements_24h") or []:
-            if not isinstance(mv, Mapping):
-                continue
+        confirmed_to_ex = unconf_to_ex = non_ex = 0.0
+        for mv in normalize_whale_movements(collect_doc.get("movements_24h") or ()):
             tx_ts = safe_float(mv.get("tx_ts"), 0.0) or 0.0
             if tx_ts < cutoff or mv.get("source_category") not in ("satoshi_whale", "custom_whale", "p2pk_satoshi"):
                 continue
             amt = safe_nonneg_float(mv.get("amount_btc"), 0.0) or 0.0
+            is_conf = _parse_bool_flag(mv.get("confirmed"), True)
             if mv.get("dest_is_exchange"):
-                to_ex += amt
+                if is_conf:
+                    confirmed_to_ex += amt
+                else:
+                    unconf_to_ex += amt
             elif mv.get("direction") in ("outflow", "satoshi_migration"):
                 non_ex += amt
 
-        total_to_ex = round(to_ex, 4)
+        total_to_ex = round(confirmed_to_ex, 4)
+        total_unconf_to_ex = round(unconf_to_ex, 4)
+        eff_unconf_out = round(max(unconf_out, total_unconf_to_ex), 4)
         if total_to_ex >= cfg.whale_critical_btc:
             score += 65.0
             state = "CRITICAL_EXCHANGE_DUMP"
-            reasons.append(f"CRITICAL: watched whales sent {total_to_ex:,.1f} BTC to exchanges in {cfg.whale_lookback_hours}h")
-        elif total_to_ex >= cfg.whale_warn_btc or unconf_out >= cfg.whale_warn_btc:
+            reasons.append(
+                f"CRITICAL: watched whales sent {total_to_ex:,.1f} BTC confirmed to exchanges in {cfg.whale_lookback_hours}h"
+            )
+        elif total_to_ex >= cfg.whale_warn_btc or eff_unconf_out >= cfg.whale_warn_btc:
             score += 38.0
             state = "WARNING_OUTFLOW"
-            reasons.append(f"Watched whale outflow detected ({total_to_ex:,.1f} BTC confirmed, {unconf_out:,.1f} unconfirmed)")
+            reasons.append(
+                f"Watched whale outflow detected ({total_to_ex:,.1f} BTC confirmed, {eff_unconf_out:,.1f} BTC unconfirmed)"
+            )
         elif non_ex >= cfg.whale_large_migration_noise_btc:
             score += 20.0
             state = "MIGRATION_NOISE_ONLY"
@@ -364,8 +494,9 @@ class WhaleLiquidationPillarEvaluator(OnChainPillarBase):
         metrics = {
             "watched_whales_count": len(wallets),
             "to_exchange_24h_btc": total_to_ex,
+            "unconfirmed_to_exchange_24h_btc": total_unconf_to_ex,
             "non_exchange_migration_24h_btc": round(non_ex, 4),
-            "unconfirmed_out_btc": round(unconf_out, 4),
+            "unconfirmed_out_btc": eff_unconf_out,
         }
         return PillarScore(self.pillar_name, _clamp_score(score), state, metrics, (), tuple(reasons))
 
@@ -529,6 +660,7 @@ class OnChainFlowEvaluator:
             exchange_flow_zscore=safe_float(ef.metrics.get("zscore_trailing"), default=None),
             whale_state=wh.state,
             whale_to_exchange_24h_btc=safe_nonneg_float(wh.metrics.get("to_exchange_24h_btc"), 0.0) or 0.0,
+            whale_unconfirmed_outflow_btc=safe_nonneg_float(wh.metrics.get("unconfirmed_out_btc"), 0.0) or 0.0,
             stablecoin_state=lq.state,
             pillars=pillars,
             weights=dict(cfg.weights),
@@ -560,6 +692,6 @@ def format_brief_onchain_signal(
         "whale_state": eval_snap.whale_state,
         "stablecoin_state": eval_snap.stablecoin_state,
         "confidence": eval_snap.confidence,
-        "is_stale": eval_snap.is_stale or (age_sec > max_age_sec),
+        "is_stale": not is_onchain_snapshot_fresh(eval_snap, now_ts, max_age_sec),
         "age_sec": age_sec,
     }

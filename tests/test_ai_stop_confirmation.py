@@ -285,10 +285,12 @@ def test_scorecard_ping_pong_and_attribution_honor_closed_bar_invalidation():
         price_bars_by_symbol={"TAOUSDC": WICK_BARS[:3]}, scope="crypto", invalidation_close_min=15.0,
     )
     assert sc_wick["count"] == 0 and sc_wick["losses"] == 0
-    sc_wick_no_bars = evaluate_ai_decision_scorecard(
+    # Unified missing-bars contract: without any price bars, scorecard matches snapshot/path_status (spot decides, never hides a stop)
+    sc_no_bars = evaluate_ai_decision_scorecard(
         [buy], now_ts=now_wick, live_prices={"TAOUSDC": 151.8}, scope="crypto", invalidation_close_min=15.0,
     )
-    assert sc_wick_no_bars["count"] == 0 and sc_wick_no_bars["losses"] == 0
+    assert sc_no_bars["count"] == 1 and sc_no_bars["losses"] == 1
+    assert _plans([], 151.8, now_wick, invalidation_close_min=15.0)[0]["status"] == "INVALIDATED"
     sc_closed = evaluate_ai_decision_scorecard(
         [buy], now_ts=T_OPEN + 905.0, live_prices={"TAOUSDC": 151.9},
         price_bars_by_symbol={"TAOUSDC": closed_under}, scope="crypto", invalidation_close_min=15.0,
@@ -347,3 +349,129 @@ def test_scorecard_ping_pong_and_attribution_honor_closed_bar_invalidation():
         invalidation_close_min=15.0,
     )
     assert attr_closed["trade_plan_calibration"]["status_counts"]["INVALIDATED"] == 1
+
+
+def test_p2_execution_event_ts_parser_order_key_dedupe_and_trigger_venue_normalization():
+    """Verify P2 consolidation: single execution-event ts parser (incl. updated_ts), OrderKey dedupe, Trigger venue parity."""
+    from intelligence.sentiment.evaluators.prompt_invariants_evaluator import extract_temporal_invariant_anchor
+    from orchestratorOS.supervisor.crypto_executor_delta_gate import _extract_delta_gate_latest_fill_ts
+    from orchestratorOS.supervisor.prompt_formatters import _build_section0_trigger_context
+    from providers.intent_telemetry import (
+        build_last_cycle_execution_status,
+        extract_latest_execution_event_ts,
+    )
+
+    now_ts = 1_796_670_000.0
+    fill_ts = now_ts - 120.0
+    rej_ts = now_ts - 30.0
+
+    # 1. Producer emits `updated_ts`: both delta gate and NAV invariant anchor MUST parse the same fill timestamp
+    ps_fill = {
+        "last_cycle_execution_status": {
+            "venue": "binance",
+            "symbol": "BTCUSDC",
+            "side": "BUY",
+            "status": "FILLED",
+            "updated_ts": fill_ts,
+        }
+    }
+    assert _extract_delta_gate_latest_fill_ts(ps_fill, max_ts=now_ts) == pytest.approx(fill_ts)
+    anchor_fill = extract_temporal_invariant_anchor({"ts": now_ts, "scope": "crypto", "portfolio_summary": ps_fill})
+    assert anchor_fill["latest_fill_ts"] == pytest.approx(fill_ts)
+
+    # Rejection wakes delta gate (`include_rejections=True`) but is NOT treated as a confirmed fill in NAV audit
+    ps_rej = {
+        "last_cycle_execution_status": {
+            "venue": "binance",
+            "symbol": "BTCUSDC",
+            "side": "BUY",
+            "status": "REJECTED",
+            "updated_ts": rej_ts,
+        }
+    }
+    assert _extract_delta_gate_latest_fill_ts(ps_rej, max_ts=now_ts) == pytest.approx(rej_ts)
+    assert extract_latest_execution_event_ts(ps_rej, include_rejections=False) == 0.0
+    anchor_rej = extract_temporal_invariant_anchor({"ts": now_ts, "scope": "crypto", "portfolio_summary": ps_rej})
+    assert anchor_rej["latest_fill_ts"] == 0.0
+
+    # 2. Cross-venue native order_id collision ("12345" on both binance and hyperliquid) MUST retain both open orders
+    open_intents = [
+        {
+            "intent_id": "i_bin",
+            "timestamp": now_ts - 400.0,
+            "decision": "BUY",
+            "symbol": "BTCUSDC",
+            "venue": "binance",
+            "order_type": "LIMIT",
+            "limit_price": 45000.0,
+            "suggested_notional_usd": 300.0,
+            "status": "EXECUTED",
+            "execution_payload": {"orderId": "12345", "status": "NEW"},
+        },
+        {
+            "intent_id": "i_hl",
+            "timestamp": now_ts - 20.0,
+            "decision": "BUY",
+            "symbol": "BTCUSDC",
+            "venue": "hyperliquid",
+            "order_type": "LIMIT",
+            "limit_price": 45100.0,
+            "suggested_notional_usd": 300.0,
+            "status": "EXECUTED",
+            "execution_payload": {"orderId": "12345", "status": "NEW"},
+        },
+    ]
+    open_orders = [
+        {"venue": "binance", "symbol": "BTCUSDC", "orderId": "12345", "side": "BUY", "price": "45000.0", "status": "NEW"},
+        {"venue": "hyperliquid", "symbol": "BTCUSDC", "orderId": "12345", "side": "BUY", "price": "45100.0", "status": "NEW"},
+    ]
+    lces = build_last_cycle_execution_status(
+        open_intents,
+        "crypto",
+        now_ts,
+        extract_intent_notional,
+        open_orders=open_orders,
+        verified_open_venues={"binance", "hyperliquid"},
+    )
+    assert isinstance(lces, list) and len(lces) == 2
+    assert {r["venue"] for r in lces} == {"binance", "hyperliquid"}
+
+    # 3. Trigger line keeps fills on distinct venues for the same symbol AND normalizes legacy vs prefixed recent_orders keys
+    ps_multi_venue = {
+        "last_cycle_execution_status": [
+            {"venue": "binance", "symbol": "BTCUSDC", "side": "BUY", "status": "FILLED", "fill_px": 46000.0, "age_min": 2.0}
+        ],
+        "recent_orders": {
+            "hyperliquid:BTCUSDC": {
+                "venue": "hyperliquid",
+                "last_buy": {"ts": now_ts - 90.0, "price": 46050.0, "actor": "BOT"},
+            }
+        },
+    }
+    trig_line, trig_syms = _build_section0_trigger_context(
+        "new_fill", None, ps_multi_venue, {"BTCUSDC"}, now_ts=now_ts
+    )
+    assert trig_line is not None
+    assert "binance:BTCUSDC BUY FILLED@46000.0" in trig_line
+    assert "hyperliquid:BTCUSDC BUY FILLED@46050.0(BOT)" in trig_line
+    assert "BTCUSDC" in trig_syms
+
+    # Legacy bare key vs venue-prefixed key for the same venue produces identical deduplicated output
+    ps_legacy = {
+        "last_cycle_execution_status": [
+            {"venue": "binance", "symbol": "BTCUSDC", "side": "BUY", "status": "FILLED", "fill_px": 46000.0, "age_min": 2.0}
+        ],
+        "recent_orders": {
+            "BTCUSDC": {"venue": "binance", "last_buy": {"ts": now_ts - 90.0, "price": 46000.0, "actor": "AI"}}
+        },
+    }
+    ps_prefixed = {
+        "last_cycle_execution_status": ps_legacy["last_cycle_execution_status"],
+        "recent_orders": {
+            "binance:BTCUSDC": {"venue": "binance", "last_buy": {"ts": now_ts - 90.0, "price": 46000.0, "actor": "AI"}}
+        },
+    }
+    t_leg = _build_section0_trigger_context("new_fill", None, ps_legacy, {"BTCUSDC"}, now_ts=now_ts)
+    t_pfx = _build_section0_trigger_context("new_fill", None, ps_prefixed, {"BTCUSDC"}, now_ts=now_ts)
+    assert t_leg == t_pfx
+    assert t_leg[0].count("BTCUSDC BUY FILLED") == 1

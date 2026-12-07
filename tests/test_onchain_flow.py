@@ -102,10 +102,10 @@ def test_pure_evaluator_migration_noise_vs_cex_dump_and_outlier_exclusion():
     ev_dump = OnChainFlowEvaluator.evaluate(collect_dump, cfg, now_ts=now_ts)
     assert ev_dump.whale_state == "CRITICAL_EXCHANGE_DUMP"
     guard = OnChainFlowGuard()
-    dec_buy = guard.check("BTCUSDC", "BUY", snapshot=ev_dump)
+    dec_buy = guard.check("BTCUSDC", "BUY", snapshot=ev_dump, now=now_ts)
     assert not dec_buy.allowed
     assert dec_buy.brake_action == BrakeAction.HARD_VETO
-    dec_sell = guard.check("BTCUSDC", "SELL", snapshot=ev_dump)
+    dec_sell = guard.check("BTCUSDC", "SELL", snapshot=ev_dump, now=now_ts)
     assert dec_sell.allowed
 
 
@@ -318,3 +318,153 @@ def test_guard_probe_parity_equity_skip_and_stale_fail_open(tmp_path):
             "BTCUSDC", "BUY", 47000.0, margins=margins_enf, now=now_ts + 3600.0
         )
         assert ok_stale is True and sc_stale == 1.0
+
+
+def test_p1_output_dedupe_confirmation_freshness_and_threshold_ssot():
+    """Verify P1 fixes: (txid, vout_index) dedupe, unconfirmed tx separation, stale direct check, numeric threshold SSOT."""
+    from intelligence.external.collectors.onchain_flow_collector import EsploraWalletFeed
+
+    cfg = load_onchain_flow_ssot_config()
+    now_ts = 1796670000.0
+    base_wallets = [
+        {"address": "W1", "category": "satoshi_whale", "confirmed_btc": 200.0, "unconfirmed_btc": 0.0, "delta_btc_prev": 0.0},
+        {"address": "W2", "category": "satoshi_whale", "confirmed_btc": 200.0, "unconfirmed_btc": 0.0, "delta_btc_prev": 0.0},
+        {"address": "E1", "category": "exchange_cold", "confirmed_btc": 100000.0, "unconfirmed_btc": 0.0, "delta_btc_prev": 0.0},
+    ]
+
+    # 1. Single 150 BTC output to CEX in a tx co-spent by TWO watched whales must NOT double-count to 300 BTC
+    cospend_tx = {
+        "txid": "tx_cospend_150",
+        "status": {"confirmed": True, "block_time": now_ts - 600.0, "block_height": 979100},
+        "vin": [
+            {"prevout": {"scriptpubkey_address": "W1", "value": int(100 * 1e8), "scriptpubkey_type": "v0_p2wsh"}},
+            {"prevout": {"scriptpubkey_address": "W2", "value": int(100 * 1e8), "scriptpubkey_type": "v0_p2wsh"}},
+        ],
+        "vout": [
+            {"scriptpubkey_address": "E1", "value": int(150 * 1e8)},
+            {"scriptpubkey_address": "bc1q_change", "value": int(50 * 1e8)},
+        ],
+    }
+    feed = EsploraWalletFeed()
+    wl = {
+        "W1": {"address": "W1", "label": "W1", "category": "satoshi_whale", "entity": "Satoshi", "active": True},
+        "W2": {"address": "W2", "label": "W2", "category": "satoshi_whale", "entity": "Satoshi", "active": True},
+        "E1": {"address": "E1", "label": "Bin", "category": "exchange_cold", "entity": "Binance", "active": True},
+    }
+
+    def _fake_esplora(_cfg, path):
+        if path.endswith("/txs"):
+            return [cospend_tx]
+        if path == "/mempool":
+            return {"count": 1000, "vsize": 1_000_000}
+        if path == "/v1/fees/recommended":
+            return {"fastestFee": 5, "halfHourFee": 4}
+        return {"chain_stats": {"funded_txo_sum": int(200 * 1e8), "spent_txo_sum": 0, "tx_count": 2}, "mempool_stats": {}}
+
+    with patch.object(feed, "_esplora_json", side_effect=_fake_esplora), patch("time.sleep"):
+        payload, _status, _cnt, _err = feed._fetch_impl(cfg, now_ts, {}, wl)
+    ex_mvs = [m for m in payload["movements_24h"] if m.get("dest_is_exchange")]
+    assert len(ex_mvs) == 1
+    assert ex_mvs[0]["amount_btc"] == 150.0
+    assert ex_mvs[0]["confirmed"] is True
+    assert set(ex_mvs[0]["source_addresses"]) == {"W1", "W2"}
+
+    ev_cospend = OnChainFlowEvaluator.evaluate(
+        {
+            "schema_version": "1.0",
+            "collected_ts": now_ts,
+            "asset": "BTC",
+            "wallets": base_wallets,
+            "movements_24h": payload["movements_24h"],
+            "exchange_flows_daily": _synthetic_daily_flows(35, high_end=False),
+            "stablecoin_liquidity": {"total_stablecoin_usd": 280e9, "stable_d24h_usd": 0.0, "stable_d7d_usd": 0.0},
+            "mempool": {"fastest_fee_sat_vb": 5},
+        },
+        cfg,
+        now_ts=now_ts,
+    )
+    assert ev_cospend.whale_to_exchange_24h_btc == 150.0
+    assert ev_cospend.whale_state == "WARNING_OUTFLOW"
+    dec_150 = OnChainFlowGuard(whale_warn_btc=50.0, whale_critical_btc=250.0).check("BTCUSDC", "BUY", snapshot=ev_cospend, now=now_ts)
+    assert dec_150.allowed is True and dec_150.brake_action == BrakeAction.DOWNSCALE_QTY
+
+    # 2. Unconfirmed 300 BTC transfer to CEX must NOT trigger confirmed_whale_exchange_dump / HARD_VETO
+    ev_unconf = OnChainFlowEvaluator.evaluate(
+        {
+            "schema_version": "1.0",
+            "collected_ts": now_ts,
+            "asset": "BTC",
+            "wallets": base_wallets,
+            "movements_24h": [
+                {
+                    "tx_ts": now_ts - 60.0,
+                    "txid": "tx_unconf_300",
+                    "vout_index": 0,
+                    "direction": "outflow",
+                    "source_address": "W1",
+                    "source_category": "satoshi_whale",
+                    "dest_address": "E1",
+                    "dest_is_exchange": True,
+                    "amount_btc": 300.0,
+                    "confirmed": False,
+                }
+            ],
+            "exchange_flows_daily": _synthetic_daily_flows(35, high_end=False),
+            "stablecoin_liquidity": {"total_stablecoin_usd": 280e9, "stable_d24h_usd": 0.0, "stable_d7d_usd": 0.0},
+            "mempool": {"fastest_fee_sat_vb": 5},
+        },
+        cfg,
+        now_ts=now_ts,
+    )
+    assert ev_unconf.whale_to_exchange_24h_btc == 0.0
+    assert ev_unconf.whale_unconfirmed_outflow_btc == 300.0
+    assert ev_unconf.whale_state == "WARNING_OUTFLOW"
+    dec_unconf = OnChainFlowGuard(whale_warn_btc=50.0, whale_critical_btc=250.0).check("BTCUSDC", "BUY", snapshot=ev_unconf, now=now_ts)
+    assert dec_unconf.allowed is True
+    assert dec_unconf.brake_action == BrakeAction.DOWNSCALE_QTY
+    assert "unconfirmed_whale_outflow_warning" in dec_unconf.reason
+
+    # 3. Direct guard check on 2-day-old snapshot fails open identically to brief summary & collector fetch
+    ev_conf_300 = OnChainFlowEvaluator.evaluate(
+        {
+            "schema_version": "1.0",
+            "collected_ts": now_ts,
+            "asset": "BTC",
+            "wallets": base_wallets,
+            "movements_24h": [
+                {
+                    "tx_ts": now_ts - 300.0,
+                    "txid": "tx_conf_300",
+                    "vout_index": 0,
+                    "direction": "outflow",
+                    "source_address": "W1",
+                    "source_category": "satoshi_whale",
+                    "dest_address": "E1",
+                    "dest_is_exchange": True,
+                    "amount_btc": 300.0,
+                    "confirmed": True,
+                }
+            ],
+            "exchange_flows_daily": _synthetic_daily_flows(35, high_end=False),
+            "stablecoin_liquidity": {"total_stablecoin_usd": 280e9, "stable_d24h_usd": 0.0, "stable_d7d_usd": 0.0},
+            "mempool": {"fastest_fee_sat_vb": 5},
+        },
+        cfg,
+        now_ts=now_ts,
+    )
+    assert ev_conf_300.whale_state == "CRITICAL_EXCHANGE_DUMP"
+    dec_old = OnChainFlowGuard(whale_critical_btc=250.0, max_stale_sec=1800.0).check(
+        "BTCUSDC", "BUY", snapshot=ev_conf_300, now=now_ts + 2 * 86400.0
+    )
+    assert dec_old.allowed is True and dec_old.reason == "stale_onchain_eval_snapshot"
+    assert format_brief_onchain_signal(ev_conf_300, now_ts=now_ts + 2 * 86400.0, max_age_sec=1800.0)["is_stale"] is True
+
+    # 4. Raising guard critical threshold from 250 -> 500 BTC eliminates HARD_VETO on 300 BTC despite pre-baked label
+    dec_raised = OnChainFlowGuard(whale_warn_btc=50.0, whale_critical_btc=500.0, max_stale_sec=1800.0).check(
+        "BTCUSDC", "BUY", snapshot=ev_conf_300, now=now_ts
+    )
+    assert dec_raised.allowed is True and dec_raised.brake_action == BrakeAction.DOWNSCALE_QTY
+    dec_raised_all = OnChainFlowGuard(whale_warn_btc=400.0, whale_critical_btc=500.0, max_stale_sec=1800.0).check(
+        "BTCUSDC", "BUY", snapshot=ev_conf_300, now=now_ts
+    )
+    assert dec_raised_all.allowed is True and dec_raised_all.brake_action == BrakeAction.NONE

@@ -27,7 +27,6 @@ if _ROOT not in sys.path:
 from botcore import (
     LazyPluginRegistryFactory,
     clean_scalar_str,
-    is_cache_fresh,
     load_ini_config,
     parse_ratio_or_pct,
     resolve_now_ts,
@@ -48,11 +47,14 @@ from cachepaths import (
 from core.heartbeat_runtime import touch_module_heartbeat
 from core.http import fetch_public_json
 from core.lock import single_instance
+from guard_hierarchy import _load_margins
 from intelligence.external.evaluators.onchain_flow_evaluator import (
     OnChainFlowConfig,
     OnChainFlowEvalSnapshot,
     OnChainFlowEvaluator,
     format_brief_onchain_signal,
+    is_onchain_snapshot_fresh,
+    normalize_whale_movements,
 )
 from state_io import atomic_write_json, read_json_dict
 from state_stores.onchain_watchlist_state import OnchainWatchlistStateStore
@@ -154,7 +156,15 @@ def load_onchain_flow_ssot_config(
                 "active": True,
             }
 
-    m = margins if isinstance(margins, Mapping) else {}
+    m: Mapping[str, Any]
+    if isinstance(margins, Mapping):
+        m = margins
+    else:
+        try:
+            loaded_m = _load_margins()
+            m = loaded_m if isinstance(loaded_m, Mapping) else {}
+        except Exception:
+            m = {}
     return OnChainFlowConfig(
         esplora_primary_base_url=_req_str(cfg, "onchain_flow", "esplora_primary_base_url").rstrip("/"),
         esplora_fallback_base_url=_req_str(cfg, "onchain_flow", "esplora_fallback_base_url").rstrip("/"),
@@ -202,6 +212,18 @@ def load_onchain_flow_ssot_config(
         whale_warn_btc=safe_pos_float(m.get("onchain_whale_warn_btc"), 50.0) or 50.0,
         whale_critical_btc=safe_pos_float(m.get("onchain_whale_critical_btc"), 250.0) or 250.0,
     )
+
+
+def resolve_onchain_flow_max_stale_sec(
+    *,
+    conf_path: Optional[str] = None,
+    margins: Optional[Mapping[str, Any]] = None,
+) -> float:
+    """Single SSOT resolver for on-chain snapshot maximum freshness age (seconds)."""
+    try:
+        return load_onchain_flow_ssot_config(conf_path=conf_path, margins=margins).max_stale_sec
+    except Exception:
+        return 1800.0
 
 
 class OnChainFeedContract(ABC):
@@ -423,7 +445,8 @@ class EsploraWalletFeed(OnChainFeedBase):
             errors.append(f"mempool: {exc}")
 
         status = "ok" if not errors else ("partial" if wallets_out or mempool_snap else "error")
-        return {"wallets": wallets_out, "movements_24h": movements, "mempool": mempool_snap}, status, len(wallets_out) + len(movements), "; ".join(errors[:5])
+        norm_movements = normalize_whale_movements(movements)
+        return {"wallets": wallets_out, "movements_24h": norm_movements, "mempool": mempool_snap}, status, len(wallets_out) + len(norm_movements), "; ".join(errors[:5])
 
     def _inspect_txs(
         self,
@@ -439,44 +462,67 @@ class EsploraWalletFeed(OnChainFeedBase):
         out: list[Dict[str, Any]] = []
         for tx in (txs or [])[:10]:
             st = tx.get("status") or {}
+            is_confirmed = bool(st.get("confirmed"))
+            block_height = safe_int(st.get("block_height"), default=None) if is_confirmed else None
             bt = safe_float(st.get("block_time"), default=None)
             tx_ts = bt if bt else now_ts
             if tx_ts < cutoff:
                 continue
+            txid = str(tx.get("txid", "")).strip()
             vin, vout = tx.get("vin") or [], tx.get("vout") or []
             in_self = sum((v.get("prevout") or {}).get("value", 0) for v in vin if (v.get("prevout") or {}).get("scriptpubkey_address") == addr)
             has_p2pk = any((v.get("prevout") or {}).get("scriptpubkey_type") == "p2pk" for v in vin)
             if in_self > 0:
-                for o in vout:
+                for vout_idx, o in enumerate(vout):
                     dest = o.get("scriptpubkey_address") or "unknown"
                     amt = round((o.get("value", 0) or 0) / _SATS_PER_BTC, 8)
                     if dest == addr or amt < 0.01:
                         continue
-                    out.append({
+                    rec: Dict[str, Any] = {
                         "tx_ts": tx_ts,
-                        "txid": str(tx.get("txid", "")),
+                        "txid": txid,
+                        "vout_index": vout_idx,
                         "direction": "outflow",
                         "source_address": addr,
+                        "source_addresses": [addr],
                         "source_category": cat,
                         "dest_address": dest,
                         "dest_is_exchange": dest in exchange_map,
                         "amount_btc": amt,
+                        "confirmed": is_confirmed,
                         "is_p2pk_legacy": has_p2pk,
-                    })
+                    }
+                    if block_height is not None:
+                        rec["block_height"] = block_height
+                    out.append(rec)
             else:
-                amt_in = round(sum(o.get("value", 0) for o in vout if o.get("scriptpubkey_address") == addr) / _SATS_PER_BTC, 8)
-                if amt_in >= cfg.whale_min_inbound_log_btc:
-                    out.append({
-                        "tx_ts": tx_ts,
-                        "txid": str(tx.get("txid", "")),
-                        "direction": "satoshi_migration" if has_p2pk else "inflow",
-                        "source_address": "p2pk_satoshi" if has_p2pk else "external",
-                        "source_category": "p2pk_satoshi" if has_p2pk else "external",
-                        "dest_address": addr,
-                        "dest_is_exchange": addr in exchange_map,
-                        "amount_btc": amt_in,
-                        "is_p2pk_legacy": has_p2pk,
-                    })
+                matching_vouts = [
+                    (vout_idx, round((o.get("value", 0) or 0) / _SATS_PER_BTC, 8))
+                    for vout_idx, o in enumerate(vout)
+                    if o.get("scriptpubkey_address") == addr
+                ]
+                amt_in_total = sum(amt for _, amt in matching_vouts)
+                if amt_in_total >= cfg.whale_min_inbound_log_btc:
+                    for vout_idx, amt in matching_vouts:
+                        if amt < 0.01:
+                            continue
+                        rec_in: Dict[str, Any] = {
+                            "tx_ts": tx_ts,
+                            "txid": txid,
+                            "vout_index": vout_idx,
+                            "direction": "satoshi_migration" if has_p2pk else "inflow",
+                            "source_address": "p2pk_satoshi" if has_p2pk else "external",
+                            "source_addresses": ["p2pk_satoshi" if has_p2pk else "external"],
+                            "source_category": "p2pk_satoshi" if has_p2pk else "external",
+                            "dest_address": addr,
+                            "dest_is_exchange": addr in exchange_map,
+                            "amount_btc": amt,
+                            "confirmed": is_confirmed,
+                            "is_p2pk_legacy": has_p2pk,
+                        }
+                        if block_height is not None:
+                            rec_in["block_height"] = block_height
+                        out.append(rec_in)
         return out
 
 
@@ -521,12 +567,9 @@ class OnChainFlowCollector:
 
     def _resolve_max_stale_sec(self) -> float:
         if self._max_stale_sec is None:
-            try:
-                self._max_stale_sec = load_onchain_flow_ssot_config(
-                    conf_path=self.conf_path, margins=self.margins
-                ).max_stale_sec
-            except Exception:
-                self._max_stale_sec = 1800.0
+            self._max_stale_sec = resolve_onchain_flow_max_stale_sec(
+                conf_path=self.conf_path, margins=self.margins
+            )
         return self._max_stale_sec
 
     def fetch(
@@ -545,7 +588,7 @@ class OnChainFlowCollector:
         if not isinstance(raw, Mapping):
             return None
         snap = OnChainFlowEvalSnapshot.from_dict(raw)
-        if not allow_stale and not is_cache_fresh(snap.ts, resolve_now_ts(now), self._resolve_max_stale_sec()):
+        if not allow_stale and not is_onchain_snapshot_fresh(snap, resolve_now_ts(now), self._resolve_max_stale_sec()):
             return None
         return snap
 

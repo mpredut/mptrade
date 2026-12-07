@@ -241,14 +241,7 @@ def check_external_order_guards(
     )
     if not is_tok_or_eq and "onchain_flow_guard_mode" in m and (veto := _eval_ext_guard(
         "onchain_flow_guard_mode", "GI_ONCHAIN", get_onchain_flow_collector,
-        lambda: ofg.OnChainFlowGuard(
-            inflow_elevated_z=m["onchain_inflow_elevated_z"],
-            inflow_high_z=m["onchain_inflow_high_z"],
-            inflow_elevated_scale=m["onchain_inflow_elevated_scale"],
-            inflow_high_scale=m["onchain_inflow_high_scale"],
-            whale_warn_btc=m["onchain_whale_warn_btc"],
-            whale_critical_btc=m["onchain_whale_critical_btc"],
-        ),
+        lambda: ofg.build_onchain_flow_guard(m),
         "snapshot", "ONCHAIN", "onchain", log_scale=True, use_brake_value_in_title=True,
     )) is not None:
         return veto

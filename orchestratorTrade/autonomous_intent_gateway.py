@@ -64,6 +64,7 @@ from cachepaths import (
     AUTO_ORDER_INTENTS_STATE_FILENAME,
     CACHE_CURRENT_PRICE_FILENAME,
     CACHE_LONG_HORIZON_FILENAME,
+    cache_ohlc_24h_filename,
     clean_symbol_key,
     cycle_state_filename,
     is_equity_venue_or_suffix,
@@ -850,6 +851,36 @@ class AutonomousIntentGateway:
             if venue:
                 prices[f"{venue}:{symbol}"] = sp
         return prices
+
+    def _load_price_bars_for_scorecard(
+        self,
+        intents_data: Sequence[Mapping[str, Any]],
+    ) -> Optional[Dict[str, List[Any]]]:
+        """Load cached 24h 5m OHLC bars for symbols with open BUY intents so closed-bar invalidation matches snapshot."""
+        if not self.cache_dir:
+            return None
+        syms: set[str] = set()
+        for it in intents_data:
+            if not isinstance(it, Mapping):
+                continue
+            if clean_upper_scalar(it.get("decision") or it.get("side")) != "BUY":
+                continue
+            if sym_s := clean_scalar_str(it.get("symbol")):
+                syms.add(sym_s)
+        if not syms:
+            return None
+        bars_by_sym: Dict[str, List[Any]] = {}
+        for sym_s in syms:
+            try:
+                p = resolve_cachedb_filepath(os.path.join(self.cache_dir, cache_ohlc_24h_filename(sym_s)))
+                if p and cachedb_exists(p, include_previous=True):
+                    doc = read_json_dict(p, default=None, recover_previous=True)
+                    pts = doc.get("points") if isinstance(doc, Mapping) else None
+                    if isinstance(pts, list) and pts:
+                        bars_by_sym[sym_s] = pts
+            except Exception:
+                continue
+        return bars_by_sym or None
 
     def _load_tradable_positions_for_scorecard(self) -> Optional[List[Dict[str, Any]]]:
         """Load cached Layer 5 portfolio positions so scorecard skips externally closed BUY lots."""
@@ -1684,6 +1715,7 @@ class AutonomousIntentGateway:
                 getattr(self, "cache_dir", None), now_ts=now_ts
             )
             sc_positions = self._load_tradable_positions_for_scorecard()
+            sc_bars = self._load_price_bars_for_scorecard(all_intents) if plan_close_min > 0.0 else None
             scorecard = evaluate_ai_decision_scorecard(
                 all_intents,
                 now_ts=now_ts,
@@ -1694,6 +1726,7 @@ class AutonomousIntentGateway:
                 scope=sc_scope,
                 fee_resolver=sc_fee_resolver,
                 tradable_positions=sc_positions,
+                price_bars_by_symbol=sc_bars,
                 invalidation_close_min=plan_close_min,
             )
             if scorecard.get("buy_shadow_active"):

@@ -14,6 +14,7 @@ from botcore import (
     extract_order_price,
     extract_order_side,
     first_pos_float,
+    normalize_epoch_sec,
     resolve_now_ts,
     safe_float,
     safe_pos_float,
@@ -42,6 +43,10 @@ from .intent_state import (
     order_matches_intent_client_id,
     parse_pos_epoch_s,
     symbols_match_intent_scope_and_quote,
+)
+from .order_id_context import (
+    OrderKey,
+    make_order_key,
 )
 from .order_ohlc_utils import (
     extract_executed_qty,
@@ -831,7 +836,7 @@ def build_last_cycle_execution_status(
         return rec
 
     out: list[dict[str, Any]] = []
-    seen_oids: set[str] = set()
+    seen_order_keys: set[OrderKey] = set()
     seen_sym_keys: set[tuple[str, str, tuple[str, ...], str]] = set()
     cycle_ids = {id(i) for i in cycle_intents}
     now_f = safe_pos_float(now_ts, default=None)
@@ -855,8 +860,8 @@ def build_last_cycle_execution_status(
             and (now_f - eff_ts_det) > 3600.0
         ):
             continue
-        if det["order_id"] is not None:
-            seen_oids.add(str(det["order_id"]))
+        if (okey := make_order_key(det["venue"], det["symbol"], det["order_id"])) is not None:
+            seen_order_keys.add(okey)
         if _is_open_resting_detail(det):
             seen_sym_keys.add(_intent_venue_symbol_side_key(i.get("venue"), i.get("symbol"), extract_intent_side(i)))
         out.append(_build_status_rec(det))
@@ -877,12 +882,12 @@ def build_last_cycle_execution_status(
             )
             if det is None:
                 continue
-            oid_str = str(det["order_id"]) if det["order_id"] is not None else None
+            okey = make_order_key(det["venue"], det["symbol"], det["order_id"])
             s_key = _intent_venue_symbol_side_key(i.get("venue"), i.get("symbol"), extract_intent_side(i))
-            if oid_str is not None:
-                if oid_str in seen_oids:
+            if okey is not None:
+                if okey in seen_order_keys:
                     continue
-                seen_oids.add(oid_str)
+                seen_order_keys.add(okey)
             elif s_key in seen_sym_keys:
                 continue
             seen_sym_keys.add(s_key)
@@ -893,6 +898,90 @@ def build_last_cycle_execution_status(
     if not out:
         return None
     return out[0] if len(out) == 1 else out
+
+
+CONFIRMED_FILL_EXEC_STATUSES: frozenset[str] = frozenset({"FILLED", "PARTIALLY_FILLED"})
+WAKEUP_EXEC_EVENT_STATUSES: frozenset[str] = frozenset({"FILLED", "PARTIALLY_FILLED", "REJECTED", "FAILED"})
+EXEC_EVENT_TS_KEYS: tuple[str, ...] = ("filled_ts", "executed_ts", "updated_ts", "ts_ms", "ts")
+
+
+def normalize_recent_order_entry_key(
+    raw_key: Any,
+    info: Optional[Mapping[str, Any]] = None,
+) -> tuple[str, str]:
+    """Normalize a legacy (``BTCUSDC``) or venue-scoped (``binance:BTCUSDC``) ``recent_orders`` key to ``(venue, symbol)``."""
+    raw_s = clean_scalar_str(raw_key) or ""
+    pfx, sep, rest = raw_s.partition(":")
+    bare_sym = (rest if sep else pfx).strip()
+    if isinstance(info, Mapping):
+        info_sym = clean_scalar_str(info.get("symbol")) or ""
+        if info_sym:
+            bare_sym = info_sym
+        raw_ven = info.get("venue") or (pfx if sep else "")
+    else:
+        raw_ven = pfx if sep else ""
+    return normalize_venue_name(raw_ven, default=""), bare_sym
+
+
+def extract_latest_execution_event_ts(
+    portfolio_summary: Any,
+    *,
+    include_rejections: bool = False,
+    max_ts: Optional[float] = None,
+) -> float:
+    """Single SSOT execution-event timestamp parser across ``recent_orders`` and ``last_cycle_execution_status``.
+
+    - ``include_rejections=False`` (default, e.g. NAV audit): confirmed fills only (``FILLED``, ``PARTIALLY_FILLED``).
+    - ``include_rejections=True`` (e.g. delta-gate wakeup): also includes ``REJECTED`` / ``FAILED`` execution events.
+    """
+    if not isinstance(portfolio_summary, Mapping):
+        return 0.0
+
+    def _bounded(raw_v: Any) -> float:
+        ts_v = normalize_epoch_sec(raw_v, default=0.0, allow_iso=True) or 0.0
+        if ts_v <= 0.0 or (max_ts is not None and ts_v > max_ts + 60.0):
+            return 0.0
+        return ts_v
+
+    latest = 0.0
+    recent_orders = portfolio_summary.get("recent_orders")
+    if isinstance(recent_orders, Mapping):
+        for oinfo in recent_orders.values():
+            if not isinstance(oinfo, Mapping):
+                continue
+            for cand in (
+                oinfo.get("ts_ms"),
+                oinfo.get("ts"),
+                (oinfo.get("last_buy") or {}).get("ts_ms") if isinstance(oinfo.get("last_buy"), Mapping) else None,
+                (oinfo.get("last_buy") or {}).get("ts") if isinstance(oinfo.get("last_buy"), Mapping) else None,
+                (oinfo.get("last_sell") or {}).get("ts_ms") if isinstance(oinfo.get("last_sell"), Mapping) else None,
+                (oinfo.get("last_sell") or {}).get("ts") if isinstance(oinfo.get("last_sell"), Mapping) else None,
+            ):
+                ts_v = _bounded(cand)
+                if ts_v > latest:
+                    latest = ts_v
+
+    allowed_statuses = WAKEUP_EXEC_EVENT_STATUSES if include_rejections else CONFIRMED_FILL_EXEC_STATUSES
+    raw_lces = portfolio_summary.get("last_cycle_execution_status")
+    lces_items = (
+        raw_lces
+        if isinstance(raw_lces, Sequence) and not isinstance(raw_lces, (str, bytes))
+        else ([raw_lces] if isinstance(raw_lces, Mapping) else ())
+    )
+    for item in lces_items:
+        if not isinstance(item, Mapping):
+            continue
+        st_u = str(item.get("status") or item.get("venue_status") or "").strip().upper()
+        if st_u not in allowed_statuses:
+            continue
+        for tk in EXEC_EVENT_TS_KEYS:
+            if item.get(tk) is not None:
+                ts_v = _bounded(item.get(tk))
+                if ts_v > 0.0:
+                    if ts_v > latest:
+                        latest = ts_v
+                    break
+    return latest
 
 
 def evaluate_trade_plan_status(
@@ -1398,7 +1487,10 @@ def evaluate_open_order_front_run_rr(
 
 
 __all__ = [
+    "CONFIRMED_FILL_EXEC_STATUSES",
+    "EXEC_EVENT_TS_KEYS",
     "TERMINAL_TRADE_PLAN_STATUSES",
+    "WAKEUP_EXEC_EVENT_STATUSES",
     "_attach_intent_age_fields",
     "_filter_intents_by_scope",
     "_is_open_resting_detail",
@@ -1410,7 +1502,9 @@ __all__ = [
     "evaluate_trade_plan_path_status",
     "evaluate_trade_plan_status",
     "extract_frozen_trade_plan_status",
+    "extract_latest_execution_event_ts",
     "match_open_order_resting_plan",
+    "normalize_recent_order_entry_key",
     "resolve_symbol_price_bars",
     "summarize_active_ai_trade_plans",
     "summarize_recent_ai_intents",

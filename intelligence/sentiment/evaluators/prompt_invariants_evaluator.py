@@ -37,6 +37,7 @@ from providers.ai_survival_guard import (
     match_filled_intent_rows_lifo_in_window,
 )
 from providers.intent_state import extract_intent_side
+from providers.intent_telemetry import extract_latest_execution_event_ts
 from providers.venue_metadata import ProviderVenueMetadataMixin
 
 _NAV_LINE_RE = re.compile(
@@ -1445,40 +1446,7 @@ def extract_temporal_invariant_anchor(snapshot: Any) -> dict[str, Any]:
                 entry["peak_px"] = pk_v
             positions[f"{ven}:{sym}"] = entry
 
-    latest_fill_ts = 0.0
-    rec_orders = ps.get("recent_orders")
-    if isinstance(rec_orders, Mapping):
-        for r_info in rec_orders.values():
-            if not isinstance(r_info, Mapping):
-                continue
-            for leg_k in ("last_buy", "last_sell"):
-                leg = r_info.get(leg_k)
-                if isinstance(leg, Mapping):
-                    lts = normalize_epoch_sec(
-                        leg.get("ts_ms") if leg.get("ts_ms") is not None else leg.get("ts"),
-                        default=0.0,
-                        allow_iso=True,
-                    ) or 0.0
-                    if lts > latest_fill_ts:
-                        latest_fill_ts = lts
-    raw_lces = ps.get("last_cycle_execution_status")
-    lces_items = (
-        raw_lces
-        if isinstance(raw_lces, Sequence) and not isinstance(raw_lces, (str, bytes))
-        else ([raw_lces] if isinstance(raw_lces, Mapping) else ())
-    )
-    for item in lces_items:
-        if not isinstance(item, Mapping):
-            continue
-        st_u = str(item.get("status") or item.get("venue_status") or "").strip().upper()
-        if st_u not in ("FILLED", "PARTIALLY_FILLED"):
-            continue
-        for tk in ("filled_ts", "executed_ts", "ts_ms", "ts"):
-            if item.get(tk) is not None:
-                lts = normalize_epoch_sec(item.get(tk), default=0.0, allow_iso=True) or 0.0
-                if lts > latest_fill_ts:
-                    latest_fill_ts = lts
-                break
+    latest_fill_ts = extract_latest_execution_event_ts(ps, include_rejections=False)
 
     out: dict[str, Any] = {
         "ts": round(ts_s, 3),
