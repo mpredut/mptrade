@@ -1117,7 +1117,7 @@ def evaluate_trade_plan_path_status(
             if (bar := _extract_price_bar_ts_hi_lo(row)) is not None:
                 parsed.append(bar)
         parsed.sort(key=lambda b: b[0])
-        if parsed:
+        if parsed and not (start_ts > 0.0 and (start_ts - parsed[-1][0]) > max(3600.0, close_sec * 4.0)):
             spot_close_min = close_sec / 60.0
         prev_ts: Optional[float] = None
         bucket: Optional[tuple[int, float, bool]] = None  # (clock bucket, its last price, that row ends the bucket)

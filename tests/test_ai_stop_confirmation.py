@@ -89,6 +89,9 @@ def test_a_wick_through_the_stop_leaves_the_plan_active_until_a_bar_closes_beyon
     assert _status([], 151.80, **close15) == "INVALIDATED"
     # Rows from before the fill are not the plan's path
     assert _status([_bar(-6 * 3600.0, 150.0, 151.0, 149.0), _bar(-6 * 3600.0 + 900.0, 150.5, 151.0, 150.0)], 158.0, **close15) == "ACTIVE"
+    # Dead/stale bar cache (>1h older than fill) must fall back to spot so it never hides a stop
+    dead_bars = [_bar(-5 * 86400.0, 160.0, 161.0, 159.0)]
+    assert _status(dead_bars, 151.80, **close15) == "INVALIDATED"
 
 
 def test_closed_bar_rule_is_symmetric_and_leaves_resting_plans_on_a_touch():

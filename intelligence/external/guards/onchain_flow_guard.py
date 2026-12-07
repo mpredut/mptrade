@@ -9,7 +9,15 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional
 
-from botcore import clean_scale, obj_attr, resolve_now_ts, safe_float, safe_nonneg_float, safe_pos_float
+from botcore import (
+    _parse_bool_flag,
+    clean_scale,
+    obj_attr,
+    resolve_now_ts,
+    safe_float,
+    safe_nonneg_float,
+    safe_pos_float,
+)
 from intelligence.external.collectors.onchain_flow_collector import (
     OnChainFlowCollector,
     resolve_onchain_flow_max_stale_sec,
@@ -80,7 +88,9 @@ class OnChainFlowGuard(OrderGuardEvaluatorBase):
 
         # Single SSOT freshness contract: stale or future-skewed snapshots fail open deterministically.
         snap_ts = safe_float(obj_attr(snap, "ts"), default=None)
-        if snap_ts is not None and not is_onchain_snapshot_fresh(snap, eff_now, self.max_stale_sec):
+        snap_gate = snap.get("decision_gate") if isinstance(snap, Mapping) and isinstance(snap.get("decision_gate"), Mapping) else {}
+        marked_stale = _parse_bool_flag(obj_attr(snap, "is_stale"), False) or _parse_bool_flag(snap_gate.get("is_stale"), False)
+        if marked_stale or (snap_ts is not None and not is_onchain_snapshot_fresh(snap, eff_now, self.max_stale_sec)):
             return GuardDecision.allow(
                 guard_name=self.cls_name,
                 reason="stale_onchain_eval_snapshot",

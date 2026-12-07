@@ -468,3 +468,31 @@ def test_p1_output_dedupe_confirmation_freshness_and_threshold_ssot():
         "BTCUSDC", "BUY", snapshot=ev_conf_300, now=now_ts
     )
     assert dec_raised_all.allowed is True and dec_raised_all.brake_action == BrakeAction.NONE
+
+    # 5. Dict explicitly marked is_stale=True fails open even without a `ts` key
+    dec_no_ts_stale = OnChainFlowGuard(whale_critical_btc=250.0).check(
+        "BTCUSDC", "BUY", snapshot={"decision_gate": {"is_stale": True}, "whale_to_exchange_24h_btc": 300.0}, now=now_ts
+    )
+    assert dec_no_ts_stale.allowed is True and dec_no_ts_stale.reason == "stale_onchain_eval_snapshot"
+
+    # 6. Dormant unchanged watched whale skips redundant /txs poll while preserving in-window prev movements
+    tx_calls: list[str] = []
+
+    def _fake_esplora_dormant(_cfg, path):
+        if path.endswith("/txs"):
+            tx_calls.append(path)
+            return []
+        if path == "/mempool":
+            return {"count": 1000, "vsize": 1_000_000}
+        if path == "/v1/fees/recommended":
+            return {"fastestFee": 5, "halfHourFee": 4}
+        return {"chain_stats": {"funded_txo_sum": int(200 * 1e8), "spent_txo_sum": 0, "tx_count": 2}, "mempool_stats": {}}
+
+    prev_collect = {
+        "wallets": payload["wallets"],
+        "movements_24h": payload["movements_24h"],
+    }
+    with patch.object(feed, "_esplora_json", side_effect=_fake_esplora_dormant), patch("time.sleep"):
+        p_dormant, _st_d, _cnt_d, _err_d = feed._fetch_impl(cfg, now_ts + 600.0, prev_collect, wl)
+    assert tx_calls == []
+    assert len([m for m in p_dormant["movements_24h"] if m.get("dest_is_exchange")]) == 1

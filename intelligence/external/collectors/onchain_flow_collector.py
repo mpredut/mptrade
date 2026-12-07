@@ -388,6 +388,25 @@ class EsploraWalletFeed(OnChainFeedBase):
             for w in (prev_collect.get("wallets") or [])
             if isinstance(w, Mapping)
         }
+        cutoff_prev = now_ts - cfg.whale_lookback_hours * 3600.0
+        prev_mvs_by_addr: Dict[str, list[Dict[str, Any]]] = {}
+        for pmv in prev_collect.get("movements_24h") or ():
+            if not isinstance(pmv, Mapping):
+                continue
+            if (safe_float(pmv.get("tx_ts"), 0.0) or 0.0) < cutoff_prev:
+                continue
+            touched: set[str] = set()
+            if sa := str(pmv.get("source_address") or "").strip():
+                touched.add(sa)
+            if isinstance(pmv.get("source_addresses"), (list, tuple)):
+                for sa2 in pmv["source_addresses"]:
+                    if s2 := str(sa2 or "").strip():
+                        touched.add(s2)
+            if da := str(pmv.get("dest_address") or "").strip():
+                touched.add(da)
+            for t_addr in touched:
+                prev_mvs_by_addr.setdefault(t_addr, []).append(dict(pmv))
+
         exchange_map = {str(w["address"]): w for w in active if w.get("category") in ("exchange_cold", "exchange_hot")}
         wallets_out: list[Dict[str, Any]] = []
         movements: list[Dict[str, Any]] = []
@@ -405,10 +424,12 @@ class EsploraWalletFeed(OnChainFeedBase):
 
                 prev_w = prev_by_addr.get(addr)
                 if prev_w is not None:
-                    prev_tot = (safe_float(prev_w.get("confirmed_btc"), 0.0) or 0.0) + (safe_float(prev_w.get("unconfirmed_btc"), 0.0) or 0.0)
+                    prev_unconf = safe_float(prev_w.get("unconfirmed_btc"), 0.0) or 0.0
+                    prev_tot = (safe_float(prev_w.get("confirmed_btc"), 0.0) or 0.0) + prev_unconf
                     delta_btc = round((conf + unconf) - prev_tot, 8)
                     delta_tx = tx_cnt - (safe_int(prev_w.get("tx_count"), 0) or 0)
                 else:
+                    prev_unconf = 0.0
                     delta_btc, delta_tx = 0.0, 0
 
                 wallets_out.append({
@@ -424,8 +445,21 @@ class EsploraWalletFeed(OnChainFeedBase):
                     "ts": now_ts,
                 })
 
+                prev_addr_mvs = prev_mvs_by_addr.get(addr) or []
+                has_unconf_prev = any(m.get("confirmed") is False for m in prev_addr_mvs)
+                addr_unchanged_dormant = (
+                    prev_w is not None
+                    and delta_tx == 0
+                    and delta_btc == 0.0
+                    and unconf == 0.0
+                    and prev_unconf == 0.0
+                    and not has_unconf_prev
+                )
                 if cat in ("satoshi_whale", "custom_whale") or abs(unconf) >= cfg.whale_min_inbound_log_btc:
-                    movements.extend(self._inspect_txs(cfg, addr, cat, str(item.get("label", "")), exchange_map, now_ts))
+                    if addr_unchanged_dormant:
+                        movements.extend(prev_addr_mvs)
+                    else:
+                        movements.extend(self._inspect_txs(cfg, addr, cat, str(item.get("label", "")), exchange_map, now_ts))
                 time.sleep(cfg.esplora_pacing_sec)
             except Exception as exc:
                 errors.append(f"{item.get('label', addr[:10])}: {exc}")

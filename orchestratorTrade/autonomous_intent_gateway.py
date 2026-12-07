@@ -65,6 +65,7 @@ from cachepaths import (
     CACHE_CURRENT_PRICE_FILENAME,
     CACHE_LONG_HORIZON_FILENAME,
     cache_ohlc_24h_filename,
+    cache_symbol_variants,
     clean_symbol_key,
     cycle_state_filename,
     is_equity_venue_or_suffix,
@@ -855,8 +856,10 @@ class AutonomousIntentGateway:
     def _load_price_bars_for_scorecard(
         self,
         intents_data: Sequence[Mapping[str, Any]],
+        *,
+        now_ts: Optional[float] = None,
     ) -> Optional[Dict[str, List[Any]]]:
-        """Load cached 24h 5m OHLC bars for symbols with open BUY intents so closed-bar invalidation matches snapshot."""
+        """Load fresh cached 24h 5m OHLC bars for open BUY intents so closed-bar invalidation matches snapshot."""
         if not self.cache_dir:
             return None
         syms: set[str] = set()
@@ -869,17 +872,26 @@ class AutonomousIntentGateway:
                 syms.add(sym_s)
         if not syms:
             return None
+        eff_now = resolve_now_ts(now_ts)
         bars_by_sym: Dict[str, List[Any]] = {}
         for sym_s in syms:
-            try:
-                p = resolve_cachedb_filepath(os.path.join(self.cache_dir, cache_ohlc_24h_filename(sym_s)))
-                if p and cachedb_exists(p, include_previous=True):
+            cands = [sym_s, *(c for c in cache_symbol_variants(sym_s) if c != sym_s)]
+            for cand in cands:
+                try:
+                    p = resolve_cachedb_filepath(os.path.join(self.cache_dir, cache_ohlc_24h_filename(cand)))
+                    if not (p and cachedb_exists(p, include_previous=True)):
+                        continue
                     doc = read_json_dict(p, default=None, recover_previous=True)
                     pts = doc.get("points") if isinstance(doc, Mapping) else None
-                    if isinstance(pts, list) and pts:
-                        bars_by_sym[sym_s] = pts
-            except Exception:
-                continue
+                    if not (isinstance(pts, list) and pts):
+                        continue
+                    doc_ts = extract_timestamp_s(doc)
+                    if doc_ts is not None and (eff_now - doc_ts) > 3600.0:
+                        continue
+                    bars_by_sym[sym_s] = pts
+                    break
+                except Exception:
+                    continue
         return bars_by_sym or None
 
     def _load_tradable_positions_for_scorecard(self) -> Optional[List[Dict[str, Any]]]:
@@ -1715,7 +1727,7 @@ class AutonomousIntentGateway:
                 getattr(self, "cache_dir", None), now_ts=now_ts
             )
             sc_positions = self._load_tradable_positions_for_scorecard()
-            sc_bars = self._load_price_bars_for_scorecard(all_intents) if plan_close_min > 0.0 else None
+            sc_bars = self._load_price_bars_for_scorecard(all_intents, now_ts=now_ts) if plan_close_min > 0.0 else None
             scorecard = evaluate_ai_decision_scorecard(
                 all_intents,
                 now_ts=now_ts,
