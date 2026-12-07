@@ -795,7 +795,7 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
         )
         try:
             if not _parse_bool_flag(force, False):
-                existing = self.onchain_flow_collector.fetch(allow_network=False)
+                existing = self.onchain_flow_collector.fetch(now=eff_now, allow_network=False)
                 if existing is not None and is_cache_fresh(existing.ts, eff_now, ttl_sec=fresh_guard):
                     return True
             collect_doc, eval_snap = self.onchain_flow_collector.run_once(now_ts=eff_now)

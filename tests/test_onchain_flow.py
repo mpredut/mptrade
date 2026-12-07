@@ -223,3 +223,98 @@ def test_globaltelemetry_collector_onchain_flow_wiring_and_fresh_guard(tmp_path)
         # Explicit force=True bypasses fresh guard
         assert gtc.update_onchain_flow(force=True, now=now_ts + 30.0) is True
         assert calls["n"] == 2
+
+
+def test_guard_probe_parity_equity_skip_and_stale_fail_open(tmp_path):
+    """GI_ONCHAIN matches order_guard 1:1 in guard_probe_collector, skips equities, and fails open when stale."""
+    from intelligence.sentiment.collectors.guard_probe_collector import (
+        format_guard_advisory_line,
+        probe_deterministic_guards,
+        summarize_symbol_guard_advisories,
+    )
+
+    now_ts = 1796670000.0
+    cfg = load_onchain_flow_ssot_config()
+    high_doc = {
+        "schema_version": "1.0",
+        "collected_ts": now_ts,
+        "collected_utc": "2026-12-07T16:00:00Z",
+        "asset": "BTC",
+        "exchange_flows_daily": _synthetic_daily_flows(35, high_end=True),
+        "movements_24h": [],
+        "stablecoin_liquidity": {"stable_d7d_usd": 1e9, "stable_d24h_usd": 1e8},
+        "mempool": {"fastest_fee_sat_vb": 5, "vsize_mb": 1.0},
+    }
+    high_snap = OnChainFlowEvaluator.evaluate(high_doc, cfg, now_ts=now_ts)
+    clear_doc = dict(high_doc, exchange_flows_daily=_synthetic_daily_flows(35, high_end=False))
+    clear_snap = OnChainFlowEvaluator.evaluate(clear_doc, cfg, now_ts=now_ts)
+
+    margins_enf = make_test_margins(
+        disable_external_pillars=True,
+        intelligence_guards_mode="enforce",
+        external_guard_mode="enforce",
+        onchain_flow_guard_mode="enforce",
+        shadow_notify=0,
+    )
+
+    # 1. Clear on-chain state -> zero flags (0 noise)
+    p_clear = probe_deterministic_guards(
+        "BTCUSDC", "BUY", 47000.0, venue="binance", margins=margins_enf,
+        onchain_snapshot=clear_snap, now_ts=now_ts, allow_disk_cache=False,
+    )
+    assert p_clear["overall"] == "OK" and p_clear["flags"] == [] and p_clear["suggested_scale"] == 1.0
+
+    # 2. High inflow on crypto BUY -> SCALE(0.25x):GI_ONCHAIN; SELL & equities stay clean
+    p_high = probe_deterministic_guards(
+        "BTCUSDC", "BUY", 47000.0, venue="binance", margins=margins_enf,
+        onchain_snapshot=high_snap, now_ts=now_ts, allow_disk_cache=False,
+    )
+    assert p_high["overall"] == "SCALE" and abs(p_high["suggested_scale"] - 0.25) < 1e-6
+    assert [f["guard"] for f in p_high["flags"]] == ["GI_ONCHAIN"]
+
+    p_sell = probe_deterministic_guards(
+        "BTCUSDC", "SELL", 47000.0, venue="binance", margins=margins_enf,
+        onchain_snapshot=high_snap, now_ts=now_ts, allow_disk_cache=False,
+    )
+    assert p_sell["overall"] == "OK" and p_sell["flags"] == []
+
+    p_eq = probe_deterministic_guards(
+        "NVDA_US_EQ", "BUY", 150.0, venue="t212", margins=margins_enf,
+        onchain_snapshot=high_snap, now_ts=now_ts, allow_disk_cache=False,
+    )
+    assert p_eq["overall"] == "OK" and p_eq["flags"] == []
+
+    # 3. summarize_symbol_guard_advisories formats GI_ONCHAIN for flagged crypto BUY only
+    adv = summarize_symbol_guard_advisories(
+        tradable_positions=[{"venue": "binance", "symbol": "BTCUSDC", "price": 47000.0}],
+        prices_and_trends={},
+        microstructure={},
+        recent_orders={},
+        geopolitical_threat=None,
+        now_ts=now_ts,
+        margins=margins_enf,
+        scope="crypto",
+        onchain_snapshot=high_snap,
+    )
+    assert len(adv) == 1
+    assert "SCALE(0.25x):GI_ONCHAIN" in format_guard_advisory_line(adv[0])
+
+    # 4. external_order_guard skips equities and fails open on stale onchain_flow_eval.json
+    col = OnChainFlowCollector(start_sync=False, cachedb_dir=str(tmp_path / "cachedb"), statedb_dir=str(tmp_path / "statedb"))
+    atomic_write_json(col.eval_path, high_snap.to_dict())
+    with patch.object(external_order_guard, "get_onchain_flow_collector", return_value=col):
+        ok_eq, _rsn_eq, sc_eq = external_order_guard.check_external_order_guards(
+            "NVDA_US_EQ", "BUY", 150.0, margins=margins_enf, now=now_ts
+        )
+        assert ok_eq is True and sc_eq == 1.0
+
+        ok_tok, _rsn_tok, sc_tok = external_order_guard.check_external_order_guards(
+            "SPCXxUSD", "BUY", 120.0, margins=margins_enf, now=now_ts
+        )
+        assert ok_tok is True and sc_tok == 1.0
+
+        # Stale snapshot (> 1800s old) -> passive fetch returns None -> fail-open (1.0)
+        ok_stale, _rsn_stale, sc_stale = external_order_guard.check_external_order_guards(
+            "BTCUSDC", "BUY", 47000.0, margins=margins_enf, now=now_ts + 3600.0
+        )
+        assert ok_stale is True and sc_stale == 1.0

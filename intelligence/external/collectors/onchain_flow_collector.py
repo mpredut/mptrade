@@ -27,6 +27,7 @@ if _ROOT not in sys.path:
 from botcore import (
     LazyPluginRegistryFactory,
     clean_scalar_str,
+    is_cache_fresh,
     load_ini_config,
     parse_ratio_or_pct,
     resolve_now_ts,
@@ -501,6 +502,7 @@ class OnChainFlowCollector:
         self.cachedb_dir = cachedb_dir
         self.conf_path = conf_path
         self.margins = margins
+        self._max_stale_sec: Optional[float] = None
         self.collect_path = (
             os.path.join(cachedb_dir, "telemetry", CACHE_ONCHAIN_FLOW_COLLECT_FILENAME)
             if cachedb_dir
@@ -517,12 +519,23 @@ class OnChainFlowCollector:
             else str(resolve_statedb_filepath(state_path(ONCHAIN_WATCHLIST_STATE_FILENAME)))
         )
 
+    def _resolve_max_stale_sec(self) -> float:
+        if self._max_stale_sec is None:
+            try:
+                self._max_stale_sec = load_onchain_flow_ssot_config(
+                    conf_path=self.conf_path, margins=self.margins
+                ).max_stale_sec
+            except Exception:
+                self._max_stale_sec = 1800.0
+        return self._max_stale_sec
+
     def fetch(
         self,
         symbol: str = "BTCUSDC",
         *,
         now: Optional[float] = None,
         allow_network: bool = False,
+        allow_stale: bool = False,
     ) -> Optional[OnChainFlowEvalSnapshot]:
         """Passive read-only consumer entrypoint for external_order_guard.py (0 ms, repair_files=False)."""
         if allow_network:
@@ -531,11 +544,14 @@ class OnChainFlowCollector:
         raw = read_json_dict(self.eval_path, default=None, recover_previous=True, repair_files=False)
         if not isinstance(raw, Mapping):
             return None
-        return OnChainFlowEvalSnapshot.from_dict(raw)
+        snap = OnChainFlowEvalSnapshot.from_dict(raw)
+        if not allow_stale and not is_cache_fresh(snap.ts, resolve_now_ts(now), self._resolve_max_stale_sec()):
+            return None
+        return snap
 
     def read_brief_signal(self, *, now: Optional[float] = None) -> Dict[str, Any]:
         cfg = load_onchain_flow_ssot_config(conf_path=self.conf_path, margins=self.margins)
-        snap = self.fetch(allow_network=False)
+        snap = self.fetch(allow_network=False, allow_stale=True)
         return format_brief_onchain_signal(snap, now_ts=resolve_now_ts(now), max_age_sec=cfg.max_stale_sec)
 
     def run_once(self, *, now_ts: Optional[float] = None) -> Tuple[Dict[str, Any], OnChainFlowEvalSnapshot]:

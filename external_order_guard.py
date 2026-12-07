@@ -25,7 +25,7 @@ from botcore import (
     safe_float,
     safe_pos_float,
 )
-from cachepaths import clean_symbol_key
+from cachepaths import clean_symbol_key, is_equity_venue_or_suffix
 from guard_hierarchy import (
     GUARD_REGISTRY,
     _load_margins,
@@ -35,6 +35,7 @@ from guard_hierarchy import (
     resolve_cascaded_guard_mode,
     resolve_effective_bypass_guards,
 )
+from instrument_registry import resolve_symbol_identity
 from intelligence.external.collectors.base_collector import (
     _READONLY_COLLECTOR_SINGLETONS,
     get_derivatives_collector,
@@ -234,8 +235,11 @@ def check_external_order_guards(
     )) is not None:
         return veto
 
-    # 4. GI_ONCHAIN: Bitcoin On-Chain Exchange-Inflow & Whale Liquidation Guard (0 ms cachedb read)
-    if "onchain_flow_guard_mode" in m and (veto := _eval_ext_guard(
+    # 4. GI_ONCHAIN: Bitcoin On-Chain Exchange-Inflow & Whale Liquidation Guard (crypto-only, 0 ms cachedb read)
+    is_tok_or_eq = bool(
+        resolve_symbol_identity(symbol).is_tokenized_equity or is_equity_venue_or_suffix(symbol, "")
+    )
+    if not is_tok_or_eq and "onchain_flow_guard_mode" in m and (veto := _eval_ext_guard(
         "onchain_flow_guard_mode", "GI_ONCHAIN", get_onchain_flow_collector,
         lambda: ofg.OnChainFlowGuard(
             inflow_elevated_z=m["onchain_inflow_elevated_z"],

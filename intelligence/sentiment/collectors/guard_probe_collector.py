@@ -1,7 +1,7 @@
 """Pure read-only advisory probe of deterministic order guards (0 ms, zero LLM, zero ntfy).
 
 Allows the autonomous AI executor to inspect what deterministic bot guards (G_PROF, G_QLIMIT2,
-GI_WHALE, GI_OBOOK, GI_FUNDING, GLLM3) would decide for a candidate order without blocking
+GI_WHALE, GI_OBOOK, GI_FUNDING, GI_ONCHAIN, GLLM3) would decide for a candidate order without blocking
 execution or emitting side-effect alerts, so the AI can consciously heed or override them.
 """
 from __future__ import annotations
@@ -32,10 +32,12 @@ from guard_hierarchy import _load_margins, is_intelligence_master_off, validate_
 from instrument_registry import casefold_get, resolve_symbol_identity
 from intelligence.external.collectors.base_collector import (
     get_derivatives_collector,
+    get_onchain_flow_collector,
     get_orderbook_collector,
     get_whale_collector,
 )
 from intelligence.external.guards.funding_crowding_guard import FundingCrowdingGuard
+from intelligence.external.guards.onchain_flow_guard import OnChainFlowGuard
 from intelligence.external.guards.orderbook_wall_guard import OrderbookWallGuard
 from intelligence.external.guards.whale_divergence_guard import WhaleDivergenceGuard
 from intelligence.internal.guards.exhaustion_guard import WeibullExhaustionGuard
@@ -163,6 +165,7 @@ def probe_deterministic_guards(
     microstructure_entry: Optional[Mapping[str, Any]] = None,
     price_info: Optional[Mapping[str, Any]] = None,
     geopolitical_assessment: Optional[Any] = None,
+    onchain_snapshot: Optional[Any] = None,
     opposite_fill_px: Optional[float] = None,
     price_history: Optional[list[tuple[float, float]]] = None,
     now_ts: Optional[float] = None,
@@ -170,7 +173,7 @@ def probe_deterministic_guards(
 ) -> dict[str, Any]:
     """Dry-run local deterministic guards (0 ms, no LLM, no ntfy) and return all advisory flags.
 
-    Evaluates G_PROF, G_QLIMIT2 (Parabolic + Weibull), GI_WHALE, GI_OBOOK, GI_FUNDING, and GLLM3.
+    Evaluates G_PROF, G_QLIMIT2 (Parabolic + Weibull), GI_WHALE, GI_OBOOK, GI_FUNDING, GI_ONCHAIN, and GLLM3.
     """
     side_u = normalize_side(side)
     sym_s = clean_scalar_str(symbol) or ""
@@ -364,6 +367,28 @@ def probe_deterministic_guards(
             except Exception:
                 pass
 
+    if ext_enabled and not is_tok_or_eq and _mode_enabled(m, "onchain_flow_guard_mode"):
+        oc_snap: Any = onchain_snapshot
+        if oc_snap is None and allow_disk_cache:
+            try:
+                oc_snap = fetch_guard_snapshot(get_onchain_flow_collector(), sym_s, now=eff_now, allow_network=False)
+            except Exception:
+                oc_snap = None
+        if oc_snap is not None and _is_snapshot_fresh(oc_snap, ("ts", "collected_ts"), eff_now, 1800.0):
+            try:
+                oc_guard = OnChainFlowGuard(
+                    inflow_elevated_z=safe_pos_float(m.get("onchain_inflow_elevated_z"), default=1.0) or 1.0,
+                    inflow_high_z=safe_pos_float(m.get("onchain_inflow_high_z"), default=2.0) or 2.0,
+                    inflow_elevated_scale=clean_scale(m.get("onchain_inflow_elevated_scale"), default=0.50, min_positive=True),
+                    inflow_high_scale=clean_scale(m.get("onchain_inflow_high_scale"), default=0.25, min_positive=True),
+                    whale_warn_btc=safe_pos_float(m.get("onchain_whale_warn_btc"), default=50.0) or 50.0,
+                    whale_critical_btc=safe_pos_float(m.get("onchain_whale_critical_btc"), default=250.0) or 250.0,
+                )
+                oc_dec = oc_guard.check(sym_s, side_u, snapshot=oc_snap, now=eff_now)
+                min_scale = min(min_scale, _record_decision_flag(flags, "GI_ONCHAIN", oc_dec, "onchain_flow"))
+            except Exception:
+                pass
+
     # 4. GLLM3: Cached Geopolitical Shock Shield (0 ms local cache)
     if intel_master_on and _mode_enabled(m, "geopolitical_guard_mode"):
         geo_assess = geopolitical_assessment
@@ -398,6 +423,7 @@ def summarize_symbol_guard_advisories(
     now_ts: Optional[float] = None,
     margins: Optional[Mapping[str, Any]] = None,
     scope: str = "all",
+    onchain_snapshot: Optional[Any] = None,
 ) -> list[dict[str, Any]]:
     """Build compact non-blocking deterministic guard probe summaries ONLY for flagged symbols in scope."""
     if not isinstance(tradable_positions, list) or not tradable_positions:
@@ -444,6 +470,7 @@ def summarize_symbol_guard_advisories(
                 microstructure_entry=minfo,
                 price_info=pinfo,
                 geopolitical_assessment=geopolitical_threat,
+                onchain_snapshot=onchain_snapshot,
                 opposite_fill_px=opp_px,
                 now_ts=eff_now,
                 allow_disk_cache=False,
