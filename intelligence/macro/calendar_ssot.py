@@ -969,14 +969,17 @@ def resolve_macro_economic_calendar(
     next_code = upcoming[0][1] if upcoming else "NONE"
     next_in_min = round(upcoming[0][0], 1) if upcoming else None
     next_event_is_high_impact = bool(active_window_is_high_impact if active_window else (upcoming and upcoming[0][4]))
-    top_upcoming = [x[3] for x in upcoming[:3]]
+    n_top = 2 if active_window else 3  # An active window already holds the leading slot of the calendar line.
+    top_upcoming = [x[3] for x in upcoming[:n_top]]
     extra_today_added = 0
-    for d_min, w_code, _, w_str, w_conf in upcoming[3:]:
+    for d_min, w_code, _, w_str, w_conf in upcoming[n_top:]:
         if extra_today_added >= 2:
             break
         if w_conf and d_min <= 1440.0 and w_str not in top_upcoming and w_code in ("US_FOMC_FED_WINDOW", "CONFIRMED_MACRO_RELEASE"):
             top_upcoming.append(w_str)
             extra_today_added += 1
+    if active_window:  # Bounded line: a confirmed release replaces the last routine transition instead of extending the list.
+        top_upcoming = top_upcoming[: n_top - extra_today_added] + top_upcoming[n_top:]
 
     pre_event_risk_window, pre_event_risk_reason = _evaluate_pre_event_risk_window(merged_events, earnings_today)
     cal_source = (

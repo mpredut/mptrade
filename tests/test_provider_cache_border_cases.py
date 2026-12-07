@@ -3403,7 +3403,7 @@ def test_wave20_llm_guard_audit_hl_fills_macro_news_xstock_and_spot_flags(tmp_pa
     )
     assert 'next_routine_session_window="US Regular Open"' in mc_out
     assert 'next_scheduled="CPI"' not in mc_out
-    assert "fomc_today=False" in mc_out
+    assert "fomc_today" not in mc_out
 
     # 6. kraken_xstock_watch.check_levels: "alerted_tp": "false" still triggers alert
     xw_alerts: list[dict[str, Any]] = []

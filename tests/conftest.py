@@ -795,6 +795,12 @@ class DummyTrailingAdapter:
         self.skip_sell_trends.append((sym, tr))
 
 
+# Longest rendering of the clock-driven macro calendar line in a bare supervisor prompt over a 400-day sweep: the
+# evening of a US market holiday with a long name (Martin Luther King Jr. Day, 2027-01-18 21:00 EET). Word-budget
+# tests pin the sensor clock here so their result does not depend on the hour the suite runs.
+PEAK_MACRO_CALENDAR_TS = 1800298800.0
+
+
 class DummyLlmClient:
     """Reusable deterministic ``LlmClient`` test stub recording calls and prompts."""
 

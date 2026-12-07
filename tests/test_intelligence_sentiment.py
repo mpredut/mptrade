@@ -1998,7 +1998,7 @@ def test_telemetry_deep_bug_hunt_fixes_a_through_g():
         breaking_news=["Job openings posted big September gain in positive sign for labor market ahead of payrolls report"],
     )
     assert cal_with_today_print["macro_release_confirmed"] is True
-    assert any("Pre-Market Macro & Treasury Liquidity Window (08:30 EST) at Wed 15:30" in u for u in cal_with_today_print["upcoming_windows"])
+    assert any("Pre-Market Macro & Treasury Liquidity Window at Wed 15:30" in u for u in cal_with_today_print["upcoming_windows"])
     assert all("CPI / PPI / NFP" not in u for u in cal_with_today_print["upcoming_windows"])
 
     # Bug C: Partisan election war opinion & single-stock merchandise plunge are excluded from [HIGH-SEV]

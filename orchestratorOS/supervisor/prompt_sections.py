@@ -421,16 +421,18 @@ def _format_macro_calendar_line(mc: Any) -> Optional[str]:
         mc_parts.append(f'next_us_market_holiday="{mc.get("upcoming_us_market_holiday")} tomorrow (US markets closed)"')
     if _parse_bool_flag(mc.get("active_release_window"), False) and mc.get("next_scheduled_event"):
         mc_parts.append(f'next_scheduled="{mc.get("next_scheduled_event")}"')
-    if mc.get("fomc_today") is not None:
-        mc_parts.append(f'fomc_today={bool(_parse_bool_flag(mc.get("fomc_today"), False))}')
-    if mc.get("next_fomc_date"):
+    if _parse_bool_flag(mc.get("fomc_today"), False):
+        mc_parts.append("fomc_today=True")
+    elif mc.get("next_fomc_date"):
         mc_parts.append(f'next_fomc_date="{mc.get("next_fomc_date")}"')
+    shown_events: List[str] = [str(mc.get("next_high_impact_event") or "").strip()]
     if mc.get("upcoming_windows"):
         up_wins = mc.get("upcoming_windows")
-        next_ev_s = str(mc.get("next_high_impact_event") or "").strip()
-        if isinstance(up_wins, list) and up_wins and str(up_wins[0] or "").strip() == next_ev_s:
+        if isinstance(up_wins, list) and up_wins and str(up_wins[0] or "").strip() == shown_events[0]:
             up_wins = up_wins[1:]
         if up_wins:
+            if isinstance(up_wins, list):
+                shown_events.extend(str(w) for w in up_wins)
             has_macro_in_upcoming = isinstance(up_wins, list) and any(
                 isinstance(w, str) and ("[HIGH]" in w or "[MEDIUM]" in w)
                 for w in up_wins
@@ -441,9 +443,11 @@ def _format_macro_calendar_line(mc: Any) -> Optional[str]:
         mc_parts.append(f'PRE_EVENT_RISK="{mc.get("pre_event_risk_reason")}"')
     if isinstance(conf_today := mc.get("confirmed_events_today"), list) and conf_today:
         ev_sums = [
-            str(ev.get("summary")).strip()
+            summ
             for ev in conf_today[:5]
-            if isinstance(ev, dict) and str(ev.get("summary") or "").strip()
+            if isinstance(ev, dict)
+            and (summ := str(ev.get("summary") or "").strip())
+            and not any(shown.startswith(summ) for shown in shown_events)  # Already listed above with its countdown.
         ]
         if ev_sums:
             mc_parts.append(f"confirmed_macro_today={ev_sums}")

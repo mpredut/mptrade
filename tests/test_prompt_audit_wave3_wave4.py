@@ -1,9 +1,11 @@
 """Regression tests for Prompt Audit Waves 3 & 4 (P2 behavioral/Delta-Gate/dedup/dust + P3 secondary prompts)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 import time
 
+from intelligence.macro.calendar_ssot import resolve_macro_economic_calendar
 from intelligence.macro.geopolitical_analyzer import GeopoliticalThreatAnalyzer
 from intelligence.sentiment.evaluators.prompt_invariants_evaluator import (
     audit_rendered_prompt_text,
@@ -34,13 +36,14 @@ from orchestratorOS.supervisor.crypto_executor_delta_gate import (
 from orchestratorOS.supervisor.prompt_formatters import build_supervisor_prompt
 from orchestratorOS.supervisor.prompt_sections import (
     _format_macro_and_news_section,
+    _format_macro_calendar_line,
     _format_portfolio_section,
     _format_recent_order_line,
     _format_venue_cycle_line,
 )
 
 
-from tests.conftest import DummyLlmClient
+from tests.conftest import PEAK_MACRO_CALENDAR_TS, DummyLlmClient
 
 
 def test_wave3_p2_1_prompt_reframing_tca_rubric_and_size_bounds():
@@ -84,14 +87,61 @@ def test_wave3_p2_1_prompt_reframing_tca_rubric_and_size_bounds():
     assert "ETH_Options" not in eq_cold.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
     assert "Skew_25d" not in eq_cold.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
 
-    # Header size & WARM/COLD ratio invariants
-    p_bare_cr = build_supervisor_prompt(SimpleNamespace(), logs, topic_spec("auto_cryptotrade_executor"))
+    # Header size & WARM/COLD ratio invariants. The bare prompt carries one clock-driven line (the macro calendar),
+    # so the clock is pinned to its longest rendering instead of the hour the suite happens to run.
+    p_bare_cr = build_supervisor_prompt(
+        SimpleNamespace(evaluated_at_ts=PEAK_MACRO_CALENDAR_TS), logs, topic_spec("auto_cryptotrade_executor")
+    )
+    assert 'us_market_holiday="Martin Luther King Jr. Day (US markets closed)"' in p_bare_cr
     assert len(p_bare_cr) < 9000
     assert len(p_bare_cr.split()) < 1150
     for cold_t, warm_t in ((cr_cold, cr_warm), (eq_cold, eq_warm)):
         fp = cold_t.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
         cp = warm_t.split("LIVE TELEMETRY SNAPSHOT:", 1)[0]
         assert len(cp) < len(fp) * 0.35
+
+
+def test_macro_calendar_line_is_bounded_in_active_windows_and_lists_each_event_once():
+    """The clock-driven calendar line must fit the cold-prompt word budget at any hour, release days included."""
+
+    def line_at(year, month, day, hour_utc, minute):
+        mc = resolve_macro_economic_calendar(
+            now_ts=datetime(year, month, day, hour_utc, minute, tzinfo=timezone.utc).timestamp()
+        )
+        return mc, _format_macro_calendar_line(mc)
+
+    # Quiet hour (13:05 EET): the next window leads, two transitions follow, one FOMC field.
+    mc_quiet, ln_quiet = line_at(2026, 12, 7, 11, 5)
+    assert len(mc_quiet["upcoming_windows"]) == 3
+    assert "fomc_today" not in ln_quiet and 'next_fomc_date="2026-12-16"' in ln_quiet
+
+    # Active routine window (15:35 EET): it takes the leading slot, so two transitions follow, not three.
+    mc_active, ln_active = line_at(2026, 12, 7, 13, 35)
+    assert "5m ago \u2014 ACTIVE SESSION WINDOW" in ln_active
+    assert len(mc_active["upcoming_windows"]) == 2
+
+    # FOMC day inside an active window: the confirmed release replaces the last routine transition, listed once.
+    mc_fomc, ln_fomc = line_at(2026, 12, 16, 13, 35)
+    assert len(mc_fomc["upcoming_windows"]) == 2
+    assert mc_fomc["upcoming_windows"][-1] == "FOMC Rate Decision [HIGH] at 21:00 EET in 5h25m"
+    assert ln_fomc.count("FOMC Rate Decision") == 1
+    assert "fomc_today=True" in ln_fomc and "next_fomc_date" not in ln_fomc
+
+    # Eve of a tier-1 release (15:35 EET): tomorrow's release is kept, a routine transition gives way.
+    mc_eve, ln_eve = line_at(2026, 12, 22, 13, 35)
+    assert mc_eve["upcoming_windows"][-1] == "US Core PCE Price Index [HIGH] at Wed 15:30 EET in 23h55m"
+    assert len(mc_eve["upcoming_windows"]) == 2
+
+    # After the release, its confirmed_macro_today entry is the only mention and stays.
+    _mc_post, ln_post = line_at(2026, 12, 23, 15, 5)
+    assert "confirmed_macro_today=['US Core PCE Price Index [HIGH] at 15:30 EET']" in ln_post
+
+    # Longest rendering (pinned by the word-budget tests): a long holiday name in the session label and its note.
+    ln_peak = _format_macro_calendar_line(resolve_macro_economic_calendar(now_ts=PEAK_MACRO_CALENDAR_TS))
+    assert 'us_market_holiday="Martin Luther King Jr. Day (US markets closed)"' in ln_peak
+    assert len(ln_peak.split()) <= 75
+    for ln in (ln_quiet, ln_active, ln_fomc, ln_eve, ln_post):
+        assert len(ln.split()) <= len(ln_peak.split())
 
 
 def test_wave3_p2_1_delta_gate_xstock_and_illiquid_dust_throttling():

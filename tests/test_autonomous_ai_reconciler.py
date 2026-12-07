@@ -187,7 +187,7 @@ from providers.t212_provider import T212Provider
 from state_io import save_json_state
 from strategies.rtrade_pair import OrderTicket, anchored_exit_price
 from strategies.spot_engine import StratParams, Strategy
-from tests.conftest import DummyLlmClient
+from tests.conftest import PEAK_MACRO_CALENDAR_TS, DummyLlmClient
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from verify_tools import (
@@ -10120,8 +10120,9 @@ def test_proposal4a_structured_trade_plans_3c_memory_and_delta_gate_trigger():
     from providers.intent_telemetry import summarize_active_ai_trade_plans
 
     # 1. Prompt schema includes invalidation_px & target_px and stays within compression bounds
+    #    (clock pinned to the longest macro calendar line so the word budget does not depend on the hour of the run)
     p_full = build_supervisor_prompt(
-        SimpleNamespace(),
+        SimpleNamespace(evaluated_at_ts=PEAK_MACRO_CALENDAR_TS),
         LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0),
         topic_spec("auto_cryptotrade_executor"),
     )
