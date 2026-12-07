@@ -728,7 +728,7 @@ def _resolve_cycle_high_since(
     pos_age_ms = (eff_now_ms - eff_oldest_ms) if eff_oldest_ms > 0 else 0
     best_high = 0.0
     if isinstance(pt_entry, dict):
-        if pos_age_ms >= 24 * 3600 * 1000 or (allow_24h_fallback and pos_age_ms >= 12 * 3600 * 1000):
+        if pos_age_ms >= 24 * 3600 * 1000:
             h24 = safe_pos_float(pt_entry.get("high_24h"), default=0.0) or 0.0
             if h24 > best_high:
                 best_high = h24
@@ -736,11 +736,23 @@ def _resolve_cycle_high_since(
             h15 = safe_pos_float(pt_entry.get("high_15m"), default=0.0) or 0.0
             if h15 > best_high:
                 best_high = h15
+    arch_high = 0.0
     if callable(archive_high_resolver) and eff_oldest_ms > 0:
-        best_high = safe_nonneg_float(
-            archive_high_resolver(cands, eff_oldest_ms, best_high),
-            default=best_high,
-        ) or best_high
+        arch_high = safe_nonneg_float(
+            archive_high_resolver(cands, eff_oldest_ms, 0.0),
+            default=0.0,
+        ) or 0.0
+        if arch_high > best_high:
+            best_high = arch_high
+    if (
+        isinstance(pt_entry, dict)
+        and arch_high <= 0.0
+        and allow_24h_fallback
+        and 12 * 3600 * 1000 <= pos_age_ms < 24 * 3600 * 1000
+    ):
+        h24 = safe_pos_float(pt_entry.get("high_24h"), default=0.0) or 0.0
+        if h24 > best_high:
+            best_high = h24
     if memo is not None:
         memo[memo_k] = best_high
     return best_high
