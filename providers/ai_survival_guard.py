@@ -944,6 +944,43 @@ NON_OVERRIDABLE_GATE_REASONS: frozenset[str] = frozenset({"trend_deferred", "inv
 # Probe read failures (the gate read raised): fail closed on BUY (cannot bypass GT_S), while a SELL proceeds
 # under lane ``gate_read_failure`` instead of ``override`` so an exit is not trapped or mislabelled as a stop-loss.
 GATE_READ_FAILURE_REASONS: frozenset[str] = frozenset({"gate_unavailable"})
+# Gate refusals with a known passing price: a resting bid that misses by a hair is lowered onto that line.
+REPRICEABLE_GATE_REASONS: frozenset[str] = frozenset({"trend_deferred", "profit_guard"})
+
+
+def resolve_ai_gate_reprice(
+    *,
+    decision: str,
+    price: float,
+    gate_reason: Optional[str],
+    gate_pass_px: Optional[float],
+    confidence: float,
+    margin_pct: Optional[float],
+    invalidation_px: Optional[float] = None,
+    override_min_confidence: float = DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE,
+) -> Optional[float]:
+    """Pure: the lower limit price at which a near-miss resting AI BUY passes the gate that refused it, or None.
+
+    The bid moves only down and by less than the venue profit margin, so no gate is loosened, the plan's
+    R:R improves and the support the AI chose still holds; a refused intent otherwise costs a whole cycle.
+    A profit refusal at override confidence keeps its price (that lane is the AI's own call), a bid is never
+    moved to or under its ``invalidation_px``, and a larger miss stays refused with the passing price named.
+    """
+    px = safe_pos_float(price, default=None)
+    pass_px = safe_pos_float(gate_pass_px, default=None)
+    margin = safe_pos_float(margin_pct, default=None)
+    refusal = clean_scalar_str(gate_reason)
+    thr = safe_nonneg_float(override_min_confidence, default=DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE)
+    if normalize_side(decision) != "BUY" or px is None or pass_px is None or margin is None or thr <= 0.0:
+        return None
+    if refusal not in REPRICEABLE_GATE_REASONS:
+        return None
+    if refusal not in NON_OVERRIDABLE_GATE_REASONS and (safe_nonneg_float(confidence, default=0.0) or 0.0) >= thr:
+        return None
+    if not 0.0 < (px - pass_px) / px * 100.0 < margin:
+        return None
+    inv_px = safe_pos_float(invalidation_px, default=None)
+    return pass_px if inv_px is None or pass_px > inv_px else None
 
 
 def evaluate_ai_guard_lane(

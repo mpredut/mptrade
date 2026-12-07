@@ -1527,6 +1527,21 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         self.assertIsNone(order_guard.profit_gate_pass_price("BUY", 45950.0, order_guard.ProfitRefVerdict(False)))
         self.assertIsNone(order_guard.profit_gate_pass_price("BUY", 45000.0, order_guard.ProfitRefVerdict(True, 2.8, 1.15)))
 
+    def test_floor_price_to_tick_never_lands_above_the_price(self):
+        """Venue rounding is to nearest; a price computed to stay under a gate line must not be lifted over it."""
+        self._clear_state()
+        p = _FakeProvider(price=100.0)
+        inst = self._inst(p)
+        with patch.object(p, "round_price", side_effect=lambda _s, px: round(px, 2)), \
+                patch.object(p, "price_tick_size", return_value=0.01):
+            self.assertAlmostEqual(inst.floor_price_to_tick(45767.554), 45767.55)
+            self.assertAlmostEqual(inst.floor_price_to_tick(45767.556), 45767.55)
+            self.assertAlmostEqual(inst.floor_price_to_tick(45767.55), 45767.55)
+        with patch.object(p, "round_price", side_effect=lambda _s, px: round(px, 2)), \
+                patch.object(p, "price_tick_size", return_value=0.0):
+            self.assertIsNone(inst.floor_price_to_tick(45767.556))
+        self.assertIsNone(inst.floor_price_to_tick(0.0))
+
     def test_gt_s_respects_bypass_guards_and_sell_enforcement_policy(self):
         """GT_S honors bypass_guards ('GT_S' or 'all') and GT_S_ENFORCE_SELL policy in Instrument.place."""
         self._clear_state()

@@ -19,6 +19,7 @@ from providers.ai_survival_guard import (
     GATE_READ_FAILURE_REASONS,
     NON_OVERRIDABLE_GATE_REASONS,
     evaluate_ai_guard_lane,
+    resolve_ai_gate_reprice,
 )
 
 MARGINS = {"profit_release_diff_mult": 3.0, "profit_release_scale": 0.50}
@@ -71,6 +72,51 @@ def test_a_refused_buy_names_the_price_that_passes_rounded_down():
         decision="BUY", confidence=0.86, gate_reason=None, gate_pass_px=45767.55, **common
     )
     assert ok is True and rsn == "" and "gate_pass_px" not in metrics
+
+
+def test_a_near_miss_resting_bid_is_lowered_onto_the_gate_line():
+    """The refusals of 6-7 Dec: bids a hair over the line are moved down onto it instead of costing a cycle."""
+    common = dict(decision="BUY", margin_pct=1.15, override_min_confidence=0.92)
+    # BTC 45,950 against 45,767.55 and HYPE 61.25 against 61.216: under one margin away, so the line is used
+    assert resolve_ai_gate_reprice(
+        price=45950.0, gate_reason="profit_guard", gate_pass_px=45767.55, confidence=0.85, **common
+    ) == 45767.55
+    assert resolve_ai_gate_reprice(
+        price=61.25, gate_reason="profit_guard", gate_pass_px=61.216, confidence=0.86, invalidation_px=58.2, **common
+    ) == 61.216
+    # The short-trend gate has no override lane: a shallow resting bid moves whatever the confidence
+    assert resolve_ai_gate_reprice(
+        price=61.05, gate_reason="trend_deferred", gate_pass_px=60.9, confidence=0.95, **common
+    ) == 60.9
+    # A profit refusal at override confidence is the AI's own lane and keeps its price
+    assert resolve_ai_gate_reprice(
+        price=45950.0, gate_reason="profit_guard", gate_pass_px=45767.55, confidence=0.92, **common
+    ) is None
+    # A miss of one margin or more is another level: it stays refused (the refusal names the passing price)
+    assert resolve_ai_gate_reprice(
+        price=46400.0, gate_reason="profit_guard", gate_pass_px=45767.55, confidence=0.85, **common
+    ) is None
+    # Never up, never to or under the plan's invalidation, never for a SELL, an unreadable gate or disabled lanes
+    assert resolve_ai_gate_reprice(
+        price=45700.0, gate_reason="profit_guard", gate_pass_px=45767.55, confidence=0.85, **common
+    ) is None
+    assert resolve_ai_gate_reprice(
+        price=45950.0, gate_reason="profit_guard", gate_pass_px=45767.55, confidence=0.85, invalidation_px=45800.0, **common
+    ) is None
+    assert resolve_ai_gate_reprice(
+        price=45950.0, gate_reason="profit_guard", gate_pass_px=45767.55, confidence=0.85, **{**common, "decision": "SELL"}
+    ) is None
+    for reason in (None, "gate_unavailable", "invalid_order"):
+        assert resolve_ai_gate_reprice(
+            price=45950.0, gate_reason=reason, gate_pass_px=45767.55, confidence=0.85, **common
+        ) is None
+    for override in ({"margin_pct": None}, {"override_min_confidence": 0.0}):
+        assert resolve_ai_gate_reprice(
+            price=45950.0, gate_reason="profit_guard", gate_pass_px=45767.55, confidence=0.85, **{**common, **override}
+        ) is None
+    assert resolve_ai_gate_reprice(
+        price=45950.0, gate_reason="profit_guard", gate_pass_px=None, confidence=0.85, **common
+    ) is None
 
 
 @pytest.mark.parametrize("reason", sorted(NON_OVERRIDABLE_GATE_REASONS))

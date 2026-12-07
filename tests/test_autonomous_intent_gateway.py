@@ -7243,6 +7243,53 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "gate_unavailable" in rec["circuit_breaker_reason"]
 
 
+def test_gateway_lowers_a_near_miss_resting_bid_onto_the_gate_line(temp_workspace):
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+    inst = _make_mock_inst(price=50000.0, free_balance=5000.0, place_return={"orderId": "line_ord", "status": "NEW"})
+    line = 49426.0
+    inst.probe_entry_gates.side_effect = lambda _side, px, spot_price=None: None if px <= line else "profit_guard"
+    inst.entry_gate_pass_price.return_value = 49426.37
+    inst.floor_price_to_tick.return_value = line
+
+    def _run(intent):
+        with patch.object(gw, "_dispatch_notify", return_value=True):
+            return gw.process_intent(intent, instruments_map={"BTC": inst})
+
+    # 0.4% over the line at ordinary confidence: placed on the line in this cycle, every guard judging that price
+    rec = _run(_lane_intent("BUY", conf=0.88, px=49620.0))
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "guarded" and "guard_gate_reason" not in rec
+    assert rec["limit_price"] == line and rec["requested_price"] == line
+    assert rec["gate_repriced"] == "profit_guard:49620->49426"
+    inst.floor_price_to_tick.assert_called_once_with(49426.37)
+    assert inst.place.call_args.kwargs["price"] == pytest.approx(line)
+    inst.place.reset_mock()
+
+    # Very sure: the override lane is the AI's own call and keeps its price
+    rec = _run(_lane_intent("BUY", conf=0.93, px=49630.0))
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override" and "gate_repriced" not in rec
+    assert inst.place.call_args.kwargs["price"] == pytest.approx(49630.0)
+    inst.place.reset_mock()
+
+    # A miss of a margin or more, or a plan invalidated above the line, stays refused and names the passing price
+    for refused in (
+        _lane_intent("BUY", conf=0.88, px=50100.0),
+        _lane_intent("BUY", conf=0.88, px=49640.0, invalidation_px=49500.0),
+    ):
+        rec = _run(refused)
+        assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "gate_repriced" not in rec
+        assert rec["circuit_breaker_reason"].endswith("; passes at <=49426.3)")
+    # A venue grid with no price on the right side of the line: the AI's price stands and is refused
+    inst.floor_price_to_tick.return_value = 49427.0
+    rec = _run(_lane_intent("BUY", conf=0.88, px=49650.0))
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and rec["limit_price"] == 49650.0
+    inst.floor_price_to_tick.return_value = None
+    rec = _run(_lane_intent("BUY", conf=0.88, px=49660.0))
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and rec["limit_price"] == 49660.0
+    inst.place.assert_not_called()
+
+
 def test_ai_stop_loss_deferral_pure_entry_grace_and_sharp_fall():
     from providers.ai_survival_guard import KINEMATIC_WINDOW_MIN, evaluate_ai_stop_loss_deferral
 

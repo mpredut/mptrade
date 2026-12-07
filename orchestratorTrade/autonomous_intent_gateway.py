@@ -127,6 +127,7 @@ from providers.ai_survival_guard import (
     evaluate_ai_target_ev_guard,
     evaluate_ai_tokenized_equity_sell_guard,
     extract_live_prices_from_cache_payload,
+    resolve_ai_gate_reprice,
 )
 from providers.venue_metadata import ProviderVenueMetadataMixin
 from providers.nav_drawdown import (
@@ -615,6 +616,55 @@ class AutonomousIntentGateway:
         except Exception:
             return None
         return pass_px if isinstance(pass_px, float) and pass_px > 0.0 else None
+
+    def _resolve_live_spot_px(self, inst: Any, price: float, is_limit: bool) -> float:
+        """The live spot a LIMIT order is judged against; the order price when it is MARKET or the read fails."""
+        if is_limit:
+            try:
+                return safe_pos_float(self._get_live_price(inst), default=None) or price
+            except Exception:
+                pass
+        return price
+
+    def _reprice_near_miss_bid(
+        self, inst: Any, intent: Dict[str, Any], decision: str, symbol: str, venue: str, price: float, confidence: float,
+    ) -> float:
+        """Lower a resting AI BUY that misses a deterministic gate by less than the venue margin onto the passing line.
+
+        The line is floored to the venue tick and probed again, so only a price the gates pass replaces the
+        AI's; anything else keeps it and the refusal names the passing price for the next cycle.
+        """
+        if decision != "BUY" or not self._is_guard_lane_scope(symbol, venue):
+            return price
+        spot_px = self._resolve_live_spot_px(inst, price, True)
+        gate_reason = self._probe_ai_entry_gates(inst, decision, price, spot_px)
+        try:
+            margin_pct = get_margin_cfg(venue)
+        except Exception:
+            margin_pct = None
+        line_px = resolve_ai_gate_reprice(
+            decision=decision,
+            price=price,
+            gate_reason=gate_reason,
+            gate_pass_px=self._probe_ai_gate_pass_price(inst, decision, price, spot_px, gate_reason),
+            confidence=confidence,
+            margin_pct=margin_pct,
+            invalidation_px=intent.get("invalidation_px"),
+            override_min_confidence=getattr(self, "guard_override_min_confidence", DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE),
+        )
+        floor_px = getattr(inst, "floor_price_to_tick", None)
+        new_px = floor_px(line_px) if line_px is not None and callable(floor_px) else None
+        if not isinstance(new_px, float) or not 0.0 < new_px < price:
+            return price
+        if self._probe_ai_entry_gates(inst, decision, new_px, spot_px) is not None:
+            return price
+        logger.info(
+            "[LLM TRADER] Repriced BUY %s limit %.8g -> %.8g: the bid missed the %s gate by less than the venue margin.",
+            inst.symbol, price, new_px, gate_reason,
+        )
+        intent["gate_repriced"] = f"{gate_reason}:{price:.8g}->{new_px:.8g}"
+        intent["limit_price"] = intent["requested_price"] = new_px
+        return new_px
 
     def _probe_ai_entry_gates(self, inst: Any, decision: str, price: float, spot_price: float) -> Optional[str]:
         """Ask the instrument which deterministic gate (short trend, profit) would refuse this order; None = pass."""
@@ -1473,14 +1523,7 @@ class AutonomousIntentGateway:
             if not xs_allowed:
                 return _block(xs_reason, xs_metrics)
 
-        live_spot_px = price
-        if is_limit:
-            try:
-                fetched_spot = safe_pos_float(self._get_live_price(inst), default=None)
-                if fetched_spot is not None:
-                    live_spot_px = fetched_spot
-            except Exception:
-                pass
+        live_spot_px = self._resolve_live_spot_px(inst, price, is_limit)
 
         lanes_on = self._is_guard_lane_scope(symbol, venue)
         budget_on = self._is_risk_budget_enabled(decision, symbol, venue)
@@ -1805,6 +1848,8 @@ class AutonomousIntentGateway:
             return intent
         if resume_reconcile_cid and mode == "enforce" and reconcile_open_intent_by_client_id(inst, intent, now, log=logger):
             return intent
+        if is_limit and mode in ("enforce", "shadow"):
+            price = self._reprice_near_miss_bid(inst, intent, decision, symbol, venue, price, confidence)
 
         # Bot-order cancels come only from structured fields (cancel_bot_open_orders, cancel_order_ids) and the
         # insufficient-balance unlock rule; free-text thesis wording must never change broker calls.

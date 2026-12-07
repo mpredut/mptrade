@@ -1740,6 +1740,23 @@ class Instrument:
             return None
         return order_guard.profit_gate_pass_price("BUY", px, self._entry_profit_verdict("BUY", px, margin_pct))
 
+    def floor_price_to_tick(self, price: float) -> Optional[float]:
+        """The highest venue-valid price at or under ``price``; None when the venue grid yields none.
+
+        Venue rounding is to nearest, which can lift a price over the line it was computed to stay under.
+        A venue that exposes no rounding keeps ``price``.
+        """
+        px = safe_pos_float(price, default=None)
+        round_px = getattr(self._provider, "round_price", None)
+        if px is None or not callable(round_px):
+            return px
+        rounded = safe_pos_float(round_px(self.symbol, px), default=None)
+        if rounded is not None and rounded > px:
+            tick_fn = getattr(self._provider, "price_tick_size", None)
+            tick = safe_pos_float(tick_fn(self.symbol, reference_price=px), default=None) if callable(tick_fn) else None
+            rounded = safe_pos_float(round_px(self.symbol, rounded - tick), default=None) if tick is not None else None
+        return rounded if rounded is not None and rounded <= px else None
+
     def min_qty(self) -> float:
         """Return the venue minimum order quantity; ``0`` means no known minimum."""
         try:
