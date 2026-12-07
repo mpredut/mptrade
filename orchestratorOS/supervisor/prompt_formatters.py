@@ -1061,8 +1061,8 @@ def build_supervisor_prompt(
             ""
             if stateless_headless
             else (
-                "   - FULL READ ACCESS TO `cachedb/` & `statedb/` (`mptrade` workspace): Read `cachedb/` (`cachedb/account/`), "
-                "`statedb/orders/`, `logs/`, `providers.market_api`, and multi-year zoom via `verify_tools/chart_view.py`.\n"
+                "   - FULL READ ACCESS TO `cachedb/` & `statedb/` (`mptrade` workspace): Read `cachedb/account/`, "
+                "`statedb/orders/`, `logs/`, `providers.market_api`, `verify_tools/chart_view.py`.\n"
             )
         )
         xs_rubric_sfx = "/xStock" if xs_sell_guard_active else ""
@@ -1094,8 +1094,8 @@ def build_supervisor_prompt(
                 compact=False,
             )
             limit_px_hint = (
-                "Set numeric `limit_price` (`null` only for `MARKET`), "
-                "required numeric `invalidation_px` & `target_px` on BUY, optional `horizon_h`."
+                "Numeric `limit_price` (`null` only for `MARKET`), "
+                "required `invalidation_px` & `target_px` on BUY, optional `horizon_h`."
             )
         else:
             conf_rubric = (
@@ -1111,8 +1111,8 @@ def build_supervisor_prompt(
                 xs_exception_sfx=xs_exception_sfx,
             )
             limit_px_hint = (
-                "Set numeric `limit_price` (`null` only for `MARKET`), "
-                "required numeric `invalidation_px` & `target_px` on BUY, optional `horizon_h`."
+                "Numeric `limit_price` (`null` only for `MARKET`), "
+                "required `invalidation_px` & `target_px` on BUY, optional `horizon_h`."
             )
         tasks.append(
             f"{len(tasks) + 1}. Formulate symmetric autonomous trading decisions across {target_desc}:\n"
@@ -1121,8 +1121,8 @@ def build_supervisor_prompt(
             + limit_exec_rule
             + structure_macro_rule
             + stale_data_rule
-            + f"   - Emit one entry per actionable instrument in `market_trading_decisions` (`confidence >= {min_conf:g}`, `suggested_notional_usd` between {min_usd:g} and {max_usd:g} USD; "
-            f"gateway clamps to free balance; `conf` rubric: {conf_rubric}), or a single `'HOLD'` entry. "
+            + f"   - Emit entries in `market_trading_decisions` (`confidence >= {min_conf:g}`, `suggested_notional_usd` between {min_usd:g} and {max_usd:g} USD; "
+            f"clamped to free balance; `conf` rubric: {conf_rubric}), or `'HOLD'`. "
             + limit_px_hint
         )
         order_type_schema = '"LIMIT"' if is_equities else ('"LIMIT" | "MARKET"' if mkt_min_conf > 0.0 else '"LIMIT"')
@@ -1192,7 +1192,7 @@ def build_supervisor_prompt(
         compact_chat_line = (
             ""
             if stateless_headless
-            else "- Honor user chat overrides for their stated scope.\n"
+            else "- Honor user chat overrides.\n"
         )
         compact_hold_chat_sfx = "" if stateless_headless else "/chat"
         compact_prefix = (
@@ -1205,7 +1205,7 @@ def build_supervisor_prompt(
             + compact_chat_line
             + "- TWO parts: "
             f"1) Concise Markdown in **Romanian** (`### \u23f1\ufe0f Raport Execu\u021bie [YYYY-MM-DD HH:MM:SS EET]`): "
-            f"routine `HOLD` (no action/Sec 5{compact_hold_chat_sfx}): 2-3 bullets (NAV+cash, pulse, HOLD); else concise {unit_by_unit} breakdown. "
+            f"routine `HOLD` (no action/Sec 5{compact_hold_chat_sfx}): 2-3 bullets; else {unit_by_unit} breakdown. "
             "2) Fenced ```json``` (concise English in `summary`/`thesis`):\n"
             "```json\n{\n" + ",\n".join(schema) + "\n}\n```\n\n"
             "LIVE TELEMETRY SNAPSHOT:\n"
