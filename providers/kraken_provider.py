@@ -861,14 +861,19 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
         live = self.execution_enabled()
         market = resolve_market_flag(force=force, **kwargs)
         post_only = not market and _parse_bool_flag(kwargs.get("post_only"), True)
+        if normalize_side(side) not in {"BUY", "SELL"}:
+            print(f"[Kraken] place_order {symbol}: refused invalid side={side!r}")
+            return None
         try:
             s_norm, s, qty, submit_price, ordertype = self._prepare_kraken_order(
                 symbol, side, qty, price, is_market=market, caller="place_order"
             )
             client_order_id = kwargs.get("client_order_id")
             cl_ord_id = self.derive_client_order_id(client_order_id) if client_order_id is not None else None
-        except (SubmissionRefused, ProviderError) as exc:
-            return self._log_provider_balance_error("Kraken", "", None, exc)
+        except SubmissionRefused:
+            raise
+        except ProviderError as exc:
+            raise SubmissionRefused(f"place_order {symbol}: {exc}") from exc
         if not live:
             print(f"[Kraken][DRY] would place {side} {symbol} qty={qty} @ {price} "
                   f"(real orders are disabled; set KRAKEN_LIVE_ORDERS=true)")
@@ -897,6 +902,9 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
             return res
         except SubmissionRefused:
             raise
+        except ValueError as e:
+            print(f"[Kraken] place_order {symbol}: local validation refused: {e}")
+            raise SubmissionRefused(f"place_order {symbol} {s}: {e}") from e
         except Exception as e:  # noqa: BLE001
             print(f"[Kraken] place_order {symbol}: {e}")
             if self._is_definitive_refusal(e):
@@ -942,6 +950,9 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
             ) or {}
         except SubmissionRefused:
             raise
+        except ValueError as e:
+            print(f"[Kraken] place_order {symbol}: local validation refused: {e}")
+            raise SubmissionRefused(f"place_order {symbol} {s}: {e}") from e
         except Exception as e:  # noqa: BLE001 -- Normalize venue errors.
             if self._is_definitive_refusal(e):
                 raise SubmissionRefused(f"submit_order {symbol} {s}: {e}") from e

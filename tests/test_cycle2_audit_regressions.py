@@ -344,3 +344,327 @@ def test_p2_a_cancel_resting_tp_orders_merges_zero_remaining_qty() -> None:
     assert cancelled[0]["remainingQty"] == 0.0
     mt_acc._restore_resting_tp_orders(fake_inst, "HYPEUSDC", cancelled, 0.0, "no_sellable_qty")
     assert placed == []
+
+
+def test_2b_1_t212_invalidated_shared_cache_never_served_on_429(tmp_path, monkeypatch) -> None:
+    from t212 import t212_client
+
+    shared = str(tmp_path / "shared_t212_2b1.json")
+    t = [1_800_000_000.0]
+    monkeypatch.setattr(t212_client.time, "time", lambda: t[0])
+    monkeypatch.setattr(t212_client.time, "sleep", lambda _s: None)
+
+    c1 = t212_client.T212Client(
+        "k", "s", "live", min_gap_sec=0.0, order_min_gap_sec=0.0,
+        portfolio_ttl_sec=6.0, shared_cache_path=shared, enable_shared_disk_cache=True,
+    )
+    with patch.object(t212_client, "http_get", return_value=(200, b'[]')):
+        assert c1.list_active_orders() == []
+
+    # Post-order invalidation -> HTTP 429 MUST return None (not pre-order []) across both processes
+    c1._invalidate_order_caches()
+    with patch.object(t212_client, "http_get", return_value=(429, b"rate limit")):
+        assert c1.list_active_orders() is None
+
+    c2 = t212_client.T212Client(
+        "k", "s", "live", min_gap_sec=0.0, order_min_gap_sec=0.0,
+        portfolio_ttl_sec=6.0, shared_cache_path=shared, enable_shared_disk_cache=True,
+    )
+    with patch.object(t212_client, "http_get", return_value=(429, b"rate limit")):
+        assert c2.list_active_orders() is None
+
+
+def test_2b_2_t212_ron_fx_fee_converted_to_usd_and_mixed_taxes_supported() -> None:
+    from providers.broker_history import aggregate_broker_history_fills, normalize_broker_history_items
+    from providers.t212_provider import T212Provider
+
+    raw_order = {
+        "id": 61560666665,
+        "ticker": "SPCX_US_EQ",
+        "status": "FILLED",
+        "currency": "RON",
+        "instrument": {"ticker": "SPCX_US_EQ", "currency": "USD"},
+        "filledQuantity": -2.28,
+        "createdAt": "2026-12-07T15:55:22.000Z",
+    }
+    raw_fill = {
+        "id": 9001,
+        "quantity": -2.28,
+        "price": 131.4,
+        "filledAt": "2026-12-07T15:55:22.904Z",
+        "walletImpact": {
+            "currency": "RON",
+            "fxRate": 0.20326894,
+            "netValue": 1471.66,
+            "taxes": [
+                {"name": "CURRENCY_CONVERSION_FEE", "quantity": -2.21, "currency": "RON"},
+                {"name": "REG_FEE", "quantity": -0.05, "currency": "USD"},
+            ],
+        },
+    }
+    agg = aggregate_broker_history_fills([(raw_order, raw_fill)])
+    expected_usd_fee = 2.21 * 0.20326894 + 0.05
+    assert agg["fee"] == pytest.approx(expected_usd_fee, rel=1e-6)
+    assert agg["_feeCurrencies"] == ["USD"]
+
+    norm = normalize_broker_history_items([{"order": raw_order, "fill": raw_fill}])
+    row = norm["SPCX_US_EQ"][0]
+    assert row["fee"] == pytest.approx(expected_usd_fee, abs=1e-5)
+    assert row["feeAsset"] == "USD"
+
+    tp = T212Provider(client=SimpleNamespace(get_order_status=lambda _oid: agg), live_enabled=True)
+    st = tp.order_status("SPCX_US_EQ", "61560666665")
+    assert st.status == "closed"
+    assert st.cost == pytest.approx(2.28 * 131.4, rel=1e-6)
+    assert st.fee == pytest.approx(expected_usd_fee, rel=1e-6)
+
+
+def test_2b_3_t212_bot_respects_t212_live_orders_kill_switch(monkeypatch) -> None:
+    from providers.t212_provider import T212Provider
+
+    monkeypatch.setenv("T212_LIVE_ORDERS", "false")
+    assert T212Provider.strategy_dry_run(False, True) is True
+    monkeypatch.setenv("T212_LIVE_ORDERS", "true")
+    assert T212Provider.strategy_dry_run(False, True) is False
+
+
+def test_2b_4_t212_get_historical_order_returns_none_on_lag() -> None:
+    from providers.t212_provider import T212Provider
+    from providers.strategy_executor import OrderNotFound
+    from t212 import t212_client
+
+    cli = t212_client.T212Client("k", "s", "demo", min_gap_sec=0.0, portfolio_ttl_sec=6.0, enable_shared_disk_cache=False)
+    with patch.object(t212_client, "http_get", side_effect=[(404, b""), (200, b'{"items": []}')]):
+        assert cli.get_order_status("99999999") is None
+
+    tp = T212Provider(client=cli, live_enabled=True)
+    with patch.object(t212_client, "http_get", side_effect=[(404, b""), (200, b'{"items": []}')]):
+        with pytest.raises(ProviderError) as exc_info:
+            tp.order_status("NVDA_US_EQ", "99999999")
+        assert not isinstance(exc_info.value, OrderNotFound)
+
+
+def test_2b_5_pre_network_refusals_raise_submission_refused() -> None:
+    from binance_api import bapi_placeorder as bpo
+    from providers.hyperliquid_provider import HyperliquidProvider
+    from providers.kraken_provider import KrakenProvider
+    from providers.strategy_executor import SubmissionRefused
+
+    # 1. Kraken local ValueError in add_order -> SubmissionRefused (not None)
+    kp = KrakenProvider(client=SimpleNamespace(
+        add_order=lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("invalid Kraken order volume")),
+        round_volume=lambda _s, q: q,
+    ), live_enabled=True)
+    kp.round_quantity = lambda _s, q: q
+    kp.round_price = lambda _s, p: p
+    with pytest.raises(SubmissionRefused, match="invalid Kraken order volume"):
+        kp.place_order("HYPEUSD", "BUY", 25.0, 1.0)
+
+    # 2. Hyperliquid pair unavailable / rounded qty<=0 -> SubmissionRefused (not None)
+    hp = HyperliquidProvider(token="HYPE", live_enabled=True)
+    hp._pair = lambda: None
+    hp._resolve_spot_order_price_and_tif = lambda *_a, **_kw: (50.0, "Gtc")
+    with pytest.raises(SubmissionRefused, match="spot pair unavailable"):
+        hp.place_order("HYPEUSDC", "BUY", 50.0, 1.0)
+
+    hp._pair = lambda: "@107"
+    hp.round_quantity = lambda _s, _q: 0.0
+    with pytest.raises(SubmissionRefused, match="non-positive rounded qty"):
+        hp.place_order("HYPEUSDC", "BUY", 50.0, 0.0001)
+
+    # 3. Binance missing symbol info (BinanceFilterError) -> SubmissionRefused
+    with (
+        patch.object(bpo.api, "get_free_balance", return_value=1000.0),
+        patch.object(bpo.api, "get_current_price", return_value=50000.0),
+        patch.object(bpo.client, "get_symbol_info", return_value=None),
+    ):
+        with pytest.raises(SubmissionRefused):
+            bpo.place_order_mechanics("BUY", "BTCUSDC", 50000.0, 0.01)
+
+
+def test_2b_6_trailing_core_rebuy_clamps_quote_balance_and_disarms_on_external_reentry() -> None:
+    import trailing_core as tc
+
+    # Part A: StrategyExecutorTrailingAdapter clamps rebuy qty to free quote balance minus fee buffer
+    submitted: list[tuple] = []
+
+    class _ClampAdapter(tc.StrategyExecutorTrailingAdapter):
+        _VENUE_SLUG = "hyperliquid"
+        _LOG_TAG = "HL-TRAIL"
+        _NOTIFY_SOURCE_SUFFIX = "-trail"
+        _REBUY_LIMIT_CUSHION_FACTOR = 1.005
+
+        def __init__(self):
+            self.core = SimpleNamespace(min_notional=10.0)
+
+        def _executor_for(self, _pair=""):
+            return SimpleNamespace(
+                free_balance=lambda asset: 499.65 if asset == "USDC" else 0.0,
+                round_quantity=lambda _p, q: int(q * 100) / 100.0,
+                min_order_qty=lambda _p: 0.01,
+                submit_order_with_intent=lambda iid, pair, side, qty, px, **kw: (
+                    submitted.append((pair, side, qty, px)), "hl_rb_1"
+                )[1],
+            )
+
+        def _submit_and_clear_if_refused(self, intent, persist, fn):
+            oid = fn()
+            return tc.TrackedOrderResult(outcome="active", intent={**intent, "order_id": oid}, status=None)
+
+    adapter = _ClampAdapter()
+    res = adapter._submit_lifecycle_order(
+        {"intent_id": "rb_1", "client_order_id": "HL_RB_1", "requested_qty": 10.0},
+        lambda _v: None,
+        "HYPEUSDC",
+        "BUY",
+        10.0,
+        49.99875,
+        kind="TRAIL_REBUY",
+        bypass_guards={"all"},
+        market=False,
+    )
+    assert res.outcome == "active"
+    assert len(submitted) == 1
+    assert submitted[0][2] < 10.0
+    assert submitted[0][2] * 49.99875 <= 499.65 * 0.997
+
+    # Part B: External re-entry while st["is_flat"]=True & st["rebuy"] armed disarms rebuy (no 2x double-buy)
+    rebuy_calls = []
+    fake_adapter = SimpleNamespace(
+        free_qty=lambda _a: 10.0,
+        price=lambda _p: 50.5,
+        trend=lambda _p: 0.0,
+        execute_rebuy=lambda *a, **kw: rebuy_calls.append(a),
+        log_hold=lambda *_a, **_kw: None,
+        log_dry_rebuy=lambda *_a, **_kw: rebuy_calls.append("dry"),
+    )
+    core = tc.TrailingCore(
+        fake_adapter, state_file="/tmp/unused_2b6.json", enabled=True, min_notional=10.0,
+        rebuy_enabled=True, rebuy_bounce_pct=1.0, rebuy_skip_if_trend_down=False, log=lambda *_a: None,
+    )
+    state = {"HYPE": {"is_flat": True, "peak": 50.0, "rebuy": {"qty": 10.0, "low": 48.0, "sell_price": 50.0}}}
+    core._process("HYPE", "HYPE", "HYPEUSDC", 10.0, state)
+    assert state["HYPE"]["is_flat"] is False
+    assert "rebuy" not in state["HYPE"]
+    assert rebuy_calls == []
+
+
+def test_2b_7_t212_balances_fail_closed_when_open_orders_fail() -> None:
+    from providers.t212_provider import T212Provider
+
+    fake_cli = SimpleNamespace(
+        get_portfolio=lambda: [{"ticker": "SPCX_US_EQ", "quantity": 5.47, "averagePrice": 140.0}],
+        list_active_orders=lambda: None,
+        get_cash=lambda: {"free": 500.0, "blocked": 0.0},
+    )
+    tp = T212Provider(client=fake_cli, live_enabled=True)
+    with patch.object(tp, "free_and_locked_balance", wraps=tp.free_and_locked_balance):
+        assert tp.free_and_locked_balance("SPCX_US_EQ") is None
+        assert tp.free_balance("SPCX_US_EQ") is None
+    with patch.object(tp, "free_and_locked_balance", return_value=(100.0, 0.0)):
+        assert tp.all_free_and_locked_balances(["SPCX_US_EQ"]) is None
+
+
+def test_2b_8_t212_lifecycle_floors_sell_qty_and_preserves_adopted_sl_tr_exit_kind(tmp_path) -> None:
+    from t212 import strategy as t212_strat
+
+    placed_sells = []
+    fake_cli = SimpleNamespace(
+        list_active_orders=lambda: [],
+        get_portfolio=lambda: [],
+        place_market_order=lambda tkr, q: (placed_sells.append((tkr, q)), (200, {"id": "M1"}))[1],
+        place_limit_order=lambda tkr, q, p, validity="DAY": (placed_sells.append((tkr, q)), (200, {"id": "L1"}))[1],
+        get_order_status=lambda oid: {
+            "id": oid, "ticker": "SPCX_US_EQ", "status": "FILLED",
+            "filledQuantity": 5.47, "filledValue": 601.7,
+        },
+        get_cash=lambda: {"free": 100.0},
+    )
+    params = t212_strat.StratParams(
+        currency="USD", entry_amount=500.0, entry_discount_pct=1.0, dca_amount=200.0,
+        dca_drop_pct=5.0, check_minutes=1.0, takeprofit_pct=10.0, max_budget=2000.0,
+        max_dca_buys=2, validity="DAY", enable_takeprofit=True, order_ttl_min=60.0,
+        stop_loss_pct=10.0, yahoo_sym="SPCX", ladder_min_free=6.0, sl_rebuy_enabled=True,
+    )
+    st = t212_strat.Strategy(fake_cli, "SPCX_US_EQ", params, dry_run=False, state_dir=str(tmp_path))
+    # 8A: _sellable_qty floors (5.4785 - 6/140 = 5.4356 -> 5.43, leaving $6.79 >= $6.00)
+    assert st._sellable_qty(5.4785, ref_price=140.0) == pytest.approx(5.43)
+    # 8B: _place_sell floors 5.476 -> 5.47 (never rounds UP to 5.48 > 5.476 owned!)
+    st.s["qty"] = 5.476
+    st._place_sell(5.476, 140.0, kind="TP", market=False)
+    assert placed_sells[-1][1] == pytest.approx(-5.47)
+
+    # 8C: Adopted SL market sell preserves exit_kind="SL" -> last_exit_kind="STOP" & arms sl_rebuy
+    st.s["qty"] = 5.47
+    st.s["cost_usd"] = 5.47 * 140.0
+    st.s["orders"] = [{"id": "SL-99", "side": "SELL", "qty": 5.47, "kind": "SL", "market": True}]
+    st._reconcile_real(110.0)
+    assert st.s["last_exit_kind"] == "STOP"
+    assert st.s["sl_rebuy"] is not None
+
+
+def test_2b_9_binance_replace_order_skips_free_only_cap_when_known_balance_omitted() -> None:
+    from binance_api import bapi_placeorder as bpo
+
+    submitted = []
+    sym_info = {
+        "baseAsset": "BTC",
+        "quoteAsset": "USDC",
+        "filters": [
+            {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+            {"filterType": "LOT_SIZE", "stepSize": "0.00001", "minQty": "0.00001", "maxQty": "9000"},
+            {"filterType": "NOTIONAL", "minNotional": "5.0", "maxNotional": "9000000"},
+        ],
+    }
+    with (
+        patch.object(bpo.api, "get_free_balance", return_value=0.01),
+        patch.object(bpo.api, "get_current_price", return_value=51000.0),
+        patch.object(bpo.client, "get_symbol_info", return_value=sym_info),
+        patch.object(bpo, "_submit_binance_order", side_effect=lambda side, sym, qty, **kw: (submitted.append((side, sym, qty, kw)), {"orderId": 999})[1]),
+    ):
+        res = bpo.place_order_mechanics("SELL", "BTCUSDC", 51000.0, 0.05, replaces_order_id="12345")
+    assert res == {"orderId": 999}
+    assert submitted[0][2] == pytest.approx(0.05)
+
+
+def test_2b_10_kraken_tokenized_limits_binance_market_max_qty_and_hl_floor_qty() -> None:
+    from decimal import Decimal
+    from providers.quantity import BinanceOrderRules
+    from providers.venue_fee_maintenance import KrakenFeeMaintainer
+    from tests.conftest import load_venue_modules
+
+    # 10A: KrakenFeeMaintainer calls tokenized_asset_pairs() for SPCXxUSD
+    tok_calls = []
+    fake_cli = SimpleNamespace(
+        trade_volume=lambda _p: {"fees": {"SPCXxUSD": {"fee": "0.25"}}, "fees_maker": {"SPCXxUSD": {"fee": "0.10"}}, "volume": "1000"},
+        asset_pairs=lambda: {},
+        tokenized_asset_pairs=lambda: tok_calls.append(1) or {},
+    )
+    fake_kp = SimpleNamespace(_client=lambda: fake_cli, free_balance=lambda _a: 0.0)
+    maint = KrakenFeeMaintainer(provider=fake_kp)
+    with (
+        patch("providers.venue_fee_maintenance.symbols_for", return_value=["SPCXxUSD"]),
+        patch("providers.venue_fee_maintenance.KrakenProvider.extract_cached_fee_and_limits", return_value={"min_qty": 0.01, "min_notional": 10.0}),
+    ):
+        out = maint.maintain(1_800_000_000.0, {}, {"kraken_idle_usdc_alert_min": 1000.0, "kraken_idle_usdc_alert_cooldown_sec": 3600.0})
+    assert len(tok_calls) == 1
+    assert out["symbol_limits"]["SPCXxUSD"]["min_qty"] == pytest.approx(0.01)
+
+    # 10B: BinanceOrderRules preserves MARKET_LOT_SIZE.maxQty when stepSize == "0.00000000"
+    rules = BinanceOrderRules.from_symbol_info({
+        "baseAsset": "BTC",
+        "quoteAsset": "USDC",
+        "filters": [
+            {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+            {"filterType": "LOT_SIZE", "stepSize": "0.00001", "minQty": "0.00001", "maxQty": "9000.00000000"},
+            {"filterType": "MARKET_LOT_SIZE", "stepSize": "0.00000000", "minQty": "0.00000000", "maxQty": "120.50000000"},
+        ],
+    })
+    assert rules.market_max == Decimal("120.50000000")
+    assert rules.market_step == Decimal("0.00001")
+
+    # 10C: hl_client._validate_and_round_order_params floors sz instead of rounding UP
+    hl_client_mod = load_venue_modules("hyperliquid", "hl_client")
+    sz_r, _, err = hl_client_mod._validate_and_round_order_params(50.6677, 25.0, 2, is_perp=False)
+    assert err is None
+    assert sz_r == pytest.approx(50.66)

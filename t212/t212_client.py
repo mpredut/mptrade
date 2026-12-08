@@ -223,7 +223,7 @@ class T212Client:
                 if (not is_invalidated or allow_inv) and 0.0 <= age < max_age_sec:
                     return True, data, age
                 fail_ts = safe_pos_float(entry.get("fail_ts"), default=None)
-                if fail_ts is not None:
+                if fail_ts is not None and (not is_invalidated or allow_inv):
                     fail_age = now_ts - fail_ts
                     stale_cap = max(600.0, max_age_sec * 100.0)
                     if 0.0 <= fail_age < max_age_sec and 0.0 <= age < stale_cap:
@@ -578,7 +578,7 @@ class T212Client:
                         else:
                             matches = extract_broker_history_matches(items, target_oid)
         if not matches:
-            return False
+            return None
 
         # History uses {order, fill}, and one order may have several fills. Return
         # the client's order shape enriched with actual aggregate execution data.
@@ -862,7 +862,7 @@ class T212Client:
                     if status in (401, 403):
                         return None
                     s_fb_hit, s_fb_val, s_fb_age = self._read_shared_cache(
-                        attr, stale_limit, allow_invalidated=True
+                        attr, stale_limit, allow_invalidated=False
                     )
                     if s_fb_hit and isinstance(s_fb_val, expect_type):
                         if status != 429:

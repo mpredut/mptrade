@@ -47,6 +47,7 @@ ensure_local_module_priority(_HERE, "common", "listing_watcher", "strategy", "t2
 from cachepaths import clean_symbol_key  # noqa: E402
 from credentials import t212_credentials  # noqa: E402
 from instrument_registry import disabled_registry_symbols  # noqa: E402
+from providers.t212_provider import T212Provider  # noqa: E402
 from common import (  # noqa: E402
     build_t212_client_from_env,
     discover_t212_profiles,
@@ -97,7 +98,7 @@ def run_asset(name: str, cfg: dict, client: T212Client, force_paper: bool, skip_
     yahoo = required_env("YAHOO_SYMBOL", cfg)
     isin = optional_env("EXPECTED_ISIN", env=cfg)
     strat_enabled = required_bool_env("STRAT_ENABLED", cfg)
-    strat_dry = force_paper or not required_bool_env("STRAT_EXECUTE", cfg)
+    strat_dry = T212Provider.strategy_dry_run(force_paper, required_bool_env("STRAT_EXECUTE", cfg))
     observe_only = bool_env("T212_BOT_OBSERVE_ONLY", bool_env("T212_BOT_OBSERVE_ONLY", False), env=cfg)
     interval = required_float_env("POLL_SECONDS", cfg)
     if not (interval >= 30 and interval <= 86400):

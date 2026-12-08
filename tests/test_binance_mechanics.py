@@ -194,12 +194,12 @@ class TestPlaceOrderMechanics(unittest.TestCase):
             self.assertEqual(order, {"orderId": 8})
             submit.assert_called_once()
 
-        with self.subTest(msg="zero available returns none"):
+        with self.subTest(msg="zero available raises SubmissionRefused"):
             with patch.object(po.api, "get_current_price", return_value=100.0), \
                  patch.object(po.api, "get_free_balance", return_value=0.0), \
                  patch.object(po, "_submit_binance_order") as pbuy:
-                order = po.place_order_mechanics("BUY", SYMBOL, 100.0, 5.0)
-            self.assertIsNone(order)
+                with self.assertRaisesRegex(SubmissionRefused, "insufficient_balance"):
+                    po.place_order_mechanics("BUY", SYMBOL, 100.0, 5.0)
             pbuy.assert_not_called()
 
 

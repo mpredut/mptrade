@@ -467,7 +467,7 @@ def test_hyperliquid_modify_spot_order_and_provider_replace_order(monkeypatch):
         88801,
         "@107",
         False,
-        2.57,
+        2.56,
         {"limit": {"tif": "Alo"}},
         False,
     )

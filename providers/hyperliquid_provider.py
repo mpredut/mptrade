@@ -718,8 +718,10 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                 allow_price_fallback=True,
                 caller="place_order",
             )
+        except SubmissionRefused:
+            raise
         except ProviderError as exc:
-            return self._log_provider_balance_error("HL", "", None, exc)
+            raise SubmissionRefused(f"place_order({symbol}): {exc}") from exc
 
         if not live:
             print(f"[HL][DRY] would place {side} {symbol} qty={qty} @ {submit_px} "
@@ -728,12 +730,12 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         pair = self._pair()
         if pair is None:
             print(f"[HL] place_order: spot pair unavailable for {symbol}")
-            return None
+            raise SubmissionRefused(f"place_order({symbol}): spot pair unavailable")
         try:
             qty = self.round_quantity(symbol, qty)
             if qty <= 0:
                 print(f"[HL] place_order {side} {symbol}: refused non-positive qty={qty}")
-                return None
+                raise SubmissionRefused(f"place_order({symbol}): non-positive rounded qty={qty}")
             ok, oid, msg, clean_oid = self._execute_spot_order_live(
                 symbol,
                 pair,

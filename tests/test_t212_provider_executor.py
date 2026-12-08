@@ -1617,9 +1617,8 @@ def test_t212_soft_invalidation_preserves_429_fallback_and_cross_process_pacing(
     assert len(http_calls) == 2
     assert any(4.0 <= s <= 4.3 for s in sleeps)
 
-    # Invalidate again; if upstream still returns 429, fallback serves pf_v2 and prevents immediate 429 storm
-    now_t[0] += 6.0
-    producer._invalidate_order_caches()
+    # Normal TTL expiry (NOT invalidated): if upstream returns 429, fallback serves pf_v2 and cools down
+    now_t[0] += 7.0
     consumer2 = t212_client.T212Client(
         "k_pace", "s_pace", "live",
         min_gap_sec=0.0, order_min_gap_sec=2.1, portfolio_ttl_sec=6.0,
@@ -1637,6 +1636,17 @@ def test_t212_soft_invalidation_preserves_429_fallback_and_cross_process_pacing(
     )
     assert consumer3.get_portfolio() == pf_v2
     assert len(http_calls) == 3
+
+    # Post-order invalidation + 429 MUST fail closed (None), NEVER serving pre-order stale state
+    responses.append((429, b"rate limit"))
+    now_t[0] += 7.0
+    producer._invalidate_order_caches()
+    consumer4 = t212_client.T212Client(
+        "k_pace", "s_pace", "live",
+        min_gap_sec=0.0, order_min_gap_sec=2.1, portfolio_ttl_sec=6.0,
+        shared_cache_path=shared_file, enable_shared_disk_cache=True,
+    )
+    assert consumer4.get_portfolio() is None
 
 
 def test_t212_pace_sleep_does_not_block_ram_cache_peek(monkeypatch):

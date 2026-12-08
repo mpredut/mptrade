@@ -112,7 +112,8 @@ def _validate_and_round_order_params(
         return None, None, "invalid numeric order parameter"
     if sz_f <= 0 or px_f <= 0:
         return None, None, "invalid non-positive sz or px"
-    sz_r = round(sz_f, dec_i)
+    scale = 10 ** dec_i if dec_i > 0 else 1
+    sz_r = math.floor(sz_f * scale + 1e-9) / scale if dec_i > 0 else math.floor(sz_f + 1e-9) * 1.0
     px_r = _round_px(px_f, dec_i, is_perp=is_perp)
     if sz_r <= 0 or px_r <= 0:
         return None, None, "rounded sz or px is non-positive"

@@ -23,6 +23,7 @@ if _ROOT_DIR not in sys.path:
 from botcore import (  # noqa: E402
     _parse_bool_flag,
     clean_order_id,
+    clean_upper_scalar,
     ensure_local_module_priority,
     extract_order_id,
     extract_order_price,
@@ -381,7 +382,7 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
             if dust * p < self.p.ladder_min_free:
                 buf = self.p.ladder_min_free / p
                 if held > buf:
-                    return min(round(held - buf, 2), max_qty)
+                    return min(math.floor((held - buf) * 100.0 + 1e-9) / 100.0, max_qty)
         return max_qty
 
     def _notify_trade(
@@ -486,7 +487,7 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
         qty_f = safe_pos_float(qty, None)
         lim_f = safe_pos_float(limit, None)
         invalid_sell = qty_f is None or lim_f is None or round(lim_f, 2) <= 0
-        qty = round(qty_f, 2) if qty_f is not None else 0.0
+        qty = math.floor(qty_f * 100.0 + 1e-9) / 100.0 if qty_f is not None else 0.0
         if invalid_sell or qty <= 0:
             self._log_msg(
                 "  ! [STRAT] "
@@ -880,6 +881,7 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
             self._unconfirmed_zero_polls = 0
             self._sync_real_position_cost(real_qty, real_avg, sync_spent_only_when_held=True)
 
+        closed_sell_kind: str | None = None
         for o in list(self.s["orders"]):
             if str(o["id"]).startswith("PAPER"):
                 continue
@@ -887,10 +889,14 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
                 status = self._tracked_order_status(o, status_cache)
                 if status is not None and not isinstance(status, str) and status.status in {"closed", "canceled", "expired"}:
                     if (
-                        o["side"] == "SELL" and o.get("level") is not None
+                        o["side"] == "SELL"
                         and safe_nonneg_float(status.filled_qty, default=0.0) > 1e-9
                     ):
-                        self._record_tp_sold_level(o["level"])
+                        if o.get("level") is not None:
+                            self._record_tp_sold_level(o["level"])
+                        okind = clean_upper_scalar(o.get("kind"))
+                        if okind in {"SL", "TR"} or closed_sell_kind is None:
+                            closed_sell_kind = okind or closed_sell_kind
                     self._remove(o)
                 elif status == "not_found":
                     misses = safe_nonneg_int(o.get("lookup_misses"), default=0) + 1
@@ -900,10 +906,14 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
                             f"  [STRAT] order {o.get('side', '?')} {o['id']} confirmed absent ({misses} misses) \u2014 removing from tracking"
                         )
                         if (
-                            o.get("side") == "SELL" and o.get("level") is not None
+                            o.get("side") == "SELL"
                             and safe_nonneg_float(o.get("applied_fill_qty"), default=0.0) > 1e-9
                         ):
-                            self._record_tp_sold_level(o["level"])
+                            if o.get("level") is not None:
+                                self._record_tp_sold_level(o["level"])
+                            okind = clean_upper_scalar(o.get("kind"))
+                            if okind in {"SL", "TR"} or closed_sell_kind is None:
+                                closed_sell_kind = okind or closed_sell_kind
                         self._remove(o)
                 continue
             o.pop("lookup_misses", None)
@@ -917,7 +927,9 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
             and self._can_close_dust_cycle()
         )
         if cycle_closed:
-            exit_kind = (pending_for_fill or {}).get("kind") if isinstance(pending_for_fill, dict) else None
+            exit_kind = (
+                (pending_for_fill or {}).get("kind") if isinstance(pending_for_fill, dict) else None
+            ) or closed_sell_kind
             exit_px = first_pos_float(self.s.get("last_sell_price"), price) or price
             if exit_kind is None and prev_avg and prev_avg > 0 and exit_px < prev_avg * 0.995:
                 exit_kind = "REDUCE"

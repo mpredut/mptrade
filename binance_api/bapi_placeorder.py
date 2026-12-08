@@ -638,37 +638,39 @@ def place_order_mechanics(order_type, symbol, price, qty, force=False,
     enforce_business_minimum = _parse_bool_flag(enforce_business_minimum, True)
     is_market = resolve_market_flag(force=force, market=market, **kwargs)
     try:
-        balance_fn = (
-            (lambda _asset: kwargs["known_balance"])
-            if kwargs.get("known_balance") is not None
-            else api.get_free_balance
-        )
-        available_qty, _balance_asset = balance_cap_quantity(balance_fn, symbol, order_type, price)
-        if available_qty is None:
-            if (
-                _parse_bool_flag(kwargs.get("_balance_verified"), False)
-                or _parse_bool_flag(kwargs.get("caller_owns_retry"), False)
-            ):
-                print(f"Balance check soft-skipped for {order_type} {symbol}; using verified qty={qty:.8f}")
+        is_atomic_replace = kwargs.get("replaces_order_id") is not None
+        if not (is_atomic_replace and kwargs.get("known_balance") is None):
+            balance_fn = (
+                (lambda _asset: kwargs["known_balance"])
+                if kwargs.get("known_balance") is not None
+                else api.get_free_balance
+            )
+            available_qty, _balance_asset = balance_cap_quantity(balance_fn, symbol, order_type, price)
+            if available_qty is None:
+                if (
+                    _parse_bool_flag(kwargs.get("_balance_verified"), False)
+                    or _parse_bool_flag(kwargs.get("caller_owns_retry"), False)
+                ):
+                    print(f"Balance check soft-skipped for {order_type} {symbol}; using verified qty={qty:.8f}")
+                else:
+                    print(f"Balance unavailable for {order_type} {symbol}; order skipped.")
+                    raise SubmissionRefused(f"balance_unavailable:{symbol}")
+            elif available_qty <= 0:
+                print(f"No sufficient quantity available to place the {order_type} order.")
+                raise SubmissionRefused(f"insufficient_balance:{symbol}")
             else:
-                print(f"Balance unavailable for {order_type} {symbol}; order skipped.")
-                return None
-        elif available_qty <= 0:
-            print(f"No sufficient quantity available to place the {order_type} order.")
-            return None
-        else:
-            fee_cap = fee_cap_quantity(available_qty, PLACE_ORDER_FEE_PCT)
-            if qty > fee_cap:
-                print(f"Adjusting {order_type} qty from {qty:.8f} to {fee_cap:.8f} to cover balance and fees")
-                qty = fee_cap
+                fee_cap = fee_cap_quantity(available_qty, PLACE_ORDER_FEE_PCT)
+                if qty > fee_cap:
+                    print(f"Adjusting {order_type} qty from {qty:.8f} to {fee_cap:.8f} to cover balance and fees")
+                    qty = fee_cap
 
         current_price = api.get_current_price(symbol)
         ref_price = safe_pos_float(current_price, default=None) or price
-        rules = BinanceOrderRules.from_symbol_info(client.get_symbol_info(symbol))
         candidate_price = order_candidate_price(
             order_type, price, current_price, market=is_market, post_only=kwargs.get("post_only", True)
         )
         try:
+            rules = BinanceOrderRules.from_symbol_info(client.get_symbol_info(symbol))
             normalized_qty, normalized_price = rules.normalize(
                 quantity=qty, price=candidate_price, market=is_market,
                 reference_price=ref_price,

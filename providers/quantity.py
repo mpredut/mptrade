@@ -976,13 +976,26 @@ class BinanceOrderRules:
         lot = filters.get("LOT_SIZE")
         if not price or not lot:
             raise BinanceFilterError("PRICE_FILTER and LOT_SIZE are mandatory")
-        market = filters.get("MARKET_LOT_SIZE") or lot
+        raw_market = filters.get("MARKET_LOT_SIZE")
+        market = dict(raw_market) if isinstance(raw_market, dict) else dict(lot)
         try:
             market_step = _decimal(market.get("stepSize"), name="marketStepSize")
         except BinanceFilterError:
             market_step = Decimal(0)
         if market_step <= 0:
-            market = lot
+            # Standard Binance spot symbols set MARKET_LOT_SIZE.stepSize="0.00000000" while
+            # enforcing a tighter MARKET_LOT_SIZE.maxQty than LOT_SIZE; inherit stepSize only.
+            market["stepSize"] = lot.get("stepSize")
+            try:
+                if _decimal(market.get("minQty", 0), name="marketMinQty") <= 0:
+                    market["minQty"] = lot.get("minQty")
+            except BinanceFilterError:
+                market["minQty"] = lot.get("minQty")
+            try:
+                if _decimal(market.get("maxQty", 0), name="marketMaxQty") <= 0:
+                    market["maxQty"] = lot.get("maxQty")
+            except BinanceFilterError:
+                market["maxQty"] = lot.get("maxQty")
         notional = filters.get("NOTIONAL")
         minimum = filters.get("MIN_NOTIONAL")
         if notional:

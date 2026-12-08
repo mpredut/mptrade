@@ -533,7 +533,9 @@ class T212Provider(MarketDataProvider):
             open_orders_ok = True
         except Exception as e:
             print(f"[T212] balance {asset} open_orders check: {e}")
-        return max(0.0, round(total_qty - open_sell_qty, 6)), (round(open_sell_qty, 6) if open_orders_ok else None)
+        if total_qty > 0.0 and not open_orders_ok:
+            return None
+        return max(0.0, round(total_qty - open_sell_qty, 6)), round(open_sell_qty, 6)
 
     def free_balance(self, asset: str) -> Optional[float]:
         # Under the common contract, errors become None rather than a valid zero.
@@ -593,6 +595,8 @@ class T212Provider(MarketDataProvider):
                     open_orders_ok = True
             except Exception as e:  # noqa: BLE001
                 print(f"[T212] all_balances open_orders check: {e}")
+        if any(q > 0.0 for q in held_qty.values()) and not open_orders_ok:
+            return None
         for t_u in all_tickers:
             matched_hk = (
                 t_u
@@ -853,7 +857,12 @@ class T212Provider(MarketDataProvider):
             for currency in (raw_fee_cur if isinstance(raw_fee_cur, (list, tuple, set, frozenset)) else [])
             if (cur_u := clean_upper_scalar(currency)) is not None
         }
-        order_currency = clean_upper_scalar(raw.get("currency")) or ""
+        inst_meta = raw.get("instrument") if isinstance(raw.get("instrument"), dict) else {}
+        order_currency = (
+            clean_upper_scalar(inst_meta.get("currency"))
+            or clean_upper_scalar(raw.get("currency"))
+            or ""
+        )
         if fee and order_currency and fee_currencies != {order_currency}:
             raise ProviderError(
                 f"order_status({order_id}): fee {sorted(fee_currencies)} "

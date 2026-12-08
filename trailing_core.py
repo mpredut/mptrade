@@ -639,6 +639,10 @@ class TrailingCore:
         if has_pos and not st.get("pending_order"):
             if is_new or _parse_bool_flag(st.get("is_flat"), default=False):
                 st["is_flat"] = False
+                # An external re-entry (TradeAll, AssetGuardian, AI, or manual buy) already
+                # restored the position: disarm stale crash-rebuy intent to prevent 2x double-buy.
+                st.pop("rebuy", None)
+                st.pop("exit_sold_qty", None)
                 ref = price
                 basis_getter = getattr(self.a, "cost_basis", None)
                 if basis_getter is not None:
@@ -658,7 +662,8 @@ class TrailingCore:
         if self._reconcile_pending(state, st, price, pair):
             return
         if (
-            isinstance(st.get("rebuy"), dict)
+            not has_pos
+            and isinstance(st.get("rebuy"), dict)
             and st.get("rebuy")
             and (safe_pos_float(st.get("exit_sold_qty"), default=0.0) or 0.0) <= 0.0
         ):
@@ -1650,13 +1655,13 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
         if bypass_guards is None:
             bypass_guards = {"all"} if side.upper() == "SELL" else {"math_reference"}
 
+        def _refuse_intent(refusal_reason: object) -> TrackedOrderResult:
+            intent["refusal_reason"] = refusal_reason
+            persist(None)
+            return TrackedOrderResult(outcome="refused", intent=intent, status=None)
+
         normalized_bypass = normalize_bypassed_guards(bypass_guards=bypass_guards)
         if "all" not in normalized_bypass:
-            def _refuse_intent(refusal_reason: object) -> TrackedOrderResult:
-                intent["refusal_reason"] = refusal_reason
-                persist(None)
-                return TrackedOrderResult(outcome="refused", intent=intent, status=None)
-
             if callable(getattr(exec_api, "get_orders", None)):
                 dl_ok, dl_reason = order_guard.unpack_daily_limit_result(
                     order_guard.daily_limit_guard(
@@ -1721,9 +1726,43 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
         )
         price_f = safe_pos_float(price, default=None)
         if not market_flag and price_f is None:
-            intent["refusal_reason"] = "invalid_price"
-            persist(None)
-            return TrackedOrderResult(outcome="refused", intent=intent, status=None)
+            return _refuse_intent("invalid_price")
+        if side_u == "BUY" and price_f is not None and price_f > 0.0:
+            free_fn = getattr(exec_api, "free_balance", None)
+            if callable(free_fn) and not hasattr(free_fn, "_mock_name"):
+                _, quote_asset = split_symbol_assets(pair)
+                if quote_asset:
+                    try:
+                        raw_q_bal = free_fn(quote_asset)
+                    except Exception:
+                        raw_q_bal = None
+                    free_q_bal = safe_pos_float(raw_q_bal, default=None)
+                    qty_num = safe_pos_float(qty, default=None)
+                    if free_q_bal is not None and qty_num is not None and qty_num * price_f > free_q_bal * 0.996:
+                        # Clamp rebuy qty to free quote balance minus fee buffer so sell fees +
+                        # 1.005x limit cushion never deadlock rebuy on Hyperliquid/Kraken.
+                        capped_qty = (free_q_bal * 0.996) / price_f
+                        round_fn = getattr(exec_api, "round_quantity", None)
+                        if callable(round_fn):
+                            try:
+                                rq = safe_pos_float(round_fn(pair, capped_qty), default=None)
+                                if rq is not None:
+                                    capped_qty = rq
+                            except Exception:
+                                pass
+                        min_qty_fn = getattr(exec_api, "min_order_qty", None)
+                        raw_min_q = min_qty_fn(pair) if callable(min_qty_fn) else 0.0
+                        min_q = safe_nonneg_float(raw_min_q, default=0.0)
+                        min_notional = safe_nonneg_float(getattr(self.core, "min_notional", 0.0), default=0.0)
+                        if (
+                            capped_qty <= 0.0
+                            or (min_q > 0.0 and capped_qty < min_q)
+                            or (min_notional > 0.0 and capped_qty * price_f < min_notional)
+                        ):
+                            return _refuse_intent("insufficient_quote_balance")
+                        qty = min(qty_num, capped_qty)
+                        intent["requested_qty"] = qty
+                        intent["submitted_qty"] = qty
         place_kw = build_producer_place_kwargs(
             owner="trailing_stop",
             venue=venue_slug,

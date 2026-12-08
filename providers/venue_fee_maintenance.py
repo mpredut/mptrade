@@ -828,11 +828,13 @@ class KrakenFeeMaintainer(VenueFeeMaintainerBase):
             for raw_s in symbols_for("kraken")
             if str(raw_s).strip() and not has_equity_suffix(str(raw_s).strip())
         ]
-        if callable(ap_fn := getattr(cli, "asset_pairs", None)) and kr_all_syms:
-            try:
-                ap_fn()
-            except Exception:
-                pass
+        if kr_all_syms:
+            for pairs_attr in ("asset_pairs", "tokenized_asset_pairs"):
+                if callable(ap_fn := getattr(cli, pairs_attr, None)):
+                    try:
+                        ap_fn()
+                    except Exception:
+                        pass
         for raw_ks in kr_all_syms:
             try:
                 lim = self._extract_symbol_limit_fields(KrakenProvider.extract_cached_fee_and_limits(kp, raw_ks))

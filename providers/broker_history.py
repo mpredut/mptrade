@@ -106,7 +106,15 @@ def aggregate_broker_history_fills(matches: list[tuple[dict, Optional[dict]]]) -
         if price > 0.0 and qty > 0.0:
             total_cost += qty * price
             priced_qty += qty
+        inst_obj = order.get("instrument") if isinstance(order, dict) and isinstance(order.get("instrument"), dict) else {}
+        inst_currency = (
+            clean_upper_scalar(inst_obj.get("currency"))
+            or (clean_upper_scalar(order.get("currency")) if isinstance(order, dict) else None)
+            or ""
+        )
         wallet = fill.get("walletImpact")
+        wallet_cur = clean_upper_scalar(wallet.get("currency")) if isinstance(wallet, dict) else None
+        fx_rate = safe_pos_float(wallet.get("fxRate"), default=None) if isinstance(wallet, dict) else None
         taxes = wallet.get("taxes") if isinstance(wallet, dict) else []
         for tax in taxes or []:
             if not isinstance(tax, dict):
@@ -117,8 +125,19 @@ def aggregate_broker_history_fills(matches: list[tuple[dict, Optional[dict]]]) -
             tax_amt = abs(tqf)
             if tax_amt <= 0.0:
                 continue
-            total_fee += tax_amt
             currency = clean_upper_scalar(tax.get("currency")) or ""
+            if (
+                inst_currency
+                and currency
+                and currency != inst_currency
+                and fx_rate is not None
+                and (not wallet_cur or currency == wallet_cur)
+            ):
+                # Convert wallet-currency FX fee (e.g. RON) into execution quote currency (e.g. USD)
+                # using T212's walletImpact.fxRate (execution currency per 1 wallet unit).
+                tax_amt = tax_amt * fx_rate
+                currency = inst_currency
+            total_fee += tax_amt
             if currency:
                 fee_currencies.add(currency)
     if total_qty > 0:
@@ -186,7 +205,14 @@ def normalize_broker_history_items(items: Any) -> dict[str, list[dict]]:
             continue
         cost = safe_pos_float(filled_val, default=px * qty) or (px * qty)
         fee = safe_nonneg_float(enriched.get("fee"), default=0.0) or 0.0
-        by_symbol.setdefault(ticker, []).append({
+        inst_obj = enriched.get("instrument") if isinstance(enriched.get("instrument"), dict) else {}
+        raw_fc = enriched.get("_feeCurrencies") if isinstance(enriched.get("_feeCurrencies"), list) else []
+        fee_asset = (
+            clean_upper_scalar(raw_fc[0])
+            if len(raw_fc) == 1
+            else (clean_upper_scalar(inst_obj.get("currency")) or clean_upper_scalar(enriched.get("currency")))
+        )
+        row_out: dict[str, Any] = {
             "symbol": ticker,
             "orderId": str(oid),
             "side": side,
@@ -199,7 +225,10 @@ def normalize_broker_history_items(items: Any) -> dict[str, list[dict]]:
             "timestamp": math.trunc(ts_ms),
             "time": math.trunc(ts_ms),
             "status": status_u,
-        })
+        }
+        if fee_asset:
+            row_out["feeAsset"] = fee_asset
+        by_symbol.setdefault(ticker, []).append(row_out)
     for sym_list in by_symbol.values():
         sym_list.sort(key=lambda r: (r.get("timestamp") or 0, str(r.get("orderId") or "")))
     return by_symbol

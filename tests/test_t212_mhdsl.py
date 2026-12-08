@@ -1391,7 +1391,7 @@ class TestTrailingStopAndSellableQty(_T212StateFileTestBase):
     def test_trailing_drawdown_triggers_sell(self):
         self.assertTrue(self.strat._check_trailing(160.0))
         self.assertEqual(len(self.client.placed), 1)
-        self.assertEqual(self.client.placed[0]["quantity"], -2.89)
+        self.assertEqual(self.client.placed[0]["quantity"], -2.88)
         self.assertTrue(self.strat.s["sl_pending"])
 
     def test_trailing_failure_sets_backoff(self):

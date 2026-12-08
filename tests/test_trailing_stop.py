@@ -685,6 +685,7 @@ class TestMinProfit(_BinanceTrailingBase):
             self.assertEqual(len(self.po.orders), 1)
             self.assertEqual(self.po.orders[0]["side"], "SELL")
             ts.check_once()  # Reconcile SELL terminal -> arms rebuy at low=150.0
+            api.free = 0.0   # Sold coins are no longer held
 
             api.price = 140.0  # Post-sale low drops to 140.0
             ts.check_once()
@@ -696,6 +697,7 @@ class TestMinProfit(_BinanceTrailingBase):
             expected_rebuy_px = 142.0 * (1.0 + binance_ts_mod.MONITOR_MIN_PROC / 100.0)
             self.assertAlmostEqual(self.po.orders[1]["price"], expected_rebuy_px)
 
+            api.free = 2.0   # Rebuy filled -> position held again
             ts.check_once()  # Reconcile REBUY terminal -> resets peak to filled crossing price
             st = json.load(open(self.sf))["TAOUSDC"]
             self.assertAlmostEqual(st["peak"], expected_rebuy_px)
