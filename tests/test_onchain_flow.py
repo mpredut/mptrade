@@ -571,6 +571,8 @@ def test_wave1_p0_p1_guard_cache_key_esplora_resilience_stale_series_and_bare_eq
 
     # 3. [P1] Stale CoinMetrics daily series (>72h old) fails open instead of downscaling indefinitely
     stale_flows = _synthetic_daily_flows(35, high_end=True, end_ts=now_ts - 10 * 86400.0)
+    # A newer price-only row (no netflow yet) must not make the 10-day-old netflow look fresh.
+    stale_flows += [{**stale_flows[-1], "date_utc": datetime.fromtimestamp(now_ts, tz=timezone.utc).strftime("%Y-%m-%d"), "netflow_btc": None}]
     ev_stale_cm = OnChainFlowEvaluator.evaluate(
         {
             "schema_version": "1.0",
@@ -639,6 +641,12 @@ def test_wave1_p0_p1_guard_cache_key_esplora_resilience_stale_series_and_bare_eq
     with patch.object(feed, "_esplora_json", return_value=[payjoin_tx]):
         pj_mvs = feed._inspect_txs(cfg, "W1", "satoshi_whale", "W1", {"EX1": wl["EX1"]}, now_ts, whale_addrs={"W1"})
     assert pj_mvs == []
+
+    # 6b. 150 BTC from the whale co-spent with 150 BTC external into two exchange outputs attributes 150 BTC, not 300
+    cospend_tx = {**payjoin_tx, "vin": [{"prevout": {"scriptpubkey_address": a, "value": int(150 * 1e8)}} for a in ("W1", "OTHER_EX")], "vout": payjoin_tx["vout"] * 2}
+    with patch.object(feed, "_esplora_json", return_value=[cospend_tx]):
+        co_mvs = feed._inspect_txs(cfg, "W1", "satoshi_whale", "W1", {"EX1": wl["EX1"]}, now_ts, whale_addrs={"W1"})
+    assert [m["amount_btc"] for m in co_mvs] == [150.0]
 
     # 7. [P1] Venue-identified equity ("AAPL" on t212) skips GI_ONCHAIN; guard_probe respects shadow mode,
     # bypass_guards, and GLLM3 market_absorbed parity.

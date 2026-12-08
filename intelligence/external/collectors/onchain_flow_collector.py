@@ -537,13 +537,13 @@ class EsploraWalletFeed(OnChainFeedBase):
             in_tracked = sum((v.get("prevout") or {}).get("value", 0) for v in vin if (v.get("prevout") or {}).get("scriptpubkey_address") in tracked_in_addrs)
             has_p2pk = any((v.get("prevout") or {}).get("scriptpubkey_type") == "p2pk" for v in vin)
             if in_self > 0:
-                in_cap_btc = round(max(in_self, in_tracked) / _SATS_PER_BTC, 8)
-                for vout_idx, o in enumerate(vout):
+                budget = round(max(in_self, in_tracked) / _SATS_PER_BTC, 8)  # tx-level cap, spent on exchange outputs first
+                for vout_idx, o in sorted(enumerate(vout), key=lambda io: io[1].get("scriptpubkey_address") not in exchange_map):
                     dest = o.get("scriptpubkey_address") or "unknown"
-                    raw_amt = round((o.get("value", 0) or 0) / _SATS_PER_BTC, 8)
-                    amt = min(raw_amt, in_cap_btc)
+                    amt = min(round((o.get("value", 0) or 0) / _SATS_PER_BTC, 8), budget)
                     if dest == addr or amt < 0.01:
                         continue
+                    budget = round(budget - amt, 8)
                     rec: Dict[str, Any] = {
                         "tx_ts": tx_ts,
                         "txid": txid,

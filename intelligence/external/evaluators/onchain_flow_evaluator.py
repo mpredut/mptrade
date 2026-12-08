@@ -373,7 +373,8 @@ class ExchangeFlowPillarEvaluator(OnChainPillarBase):
         if not isinstance(flows, list) or not flows:
             flags.append("missing_daily_exchange_flows")
         else:
-            latest = flows[-1]
+            usable = [r for r in flows if isinstance(r, Mapping) and safe_float(r.get("netflow_btc"), default=None) is not None]
+            latest = (usable or flows)[-1]  # freshness follows the last netflow row, not a newer price-only row
             latest_date_s = str(latest.get("date_utc", "")).strip()
             metrics["latest_daily_date"] = latest_date_s
             series_stale = False
@@ -392,12 +393,7 @@ class ExchangeFlowPillarEvaluator(OnChainPillarBase):
                 flags.append(f"exchange_flow_outlier_excluded:{metrics['latest_daily_date']}")
                 reasons.append(f"Outlier exchange flow on {metrics['latest_daily_date']} excluded as likely CEX migration.")
 
-            clean = [
-                r for r in flows
-                if isinstance(r, Mapping)
-                and safe_float(r.get("netflow_btc"), default=None) is not None
-                and not r.get("is_anomaly_outlier")
-            ]
+            clean = [r for r in usable if not r.get("is_anomaly_outlier")]
             if not series_stale and len(clean) >= cfg.clean_min_days:
                 nfs = [safe_float(r.get("netflow_btc"), 0.0) or 0.0 for r in clean]
                 mu = statistics.mean(nfs)
