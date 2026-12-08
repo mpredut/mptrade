@@ -895,6 +895,10 @@ class AutonomousAIReconciler:
                 sensors.buy_pass_px = self.intent_gateway.resolve_buy_pass_prices()
             except Exception as line_err:
                 logger.warning("[%s] BUY gate lines unavailable: %s", topic_key, line_err)
+            try:
+                self.intent_gateway.dispatch_manual_buy_alerts(getattr(sensors, "portfolio_summary", None))
+            except Exception as alert_err:
+                logger.warning("[%s] Manual BUY alerts unavailable: %s", topic_key, alert_err)
         logs = (
             self.harvest_log_anomalies()
             if spec.can_self_heal

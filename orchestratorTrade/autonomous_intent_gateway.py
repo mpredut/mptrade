@@ -133,6 +133,7 @@ from providers.ai_survival_guard import (
     evaluate_ai_ping_pong_guard,
     evaluate_ai_target_ev_guard,
     evaluate_ai_tokenized_equity_sell_guard,
+    evaluate_manual_buy_alert,
     extract_live_prices_from_cache_payload,
     resolve_ai_gate_reprice,
 )
@@ -198,6 +199,7 @@ from providers.portfolio_state_store import (
 from providers.quantity import clamp_notional_to_wallet_balance, resolve_assets
 from providers.venue_fee_maintenance import build_persisted_venue_fee_resolver, read_persisted_venue_fee_spec
 from state_io import cachedb_exists, read_json_dict
+from state_stores.manual_buy_alert_state import ManualBuyAlertStateStore
 
 # Symmetric guard bypass set for autonomous AI orders across both BUY and SELL:
 # Trade thesis, profit/loss protection, multi-tranche scaling, trend timing, microstructure, and
@@ -1167,6 +1169,73 @@ class AutonomousIntentGateway:
         except Exception as e:
             logger.debug("Failed notifying via notify_engine: %s", e)
             return False
+
+    def dispatch_manual_buy_alerts(self, portfolio_summary: Any, *, now_ts: Optional[float] = None) -> List[str]:
+        """Email the owner every buy-back alert the SELL-only positions of a portfolio snapshot owe; returns the titles.
+
+        ``evaluate_manual_buy_alert`` decides per position from the snapshot alone (no venue call). The last
+        alert of each position is kept in ``manual_buy_alert_state.json``, so the next cycles stay silent until
+        the price falls a further venue profit margin or a newer sale replaces the reference. The state is
+        read only while a position trades under the first line of its sale.
+        """
+        summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
+        if not self.notify_enabled:
+            return []
+        recent_orders = summary.get("recent_orders") if isinstance(summary.get("recent_orders"), Mapping) else {}
+        under_sale: List[Tuple[str, Mapping[str, Any], float]] = []
+        for pos in summary.get("tradable_positions") or ():
+            venue = normalize_venue_name(clean_scalar_str(pos.get("venue")) or "") if isinstance(pos, Mapping) else ""
+            if venue and evaluate_manual_buy_alert(pos, margin_pct=(margin_pct := get_margin_cfg(venue))) is not None:
+                under_sale.append((venue, pos, margin_pct))
+        titles: List[str] = []
+
+        def _email_due_alerts(alerts: Dict[str, Any]) -> None:
+            for venue, pos, margin_pct in under_sale:
+                symbol = clean_scalar_str(pos.get("symbol")) or ""
+                key = f"{venue}:{symbol}"
+                alert = evaluate_manual_buy_alert(pos, margin_pct=margin_pct, prior_alert=alerts.get(key))
+                if alert is None:
+                    continue
+                fills = recent_orders.get(key) or recent_orders.get(symbol)
+                last_sell = fills.get("last_sell") if isinstance(fills, Mapping) else None
+                last_sell = last_sell if isinstance(last_sell, Mapping) else {}
+                sold_at = (
+                    _ntfyapi.AlertNotifier.format_human_readable_time(alert["sell_ts_ms"] / 1000.0, fmt="%m-%d %H:%M")
+                    if alert["sell_ts_ms"]
+                    else None
+                )
+                sale_tag = ", ".join(tag for tag in (clean_scalar_str(last_sell.get("actor")), sold_at) if tag)
+                title, body = _ntfyapi.format_trade_notification(
+                    "MANUAL",
+                    "BUY",
+                    symbol,
+                    alert["price"],
+                    safe_pos_float(last_sell.get("qty"), default=0.0),
+                    None,
+                    venue=venue,
+                    owner="ai_executor",
+                    detail=[
+                        f"{alert['drop_pct']:.2f}% under the last SELL at "
+                        f"{format_notify_price(alert['sell_px'], comma=False)}" + (f" ({sale_tag})" if sale_tag else ""),
+                        f"the {venue} API cannot BUY this pair: buy it by hand in the app",
+                        f"free {clean_scalar_str(pos.get('quote')) or 'quote'}: "
+                        f"{safe_nonneg_float(pos.get('free_quote'), default=0.0):.2f}",
+                        f"next alert at {format_notify_price(round(alert['next_alert_px'], 2), comma=False)}",
+                    ],
+                )
+                _ntfyapi.notify(title=title, body=body, source="llm_trader", symbol=symbol, email=True)
+                logger.info("[LLM TRADER] Manual BUY alert sent: %s | %s", title, body)
+                alerts[key] = {
+                    "sell_ts_ms": alert["sell_ts_ms"],
+                    "sell_px": alert["sell_px"],
+                    "alert_px": alert["price"],
+                    "alert_ts": round(resolve_now_ts(now_ts), 3),
+                }
+                titles.append(title)
+
+        if under_sale:
+            ManualBuyAlertStateStore.update_locked(self.cache_dir, _email_due_alerts)
+        return titles
 
     @staticmethod
     def _rollback_canceled_orders(

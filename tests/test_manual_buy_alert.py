@@ -1,0 +1,244 @@
+"""Buy-back email alert for SELL-only positions (Kraken EU tokenized xStocks): pure evaluator, gateway dedupe, email path."""
+import os
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from notify_engine import ntfymailer as mailer
+from notify_engine.ntfyapi import _category_for_title_and_source
+from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
+from providers.ai_survival_guard import evaluate_manual_buy_alert
+from state_stores.manual_buy_alert_state import ManualBuyAlertStateStore
+
+MARGIN_PCT = 1.15
+SELL_PX = 135.30
+SELL_TS_MS = 1796775240000
+FIRST_LINE_PX = SELL_PX * (1.0 - MARGIN_PCT / 100.0)  # 133.74405
+
+
+def _position(price, **overrides):
+    pos = {
+        "venue": "kraken",
+        "symbol": "SPCXxUSD",
+        "quote": "USD",
+        "price": price,
+        "free_quote": 2472.02,
+        "last_action_side": "SELL",
+        "last_sell_px": SELL_PX,
+        "last_sell_ts_ms": SELL_TS_MS,
+    }
+    pos.update(overrides)
+    return pos
+
+
+def _summary(price, **overrides):
+    return {
+        "tradable_positions": [
+            {"venue": "binance", "symbol": "BTCUSDC", "price": 40000.0, "last_action_side": "SELL", "last_sell_px": 47000.0},
+            _position(price, **overrides),
+        ],
+        "recent_orders": {
+            "SPCXxUSD": {
+                "venue": "kraken",
+                "last_action_side": "SELL",
+                "last_action_actor": "AI",
+                "last_buy": {"price": 134.84, "qty": 12.136, "ts_ms": SELL_TS_MS - 86_400_000, "actor": "MANUAL"},
+                "last_sell": {"price": SELL_PX, "qty": 6.001478, "ts_ms": SELL_TS_MS, "actor": "AI"},
+            },
+        },
+    }
+
+
+def test_alert_is_due_one_profit_margin_under_the_last_sale():
+    assert evaluate_manual_buy_alert(_position(134.00), margin_pct=MARGIN_PCT) is None
+    assert evaluate_manual_buy_alert(_position(FIRST_LINE_PX + 0.01), margin_pct=MARGIN_PCT) is None
+
+    alert = evaluate_manual_buy_alert(_position(133.74), margin_pct=MARGIN_PCT)
+    assert alert == {
+        "venue": "kraken",
+        "symbol": "SPCXxUSD",
+        "price": 133.74,
+        "sell_px": SELL_PX,
+        "sell_ts_ms": SELL_TS_MS,
+        "drop_pct": 1.15,
+        "next_alert_px": pytest.approx(133.74 * (1.0 - MARGIN_PCT / 100.0)),
+    }
+
+
+def test_alert_needs_a_sell_only_position_whose_last_fill_is_a_sale():
+    # A pair the venue API can BUY is the bots' and the AI's to buy back, at any depth under its sale.
+    crypto = _position(40000.0, venue="binance", symbol="BTCUSDC", last_sell_px=47000.0)
+    assert evaluate_manual_buy_alert(crypto, margin_pct=MARGIN_PCT) is None
+    assert evaluate_manual_buy_alert(_position(120.0, venue="binance"), margin_pct=MARGIN_PCT) is None
+    # A BUY after the sale (the owner bought back by hand) ends the alert.
+    assert evaluate_manual_buy_alert(_position(120.0, last_action_side="BUY"), margin_pct=MARGIN_PCT) is None
+    for missing in ({"last_sell_px": None}, {"price": None}, {"last_action_side": None}):
+        assert evaluate_manual_buy_alert({**_position(120.0), **missing}, margin_pct=MARGIN_PCT) is None
+    assert evaluate_manual_buy_alert(_position(120.0), margin_pct=0.0) is None
+    assert evaluate_manual_buy_alert(None, margin_pct=MARGIN_PCT) is None
+
+
+def test_alert_repeats_a_further_margin_lower_and_restarts_on_a_newer_sale():
+    prior = {"sell_ts_ms": SELL_TS_MS, "sell_px": SELL_PX, "alert_px": 133.74}
+    second_line_px = 133.74 * (1.0 - MARGIN_PCT / 100.0)  # 132.20199
+
+    assert evaluate_manual_buy_alert(_position(133.00), margin_pct=MARGIN_PCT, prior_alert=prior) is None
+    # A bounce over the line and back under it stays silent: the step is measured from the alerted price.
+    assert evaluate_manual_buy_alert(_position(133.70), margin_pct=MARGIN_PCT, prior_alert=prior) is None
+    assert evaluate_manual_buy_alert(_position(second_line_px + 0.01), margin_pct=MARGIN_PCT, prior_alert=prior) is None
+    lower = evaluate_manual_buy_alert(_position(132.20), margin_pct=MARGIN_PCT, prior_alert=prior)
+    assert lower is not None and lower["drop_pct"] == 2.29
+
+    # A newer sale is a new reference: its first line counts again, whatever was alerted for the old one.
+    newer_sale = _position(127.00, last_sell_px=128.50, last_sell_ts_ms=SELL_TS_MS + 3_600_000)
+    again = evaluate_manual_buy_alert(newer_sale, margin_pct=MARGIN_PCT, prior_alert={**prior, "alert_px": 120.0})
+    assert again is not None and again["sell_px"] == 128.50 and again["drop_pct"] == 1.17
+
+
+@pytest.fixture
+def gateway(tmp_path):
+    ws = tmp_path / "workspace"
+    (ws / "cachedb").mkdir(parents=True)
+    (ws / "statedb" / "orders").mkdir(parents=True)
+    (ws / "order_guard.conf").write_text(
+        "autonomous_trading_mode = enforce\n"
+        "autonomous_trading_max_notional_usd = 2000.0\n"
+        "autonomous_trading_min_notional_usd = 10.0\n"
+        "autonomous_trading_min_confidence = 0.85\n"
+        "autonomous_trading_notify = 1\n",
+        encoding="utf-8",
+    )
+    with patch("orchestratorTrade.autonomous_intent_gateway.get_margin_cfg", return_value=MARGIN_PCT):
+        yield AutonomousIntentGateway(workspace_dir=str(ws), cache_dir="cachedb")
+
+
+def _state_path(gw):
+    return ManualBuyAlertStateStore.resolve_path(gw.cache_dir)
+
+
+def test_gateway_emails_once_per_price_step_and_remembers_it(gateway):
+    with patch("orchestratorTrade.autonomous_intent_gateway._ntfyapi.notify") as notify:
+        # Above the first line nothing is sent and no state file appears.
+        assert gateway.dispatch_manual_buy_alerts(_summary(134.50)) == []
+        assert not os.path.exists(_state_path(gateway))
+
+        titles = gateway.dispatch_manual_buy_alerts(_summary(133.60), now_ts=1796780000.0)
+        assert titles == ["MANUAL BUY SPCX@133.60 ~802 $~ [kraken:auto_cryptotrade_executor]"]
+        sent = notify.call_args.kwargs
+        assert sent["title"] == titles[0] and sent["symbol"] == "SPCXxUSD" and sent["source"] == "llm_trader"
+        assert sent["email"] is True
+        assert "1.26% under the last SELL at 135.30 (AI, " in sent["body"]
+        assert "the kraken API cannot BUY this pair: buy it by hand in the app" in sent["body"]
+        assert "free USD: 2472.02" in sent["body"] and "next alert at 132.06" in sent["body"]
+        assert "(qty: 6.001478)" in sent["body"]
+        assert _category_for_title_and_source(titles[0], "llm_trader") == "TRADES"
+
+        # The next cycles are silent at the same price, on a bounce, and until a further margin lower.
+        assert gateway.dispatch_manual_buy_alerts(_summary(133.60)) == []
+        assert gateway.dispatch_manual_buy_alerts(_summary(133.72)) == []
+        assert gateway.dispatch_manual_buy_alerts(_summary(132.50)) == []
+        assert notify.call_count == 1
+
+        assert gateway.dispatch_manual_buy_alerts(_summary(131.90), now_ts=1796790000.0) == [
+            "MANUAL BUY SPCX@131.90 ~792 $~ [kraken:auto_cryptotrade_executor]"
+        ]
+        assert notify.call_count == 2
+
+    state = ManualBuyAlertStateStore.load_state_file(_state_path(gateway), fail_closed=False)
+    assert state == {
+        "kraken:SPCXxUSD": {"sell_ts_ms": SELL_TS_MS, "sell_px": SELL_PX, "alert_px": 131.90, "alert_ts": 1796790000.0}
+    }
+    assert os.sep.join(("statedb", "orders", "manual_buy_alert_state.json")) in _state_path(gateway)
+
+
+def test_gateway_stays_silent_after_a_manual_buy_back_or_with_notifications_off(gateway):
+    with patch("orchestratorTrade.autonomous_intent_gateway._ntfyapi.notify") as notify:
+        assert gateway.dispatch_manual_buy_alerts(_summary(130.0, last_action_side="BUY")) == []
+        assert gateway.dispatch_manual_buy_alerts(None) == []
+        assert gateway.dispatch_manual_buy_alerts({"tradable_positions": None}) == []
+        gateway.notify_enabled = False
+        assert gateway.dispatch_manual_buy_alerts(_summary(130.0)) == []
+        assert notify.call_count == 0
+    assert not os.path.exists(_state_path(gateway))
+
+
+def test_gateway_alert_reaches_the_owner_by_email(gateway, tmp_path):
+    """The real notify path: a BUY title is not email-mirrored by itself, the alert forces the copy."""
+    sent = []
+    env = {
+        "DISABLE_EXTERNAL_NOTIFICATIONS": "0",
+        "MPTRADE_ORCHESTRATED": "",
+        "NTFY_TOPIC_ERROR": "t-error",
+        "NTFY_TOPIC_DEADMAN": "t-deadman",
+        "NTFY_TOPIC_TRADES": "t-trades",
+        "SMTP_USERNAME": "bot@example.com",
+        "SMTP_PASSWORD": "abcd efgh ijkl mnop",
+        "ALERT_TO_EMAIL": "owner@example.com",
+        "SMTP_SERVER": "smtp.gmail.com",
+        "NOTIFICATION_STATE_FILE": str(tmp_path / "notification_delivery_state.json"),
+    }
+    with (
+        patch.dict(os.environ, env, clear=False),
+        patch.object(mailer, "_smtp_send", lambda msg, cfg: sent.append(msg)),
+        patch("requests.post", return_value=SimpleNamespace(status_code=200, headers={}, text="", raise_for_status=lambda: None)),
+    ):
+        assert len(gateway.dispatch_manual_buy_alerts(_summary(133.60))) == 1
+
+    assert len(sent) == 1
+    assert sent[0]["Subject"] == "MANUAL BUY SPCX@133.60 ~802 $~ [kraken:auto_cryptotrade_executor]"
+    assert sent[0]["To"] == "owner@example.com"
+    assert "under the last SELL at 135.30" in sent[0].get_payload(decode=True).decode("utf-8")
+
+
+def test_ai_cycle_sends_the_alert_even_when_the_delta_gate_skips_the_llm(tmp_path, monkeypatch):
+    """The alert is deterministic code in the executor cycle: it must not wait for an LLM turn."""
+    import json
+    import time
+
+    from intelligence.sentiment.llm_client import LlmClient
+    from orchestratorOS.supervisor.autonomous_ai_reconciler import AutonomousAIReconciler, TelemetrySensorSnapshot
+
+    llm_calls = []
+    hold_cli = LlmClient(
+        custom_runner=lambda prompt, model, timeout: (
+            llm_calls.append(model),
+            json.dumps({
+                "summary": "quiet hold",
+                "market_trading_decisions": [{"decision": "HOLD", "symbol": "SPCXxUSD", "confidence": 0.9}],
+            }),
+        )[1]
+    )
+    sup = AutonomousAIReconciler(
+        workspace_dir=str(tmp_path), cache_dir=str(tmp_path), mode="shadow", gemini_auditor=hold_cli, notify_enabled=True
+    )
+    sup.intent_gateway.notify_enabled = True
+    now_t = time.time()
+    cur_px = {"px": 134.20}
+
+    def _snapshot(**_kwargs):
+        return TelemetrySensorSnapshot(
+            ts=now_t,
+            prices_and_trends={"SPCXxUSD": {"price": cur_px["px"], "atr_15m_pct": 0.4}},
+            portfolio_summary={**_summary(cur_px["px"]), "open_limit_orders": []},
+            source_timestamps={},
+        )
+
+    monkeypatch.setattr(sup, "harvest_sensors_telemetry", _snapshot)
+    monkeypatch.setattr("orchestratorOS.supervisor.autonomous_ai_reconciler.has_pending_ui_turn", lambda *_a, **_k: False)
+    monkeypatch.setenv("AI_DELTA_GATE_ENABLED", "true")
+
+    with patch("orchestratorTrade.autonomous_intent_gateway._ntfyapi.notify") as notify:
+        first = sup.run_cycle(topic_key="auto_cryptotrade_executor")
+        assert first.model_used != "delta_gate_skip" and len(llm_calls) == 1
+        assert notify.call_count == 0  # 134.20 is 0.81% under the 135.30 sale: not enough yet
+
+        cur_px["px"] = 133.70  # -0.37% since the last cycle: the delta gate keeps the LLM asleep
+        skipped = sup.run_cycle(topic_key="auto_cryptotrade_executor")
+        assert skipped.model_used == "delta_gate_skip" and len(llm_calls) == 1
+        assert notify.call_count == 1
+        assert notify.call_args.kwargs["title"].startswith("MANUAL BUY SPCX@133.70 ")
+        assert notify.call_args.kwargs["email"] is True
+
+        sup.run_cycle(topic_key="auto_cryptotrade_executor")
+        assert notify.call_count == 1  # the same price step is not emailed again

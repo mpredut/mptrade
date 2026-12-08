@@ -13,6 +13,7 @@ from cachepaths import (
     VEXECUTOR_STATE_FILENAME,
     LLM_QUOTA_STATUS_FILENAME,
     LLM_TOPIC_THREADS_FILENAME,
+    MANUAL_BUY_ALERT_STATE_FILENAME,
     MICROSTRUCTURE_CYCLE_HISTORY_FILENAME,
     MONITORORDER_STATE_FILENAME,
     MT_STATE_FILENAME,
@@ -246,6 +247,13 @@ CRITICAL_STATE_SPECS: tuple[StateFileSpec, ...] = (
         store_class="OnchainWatchlistStateStore",
         subdomain="system",
         storage_root="statedb",
+    ),
+    StateFileSpec(
+        filename=MANUAL_BUY_ALERT_STATE_FILENAME,
+        const_name="MANUAL_BUY_ALERT_STATE_FILENAME",
+        owner_module="state_stores/manual_buy_alert_state.py",
+        store_class="ManualBuyAlertStateStore",
+        subdomain="orders",
     ),
 )
 

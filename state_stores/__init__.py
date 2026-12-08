@@ -11,6 +11,7 @@ from .vexecutor_state import VexecutorStateStore
 from .llm_quota_status import LlmQuotaStatusStore
 from .llm_topic_threads import LlmTopicThreadsStore
 from .macro_lexicon_collect import MacroLexiconCollectStore
+from .manual_buy_alert_state import ManualBuyAlertStateStore
 from .microstructure_cycle_history import MicrostructureCycleHistoryStore
 from .monitororder_state import MonitororderStateStore
 from .mt_state import MtStateStore
@@ -54,6 +55,7 @@ __all__ = [
     "LlmQuotaStatusStore",
     "LlmTopicThreadsStore",
     "MacroLexiconCollectStore",
+    "ManualBuyAlertStateStore",
     "MicrostructureCycleHistoryStore",
     "MonitororderStateStore",
     "MtStateStore",

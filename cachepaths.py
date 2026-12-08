@@ -53,6 +53,7 @@ VEXECUTOR_STATE_FILENAME = "vexecutor_state.json"
 AUTO_ORDER_INTENTS_STATE_FILENAME = "auto_order_intents_state.json"
 AUTONOMOUS_ORDER_INTENTS_STATE_FILENAME = AUTO_ORDER_INTENTS_STATE_FILENAME
 AUTONOMOUS_TRADE_INTENTS_STATE_FILENAME = AUTO_ORDER_INTENTS_STATE_FILENAME
+MANUAL_BUY_ALERT_STATE_FILENAME = "manual_buy_alert_state.json"
 MT_STATE_FILENAME = "mt_state.json"
 RTRADE_PAIRS_STATE_FILENAME = "rtrade_pairs_state.json"
 SMART_STOP_LOSS_STATE_FILENAME = "smart_stop_loss_state.json"
@@ -358,6 +359,7 @@ STATEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
             ORDER_RETRY_QUEUE_FILENAME,
             ORDER_RETRY_QUARANTINE_ALERTS_FILENAME,
             AUTO_ORDER_INTENTS_STATE_FILENAME,
+            MANUAL_BUY_ALERT_STATE_FILENAME,
             "autonomous_order_intents_state.json",
             "autonomous_trade_intents_state.json",
             "autonomous_trade_intents.json",
@@ -369,6 +371,7 @@ STATEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
             ORDER_LEDGER_EVENTS_PREFIX,
             ORDER_LEDGER_CLOSED_PREFIX,
             "auto_order_intents",
+            "manual_buy_alert_state",
             "autonomous_order_intents",
             "autonomous_trade_intents",
         ),

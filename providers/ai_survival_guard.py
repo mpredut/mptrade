@@ -1253,6 +1253,58 @@ def evaluate_ai_tokenized_equity_sell_guard(
     return True, "", metrics
 
 
+def evaluate_manual_buy_alert(
+    position: Mapping[str, Any],
+    *,
+    margin_pct: float,
+    prior_alert: Optional[Mapping[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """The buy-back alert a SELL-only position owes its owner now, or None.
+
+    The venue API cannot BUY a tokenized equity (Kraken EU xStocks answer ``EGeneral:Permission denied``), so
+    buying back after a SELL is the owner's to do by hand. The alert is due while the last fill of the
+    position is a SELL and the price is at least ``margin_pct`` under it: the line the BUY profit gate draws
+    under a sale for every bot. It is due once per sale, then again each time the price is a further
+    ``margin_pct`` under the last alerted price (``prior_alert``); a BUY after the sale ends it.
+    """
+    if not isinstance(position, Mapping):
+        return None
+    ven = normalize_venue_name(clean_scalar_str(position.get("venue")) or "")
+    sym = clean_scalar_str(position.get("symbol")) or ""
+    if not (
+        ven
+        and sym
+        and ProviderVenueMetadataMixin.supports_tokenized_assets(ven)
+        and resolve_symbol_identity(sym, venue=ven).is_tokenized_equity
+    ):
+        return None
+    px = safe_pos_float(position.get("price"), default=None)
+    sell_px = safe_pos_float(position.get("last_sell_px"), default=None)
+    margin = safe_pos_float(margin_pct, default=None)
+    if normalize_side(position.get("last_action_side")) != "SELL" or px is None or sell_px is None or margin is None:
+        return None
+    sell_ts_ms = safe_nonneg_int(position.get("last_sell_ts_ms"), default=0)
+    same_sale = (
+        isinstance(prior_alert, Mapping)
+        and safe_nonneg_int(prior_alert.get("sell_ts_ms"), default=0) == sell_ts_ms
+        and safe_pos_float(prior_alert.get("sell_px"), default=None) == sell_px
+    )
+    alerted_px = safe_pos_float(prior_alert.get("alert_px"), default=None) if same_sale else None
+    step = 1.0 - margin / 100.0
+    line_px = (sell_px if alerted_px is None else alerted_px) * step
+    if px > line_px:
+        return None
+    return {
+        "venue": ven,
+        "symbol": sym,
+        "price": px,
+        "sell_px": sell_px,
+        "sell_ts_ms": sell_ts_ms,
+        "drop_pct": round((sell_px - px) / sell_px * 100.0, 2),
+        "next_alert_px": px * step,
+    }
+
+
 def _iter_symbol_filled_ai_intents(
     existing_intents: Any,
     symbol: str,
@@ -2646,6 +2698,7 @@ __all__ = [
     "evaluate_ai_target_ev_guard",
     "evaluate_ai_tokenized_equity_sell_guard",
     "evaluate_filled_trade_plans",
+    "evaluate_manual_buy_alert",
     "extract_fill_execution_slippage",
     "extract_limit_passive_offset_bps",
     "extract_live_prices_from_cache_payload",
