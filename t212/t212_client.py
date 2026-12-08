@@ -870,6 +870,9 @@ class T212Client:
                         with self._lock:
                             setattr(self, attr, (time.monotonic() - min(s_fb_age, eff_ttl * 0.5), s_fb_val))
                         return s_fb_val
+                    if self._read_shared_cache(attr, stale_limit, allow_invalidated=True)[0]:
+                        with self._lock:
+                            setattr(self, attr, None)  # invalidated on disk by another process: the memory copy is pre-order too
                     with self._lock:
                         c = getattr(self, attr, None)
                         if c and (time.monotonic() - c[0]) < stale_limit:

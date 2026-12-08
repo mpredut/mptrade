@@ -6743,6 +6743,8 @@ def test_t212_client_cross_process_shared_disk_cache(tmp_path, monkeypatch):
     consumer3._shared_cache_path = shared_file
     consumer3._enable_shared_disk_cache = True
     assert consumer3.get_portfolio() is None
+    consumer._pf_cache = (time.monotonic() - 12.0, consumer._pf_cache[1])
+    assert consumer.get_portfolio() is None
 
 
 def test_reconcile_executed_intents_from_audit_and_kraken_t212_fill_attribution(tmp_path):
