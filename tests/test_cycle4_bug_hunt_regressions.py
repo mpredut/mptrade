@@ -128,7 +128,7 @@ def test_cycle4_t212_read_cached_rate_limit_and_auth_fail_closed(monkeypatch):
     monkeypatch.setattr(cli, "_record_shared_cache_fail", lambda _a: None)
 
     def _fake_shared_cache(attr, ttl, allow_invalidated=False):
-        if allow_invalidated:
+        if ttl > cli._pf_ttl:  # 20s old: past the 5s TTL, inside the stale window, never invalidated
             return True, [{"ticker": "NVDA_US_EQ"}], 20.0
         return False, None, 999.0
 

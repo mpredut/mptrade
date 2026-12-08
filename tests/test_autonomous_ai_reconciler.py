@@ -2377,7 +2377,9 @@ def test_venue_alias_decision_dedup_kraken_pair_matching_and_cross_venue_fills(t
     assert krk_p.free_balance("SPCX") == 15.75
     assert krk_p.free_balance("SPCXx.T") == 15.75
 
-    t212_p = T212Provider(client=MagicMock(get_portfolio=lambda: [{"ticker": "SPCX_US_EQ", "quantity": 4.25}]))
+    t212_p = T212Provider(
+        client=MagicMock(get_portfolio=lambda: [{"ticker": "SPCX_US_EQ", "quantity": 4.25}], list_active_orders=lambda: [])
+    )
     assert t212_p.free_balance("SPCX") == 4.25
     assert t212_p.free_balance("SPCX_US_EQ") == 4.25
 
@@ -6721,8 +6723,8 @@ def test_t212_client_cross_process_shared_disk_cache(tmp_path, monkeypatch):
     assert consumer2.get_portfolio() == [{"ticker": "NVDA_US_EQ", "quantity": 0.21, "currentPrice": 202.35}]
     assert consumer2.list_active_orders() == [{"id": 991, "ticker": "SPCX_US_EQ", "quantity": 1.0, "limitPrice": 135.0}]
 
-    # 4. Cache invalidation soft-marks entries (forcing fresh fetch on next read)
-    # while preserving stale fallback data and http_ts for HTTP 429 recovery/pacing
+    # 4. Cache invalidation soft-marks entries (forcing fresh fetch on next read) and keeps http_ts for pacing;
+    # an invalidated pre-order snapshot is never served on HTTP 429, from disk or from an older in-memory copy
     with producer._lock:
         producer._invalidate_order_caches_locked()
     assert os.path.exists(shared_file)
@@ -6740,7 +6742,7 @@ def test_t212_client_cross_process_shared_disk_cache(tmp_path, monkeypatch):
     consumer3 = T212Client("test_key", "test_sec", "live", min_gap_sec=0.0, portfolio_ttl_sec=6.0, order_min_gap_sec=0.0)
     consumer3._shared_cache_path = shared_file
     consumer3._enable_shared_disk_cache = True
-    assert consumer3.get_portfolio() == [{"ticker": "NVDA_US_EQ", "quantity": 0.21, "currentPrice": 202.35}]
+    assert consumer3.get_portfolio() is None
 
 
 def test_reconcile_executed_intents_from_audit_and_kraken_t212_fill_attribution(tmp_path):

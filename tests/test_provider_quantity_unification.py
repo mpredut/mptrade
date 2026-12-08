@@ -239,9 +239,9 @@ class TestBinanceTransientBalanceSoftSkip(unittest.TestCase):
             mock_rules.normalize.return_value = ("2.0", "100.0")
             mock_rules_info.return_value = mock_rules
 
-            # 1. Without _balance_verified: returns None (skipped)
-            res1 = po.place_order_mechanics("BUY", "BTCUSDC", 100.0, 2.0, force=False)
-            self.assertIsNone(res1)
+            # 1. Without _balance_verified: refused before the submit
+            with self.assertRaises(SubmissionRefused):
+                po.place_order_mechanics("BUY", "BTCUSDC", 100.0, 2.0, force=False)
             mock_submit.assert_not_called()
 
             # 2. With _balance_verified=True: soft-skips balance failure, submits verified qty
@@ -264,9 +264,9 @@ class TestBinanceTransientBalanceSoftSkip(unittest.TestCase):
             bp = BinanceProvider()
             bp.validate_symbol = lambda s: None
 
-            # Through BinanceProvider.place_order without _balance_verified: returns None
-            res1 = bp.place_order("BTCUSDC", "BUY", 100.0, 2.0)
-            self.assertIsNone(res1)
+            # Through BinanceProvider.place_order without _balance_verified: refused before the submit
+            with self.assertRaises(SubmissionRefused):
+                bp.place_order("BTCUSDC", "BUY", 100.0, 2.0)
             mock_submit.assert_not_called()
 
             # Through BinanceProvider.place_order with _balance_verified=True: succeeds

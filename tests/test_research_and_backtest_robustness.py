@@ -1454,8 +1454,9 @@ def test_provider_env_value_and_order_price_validation(tmp_path):
     assert hl.round_price("HYPE", True) == 0.0
     assert hl.round_price("HYPE", float("nan")) == 0.0
     assert hl.round_price("HYPE", -5.0) == 0.0
-    assert hl.place_order("HYPE", "SELL", 0.0, 1.0) is None
-    assert hl.place_order("HYPE", "SELL", True, 1.0) is None
+    for bad_px in (0.0, True):
+        with pytest.raises(SubmissionRefused):
+            hl.place_order("HYPE", "SELL", bad_px, 1.0)
     try:
         hl.submit_order("HYPE", "sell", 1.0, price=0.0)
         raise AssertionError("Expected ProviderError for zero limit price")
@@ -1469,8 +1470,9 @@ def test_provider_env_value_and_order_price_validation(tmp_path):
 
     # 3. KrakenProvider.place_order and submit_order reject invalid limit prices
     kr = KrakenProvider()
-    assert kr.place_order("HYPEUSD", "SELL", 0.0, 1.0) is None
-    assert kr.place_order("HYPEUSD", "SELL", True, 1.0) is None
+    for bad_px in (0.0, True):
+        with pytest.raises(SubmissionRefused):
+            kr.place_order("HYPEUSD", "SELL", bad_px, 1.0)
     try:
         kr.submit_order("HYPEUSD", "sell", 1.0, price=-1.0)
         raise AssertionError("Expected ProviderError for negative limit price")
@@ -1654,6 +1656,7 @@ def test_binance_market_data_trades_intent_gateway_and_cli_edge_cases(monkeypatc
 
     t212_cli = MagicMock()
     t212_cli.get_portfolio.return_value = ["not_a_dict", {"ticker": "NVDA_US_EQ", "quantity": 2.0}]
+    t212_cli.list_active_orders.return_value = []
     t212_prov = T212Provider(client=t212_cli)
     assert t212_prov.free_balance("NVDA_US_EQ") == 2.0
 
