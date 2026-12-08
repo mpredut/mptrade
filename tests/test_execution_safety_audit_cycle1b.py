@@ -497,25 +497,26 @@ def test_p1_6_order_ledger_defers_trailing_fill_cache_and_recovers_late_fill(tmp
     assert s2["active_count"] == 0
     assert s2["reconciled_closed"] == 1
 
-    # Now filled cache catches up with the real fill -> Step 4b emits authoritative RECONCILED_FILLED
-    save_json_state(
-        filled_path,
-        {
-            "items": {
-                "NVDA_US_EQ": [{
-                    "orderId": "61262759538",
-                    "symbol": "NVDA_US_EQ",
-                    "side": "SELL",
-                    "quantity": 1.22,
-                    "price": 157.34,
-                    "status": "FILLED",
-                    "time": round((t0 + 20.0) * 1000.0),
-                }]
+    # Now filled cache catches up: first a partial 0.5 (watch must stay), then the real fill -> Step 4b emits RECONCILED_FILLED
+    for fill_qty, fetch_ts in ((0.5, t0 + 280.0), (1.22, t0 + 300.0)):
+        save_json_state(
+            filled_path,
+            {
+                "items": {
+                    "NVDA_US_EQ": [{
+                        "orderId": "61262759538",
+                        "symbol": "NVDA_US_EQ",
+                        "side": "SELL",
+                        "quantity": fill_qty,
+                        "price": 157.34,
+                        "status": "FILLED",
+                        "time": round((t0 + 20.0) * 1000.0),
+                    }]
+                },
+                "fetchtime": {"NVDA_US_EQ": round(fetch_ts * 1000.0)},
             },
-            "fetchtime": {"NVDA_US_EQ": round((t0 + 300.0) * 1000.0)},
-        },
-    )
-    s3 = rec.reconcile_once(now_ts=t0 + 305.0)
+        )
+        s3 = rec.reconcile_once(now_ts=fetch_ts + 5.0)
     assert s3["reconciled_filled"] == 1
     closed_files = rec.list_closed_files()
     assert len(closed_files) == 1

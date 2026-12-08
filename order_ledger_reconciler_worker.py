@@ -674,7 +674,6 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                     }
                     and not any(f"partial:{tok}" in recently_closed for tok in w_toks)
                 ):
-                    absent_canceled_watch.pop(wkey, None)
                     late_ev = (
                         OrderEventType.RECONCILED_EXPIRED.value
                         if late_outcome == OrderLedgerState.EXPIRED.value
