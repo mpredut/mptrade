@@ -47,6 +47,7 @@ from order_executor.policy import (
     MARKET_ESCALATION_RETRY_TTL_SEC,
     classify_refusal_disposition,
     is_defer_wait_reason,
+    is_protective_exit_kind,
     resolve_execution_policy,
 )
 from providers import order_id_context as rc
@@ -1897,18 +1898,22 @@ def is_retry_price_favorable(side, current_price, requested_price, tol=None) -> 
     return False
 
 
+def is_retry_price_exempt(rec) -> bool:
+    """Return whether ``rec`` skips the retry price gate (worker and dispatch): fixed LIMIT or protective SELL exit."""
+    if not isinstance(rec, dict):
+        return False
+    pk = rec.get("place_kwargs") if isinstance(rec.get("place_kwargs"), dict) else {}
+    return is_fixed_limit_record(rec) or (
+        normalize_side(rec.get("side")) == "SELL"
+        and is_protective_exit_kind(clean_scalar_str(rec.get("kind")) or pk.get("kind"))
+    )
+
+
 def price_gate_ok(rec, current_price, tol=None):
     """Return whether the current price is favorable relative to the stored request."""
     if not isinstance(rec, dict):
         return False
-    pk = rec.get("place_kwargs") if isinstance(rec.get("place_kwargs"), dict) else {}
-    kind_lc = (clean_scalar_str(rec.get("kind")) or clean_scalar_str(pk.get("kind")) or "").lower()
-    is_forced_protective = (
-        _parse_bool_flag(pk.get("force"), False)
-        or _parse_bool_flag(pk.get("market"), False)
-        or kind_lc in {"stop", "stop_loss", "trail", "trail_sell"}
-    )
-    if is_fixed_limit_record(rec) or is_forced_protective:
+    if is_retry_price_exempt(rec):
         return safe_pos_float(current_price, default=None) is not None
     req_px = rec.get("requested_price") if rec.get("requested_price") is not None else rec.get("ref_price")
     return is_retry_price_favorable(rec.get("side"), current_price, req_px, tol=tol)

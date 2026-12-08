@@ -220,7 +220,7 @@ def _audit_status_event(record, event: str, status, **fields) -> None:
 def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: float) -> tuple[str, float, float, str]:
     kwargs["caller_owns_retry"] = True
     fixed_limit = oq.is_fixed_limit_record(r)
-    if not fixed_limit:
+    if not oq.is_retry_price_exempt(r):
         req_px = r.get("requested_price") if r.get("requested_price") is not None else r.get("ref_price")
         kwargs["_retry_requested_price"] = req_px
         kwargs["_retry_price_tolerance"] = oq.RETRY_PRICE_TOL

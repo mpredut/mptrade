@@ -266,6 +266,39 @@ class ProcessOnceTest(TempDirTestCase):
             self.assertEqual(len(provider.submit_calls), 1)
             self.assertTrue(provider.submit_calls[0][4]["force"])
 
+        with self.subTest("protective_stop_retry_submits_below_requested_price"):
+            oq.rewrite([])
+            provider = DummySpotExecutionProvider("Stop", symbol="BTCUSDC", free_bal=1.0)
+            provider.submit_calls = []
+            provider.get_current_price = lambda symbol: 90.0
+            provider.place_order = lambda symbol, side, price, qty, **kwargs: (
+                provider.submit_calls.append((symbol, side, price, qty, kwargs))
+                or {"orderId": "stop-retry"}
+            )
+            oq.enqueue(
+                "BTCUSDC", "SELL", 0.2,
+                {"force": True, "smart": False, "wait_for_trend": False, "bypass_guards": ["all"]},
+                requested_price=94.0, failure_reason="network_error", kind="STOP",
+                provider_name="Stop", now=1000.0)
+
+            with patch("instrument.order_guard.daily_limit_guard", return_value=(True, None)):
+                stats = worker.process_once(MarketApi([provider]), now=1400.0)
+
+            self.assertEqual(stats["succeeded"], 1)
+            self.assertEqual([call[:3] for call in provider.submit_calls], [("BTCUSDC", "SELL", 90.0)])
+
+        with self.subTest("market_buy_retry_above_requested_price_waits_at_worker_gate"):
+            oq.rewrite([])
+            oq.enqueue(
+                "BTCUSDC", "BUY", 1.0, {"force": True, "smart": False},
+                requested_price=100.0, now=1000.0)
+            mkt = FakeMkt(price=105.0)
+
+            stats = worker.process_once(mkt, now=1400.0)
+
+            self.assertEqual(stats["skipped_price"], 1)
+            self.assertEqual(mkt.calls, [])
+
     def test_non_failure_deferral_behaviors(self):
         with self.subTest("trend_refusal"):
             oq.rewrite([])

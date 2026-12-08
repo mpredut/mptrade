@@ -548,6 +548,12 @@ def test_2b_6_trailing_core_rebuy_clamps_quote_balance_and_disarms_on_external_r
     assert "rebuy" not in state["HYPE"]
     assert rebuy_calls == []
 
+    # Part C: an own partial rebuy fill (4 of 10) restores the position but the saved remaining 6 still resumes
+    fake_adapter.free_qty = lambda _a: 4.0
+    state = {"HYPE": {"is_flat": False, "peak": 50.0, "rebuy": {"qty": 6.0, "low": 48.0, "sell_price": 50.0}}}
+    core._process("HYPE", "HYPE", "HYPEUSDC", 10.0, state)
+    assert [call[3] for call in rebuy_calls] == [6.0]
+
 
 def test_2b_7_t212_balances_fail_closed_when_open_orders_fail() -> None:
     from providers.t212_provider import T212Provider

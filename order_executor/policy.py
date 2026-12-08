@@ -195,6 +195,11 @@ def normalize_policy_owner(owner: object) -> str:
     return _OWNER_ALIASES.get(raw, raw)
 
 
+def is_protective_exit_kind(kind: object) -> bool:
+    """Return whether ``kind`` names a protective exit (stop / trailing / emergency) order."""
+    return (clean_upper_scalar(kind) or "") in _PROTECTIVE_KINDS
+
+
 def is_defer_wait_reason(reason: object) -> bool:
     """Return whether ``reason`` is a canonical ``defer_wait`` or ``DEFER_WAIT:...`` guard deferral."""
     low = (clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or "").lower()
@@ -434,7 +439,7 @@ def resolve_execution_policy(
     respect_pg = base.market_escalation_respect_profit_guard
     allow_term_resub = base.allow_terminal_resubmit
 
-    if forced or kind_u in _PROTECTIVE_KINDS:
+    if forced or is_protective_exit_kind(kind_u):
         priority_lane = PriorityLane.P0_PROTECTIVE
         if forced:
             crossing_mode = CrossingMode.MARKET
@@ -580,6 +585,7 @@ __all__ = [
     "classify_refusal_disposition",
     "compute_adverse_drift_pct",
     "is_defer_wait_reason",
+    "is_protective_exit_kind",
     "is_retryable_post_only_venue_refusal",
     "is_terminal_filter_refusal",
     "normalize_policy_owner",

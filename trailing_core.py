@@ -662,8 +662,7 @@ class TrailingCore:
         if self._reconcile_pending(state, st, price, pair):
             return
         if (
-            not has_pos
-            and isinstance(st.get("rebuy"), dict)
+            isinstance(st.get("rebuy"), dict)
             and st.get("rebuy")
             and (safe_pos_float(st.get("exit_sold_qty"), default=0.0) or 0.0) <= 0.0
         ):
