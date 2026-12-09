@@ -1761,7 +1761,7 @@ def format_onchain_flow_summary_line(data: Any) -> str:
     if mvrv is not None:
         line = f"{line} | MVRV={mvrv:.2f}"
     stable_pct = safe_float(data.get("stablecoin_d7d_pct"), default=None)
-    return f"{line} | stablecoin_supply_7d={fmt_signed(stable_pct, 1)}%" if stable_pct is not None else line
+    return f"{line} | stablecoin_supply_7d={fmt_signed(stable_pct)}%" if stable_pct is not None else line
 
 
 __all__ = [

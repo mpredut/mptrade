@@ -319,7 +319,8 @@ class StablecoinLiquidityPillarEvaluator(OnChainPillarBase):
         d24 = safe_float(st.get("stable_d24h_usd"), 0.0) or 0.0
         d7 = safe_float(st.get("stable_d7d_usd"), 0.0) or 0.0
         # Percent change of total supply over 7 days (GI_ONCHAIN second leg); absent once the reading has stalled.
-        d7_pct = round(100.0 * d7 / (total - d7), 3) if total > d7 and is_cache_fresh(st.get("ts"), now_ts, _UPSTREAM_STALL_SEC) else None
+        # Two decimals, so the guard, its reason and the prompt line all act on the number they show.
+        d7_pct = round(100.0 * d7 / (total - d7), 2) + 0.0 if total > d7 and is_cache_fresh(st.get("ts"), now_ts, _UPSTREAM_STALL_SEC) else None
         score, reasons = 50.0, []
         if d24 >= cfg.stable_d24h_strong_usd:
             score -= 16.0
