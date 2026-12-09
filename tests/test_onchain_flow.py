@@ -55,19 +55,24 @@ def _synthetic_daily_flows(
     return rows
 
 
-def _collect_doc(flows: list[dict], now_ts: float = NOW_TS) -> dict:
+def _collect_doc(flows: list[dict], now_ts: float = NOW_TS, *, stable_d7d_usd: float = 0.0, stable_age_sec: float = 600.0) -> dict:
     return {
         "schema_version": "1.0",
         "collected_ts": now_ts,
         "asset": "BTC",
         "exchange_flows_daily": flows,
-        "stablecoin_liquidity": {"total_stablecoin_usd": 280e9, "stable_d24h_usd": 0.0, "stable_d7d_usd": 0.0},
+        "stablecoin_liquidity": {
+            "ts": now_ts - stable_age_sec,
+            "total_stablecoin_usd": 280e9,
+            "stable_d24h_usd": 0.0,
+            "stable_d7d_usd": stable_d7d_usd,
+        },
         "feed_telemetry": [{"feed_name": "coinmetrics_flows", "status": "ok"}],
     }
 
 
-def _evaluate(flows: list[dict], now_ts: float = NOW_TS) -> OnChainFlowEvalSnapshot:
-    return OnChainFlowEvaluator.evaluate(_collect_doc(flows, now_ts), load_onchain_flow_ssot_config(), now_ts=now_ts)
+def _evaluate(flows: list[dict], now_ts: float = NOW_TS, **stable) -> OnChainFlowEvalSnapshot:
+    return OnChainFlowEvaluator.evaluate(_collect_doc(flows, now_ts, **stable), load_onchain_flow_ssot_config(), now_ts=now_ts)
 
 
 def _enforce_margins(**overrides) -> dict:
@@ -125,6 +130,58 @@ def test_pure_evaluator_tiers_guard_scales_and_partial_rows():
     assert ev_partial.exchange_flow_zscore == ev_high.exchange_flow_zscore and ev_partial.btc_price_usd == 55100.0
 
 
+def test_stablecoin_supply_leg_scales_buy_only_while_the_supply_shrinks(tmp_path):
+    """Second leg: a total stablecoin supply that shrank over 7 days sizes a BUY down; anything else leaves it alone."""
+    from intelligence.sentiment.collectors.guard_probe_collector import probe_deterministic_guards
+
+    flows = _synthetic_daily_flows()
+    ev_shrink, ev_grow, ev_flat = (_evaluate(flows, stable_d7d_usd=d7) for d7 in (-1.4e9, 1.4e9, 0.0))
+    assert ev_shrink.stablecoin_d7d_pct == -0.498 and ev_grow.stablecoin_d7d_pct == 0.503 and ev_flat.stablecoin_d7d_pct == 0.0
+    assert OnChainFlowEvalSnapshot.from_dict(ev_shrink.to_dict()).stablecoin_d7d_pct == -0.498
+
+    guard = OnChainFlowGuard(inflow_elevated_scale=0.50, inflow_high_scale=0.25, stable_shrink_pct=0.0, stable_shrink_scale=0.40)
+    dec = guard.check("BTCUSDC", "BUY", snapshot=ev_shrink, now=NOW_TS)
+    assert dec.allowed and dec.brake_action == BrakeAction.DOWNSCALE_QTY and dec.suggested_scale == 0.40
+    assert dec.reason == "stablecoin_supply_shrinking (7d=-0.50%)"
+    assert guard.check("BTCUSDC", "SELL", snapshot=ev_shrink, now=NOW_TS).reason == "sell_exit_unrestricted"
+    for ev in (ev_grow, ev_flat):
+        assert guard.check("BTCUSDC", "BUY", snapshot=ev, now=NOW_TS).suggested_scale == 1.0
+    # The threshold is the configured percent; without one the leg is off
+    assert OnChainFlowGuard(stable_shrink_pct=-1.0).check("BTCUSDC", "BUY", snapshot=ev_shrink, now=NOW_TS).suggested_scale == 1.0
+    assert OnChainFlowGuard().check("BTCUSDC", "BUY", snapshot=ev_shrink, now=NOW_TS).suggested_scale == 1.0
+
+    # With an inflow tier active as well, the strictest scale sizes the order and names its own reason
+    ev_both_high, ev_both_elev = (_evaluate(_synthetic_daily_flows(tail_nf=nf), stable_d7d_usd=-1.4e9) for nf in (HIGH_NF, ELEVATED_NF))
+    dec_high, dec_elev = (guard.check("BTCUSDC", "BUY", snapshot=e, now=NOW_TS) for e in (ev_both_high, ev_both_elev))
+    assert dec_high.suggested_scale == 0.25 and dec_high.reason.startswith("high_btc_exchange_net_inflow")
+    assert dec_elev.suggested_scale == 0.40 and dec_elev.reason.startswith("stablecoin_supply_shrinking")
+
+    # A reading the collector could not refresh for more than 72h, or one without a timestamp, is dropped (fail-open)
+    ev_stalled = _evaluate(flows, stable_d7d_usd=-1.4e9, stable_age_sec=73 * 3600.0)
+    doc_no_ts = _collect_doc(flows, stable_d7d_usd=-1.4e9)
+    del doc_no_ts["stablecoin_liquidity"]["ts"]
+    ev_no_ts = OnChainFlowEvaluator.evaluate(doc_no_ts, load_onchain_flow_ssot_config(), now_ts=NOW_TS)
+    for ev in (ev_stalled, ev_no_ts):
+        assert ev.stablecoin_d7d_pct is None and guard.check("BTCUSDC", "BUY", snapshot=ev, now=NOW_TS).suggested_scale == 1.0
+
+    # order_guard.conf wires the leg into the order path and the AI guard probe; the prompt line shows the reading
+    col = OnChainFlowCollector(start_sync=False, cachedb_dir=str(tmp_path))
+    atomic_write_json(col.eval_path, ev_shrink.to_dict())
+    margins = _enforce_margins(onchain_stable_shrink_pct=0.0, onchain_stable_shrink_scale=0.40)
+    with patch.object(external_order_guard, "get_onchain_flow_collector", return_value=col):
+        allowed, reason, scale = external_order_guard.check_external_order_guards("ARBUSDC", "BUY", 0.5, margins=margins, now=NOW_TS)
+        assert allowed is True and abs(scale - 0.40) < 1e-6 and reason.startswith("stablecoin_supply_shrinking")
+        assert external_order_guard.check_external_order_guards("ARBUSDC", "SELL", 0.5, margins=margins, now=NOW_TS)[2] == 1.0
+        off = _enforce_margins(onchain_stable_shrink_pct=-100.0)
+        assert external_order_guard.check_external_order_guards("ARBUSDC", "BUY", 0.5, margins=off, now=NOW_TS)[2] == 1.0
+    probe = probe_deterministic_guards(
+        "ARBUSDC", "BUY", 0.5, venue="binance", margins=margins, onchain_snapshot=ev_shrink, now_ts=NOW_TS, allow_disk_cache=False
+    )
+    assert probe["overall"] == "SCALE" and abs(probe["suggested_scale"] - 0.40) < 1e-6
+    assert format_onchain_flow_summary_line(ev_shrink.to_dict()).endswith(" | MVRV=1.20 | stablecoin_supply_7d=-0.5%")
+    assert make_test_margins()["onchain_stable_shrink_scale"] == 0.50 and make_test_margins()["onchain_stable_shrink_pct"] == 0.0
+
+
 def test_external_order_guard_wiring_shadow_and_enforce():
     flows = _synthetic_daily_flows(tail_nf=HIGH_NF)
     ev_high = _evaluate(flows)
@@ -138,6 +195,7 @@ def test_external_order_guard_wiring_shadow_and_enforce():
         assert isinstance(loaded, OnChainFlowEvalSnapshot)
         assert format_onchain_flow_summary_line(loaded.to_dict()) == (
             f"exch_netflow_3d=+66.0K BTC (z={ev_high.exchange_flow_zscore:+.2f} HIGH, as_of={flows[-1]['date_utc']}) | MVRV=1.20"
+            " | stablecoin_supply_7d=+0.0%"
         )
         assert format_onchain_flow_summary_line({}) == "" and format_onchain_flow_summary_line(None) == ""
 

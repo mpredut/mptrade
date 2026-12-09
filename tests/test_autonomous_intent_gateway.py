@@ -7255,6 +7255,12 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
         rec = _run(_lane_intent("SELL", conf=0.88, px=50150.0))
         assert rec["status"] == "EXECUTED" and "size_guard_scaled" not in rec
         inst._provider.free_balance.return_value = 5000.0
+        # The same guard's second leg (total stablecoin supply shrinking over 7 days) sizes the AI BUY as well
+        atomic_write_json(onchain.eval_path, {"ts": time.time(), "decision_gate": {}, "exchange_flow_zscore": 0.2, "stablecoin_d7d_pct": -0.4})
+        inst.probe_entry_gates.return_value = None
+        rec = _run(_lane_intent("BUY", conf=0.86, px=49735.0))
+        assert rec["status"] == "EXECUTED" and rec["size_guard_scaled"] == "stablecoin_supply_shrinking (7d=-0.40%)"
+        assert inst.place.call_args.kwargs["qty"] == pytest.approx(make_test_margins()["onchain_stable_shrink_scale"] * 1000.0 / 49735.0)
         # Lanes off (legacy bypass-all): the brake does not apply
         gw.guard_override_min_confidence = 0.0
         rec = _run(_lane_intent("BUY", conf=0.86, px=49730.0))

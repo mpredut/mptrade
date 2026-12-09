@@ -162,6 +162,14 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   notional) and records `size_guard_scaled` on the intent; a `SELL` is not touched. Reason (9 Dec 2026): the AI's
   29 `BUY` fills made under that state on 3-4 Dec (21.8k USD) hold 30% of the loss of its 115 `BUY` fills since
   25 Oct, each scored as sold at +1.35% or marked to market after 30 days.
+- **Stablecoin supply brake (second leg of `GI_ONCHAIN`, bots and AI):** a crypto `BUY` is sized by
+  `onchain_stable_shrink_scale` while the total USD stablecoin supply shrank over the last 7 days by more than
+  `onchain_stable_shrink_pct` percent (`stablecoin_d7d_pct` in `onchain_flow_eval.json`, from the DefiLlama feed the
+  on-chain collector already polls; dropped after 72h without a refresh). When an inflow tier is active too, the
+  strictest scale applies. Reason (9 Dec 2026): on 43 coins over 2018-2026, dip buys made in that state stayed stuck
+  7.0% of the time against 4.1%; the brake pays where capital is recycled through loss sales, which is how the AI
+  trades (25 Oct - 9 Dec: 45 sales at +2.85%, 52 at -7.76%, every buy made while the supply was shrinking), and is
+  neutral for bots that never sell at a loss.
 - **Risk budget:** `compute_symbol_risk_budget` ([`order_guard.py`](file:///home/predut/mptrade/order_guard.py)) caps a
   `BUY` at `autonomous_trading_risk_budget_nav_pct` of unified NAV per symbol per 24h, counting every buyer's fills
   plus resting bids. It binds when the position is underwater (price below the 24h volume-weighted buy price) or the

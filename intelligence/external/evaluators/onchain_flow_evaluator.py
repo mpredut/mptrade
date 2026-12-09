@@ -28,6 +28,10 @@ def _clamp_score(val: float) -> float:
     return round(max(0.0, min(100.0, eff)), 2)
 
 
+# A feed whose newest reading is older than this has stalled upstream: its signal is dropped (fail-open).
+_UPSTREAM_STALL_SEC = 72.0 * 3600.0
+
+
 def _utc_iso(ts: float) -> str:
     return datetime.fromtimestamp(safe_float(ts, 0.0) or 0.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -108,6 +112,7 @@ class OnChainFlowEvalSnapshot:
     exchange_flow_state: str
     exchange_flow_zscore: float | None
     stablecoin_state: str
+    stablecoin_d7d_pct: float | None
     pillars: Dict[str, PillarScore]
     weights: Dict[str, float]
     flags: Tuple[str, ...]
@@ -134,6 +139,7 @@ class OnChainFlowEvalSnapshot:
             "exchange_flow_state": self.exchange_flow_state,
             "exchange_flow_zscore": self.exchange_flow_zscore,
             "stablecoin_state": self.stablecoin_state,
+            "stablecoin_d7d_pct": self.stablecoin_d7d_pct,
             "filters": {k: v.to_dict() for k, v in self.pillars.items()},
             "weights": dict(self.weights),
             "flags": list(self.flags),
@@ -180,6 +186,7 @@ class OnChainFlowEvalSnapshot:
             exchange_flow_state=str(raw.get("exchange_flow_state", "UNKNOWN")),
             exchange_flow_zscore=safe_float(raw.get("exchange_flow_zscore"), default=None),
             stablecoin_state=str(raw.get("stablecoin_state", "UNKNOWN")),
+            stablecoin_d7d_pct=safe_float(raw.get("stablecoin_d7d_pct"), default=None),
             pillars=pillars,
             weights={str(k): safe_float(v, 0.0) or 0.0 for k, v in (raw.get("weights") or {}).items()},
             flags=tuple(str(x) for x in (raw.get("flags") or ())),
@@ -254,7 +261,7 @@ class ExchangeFlowPillarEvaluator(OnChainPillarBase):
                 try:
                     latest_eod_ts = datetime.strptime(latest_date_s[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() + 86400.0
                     # Daily CoinMetrics series normally lags UTC midnight by 2-26h; >72h indicates upstream stall.
-                    if (now_ts - latest_eod_ts) > 72.0 * 3600.0:
+                    if (now_ts - latest_eod_ts) > _UPSTREAM_STALL_SEC:
                         series_stale = True
                         flags.append(f"exchange_flow_series_stale:{latest_date_s}")
                         reasons.append(f"Daily exchange flow series stale (latest {latest_date_s} > 72h behind now).")
@@ -305,11 +312,14 @@ class StablecoinLiquidityPillarEvaluator(OnChainPillarBase):
 
     def evaluate(self, collect_doc: Mapping[str, Any], cfg: OnChainFlowConfig, now_ts: float) -> PillarScore:
         st = collect_doc.get("stablecoin_liquidity")
-        if not isinstance(st, Mapping) or (safe_nonneg_float(st.get("total_stablecoin_usd"), 0.0) or 0.0) <= 0.0:
+        total = (safe_nonneg_float(st.get("total_stablecoin_usd"), 0.0) or 0.0) if isinstance(st, Mapping) else 0.0
+        if total <= 0.0:
             return PillarScore(self.pillar_name, 50.0, "UNKNOWN", {}, ("missing_stablecoin_liquidity",), ())
 
         d24 = safe_float(st.get("stable_d24h_usd"), 0.0) or 0.0
         d7 = safe_float(st.get("stable_d7d_usd"), 0.0) or 0.0
+        # Percent change of total supply over 7 days (GI_ONCHAIN second leg); absent once the reading has stalled.
+        d7_pct = round(100.0 * d7 / (total - d7), 3) if total > d7 and is_cache_fresh(st.get("ts"), now_ts, _UPSTREAM_STALL_SEC) else None
         score, reasons = 50.0, []
         if d24 >= cfg.stable_d24h_strong_usd:
             score -= 16.0
@@ -334,7 +344,7 @@ class StablecoinLiquidityPillarEvaluator(OnChainPillarBase):
             self.pillar_name,
             _clamp_score(score),
             state,
-            {"d24h_usd": round(d24, 2), "d7d_usd": round(d7, 2)},
+            {"d24h_usd": round(d24, 2), "d7d_usd": round(d7, 2), "d7d_pct": d7_pct},
             (),
             tuple(reasons),
         )
@@ -454,6 +464,7 @@ class OnChainFlowEvaluator:
             exchange_flow_state=ef.state,
             exchange_flow_zscore=safe_float(ef.metrics.get("zscore_trailing"), default=None),
             stablecoin_state=lq.state,
+            stablecoin_d7d_pct=safe_float(lq.metrics.get("d7d_pct"), default=None),
             pillars=pillars,
             weights=dict(cfg.weights),
             flags=tuple(sorted(set(flags))),

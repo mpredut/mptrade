@@ -82,7 +82,7 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |    crypto scope BY DESIGN -- SPY/QQQ/VIX/DXY/US10Y benchmarks + kraken_xstocks cover |
 |    US macro risk; full equity bellwethers render on equities/all scopes [G1])        |
 |  - US Spot Crypto ETF Net Flows (daily + 5d + streak)                          [G2]  |
-|  - BTC On-Chain (3d exchange netflow z + MVRV, CoinMetrics daily, ~26h lag)    [G2]  |
+|  - BTC On-Chain (3d exchange netflow z, MVRV, 7d stablecoin supply change)     [G2]  |
 |  - Multi-Month & Annual Structure (configurable AI_LONG_HORIZON_MONTHS=36):    [G2]  |
 |    | Symbol | YTD | 30d | 90d | 52w Range | 3y Range | vs MA50 | vs MA200 | Swings | |
 |    (backed by durable incremental cachedb/prices/cache_ohlc_bars_{1d,4h,1h}_<SYM>.json; |
