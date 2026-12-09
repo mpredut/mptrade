@@ -84,12 +84,9 @@ _FILLED_REM_RE = re.compile(r"^([0-9.]+)\(rem=([0-9.]+)\)$")
 _PLAN_RR_RE = re.compile(
     r"([0-9.]+)(?:\(([+-]?[0-9.]+)%\))?/([0-9.]+)(?:\(([+-]?[0-9.]+)%\))?\s+RR(?:@limit)?=([0-9.]+)x"
 )
-_FRONT_RUN_RR_RE = re.compile(r"front_run=([0-9.]+)\(RR=([0-9.]+)x\)")
-_TRIGGER_WALL_TRAPPED_RE = re.compile(r"\b([A-Za-z0-9_]+)\s+wall_trapped\(front_run=([0-9.]+),RR=([0-9.]+)x\)")
 _NOTE_WALL_PX_RE = re.compile(
     r"\b(?:DEEP_PASSIVE_BID|BEHIND_BID_WALL|AT_BID_WALL|FAR_ABOVE_ASK_WALL|BEHIND_ASK_WALL|AT_ASK_WALL)\(wall=([0-9.]+)"
 )
-_NOTE_FRONT_RUN_PX_RE = re.compile(r"\bfront_run=([0-9.]+)")
 _ACTIVE_PLAN_LINE_RE = re.compile(
     r"^\s*-\s*\[([a-z0-9_]+)\]\s+([A-Za-z0-9_]+)\s+(BUY|SELL)@([0-9.]+)\s*\(([^)]+)\):\s*(.+)$",
     re.MULTILINE,
@@ -2170,22 +2167,6 @@ def audit_rendered_prompt_text(
                                 f"plan RR@limit={rep_rr:.2f}x != expected {exp_rr:.2f}x (px={px_o}, tgt={t_v}, inv={i_v})",
                             )
                         )
-                if (m_fr := _FRONT_RUN_RR_RE.search(note_cell)) is not None:
-                    fr_px = safe_pos_float(m_fr.group(1), default=None)
-                    rep_fr_rr = safe_nonneg_float(m_fr.group(2), default=None)
-                    if fr_px is not None and rep_fr_rr is not None:
-                        rew_fr = (t_v - fr_px) if side_o == "BUY" else (fr_px - t_v)
-                        rsk_fr = (fr_px - i_v) if side_o == "BUY" else (i_v - fr_px)
-                        if rsk_fr > 0.0:
-                            exp_fr_rr = max(0.0, rew_fr / rsk_fr)
-                            if abs(rep_fr_rr - exp_fr_rr) > 0.02:
-                                violations.append(
-                                    InvariantViolation(
-                                        "PROMPT_OPEN_ORDER_RR_MATH",
-                                        f"{ven_o}:{sym_o}:front_run",
-                                        f"front_run RR={rep_fr_rr:.2f}x != expected {exp_fr_rr:.2f}x (fr={fr_px}, tgt={t_v}, inv={i_v})",
-                                    )
-                                )
 
     if nav_locked_quote is not None and buy_open_notional > nav_locked_quote * 1.02 + 1.0:
         violations.append(
@@ -3070,42 +3051,6 @@ def _audit_prompt_cross_section_math(
                         f"open-order Note wall={nw_px:g} diverges from Section 3 Book wall={book_w:g}",
                     )
                 )
-        if (m_frp := _NOTE_FRONT_RUN_PX_RE.search(note_cell)) is not None and spot_p is not None and spot_p > 0.0:
-            fr_px = safe_pos_float(m_frp.group(1), default=None)
-            if fr_px is not None:
-                bad_buy = side_o == "BUY" and (fr_px <= px_o or fr_px > spot_p * 1.0005)
-                bad_sell = side_o == "SELL" and (fr_px >= px_o or fr_px < spot_p * 0.9995)
-                if bad_buy or bad_sell:
-                    violations.append(
-                        InvariantViolation(
-                            "PROMPT_OPEN_ORDER_WALL_BOOK_MATH",
-                            f"{ven_o}:{sym_o}:front_run",
-                            f"{side_o} front_run={fr_px:g} out of passive range (limit={px_o:g}, spot={spot_p:g})",
-                        )
-                    )
-
-    sec0_head = prompt_text.split("### 1.", 1)[0]
-    if "Trigger:" in sec0_head:
-        oo_fr_by_sym_px: dict[tuple[str, float], float] = {}
-        for _, sym_o, _, _, _, note_cell in open_order_rows:
-            if (m_fr_o := _FRONT_RUN_RR_RE.search(note_cell)) is not None:
-                fpx_o = safe_pos_float(m_fr_o.group(1), default=None)
-                frr_o = safe_nonneg_float(m_fr_o.group(2), default=None)
-                if fpx_o is not None and frr_o is not None:
-                    oo_fr_by_sym_px[(sym_o.upper(), round(fpx_o, 6))] = frr_o
-        for m_tw in _TRIGGER_WALL_TRAPPED_RE.finditer(sec0_head):
-            t_sym, t_px = m_tw.group(1).upper(), safe_pos_float(m_tw.group(2), default=None)
-            t_rr = safe_nonneg_float(m_tw.group(3), default=None)
-            if t_px is not None and t_rr is not None:
-                oo_rr = oo_fr_by_sym_px.get((t_sym, round(t_px, 6)))
-                if oo_rr is not None and abs(t_rr - oo_rr) > 0.02:
-                    violations.append(
-                        InvariantViolation(
-                            "PROMPT_OPEN_ORDER_RR_MATH",
-                            f"Section0.{t_sym}:wall_trapped",
-                            f"Section 0 trigger front_run RR={t_rr:.2f}x != Section 1 table RR={oo_rr:.2f}x (fr={t_px:g})",
-                        )
-                    )
 
     if (m_adv := _ADVISOR_BTC_DELTA_RE.search(prompt_text)) is not None:
         adv_body = m_adv.group(1)

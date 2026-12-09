@@ -676,7 +676,6 @@ def test_wave1_tables_units_and_venue_specs_g2_elision() -> None:
             "age": "2.5h",
             "dist_from_spot_pct": -1.35,
             "fill_prob_1h_pct": 25,
-            "recommended_front_run_px": 60200.0,
         }
     ]
     logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
@@ -695,7 +694,7 @@ def test_wave1_tables_units_and_venue_specs_g2_elision() -> None:
     assert "| Venue | Symbol | Tier | Fee/Leg (M/T bps) | MinNotional | MinQty | Step | Tick |" in full_txt
     assert "| binance | BTCUSDC | VIP0 |" in full_txt
     assert "| Venue | Symbol | Side | Price | Qty | Filled | ID | Actor | Age | Dist | Fill1h | Note |" in full_txt
-    assert "| binance | BTCUSDC | BUY | 59680.0 | 0.015 | 0 | 990011 | AI | 2.5h | -1.35% | 25% | front_run=60200.0 |" in full_txt
+    assert "| binance | BTCUSDC | BUY | 59680.0 | 0.015 | 0 | 990011 | AI | 2.5h | -1.35% | 25% | - |" in full_txt
     # Cross-market US equities table is omitted on crypto scope (still shown on scope="equities"/"all")
     assert "| Symbol | Px | 24h | 7d | Pos24h | ExtVsRTH | Close | Source (Age) |" not in full_txt
     from orchestratorOS.supervisor.prompt_sections import _format_macro_and_news_section
@@ -745,7 +744,7 @@ def test_wave1_tables_units_and_venue_specs_g2_elision() -> None:
 
 
 def test_trigger_promotion_inline_rr_partial_fill_and_warm_source_age() -> None:
-    """Verify Trigger line + Section 3 symbol promotion, inline plan R:R & front_run R:R, partial-fill rem, shared cash note, and WARM_DELTA src_age."""
+    """Verify Trigger line + Section 3 symbol promotion, inline plan R:R, partial-fill rem, shared cash note, and WARM_DELTA src_age."""
     t0 = datetime(2026, 11, 26, 12, 0, 0, tzinfo=ZoneInfo("Europe/Bucharest")).timestamp()
     sensors = _make_rich_sensors(t0)
     sensors.prices_and_trends["HYPEUSDC"] = {"price": 60.41, "chg_24h_pct": 1.8, "low_24h": 58.0, "high_24h": 62.0}
@@ -775,7 +774,6 @@ def test_trigger_promotion_inline_rr_partial_fill_and_warm_source_age() -> None:
             "age": "1.9h",
             "dist_from_spot_pct": -1.5,
             "fill_prob_1h_pct": 40,
-            "recommended_front_run_px": 60.0,
         }
     ]
     sensors.portfolio_summary["active_ai_trade_plans"] = [
@@ -808,7 +806,7 @@ def test_trigger_promotion_inline_rr_partial_fill_and_warm_source_age() -> None:
     assert "- Trigger: open_order_partial_fill | HYPEUSDC partial_fill 6.8/16.8(rem=10)" in txt
     assert "6.8(rem=10)" in txt
     assert "RR@limit=1.46x [ACTIVE]" in txt
-    assert "front_run=60.0(RR=0.78x)" in txt
+    assert "front_run" not in txt
     assert "[per-order max_buy <= $2000; simultaneous BUYs share venue free cash above]" in txt
     # HYPEUSDC promoted ahead of BTCUSDC in Section 3 because of partial fill trigger
     s3_body = txt[txt.index("### 3. TRADABLE MARKETS"):]
@@ -857,9 +855,6 @@ def test_trigger_promotion_inline_rr_partial_fill_and_warm_source_age() -> None:
     bad_rr = txt.replace("RR@limit=1.46x [ACTIVE]", "RR@limit=2.99x [ACTIVE]")
     assert bad_rr != txt
     assert any(v.code == "PROMPT_OPEN_ORDER_RR_MATH" for v in audit_rendered_prompt_text(bad_rr))
-    bad_fr_rr = txt.replace("front_run=60.0(RR=0.78x)", "front_run=60.0(RR=1.90x)")
-    assert bad_fr_rr != txt
-    assert any(v.code == "PROMPT_OPEN_ORDER_RR_MATH" for v in audit_rendered_prompt_text(bad_fr_rr))
     bad_rem = txt.replace("| 6.8(rem=10) |", "| 6.8(rem=5) |")
     assert bad_rem != txt
     assert any(v.code == "PROMPT_OPEN_ORDER_REM_MATH" for v in audit_rendered_prompt_text(bad_rem))
@@ -1117,7 +1112,7 @@ def test_zero_source_age_and_mixed_case_xstock_tca_preservation() -> None:
     with patch("intelligence.sentiment.evaluators.tca_risk_evaluator.resolve_asset_session_policy", side_effect=_spy_resolver):
         enrich_open_limit_orders_tca(orders, prices, micro, now_ts=t0, tradable_positions=tradable_positions)
     assert seen_syms == ["TSLAxUSD"]
-    assert orders[0]["recommended_front_run_px"] == pytest.approx(100.35)
+    assert orders[0]["wall_queue_pos"] == "BEHIND_ASK_WALL" and orders[0]["ask_wall_ahead_px"] == 100.4
 
 
 def test_pass17_open_lots_inplace_diff_ms_now_ts_delta_gate_and_reconciler_future_ts(tmp_path, monkeypatch) -> None:
@@ -1318,7 +1313,7 @@ def test_pass29_delta_open_lots_entry_px_tca_future_ob_and_rth_bar_invariants() 
     assert orders_wall[0].get("ob_flag") == "[ob_stale]"
     assert "recommended_front_run_px" not in orders_wall[0]
 
-    # Cross-check: valid created_ts + fresh _ob_ts behind "_ob_raw_ts": "0" computes age & front-run cleanly
+    # Cross-check: valid created_ts + fresh _ob_ts behind "_ob_raw_ts": "0" computes age & wall position cleanly
     micro_fresh = dict(micro_zero_shadow["BTCUSDC"], _ob_ts=t0 - 5.0)
     orders_ok = [{"venue": "binance", "symbol": "BTCUSDC", "side": "SELL", "price": 60900.0, "created_ts": t0 - 900.0}]
     enrich_open_limit_orders_tca(orders_ok, prices_tca, {"BTCUSDC": micro_fresh}, now_ts=t0, ob_stale_sec=30.0)

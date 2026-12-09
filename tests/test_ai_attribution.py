@@ -1594,10 +1594,10 @@ def test_critical_path_aware_trade_plans_and_fee_adjusted_reload_scorecard():
         now_ts=now_s,
     )
     assert btc_orders[0]["wall_queue_pos"] == "BEHIND_ASK_WALL"
-    assert btc_orders[0]["recommended_front_run_px"] is not None
-    assert btc_orders[0]["recommended_front_run_px"] < 60100.0
+    assert btc_orders[0]["ask_wall_ahead_px"] == 60100.0
+    assert "recommended_front_run_px" not in btc_orders[0]
 
-    # 7. Equity open limit orders NEVER emit synthetic wall queue traps / recommended_front_run_px
+    # 7. Equity open limit orders NEVER emit synthetic wall queue traps
     eq_orders = [
         {"venue": "t212", "symbol": "NVDA_US_EQ", "side": "BUY", "price": 146.85, "notional_usd": 250.0}
     ]

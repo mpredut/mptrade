@@ -31,7 +31,7 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |    + JSON schema (Turn 1 full rules remain pinned in the thread prefix).             |
 +======================================================================================+
 | ### 0. CLOCK & SNAPSHOT: YYYY-MM-DD HH:MM:SS EET (Day)                         [G0]  |
-|  - Trigger: <delta_gate_reason> | <partial_fill / new_fill / wall_trapped / focus>   |
+|  - Trigger: <delta_gate_reason> | <partial_fill / new_fill / stale_or_far / focus>   |
 |  - Snapshot Domain Ages:                                                             |
 |      * Live:  prices, orderbook, derivatives, whale, short_trends, venue_balances    |
 |      * Macro: fear_greed, market_breadth, sentiment_advisor, geo, benchmarks, etf    |
@@ -53,7 +53,7 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |  1C. Open Orders & Linked Trade Plans (fused table)                            [G0]  |
 |      - Columns: Venue | Symbol | Side | Price | Qty | Filled(rem=...) | ID | Actor | |
 |                 Age | Dist | Fill1h | Plan (Tgt/Inv + RR@limit=...x [ACTIVE]) |      |
-|                 Note (front_run=...(RR=...x), [ob_stale])                            |
+|                 Note (BEHIND_ASK_WALL(wall=px/usd), [ob_stale])                      |
 |      - Unlinked Active AI Trade Plans below (`RR@spot=...x` FILLED / `RR@limit=...x` RESTING). |
 |      - `HELD` plan line: a held position without a filled AI BUY plan (bot or        |
 |        operator lots) and the first stop a HOLD named for it, kept until a BUY       |
@@ -138,7 +138,7 @@ Every rendered prompt is verified deterministically against:
 - `PROMPT_NAV_CONSERVATION`: `nav == invested + free_cash + locked_quote == sum(venues)`
 - `PROMPT_NO_NON_TRADABLE_GHOSTS`: disabled/observe-only symbols never appear in Section 1 tradable positions
 - `PROMPT_FREE_QUOTE_BREAKDOWN` & `PROMPT_VENUE_PRECISION` & `PROMPT_SUB_GATEWAY_MIN_CAP`
-- `PROMPT_OPEN_ORDER_RR_MATH`: inline `Plan RR@limit=...x` and `front_run=...(RR=...x)` match exact symmetric gross `reward / risk` used by `providers/ai_survival_guard.py::evaluate_ai_target_ev_guard` (and `PROMPT_ACTIVE_PLAN_RR_MATH` verifies unlinked `RR@spot=...x` / `RR@limit=...x` anchors)
+- `PROMPT_OPEN_ORDER_RR_MATH`: inline `Plan RR@limit=...x` matches the exact symmetric gross `reward / risk` used by `providers/ai_survival_guard.py::evaluate_ai_target_ev_guard` (and `PROMPT_ACTIVE_PLAN_RR_MATH` verifies unlinked `RR@spot=...x` / `RR@limit=...x` anchors)
 - `PROMPT_OPEN_ORDER_REM_MATH`: partial fill `filled + rem == qty`
 - `PROMPT_RANGE_POS_MATH`, `PROMPT_VOL_PROFILE_ORDER`, `PROMPT_VOL_PROFILE_DELTA`, `PROMPT_SESSION_VWAP_DELTA`
 - `PROMPT_OB_IMBALANCE_MATH`, `PROMPT_OB_WALL_ORDERING`, `PROMPT_CROSS_VENUE_ARB_SYMMETRY`

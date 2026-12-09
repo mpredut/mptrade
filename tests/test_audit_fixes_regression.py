@@ -2322,7 +2322,6 @@ def test_impulse_eval_gap_configurable_are_close_and_zero_benefit_triggers(tmp_p
     assert is_extreme_stakes_delta_gate_wakeup("geo_update", sensors=fresh_crit_s, prev_eval=prev_normal) is True
     for non_extreme in (
         "open_order_stale_or_far",
-        "open_order_wall_trapped",
         "focus_symbols(TAOUSDC)",
         "price_move(TAOUSDC:2.5%>=0.6%)",
         "trade_plan_target_hit(BTCUSDC)",

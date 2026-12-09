@@ -57,7 +57,6 @@ from orchestratorOS.supervisor.prompt_sections import (
 )
 from providers.ai_circuit_breaker import (
     DEFAULT_MARKET_MIN_CONFIDENCE,
-    DEFAULT_MIN_TARGET_RR,
     is_xstock_sell_guard_active,
     parse_intent_circuit_breaker_config,
 )
@@ -70,10 +69,7 @@ from providers.intent_execution import (
     resolve_ai_deep_passive_ttl_cap_sec,
     resolve_ai_default_order_ttl_sec,
 )
-from providers.intent_telemetry import (
-    evaluate_open_order_front_run_rr,
-    normalize_recent_order_entry_key,
-)
+from providers.intent_telemetry import normalize_recent_order_entry_key
 
 _ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _LIVE_DOMAIN_AGE_KEYS = frozenset({
@@ -507,7 +503,6 @@ def _build_section0_trigger_context(
     known_symbols: set[str],
     *,
     now_ts: Optional[float] = None,
-    min_target_rr: float = DEFAULT_MIN_TARGET_RR,
 ) -> Tuple[Optional[str], set[str]]:
     """Build Section 0 Trigger line and extract symbols that should be promoted to top of Section 3."""
     parts: List[str] = []
@@ -585,13 +580,6 @@ def _build_section0_trigger_context(
         if isinstance(portfolio_summary, dict) and isinstance(portfolio_summary.get("open_limit_orders"), list)
         else (portfolio_summary.get("open_orders") if isinstance(portfolio_summary, dict) else None)
     )
-    raw_plans = (
-        portfolio_summary.get("active_ai_trade_plans")
-        if isinstance(portfolio_summary, dict) and isinstance(portfolio_summary.get("active_ai_trade_plans"), list)
-        else []
-    )
-    eff_min_rr = max(0.0, safe_float(min_target_rr, default=DEFAULT_MIN_TARGET_RR) or 0.0)
-    used_wt_plans: set[int] = set()
     if isinstance(raw_open, list):
         for oo in raw_open:
             if not isinstance(oo, dict):
@@ -613,15 +601,6 @@ def _build_section0_trigger_context(
                 qty_s = f"/{_fmt_plain_float(qty_v)}" if qty_v is not None else ""
                 parts.append(f"{sym} partial_fill {_fmt_plain_float(filled_v)}{qty_s}{rem_s}")
                 trigger_syms.add(sym)
-            if "open_order_wall_trapped" in wake_lc and (fr_v := safe_pos_float(oo.get("recommended_front_run_px"), default=None)) is not None:
-                fr_ok, rr_fr = evaluate_open_order_front_run_rr(
-                    oo, raw_plans, used_plan_indices=used_wt_plans, min_target_rr=eff_min_rr
-                )
-                if fr_ok:
-                    rr_sfx = f",RR={rr_fr:.2f}x" if rr_fr is not None else ""
-                    fr_lbl = _fmt_plain_float(fr_v) if (0.0 < abs(fr_v) < 1e-4 or abs(fr_v) >= 1e6) else f"{fr_v:g}"
-                    parts.append(f"{sym} wall_trapped(front_run={fr_lbl}{rr_sfx})")
-                    trigger_syms.add(sym)
             if "open_order_stale_or_far" in wake_lc:
                 dist_v = safe_float(oo.get("dist_from_spot_pct"), None)
                 fp_v = safe_float(oo.get("fill_prob_1h_pct"), None)
@@ -887,7 +866,6 @@ def build_supervisor_prompt(
             portfolio_summary,
             known_syms,
             now_ts=eval_now_ts,
-            min_target_rr=gw_th["min_target_rr"],
         )
         if trigger_line:
             context_items.append(trigger_line)
@@ -1119,7 +1097,7 @@ def build_supervisor_prompt(
                 f"   - SPOT ADAPTIVE EXECUTION (HIGH-CONVICTION 'MARKET' & FEE-AWARE 'LIMIT' + TTL): Submit {crypto_exec_spec}; "
                 "passive `LIMIT` (maker fee) rests at walls/BBO (`[agg_X]`). "
                 "Audit `open_limit_orders` (`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`), `last_cycle_execution_status`, and TCA `mk15m`/`mk1h`/`unf_miss1h`/`arr_bps`/`unfilled_off_bps`: "
-                "re-anchor stale/far (`|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` and do NOT chase BUY limits higher to front-run walls (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
+                "re-anchor stale/far (`|Dist|>4%`) orders via `replace_open_orders: true` -- always re-evaluate R:R from the new `limit_price` and do NOT move limits toward spot to front-run walls (`\"CANCEL\"`+`cancel_order_ids` or `HOLD` instead of chasing into poor R:R); `'HOLD'` keeps resting orders.\n"
             )
         )
         structure_macro_rule = (

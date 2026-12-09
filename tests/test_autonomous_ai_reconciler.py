@@ -8640,13 +8640,13 @@ def test_institutional_quant_desk_layers_tca_risk_engine_basis_and_kraken_pairs(
     assert tao_fills["tactical_avg_buy_px"] == pytest.approx(224.55, rel=1e-3)
     assert len(tao_fills["open_lots"]) == 5
 
-    # 4. Execution TCA Wall Queue Position & Front-Run Recommendation (Layer II.3)
+    # 4. Execution TCA Wall Queue Position (Layer II.3): the wall is reported, no price is recommended
     open_orders = [
         {"venue": "hyperliquid", "symbol": "HYPEUSDC", "side": "SELL", "price": 86.50, "orig_qty": 2.0, "remaining_qty": 2.0},
     ]
     enrich_open_limit_orders_tca(open_orders, prices, micro)
     assert open_orders[0]["wall_queue_pos"] == "BEHIND_ASK_WALL"
-    assert open_orders[0]["recommended_front_run_px"] == pytest.approx(86.1828, rel=1e-3)
+    assert "recommended_front_run_px" not in open_orders[0]
     assert 0.0 < open_orders[0]["fill_prob_1h_pct"] < 100.0
 
     # 5. Enterprise Global Portfolio Risk Engine (Layer II.5)
@@ -9792,35 +9792,28 @@ def test_proposal3_delta_gate_and_dynamic_high_effort_escalation(tmp_path, monke
     )
     assert evaluate_crypto_executor_delta_gate(near_fill_s, prev_with_order, now_ts=t0 + 360.0)[0] is True
 
-    wall_trapped_s = SimpleNamespace(
+    # An order resting behind a wall is reported in its Note and never wakes the LLM by itself; a flag the
+    # retired wall-trapped wake left in the persisted state is dropped without a wakeup.
+    behind_wall_s = SimpleNamespace(
         **{
             **base_sensors.__dict__,
             "portfolio_summary": {
-                "open_limit_orders": [{"order_id": "ord-1", "dist_from_spot_pct": 1.8, "fill_prob_1h_pct": 25.0, "recommended_front_run_px": 91500.0}],
+                "open_limit_orders": [{
+                    "order_id": "ord-1", "dist_from_spot_pct": 1.8, "fill_prob_1h_pct": 25.0,
+                    "wall_queue_pos": "BEHIND_ASK_WALL", "ask_wall_ahead_px": 91500.0,
+                }],
                 "recent_orders": {},
             },
         }
     )
-    skip_wt, rsn_wt, _, wt_meta = evaluate_crypto_executor_delta_gate(wall_trapped_s, prev_with_order, now_ts=t0 + 360.0)
-    assert (skip_wt, rsn_wt) == (False, "open_order_wall_trapped")
-    assert wt_meta["order_attention_flags"] == {"ord-1": "open_order_wall_trapped"}
-    # Once the LLM has evaluated and held the resting wall-trapped rung, repeat quiet cycles skip until state transitions
-    prev_ack_wall = {**prev_hold, "delta_gate_meta": wt_meta}
-    assert evaluate_crypto_executor_delta_gate(wall_trapped_s, prev_ack_wall, now_ts=t0 + 360.0)[0] is True
-    # Transient [ob_stale] cycle preserves acknowledged wall-trapped flag so next fresh OB cycle does not flap
-    stale_ob_wall_s = SimpleNamespace(
-        **{
-            **base_sensors.__dict__,
-            "portfolio_summary": {
-                "open_limit_orders": [{"order_id": "ord-1", "dist_from_spot_pct": 1.8, "fill_prob_1h_pct": 25.0, "ob_flag": "[ob_stale]"}],
-                "recent_orders": {},
-            },
-        }
-    )
-    skip_st, _, _, st_meta = evaluate_crypto_executor_delta_gate(stale_ob_wall_s, prev_ack_wall, now_ts=t0 + 420.0)
-    assert skip_st is True and st_meta["order_attention_flags"] == {"ord-1": "open_order_wall_trapped"}
-    assert evaluate_crypto_executor_delta_gate(wall_trapped_s, {**prev_hold, "delta_gate_meta": st_meta}, now_ts=t0 + 480.0)[0] is True
-    # Deep passive capitulation bids (DEEP_PASSIVE_BID / FAR_ABOVE_ASK_WALL without front-run recommendation) are not wall-trapped
+    prev_retired_flag = {
+        **prev_hold,
+        "delta_gate_meta": {**prev_with_order["delta_gate_meta"], "order_attention_flags": {"ord-1": "open_order_wall_trapped"}},
+    }
+    for prev_bw in (prev_with_order, prev_retired_flag):
+        skip_bw, _, _, bw_meta = evaluate_crypto_executor_delta_gate(behind_wall_s, prev_bw, now_ts=t0 + 360.0)
+        assert skip_bw is True and bw_meta["order_attention_flags"] == {}
+    # Deep passive capitulation bids (DEEP_PASSIVE_BID / FAR_ABOVE_ASK_WALL) do not wake the LLM either
     deep_passive_s = SimpleNamespace(
         **{
             **base_sensors.__dict__,
@@ -9840,8 +9833,7 @@ def test_proposal3_delta_gate_and_dynamic_high_effort_escalation(tmp_path, monke
     )
     skip_dp, _, _, dp_meta = evaluate_crypto_executor_delta_gate(deep_passive_s, prev_with_order, now_ts=t0 + 360.0)
     assert skip_dp is True and dp_meta["order_attention_flags"] == {}
-    # Near-spot top-of-book walls (<15bps from spot) intentionally omit recommended_front_run_px in TCA
-    # and must NOT trigger false open_order_wall_trapped LLM wakeups when wall_queue_pos is BEHIND_BID_WALL
+    # Nor does a bid behind a near-spot top-of-book wall (BEHIND_BID_WALL)
     near_spot_wall_s = SimpleNamespace(
         **{
             **base_sensors.__dict__,
@@ -9862,7 +9854,6 @@ def test_proposal3_delta_gate_and_dynamic_high_effort_escalation(tmp_path, monke
     )
     skip_nsw, _, _, nsw_meta = evaluate_crypto_executor_delta_gate(near_spot_wall_s, prev_with_order, now_ts=t0 + 360.0)
     assert skip_nsw is True and nsw_meta["order_attention_flags"] == {}
-    assert evaluate_crypto_executor_delta_gate(near_fill_s, prev_ack_wall, now_ts=t0 + 360.0)[0] is True
 
     # Identical-verdict macro_update / geo_update refreshes do NOT wake the LLM, whereas real verdict shifts DO wake it
     prev_with_verdicts = {
@@ -10099,20 +10090,6 @@ def test_proposal3_delta_gate_and_dynamic_high_effort_escalation(tmp_path, monke
     reconciler.run_cycle(topic_key="auto_cryptotrade_executor", focus_symbols=["BTCUSDC"])
     assert auditor.call_count == 5
     assert "model" not in auditor.calls[-1][1]
-
-    # Cycle 8: Reconciler forwards configured intent_gateway.min_target_rr into evaluate_crypto_executor_delta_gate
-    seen_min_rr: list[object] = []
-    orig_dg = aar_mod.evaluate_crypto_executor_delta_gate
-
-    def _spy_dg(*a, **kw):
-        seen_min_rr.append(kw.get("min_target_rr"))
-        return orig_dg(*a, **kw)
-
-    monkeypatch.setattr(aar_mod, "evaluate_crypto_executor_delta_gate", _spy_dg)
-    reconciler.intent_gateway.min_target_rr = 1.25
-    cycle_clock[0] = t0 + 920.0
-    reconciler.run_cycle(topic_key="auto_cryptotrade_executor")
-    assert seen_min_rr == [1.25]
 
 
 def test_proposal4a_structured_trade_plans_3c_memory_and_delta_gate_trigger():
@@ -11303,7 +11280,7 @@ def test_delta_gate_multi_venue_partial_fill_and_unactionable_baseline_invariant
     assert (skip_can, rsn_can) == (False, "open_orders_changed")
     assert meta_can["open_order_ids"] == ["hyperliquid:ETHUSDC:12345"]
 
-    # Cross-check 3: Legacy persisted bare open_order_ids + bare wall_trapped flag migrate seamlessly without spurious wakeup.
+    # Cross-check 3: Legacy persisted bare open_order_ids + bare attention flag migrate seamlessly without spurious wakeup.
     prev_legacy_bare = {
         **prev_eval_open,
         "delta_gate_meta": {

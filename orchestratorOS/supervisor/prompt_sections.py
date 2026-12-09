@@ -2423,7 +2423,6 @@ def _format_open_limit_orders_table(
         return (res_lines, set()) if return_linked else res_lines
 
     plan_by_order_idx: Dict[int, str] = {}
-    linked_plan_by_order_idx: Dict[int, Dict[str, Any]] = {}
     linked_plan_indices: set[int] = set()
     if active_plans:
         for o_idx, o in enumerate(dict_orders):
@@ -2435,7 +2434,6 @@ def _format_open_limit_orders_table(
             if best_p_idx is not None and isinstance(matched_pl, dict):
                 linked_plan_indices.add(best_p_idx)
                 pl = matched_pl
-                linked_plan_by_order_idx[o_idx] = pl
                 t_px_v = safe_pos_float(pl.get("target_px"), default=None)
                 i_px_v = safe_pos_float(pl.get("invalidation_px"), default=None)
                 t_dist = (
@@ -2514,16 +2512,7 @@ def _format_open_limit_orders_table(
         if o.get("ob_flag"):
             ob_age = safe_float(o.get("ob_age_s"), None)
             notes.append(f"{o['ob_flag']} {format_age_sec_compact(ob_age)}" if ob_age is not None else str(o["ob_flag"]))
-        if o.get("recommended_front_run_px") is not None:
-            fr_px = o["recommended_front_run_px"]
-            linked_pl = linked_plan_by_order_idx.get(o_idx)
-            rr_fr = (
-                compute_order_plan_rr(fr_px, side, linked_pl.get("target_px"), linked_pl.get("invalidation_px"))
-                if linked_pl is not None
-                else None
-            )
-            notes.append(f"front_run={fr_px}(RR={rr_fr:.2f}x)" if rr_fr is not None else f"front_run={fr_px}")
-        elif (wq := str(o.get("wall_queue_pos") or "").strip().upper()) and not wq.startswith("FRONT_OF_"):
+        if (wq := str(o.get("wall_queue_pos") or "").strip().upper()) and not wq.startswith("FRONT_OF_"):
             w_pfx = "ask" if str(side).strip().upper() == "SELL" else "bid"
             w_px = safe_pos_float(o.get(f"{w_pfx}_wall_ahead_px"), default=None)
             w_usd = safe_pos_float(o.get(f"{w_pfx}_wall_ahead_usd"), default=None)

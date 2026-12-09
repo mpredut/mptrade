@@ -480,7 +480,7 @@ def test_p2_execution_event_ts_parser_order_key_dedupe_and_trigger_venue_normali
     assert t_leg[0].count("BTCUSDC BUY FILLED") == 1
 
 
-def test_wave2_kraken_bucket_stale_bars_clock_skew_partial_notional_and_wall_trapped_priority():
+def test_wave2_kraken_bucket_stale_bars_clock_skew_partial_notional_and_partial_fill_priority():
     """Cover Wave 2 adversarial P0/P1/P2 fixes across intent_telemetry, ai_survival_guard, intent_state, and delta_gate."""
     from orchestratorOS.supervisor.crypto_executor_delta_gate import _collect_open_order_attention
     from providers.intent_state import _intent_executed_notional_usd
@@ -511,7 +511,7 @@ def test_wave2_kraken_bucket_stale_bars_clock_skew_partial_notional_and_wall_tra
     )
     assert not ok_skew and "ai_stop_loss_bot_entry_grace" in rsn_skew
 
-    # 4. [P1] open_order_wall_trapped (prio 2) must NOT be shadowed by open_order_stale_or_far (prio 1)
+    # 4. [P1] open_order_partial_fill must NOT be shadowed by open_order_stale_or_far (lower priority)
     oids, flags, wake_rsn = _collect_open_order_attention(
         {
             "open_orders": [
@@ -521,17 +521,17 @@ def test_wave2_kraken_bucket_stale_bars_clock_skew_partial_notional_and_wall_tra
                     "symbol": "BTCUSDC",
                     "side": "BUY",
                     "price": 50000.0,
-                    "status": "NEW",
+                    "status": "PARTIALLY_FILLED",
+                    "filled_qty": 0.01,
                     "fill_prob_1h_pct": 3.0,
-                    "recommended_front_run_px": 50050.0,
                 }
             ]
         },
         prev_order_flags={"555": "open_order_stale_or_far"},
     )
     assert oids == ["binance:BTCUSDC:555"]
-    assert flags["binance:BTCUSDC:555"] == "open_order_wall_trapped"
-    assert wake_rsn == "open_order_wall_trapped"
+    assert flags["binance:BTCUSDC:555"] == "open_order_partial_fill:0.01"
+    assert wake_rsn == "open_order_partial_fill"
 
     # 5. [P2] Partial fill without explicit quote cost uses executedQty * price, not full clamped_notional_usd
     partial_it = {

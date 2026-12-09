@@ -2024,7 +2024,7 @@ def test_telemetry_deep_bug_hunt_fixes_a_through_g():
         {"BTCUSDC": {"ob_mid_price": 77536.435, "spread_bps": 0.01, "ask_wall_px": 78000.0, "ask_wall_usd": 175985.0}},
     )
     assert btc_orders[0]["wall_queue_pos"] == "BEHIND_ASK_WALL"
-    assert btc_orders[0]["recommended_front_run_px"] == 77995.0
+    assert btc_orders[0]["ask_wall_ahead_px"] == 78000.0 and "recommended_front_run_px" not in btc_orders[0]
 
     # Bug E: compute_enterprise_portfolio_risk_metrics separates free_cash_usd from locked_quote_usd
     ps_mock = {
@@ -2246,7 +2246,7 @@ def test_subcycle_lifo_pnl_reset_open_order_deep_passive_and_cycle_wallet_sync(m
     assert open_orders[0]["wall_queue_pos"] == "DEEP_PASSIVE_BID"
     assert "recommended_front_run_px" not in open_orders[0]
     assert open_orders[1]["wall_queue_pos"] == "BEHIND_BID_WALL"
-    assert open_orders[1]["recommended_front_run_px"] > 77500.0
+    assert open_orders[1]["bid_wall_ahead_px"] == 77500.0 and "recommended_front_run_px" not in open_orders[1]
     assert open_orders[2]["wall_queue_pos"] == "FAR_ABOVE_ASK_WALL"
     assert "recommended_front_run_px" not in open_orders[2]
 
@@ -2340,9 +2340,9 @@ def test_subcycle_lifo_pnl_reset_open_order_deep_passive_and_cycle_wallet_sync(m
 
 
 def test_open_order_live_dist_recompute_bimodal_vah_and_range_ob_sync(tmp_path):
-    """Verify live dist_from_spot_pct recomputation, venue tick-aligned front-run price, bimodal VAH > POC, and 24h/7d/6h-bottom ob_mid sync."""
+    """Verify live dist_from_spot_pct recomputation, the wall ahead of the order, bimodal VAH > POC, and 24h/7d/6h-bottom ob_mid sync."""
 
-    # 1. enrich_open_limit_orders_tca overwrites stale cached dist_from_spot_pct and uses venue tick (0.01 on Kraken >=10)
+    # 1. enrich_open_limit_orders_tca overwrites stale cached dist_from_spot_pct and reports the bid wall ahead
     orders = [
         {
             "venue": "kraken",
@@ -2350,7 +2350,6 @@ def test_open_order_live_dist_recompute_bimodal_vah_and_range_ob_sync(tmp_path):
             "side": "BUY",
             "price": 84.0,
             "dist_from_spot_pct": -2.27,  # stale cached distance from old price 85.95
-            "recommended_front_run_px": 84.9999,
         }
     ]
     enrich_open_limit_orders_tca(
@@ -2360,7 +2359,7 @@ def test_open_order_live_dist_recompute_bimodal_vah_and_range_ob_sync(tmp_path):
     )
     assert orders[0]["dist_from_spot_pct"] == -1.65
     assert orders[0]["wall_queue_pos"] == "BEHIND_BID_WALL"
-    assert orders[0]["recommended_front_run_px"] == 84.54
+    assert orders[0]["bid_wall_ahead_px"] == 84.53
 
     # 2. compute_volume_profile_metrics swaps poc_idx with hvn2_idx on bimodal profile so VAH > POC (never clamped VAH == POC)
     bimodal_series = []
@@ -3338,7 +3337,7 @@ def test_sentiment_advisor_subdomain_cache_dir_pretrade_walls_fills_and_tracebac
     assert "chg_7d_pct" not in cm_short["crypto_bellwethers"]["ADA"]
     assert cm_short["crypto_bellwethers"]["BTC"]["chg_7d_pct"] == -4.82
 
-    # 11. Bug 18: enrich_open_limit_orders_tca provides recommended_front_run_px across the full BEHIND_BID_WALL window (<=1.5% from wall, >=15bps from spot)
+    # 11. Bug 18: enrich_open_limit_orders_tca labels a bid up to 1.5% under a bid wall BEHIND_BID_WALL
     tao_orders = [
         {"venue": "binance", "symbol": "TAOUSDC", "side": "BUY", "price": 220.0, "qty": 2.2727}
     ]
@@ -3357,7 +3356,7 @@ def test_sentiment_advisor_subdomain_cache_dir_pretrade_walls_fills_and_tracebac
         },
     )
     assert tao_orders[0]["wall_queue_pos"] == "BEHIND_BID_WALL"
-    assert tao_orders[0]["recommended_front_run_px"] == 222.92
+    assert tao_orders[0]["bid_wall_ahead_px"] == 222.9
 
     # 12. Bug 19: _populate_cycle_fallback_recent_order populates ro["last_sell"] from cycle last_sell_price when missing from trade cache
     ada_pos = [{"venue": "kraken", "symbol": "ADAUSD", "free_base": 4294.02, "price": 0.18783}]
@@ -11506,7 +11505,7 @@ def test_item_3_2_pretrade_liq_clusters_model_est_tag(tmp_path):
     assert pt.get("Liquidation Clusters (LONG vs SHORT)", "").endswith(", src=model_est")
 
 
-def test_item_3_3_directional_fill_prob_depth_scaled_wall_penalty_and_4dec_front_run():
+def test_item_3_3_directional_fill_prob_depth_scaled_wall_penalty_and_4dec_wall():
     from intelligence.sentiment.evaluators.tca_risk_evaluator import enrich_open_limit_orders_tca
 
     # 1. Marketable resting BUY (>= spot) or SELL (<= spot) has 99.0% fill prob instead of abs(dist) penalty.
@@ -11537,7 +11536,7 @@ def test_item_3_3_directional_fill_prob_depth_scaled_wall_penalty_and_4dec_front
     assert btc_orders[1]["wall_queue_pos"] == "BEHIND_ASK_WALL"
     assert btc_orders[1]["fill_prob_1h_pct"] < btc_orders[0]["fill_prob_1h_pct"] * 0.70
 
-    # 3. 4-decimal Kraken TAOUSD BBO/wall preserves 4-decimal recommended_front_run_px.
+    # 3. A 4-decimal Kraken TAOUSD wall keeps its four decimals.
     tao_krk = [{"venue": "kraken", "symbol": "TAOUSD", "side": "SELL", "price": 193.0}]
     enrich_open_limit_orders_tca(
         tao_krk,
@@ -11554,8 +11553,7 @@ def test_item_3_3_directional_fill_prob_depth_scaled_wall_penalty_and_4dec_front
         },
     )
     assert tao_krk[0]["wall_queue_pos"] == "BEHIND_ASK_WALL"
-    assert tao_krk[0]["recommended_front_run_px"] == pytest.approx(192.2113, abs=0.001)
-    assert round(tao_krk[0]["recommended_front_run_px"], 2) != tao_krk[0]["recommended_front_run_px"]
+    assert tao_krk[0]["ask_wall_ahead_px"] == 192.2305
 
 
 def test_item_3_4_realized_pnl_flat_cleanup_and_sibling_cum_symmetry():
@@ -12508,7 +12506,7 @@ def test_telemetry_audit_7_fixes_stale_ob_kinematics_rvol_us_open_ant_realized_l
     now_s = 1_795_099_695.0  # 2026-11-19 16:48:15 EET (09:48:15 EST)
 
     # 1. Stale orderbook desync: open_limit_orders anchors to live Price ($143.36, +2.18%) not stale ob_mid ($144.52, +1.36%),
-    #    flags [ob_stale] when ob_age > 30s, and skips stale wall front-run penalties.
+    #    flags [ob_stale] when ob_age > 30s, and skips stale wall penalties.
     stale_oo = [{"venue": "kraken", "symbol": "SPCXxUSD", "side": "SELL", "price": 146.48}]
     enrich_open_limit_orders_tca(
         stale_oo,

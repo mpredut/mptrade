@@ -429,10 +429,10 @@ def test_binance_per_symbol_fee_schedule_and_live_maker_cross_venue_arb(tmp_path
     assert m_bn["best_buy_venue"] == "binance:TAOUSDC"
 
 
-def test_persisted_symbol_limits_override_fallback_ladder_and_align_tca_front_run(tmp_path, monkeypatch):
+def test_persisted_symbol_limits_override_fallback_ladder_and_tca_wall_position(tmp_path, monkeypatch):
     """Verify BinanceFeeMaintainer persists exact exchange filters into cache_fee_schedule.json,
     resolve_venue_fee_and_limits consumes them (while keeping T212 static), BinanceProvider exposes
-    cached rules, and OpenLimitOrdersTcaEvaluator snaps front-run prices to real tick_size."""
+    cached rules, and OpenLimitOrdersTcaEvaluator reports the wall ahead without a price to move the order to."""
     from intelligence.sentiment.evaluators.tca_risk_evaluator import enrich_open_limit_orders_tca
     from providers.binance_provider import BinanceProvider
     from providers.quantity import BinanceOrderRules
@@ -525,7 +525,7 @@ def test_persisted_symbol_limits_override_fallback_ladder_and_align_tca_front_ru
     bp._cache_symbol_rules("TAOUSDC", BinanceOrderRules.from_symbol_info(tao_info))
     assert BinanceProvider.extract_cached_fee_and_limits(bp, "TAOUSDC")["tick_size"] == 0.1
 
-    # OpenLimitOrdersTcaEvaluator snaps front-run prices to TAOUSDC's real 0.10 tick (never 185.39)
+    # OpenLimitOrdersTcaEvaluator reports the ask wall ahead of the order and recommends no price inside it
     orders = [{"venue": "binance", "symbol": "TAOUSDC", "side": "SELL", "price": 186.0, "qty": 2.0}]
     enrich_open_limit_orders_tca(
         orders,
@@ -546,7 +546,8 @@ def test_persisted_symbol_limits_override_fallback_ladder_and_align_tca_front_ru
         tradable_positions=[{"venue": "binance", "symbol": "TAOUSDC", "tick_size": 0.1}],
     )
     assert orders[0]["wall_queue_pos"] == "BEHIND_ASK_WALL"
-    assert orders[0]["recommended_front_run_px"] == 185.3
+    assert orders[0]["ask_wall_ahead_px"] == 185.4
+    assert "recommended_front_run_px" not in orders[0]
 
 
 def test_fee_maintenance_partial_error_shortens_retry_and_rejects_corrupt_venue_ts(tmp_path):

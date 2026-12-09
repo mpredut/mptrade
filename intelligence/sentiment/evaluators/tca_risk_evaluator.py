@@ -246,7 +246,7 @@ class VenueFeeAndLimitsEvaluator(TcaRiskEvaluatorBase):
 
 
 class OpenLimitOrdersTcaEvaluator(TcaRiskEvaluatorBase):
-    """Concrete evaluator (Level 3) enriching open limit orders with wall queue position, front-run price, and 1h fill probability."""
+    """Concrete evaluator (Level 3) enriching open limit orders with wall queue position and 1h fill probability."""
 
     cls_name = "OpenLimitOrdersTcaEvaluator"
 
@@ -325,7 +325,6 @@ class OpenLimitOrdersTcaEvaluator(TcaRiskEvaluatorBase):
                     o.pop("age", None)
             for _stale_tca_k in (
                 "wall_queue_pos",
-                "recommended_front_run_px",
                 "ask_wall_ahead_px",
                 "ask_wall_ahead_usd",
                 "bid_wall_ahead_px",
@@ -409,18 +408,12 @@ class OpenLimitOrdersTcaEvaluator(TcaRiskEvaluatorBase):
                 else max(MarketDataProvider.resolve_venue_tca_price_decimals(v_norm, lim_px), obs_dec)
             )
             queue_penalty = 1.0
-            # Gate resting-wall queue penalties & front-run recommendations via AssetTelemetryCapabilities SSOT
-            # so synthetic volume-profile proxies (RTH equities) never produce fake L2 wall penalties.
+            # Gate resting-wall queue penalties via AssetTelemetryCapabilities SSOT so synthetic volume-profile
+            # proxies (RTH equities) never produce fake L2 wall penalties. The wall is reported, never a price
+            # to move the order to: a recommended price one tick inside the wall walked take-profits down.
             if isinstance(m_entry, dict) and not ob_is_stale and tca_caps.has_real_l2_book and side in ("SELL", "BUY"):
                 is_sell = side == "SELL"
                 w_pfx, w_tag = ("ask", "ASK") if is_sell else ("bid", "BID")
-                sp_bps = safe_nonneg_float(m_entry.get("spread_bps"), default=2.0)
-                best_bid_px = safe_pos_float(m_entry.get("best_bid"), default=None) or (
-                    spot_px * (1.0 - sp_bps / 20000.0) if spot_px and spot_px > 0.0 else None
-                )
-                best_ask_px = safe_pos_float(m_entry.get("best_ask"), default=None) or (
-                    spot_px * (1.0 + sp_bps / 20000.0) if spot_px and spot_px > 0.0 else None
-                )
                 tick_step = explicit_tick if explicit_tick is not None else (10.0 ** (-dec))
                 side_depth_usd = safe_pos_float(m_entry.get(f"{w_pfx}_depth_usd"), default=0.0) or 0.0
                 spot_vol_15m = safe_pos_float(m_entry.get("spot_vol_15m_usd"), default=0.0) or 0.0
@@ -433,54 +426,23 @@ class OpenLimitOrdersTcaEvaluator(TcaRiskEvaluatorBase):
                 w_usd = safe_pos_float(m_entry.get(f"{w_pfx}_wall_usd"), default=0.0) or 0.0
                 wall_on_side = not spot_px or (w_px >= spot_px * 1.0002 if is_sell else w_px <= spot_px * 0.9998)
                 if w_px is not None and w_px > 0.0 and w_usd >= min_wall_usd and wall_on_side:
-                    can_fr = (
-                        not spot_px or (w_px >= spot_px * 1.0015 if is_sell else w_px <= spot_px * 0.9985)
-                    ) and abs(lim_px - w_px) / w_px <= 0.015
-                    fr_step = max(tick_step, min(w_px * 0.0001, 5.0))
                     if is_sell:
-                        raw_fr = w_px - fr_step
-                        floor_ask = max(best_ask_px or 0.0, (spot_px or 0.0) * 1.0002)
-                        if floor_ask > 0.0:
-                            raw_fr = max(floor_ask + tick_step, raw_fr)
-                        clamped_fr = min(w_px, raw_fr)
-                        fr_px = (
-                            round(math.floor((clamped_fr + 1e-12) / tick_step) * tick_step, dec)
-                            if explicit_tick is not None
-                            else round(clamped_fr, dec)
-                        )
-                        eff_fr = fr_px if (can_fr and fr_px < w_px and fr_px < lim_px) else None
                         far_behind, behind = lim_px > w_px * 1.015, lim_px > w_px * 1.0003
                         at_wall = lim_px >= w_px - 0.5 * tick_step and (lim_px - w_px) / w_px <= 0.0003
                     else:
-                        raw_fr = w_px + fr_step
-                        ceil_bid = min(
-                            best_bid_px if best_bid_px and best_bid_px > 0.0 else w_px * 2.0,
-                            (spot_px * 0.9998) if spot_px and spot_px > 0.0 else w_px * 2.0,
-                        )
-                        if ceil_bid > 0.0:
-                            raw_fr = min(ceil_bid - tick_step, raw_fr)
-                        clamped_fr = max(w_px, raw_fr)
-                        fr_px = (
-                            round(math.ceil((clamped_fr - 1e-12) / tick_step) * tick_step, dec)
-                            if explicit_tick is not None
-                            else round(clamped_fr, dec)
-                        )
-                        eff_fr = fr_px if (can_fr and fr_px > w_px and fr_px > lim_px) else None
                         far_behind, behind = lim_px < w_px * 0.985, lim_px < w_px * 0.9997
                         at_wall = lim_px <= w_px + 0.5 * tick_step and (w_px - lim_px) / w_px <= 0.0003
                     if far_behind or behind or at_wall:
-                        pos_lbl, base_pen, use_fr = (
-                            ("FAR_ABOVE_ASK_WALL" if is_sell else "DEEP_PASSIVE_BID", 0.85, None)
+                        pos_lbl, base_pen = (
+                            ("FAR_ABOVE_ASK_WALL" if is_sell else "DEEP_PASSIVE_BID", 0.85)
                             if far_behind
-                            else ((f"BEHIND_{w_tag}_WALL", 0.60, eff_fr) if behind else (f"AT_{w_tag}_WALL", 0.78, eff_fr))
+                            else ((f"BEHIND_{w_tag}_WALL", 0.60) if behind else (f"AT_{w_tag}_WALL", 0.78))
                         )
                         o.update({
                             "wall_queue_pos": pos_lbl,
                             f"{w_pfx}_wall_ahead_px": w_px,
                             f"{w_pfx}_wall_ahead_usd": round(w_usd, 0),
                         })
-                        if use_fr is not None:
-                            o["recommended_front_run_px"] = use_fr
                         wall_weight = min(1.0, max(0.15, w_usd / max(side_depth_usd * 0.5, 50000.0)))
                         queue_penalty = 1.0 - (1.0 - base_pen) * wall_weight
                     else:

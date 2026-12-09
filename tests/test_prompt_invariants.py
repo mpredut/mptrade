@@ -738,7 +738,7 @@ def test_cycle13_closed_equity_pruning_open_order_wall_notes_and_plain_venue_spe
     1. Closed-market equities prune bottom_structure_6h, kalman_vel_z, and elapsed 3h/6h/12h horizons
        in both EquityRthSessionPolicy and CrossMarketContextEvaluator while preserving 24h/7d/slope_2_5h
        (and preserving 3h/6h/12h when market closed <180m ago).
-    2. Open-limit-orders table surfaces blocking wall_queue_pos + wall details in Note when front_run is absent
+    2. Open-limit-orders table surfaces blocking wall_queue_pos + wall details in Note
        (symmetrically for BUY and SELL) without cluttering FRONT_OF_* orders.
     3. Venue Specs table and inline limits emit plain decimals (no scientific notation 1e-05/1e-08),
        and audit_snapshot_invariants / audit_rendered_prompt_text validate all rows & stale closed-equity leaks.
@@ -842,7 +842,7 @@ def test_cycle13_closed_equity_pruning_open_order_wall_notes_and_plain_venue_spe
     assert len(stale_vs) == 2
 
     # 2. PortfolioPromptViewEvaluator preserves wall_queue_pos and open limit orders table surfaces blocking
-    #    wall_queue_pos + wall px/usd symmetrically when front_run is absent.
+    #    wall_queue_pos + wall px/usd symmetrically.
     from intelligence.sentiment.evaluators.prompt_view_evaluator import evaluate_portfolio_prompt_view
 
     raw_oo_list = [
@@ -954,7 +954,7 @@ def test_cycle14_section0_recent_order_new_fill_rules_parity_and_active_plan_rr_
     1. Section 0 new_fill trigger detects fresh BOT/MANUAL/resting fills from recent_orders (<=20m),
        promotes the filled symbol ahead of BTCUSDC in Section 3, ignores stale fills (>20m),
        deduplicates against last_cycle_execution_status, and formats tiny partial_fill rem without sci notation.
-    2. Full rules prose references actual rendered open_limit_orders table labels (Dist, Fill1h, Note, front_run=)
+    2. Full rules prose references actual rendered open_limit_orders table labels (Dist, Fill1h, Note)
        instead of stale pre-table JSON keys (dist_from_spot_pct, fill_prob_1h_pct, recommended_front_run_px).
     3. audit_rendered_prompt_text validates unlinked Active AI Trade Plans dist% & RR math symmetrically.
     """
@@ -1021,7 +1021,7 @@ def test_cycle14_section0_recent_order_new_fill_rules_parity_and_active_plan_rr_
         assert stale_tok not in rules_cr
     assert "(`Dist`, `Fill1h`, `Note`; watch `[ob_stale]` when `ob_age > 30s`)" in rules_cr
     assert "re-anchor stale/far (`|Dist|>4%`) orders via `replace_open_orders: true`" in rules_cr
-    assert "do NOT chase BUY limits higher to front-run walls" in rules_cr
+    assert "do NOT move limits toward spot to front-run walls" in rules_cr
 
     txt_eq = build_supervisor_prompt(
         SimpleNamespace(evaluated_at_ts=t0), None, spec=topic_spec("auto_sharetrade_executor"), compact_rules=False
@@ -1585,7 +1585,7 @@ def test_cross_section_prompt_invariants_and_live_evaluator() -> None:
         "  * Open Limit Orders:\n"
         "    | Venue | Symbol | Side | Price | Qty | Filled | ID | Actor | Age | Dist | Fill1h | Plan (Tgt/Inv) | Note |\n"
         "    |---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
-        "    | binance | BTCUSDC | BUY | 59400.0 | 0.015 | 0 | 11 | AI | 1.0h | -1.00% | 20% | 60600.0(+2.02%)/58800.0(-1.01%) RR@limit=2.00x [ACTIVE] | DEEP_PASSIVE_BID(wall=59700.0/$50.0K), front_run=59750.0 |\n"
+        "    | binance | BTCUSDC | BUY | 59400.0 | 0.015 | 0 | 11 | AI | 1.0h | -1.00% | 20% | 60600.0(+2.02%)/58800.0(-1.01%) RR@limit=2.00x [ACTIVE] | DEEP_PASSIVE_BID(wall=59700.0/$50.0K) |\n"
         "  * Venue Specs:\n"
         "    | Venue | Symbol | Tier | Fee bps (M/T) | MinNotional | MinQty | Step | Tick |\n"
         "    |---|---|---|---|---|---|---|---|\n"
@@ -1623,7 +1623,7 @@ def test_cross_section_prompt_invariants_and_live_evaluator() -> None:
         "  * Open Limit Orders:\n"
         "    | Venue | Symbol | Side | Price | Qty | Filled | ID | Actor | Age | Dist | Fill1h | Plan (Tgt/Inv) | Note |\n"
         "    |---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
-        "    | binance | BTCUSDC | BUY | 59400.0 | 0.03 | 0 | 11 | AI | 1.0h | -1.00% | 20% | 60600.0(+2.02%)/58800.0(-1.01%) RR@limit=2.00x [ACTIVE] | DEEP_PASSIVE_BID(wall=58000.0/$50.0K), front_run=60500.0 |\n"
+        "    | binance | BTCUSDC | BUY | 59400.0 | 0.03 | 0 | 11 | AI | 1.0h | -1.00% | 20% | 60600.0(+2.02%)/58800.0(-1.01%) RR@limit=2.00x [ACTIVE] | DEEP_PASSIVE_BID(wall=58000.0/$50.0K) |\n"
         "  * Venue Specs:\n"
         "    | Venue | Symbol | Tier | Fee bps (M/T) | MinNotional | MinQty | Step | Tick |\n"
         "    |---|---|---|---|---|---|---|---|\n"
@@ -2284,16 +2284,13 @@ def test_cycle18_section1_parity_scorecard_and_structure_options_invariants() ->
     }.issubset(subjs)
 
 
-def test_macro_prints_hl_cash_front_run_invalidation_and_new_invariants() -> None:
-    """Verify live_macro_prints formatting, HL cash_usd/free_cash_usd parity, invalid front-run RR rejection, and new prompt invariants."""
+def test_macro_prints_hl_cash_and_new_invariants() -> None:
+    """Verify live_macro_prints formatting, HL cash_usd/free_cash_usd parity, and new prompt invariants."""
     from intelligence.sentiment.evaluators.prompt_delta_evaluator import evaluate_prompt_delta_plan
-    from orchestratorOS.supervisor.crypto_executor_delta_gate import _collect_open_order_attention
-    from orchestratorOS.supervisor.prompt_formatters import _build_section0_trigger_context
     from orchestratorOS.supervisor.prompt_sections import (
         _format_hyperliquid_summary_line,
         _format_macro_calendar_line,
     )
-    from providers.intent_telemetry import evaluate_open_order_front_run_rr
 
     # 1. live_macro_prints renders structured dicts cleanly with zero RAW_PYTHON_DICT leaks.
     mc_line = _format_macro_calendar_line({
@@ -2337,64 +2334,15 @@ def test_macro_prints_hl_cash_front_run_invalidation_and_new_invariants() -> Non
     p_hl2 = evaluate_prompt_delta_plan(s_hl2, asset_scope="crypto", now_ts=1795700300.0, is_warm_resume=True, prev_state=p_hl1.next_state, conversation_id="cid-hl")
     assert p_hl2.action_for("hyperliquid_readonly") == "SHOW_NEW"
 
-    # 3. Front-run at/beyond invalidation_px (risk <= 0) is rejected symmetrically by SSOT helper, delta gate, and Section 0 Trigger.
-    bad_fr_buy_order = {
-        "venue": "binance",
-        "symbol": "BTCUSDC",
-        "side": "BUY",
-        "price": 59680.0,
-        "order_id": "oo-bad-buy",
-        "recommended_front_run_px": 58400.0,
-    }
-    bad_fr_buy_plan = {
-        "venue": "binance",
-        "symbol": "BTCUSDC",
-        "side": "BUY",
-        "order_state": "RESTING",
-        "entry_px": 59680.0,
-        "target_px": 60850.0,
-        "invalidation_px": 58500.0,
-    }
-    bad_fr_sell_order = {
-        "venue": "binance",
-        "symbol": "TAOUSDC",
-        "side": "SELL",
-        "price": 184.8,
-        "order_id": "oo-bad-sell",
-        "recommended_front_run_px": 187.0,
-    }
-    bad_fr_sell_plan = {
-        "venue": "binance",
-        "symbol": "TAOUSDC",
-        "side": "SELL",
-        "order_state": "RESTING",
-        "entry_px": 184.8,
-        "target_px": 180.5,
-        "invalidation_px": 186.6,
-    }
-    assert evaluate_open_order_front_run_rr(bad_fr_buy_order, [bad_fr_buy_plan], min_target_rr=0.5) == (False, None)
-    assert evaluate_open_order_front_run_rr(bad_fr_sell_order, [bad_fr_sell_plan], min_target_rr=0.5) == (False, None)
-    ps_bad_fr = {
-        "open_limit_orders": [bad_fr_buy_order, bad_fr_sell_order],
-        "active_ai_trade_plans": [bad_fr_buy_plan, bad_fr_sell_plan],
-    }
-    _, flags_bad_fr, reason_bad_fr = _collect_open_order_attention(ps_bad_fr, min_target_rr=0.5)
-    assert flags_bad_fr == {} and reason_bad_fr == ""
-    trig_bad_fr, trig_syms_bad_fr = _build_section0_trigger_context(
-        "open_order_wall_trapped", None, ps_bad_fr, {"BTCUSDC", "TAOUSDC"}, min_target_rr=0.5
-    )
-    assert trig_bad_fr == "- Trigger: open_order_wall_trapped" and trig_syms_bad_fr == set()
-
-    # 4. New invariants: terminal plan RR prohibition, Section 1 vs Section 3 price parity, and Section 0 vs Section 1 front_run RR parity.
+    # 3. New invariants: terminal plan RR prohibition and Section 1 vs Section 3 price parity.
     clean_new = (
         "LIVE TELEMETRY SNAPSHOT:\n"
         "### 0. CLOCK & SNAPSHOT: 2026-11-26 19:00:00 EET (Thu)\n"
-        "- Trigger: open_order_wall_trapped | HYPEUSDC wall_trapped(front_run=60.693,RR=0.95x)\n"
         "### 1. PORTFOLIO, OPEN ORDERS & TRADE PLANS:\n"
         "    - [hyperliquid] HYPEUSDC: free_HYPE=10.0 ($603.73 USD), px=60.3725, limits(max_buy=$2000.0, max_sell=$603.73)\n"
         "    | Venue | Symbol | Side | Price | Qty | Filled | ID | Actor | Age | Dist | Fill1h | Plan (Tgt/Inv) | Note |\n"
         "    |---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
-        "    | hyperliquid | HYPEUSDC | SELL | 60.78 | 16.8 | 0 | 617365492660 | AI | 49.1m | +0.67% | 69% | 59.5(-2.11%)/61.95(+1.92%) RR@limit=1.09x [ACTIVE] | front_run=60.693(RR=0.95x) |\n"
+        "    | hyperliquid | HYPEUSDC | SELL | 60.78 | 16.8 | 0 | 617365492660 | AI | 49.1m | +0.67% | 69% | 59.5(-2.11%)/61.95(+1.92%) RR@limit=1.09x [ACTIVE] | - |\n"
         "  * Active AI Trade Plans (Persistent Exit/Invalidation Memory):\n"
         "    - [binance] ARBUSDC BUY@0.1125 (FILLED, spot=0.113, age=3.7h): target=0.1156 (+2.30% vs_spot), invalidation=0.11 (-2.65% vs_spot) [INVALIDATED]\n"
         "### 3. TRADABLE MARKETS:\n"
@@ -2405,7 +2353,6 @@ def test_macro_prints_hl_cash_front_run_invalidation_and_new_invariants() -> Non
 
     bad_new = (
         clean_new
-        .replace("wall_trapped(front_run=60.693,RR=0.95x)", "wall_trapped(front_run=60.693,RR=1.80x)")
         .replace("px=60.3725", "px=62.50")
         .replace("invalidation=0.11 (-2.65% vs_spot) [INVALIDATED]", "invalidation=0.11 (-2.65% vs_spot), RR@spot=0.87x [INVALIDATED]")
     )
@@ -2413,12 +2360,10 @@ def test_macro_prints_hl_cash_front_run_invalidation_and_new_invariants() -> Non
     new_codes = {v.code for v in new_viols}
     new_subjs = {v.subject for v in new_viols}
     assert {
-        "PROMPT_OPEN_ORDER_RR_MATH",
         "PROMPT_SEC1_SEC3_PRICE_PARITY",
         "PROMPT_ACTIVE_PLAN_RR_MATH",
     }.issubset(new_codes)
     assert {
-        "Section0.HYPEUSDC:wall_trapped",
         "hyperliquid:HYPEUSDC",
         "binance:ARBUSDC:terminal_rr",
     }.issubset(new_subjs)

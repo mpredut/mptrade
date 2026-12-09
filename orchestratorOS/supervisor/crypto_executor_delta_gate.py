@@ -24,10 +24,8 @@ from instrument_registry import (
 from intelligence.macro.lexicon_ssot import has_acute_shock_keywords
 from intelligence.macro_sentiment_ssot import normalize_threat_level
 from intelligence.sentiment.llm_quota_router import is_degraded_trading_model
-from providers.ai_circuit_breaker import DEFAULT_MIN_TARGET_RR
 from providers.intent_state import eval_doc_was_actionable
 from providers.intent_telemetry import (
-    evaluate_open_order_front_run_rr,
     evaluate_trade_plan_status,
     extract_latest_execution_event_ts,
 )
@@ -422,16 +420,11 @@ def _open_order_ids_equivalent(cur_ids: Sequence[str], prev_ids: Sequence[str]) 
 def _collect_open_order_attention(
     ps_map: Mapping[str, Any],
     prev_order_flags: Optional[Mapping[str, str]] = None,
-    *,
-    min_target_rr: float = DEFAULT_MIN_TARGET_RR,
 ) -> Tuple[List[str], Dict[str, str], str]:
     """Return sorted unique venue-scoped open order IDs, per-order attention flags, and first transition wakeup reason."""
     raw_open = ps_map.get("open_limit_orders")
     if not isinstance(raw_open, list):
         raw_open = ps_map.get("open_orders") if isinstance(ps_map.get("open_orders"), list) else []
-    raw_plans = ps_map.get("active_ai_trade_plans")
-    active_plans = raw_plans if isinstance(raw_plans, list) else []
-    eff_min_rr = max(0.0, safe_float(min_target_rr, default=DEFAULT_MIN_TARGET_RR) or 0.0)
     prev_flags = prev_order_flags if isinstance(prev_order_flags, Mapping) else {}
     prev_flags_ci = {str(k).strip().lower(): str(v).strip() for k, v in prev_flags.items() if str(k).strip()}
     open_order_ids: List[str] = []
@@ -440,8 +433,7 @@ def _collect_open_order_attention(
     attention_prio = 0
     _attn_prio = {
         "open_order_stale_or_far": 1,
-        "open_order_wall_trapped": 2,
-        "open_order_partial_fill": 3,
+        "open_order_partial_fill": 2,
     }
     parsed_orders: List[Tuple[Mapping[str, Any], str, str]] = []
     bare_oid_counts: Dict[str, int] = {}
@@ -452,7 +444,6 @@ def _collect_open_order_attention(
         parsed_orders.append((oo, okey, bare_oid))
         if bare_oid:
             bare_oid_counts[bare_oid] = bare_oid_counts.get(bare_oid, 0) + 1
-    used_plan_indices: set[int] = set()
     for oo, okey, bare_oid in parsed_orders:
         if okey:
             open_order_ids.append(okey)
@@ -465,22 +456,12 @@ def _collect_open_order_attention(
         filled_q = _extract_open_order_filled_qty(oo)
         dist_pct = safe_float(oo.get("dist_from_spot_pct"), default=None)
         fill_prob = safe_float(oo.get("fill_prob_1h_pct"), default=None)
-        fr_px = safe_pos_float(oo.get("recommended_front_run_px"), default=None)
         cur_flag = ""
         cur_reason = ""
         if st == "PARTIALLY_FILLED" or filled_q > 0.0:
             cur_flag = f"open_order_partial_fill:{round(filled_q, 8)}"
             cur_reason = "open_order_partial_fill"
-        elif fr_px is not None:
-            fr_ok, _ = evaluate_open_order_front_run_rr(
-                oo, active_plans, used_plan_indices=used_plan_indices, min_target_rr=eff_min_rr
-            )
-            if fr_ok:
-                cur_flag = "open_order_wall_trapped"
-                cur_reason = "open_order_wall_trapped"
-        elif oo.get("ob_flag") == "[ob_stale]" and prev_flag == "open_order_wall_trapped":
-            cur_flag = "open_order_wall_trapped"
-        if not cur_flag and ((fill_prob is not None and fill_prob <= 5.0) or (dist_pct is not None and abs(dist_pct) > 4.0)):
+        elif (fill_prob is not None and fill_prob <= 5.0) or (dist_pct is not None and abs(dist_pct) > 4.0):
             cur_flag = "open_order_stale_or_far"
             cur_reason = "open_order_stale_or_far"
         if okey and cur_flag:
@@ -791,7 +772,6 @@ def evaluate_crypto_executor_delta_gate(
     max_idle_sec: float = 1080.0,
     high_effort_price_move_pct: float = 1.0,
     ui_turn_pending: bool = False,
-    min_target_rr: float = DEFAULT_MIN_TARGET_RR,
 ) -> Tuple[bool, str, bool, Dict[str, Any]]:
     """Pure SSOT Delta-Gate and dynamic reasoning effort evaluator for ``auto_cryptotrade_executor``.
 
@@ -845,7 +825,7 @@ def evaluate_crypto_executor_delta_gate(
         else {}
     )
     open_order_ids, order_attention_flags, open_order_attention_reason = _collect_open_order_attention(
-        ps_map, prev_order_flags, min_target_rr=min_target_rr
+        ps_map, prev_order_flags
     )
     prev_plan_states_raw = prev_meta.get("plan_states")
     prev_plan_states: Dict[str, str] = (

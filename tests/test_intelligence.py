@@ -7143,10 +7143,11 @@ def test_iter21_ohlc_24h_disk_cache_news_macro_relevance_and_dated_log_dedup(tmp
 
 
 
-def test_iter98_tca_front_run_wall_pos_asset_scope_and_trailing_peak_variants():
+def test_iter98_tca_wall_pos_asset_scope_and_trailing_peak_variants():
 
-    # 1. enrich_open_limit_orders_tca: order placed at recommended_front_run_px is FRONT_OF_ASK_WALL / FRONT_OF_BID_WALL,
-    #    while order placed at wall price is AT_ASK_WALL / AT_BID_WALL with wall_ahead_px / wall_ahead_usd populated.
+    # 1. enrich_open_limit_orders_tca: an order one step inside the wall is FRONT_OF_ASK_WALL / FRONT_OF_BID_WALL,
+    #    while an order at the wall price is AT_ASK_WALL / AT_BID_WALL with wall_ahead_px / wall_ahead_usd populated.
+    #    No price to move the order to is recommended in either case.
     pt = {
         "BTCUSDC": {"price": 75000.0, "vol_1h_pct": 1.0},
         "COIN_US_EQ": {"price": 250.0, "vol_1h_pct": 0.4},
@@ -7164,9 +7165,9 @@ def test_iter98_tca_front_run_wall_pos_asset_scope_and_trailing_peak_variants():
         }
     }
     orders = [
-        {"symbol": "BTCUSDC", "venue": "binance", "side": "SELL", "price": 75495.0},  # at recommended_front_run_px (front of 75500 wall)
+        {"symbol": "BTCUSDC", "venue": "binance", "side": "SELL", "price": 75495.0},  # in front of the 75500 wall
         {"symbol": "BTCUSDC", "venue": "binance", "side": "SELL", "price": 75500.0},  # right at ask wall
-        {"symbol": "BTCUSDC", "venue": "binance", "side": "BUY", "price": 74505.0},   # at recommended_front_run_px (front of 74500 wall)
+        {"symbol": "BTCUSDC", "venue": "binance", "side": "BUY", "price": 74505.0},   # in front of the 74500 wall
         {"symbol": "BTCUSDC", "venue": "binance", "side": "BUY", "price": 74500.0},   # right at bid wall
     ]
     enrich_open_limit_orders_tca(orders, pt, ms)
@@ -7175,7 +7176,7 @@ def test_iter98_tca_front_run_wall_pos_asset_scope_and_trailing_peak_variants():
     assert orders[1]["wall_queue_pos"] == "AT_ASK_WALL"
     assert orders[1]["ask_wall_ahead_px"] == 75500.0
     assert orders[1]["ask_wall_ahead_usd"] == 50000.0
-    assert orders[1]["recommended_front_run_px"] == 75495.0
+    assert "recommended_front_run_px" not in orders[1]
     assert orders[1]["fill_prob_1h_pct"] < orders[0]["fill_prob_1h_pct"]
 
     assert orders[2]["wall_queue_pos"] == "FRONT_OF_BID_WALL"
@@ -7183,7 +7184,7 @@ def test_iter98_tca_front_run_wall_pos_asset_scope_and_trailing_peak_variants():
     assert orders[3]["wall_queue_pos"] == "AT_BID_WALL"
     assert orders[3]["bid_wall_ahead_px"] == 74500.0
     assert orders[3]["bid_wall_ahead_usd"] == 40000.0
-    assert orders[3]["recommended_front_run_px"] == 74505.0
+    assert "recommended_front_run_px" not in orders[3]
     assert orders[3]["fill_prob_1h_pct"] < orders[2]["fill_prob_1h_pct"]
 
     # 2. compute_enterprise_portfolio_risk_metrics: _resolve_p_metric does not cross-contaminate crypto vs equity variants

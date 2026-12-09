@@ -311,114 +311,46 @@ def test_long_horizon_collector_prompt_rendering_warm_elision_and_chart_cli(tmp_
     assert "=== BTCUSDC (1d, 2025-07-01 .. 2025-09-30" in cap_1d
 
 
-def test_cycle2_unactionable_wall_trapped_suppression_equities_live_lh_and_cycle_anchors_g1(monkeypatch) -> None:
+def test_cycle2_wall_notes_never_wake_equities_live_lh_and_cycle_anchors_g1() -> None:
     """Verify Cycle 2 audit fixes:
-    1. Delta-Gate and Section 0 Trigger ignore unactionable wall_trapped front-runs whose RR < min_target_rr,
-       while still waking/promoting actionable front-runs (RR >= min_target_rr) and unlinked orders.
+    1. A resting order behind a wall is reported in its Note only: it neither wakes the Delta-Gate nor is named in
+       the Section 0 Trigger (the wall-trapped wake and its front-run price are retired).
     2. Equities-scope Long_Horizon live-recalculates BTCUSDC & SPY from cross-market/benchmarks live prices.
     3. Active Cycle Cost & Drawdown Anchors (venue_cycles) elide cleanly under G1 on WARM turns and wake on fill changes,
        while WARM turns explicitly retain verify_tools/chart_view.py read access.
     """
-    # Pin the prompt's min_target_rr to the 0.5 this test exercises (the delta-gate calls below use 0.5),
-    # so the wall_trapped suppression scenario stays independent of the live order_guard.conf value.
-    import orchestratorOS.supervisor.prompt_formatters as _pf
-    _orig_th = _pf._resolve_gateway_survival_prompt_thresholds
-
-    def _th_rr05(*a, **k):
-        d = _orig_th(*a, **k)
-        d["min_target_rr"] = 0.5
-        return d
-
-    monkeypatch.setattr(_pf, "_resolve_gateway_survival_prompt_thresholds", _th_rr05)
     t0 = datetime(2026, 11, 26, 12, 0, 0, tzinfo=ZoneInfo("Europe/Bucharest")).timestamp()
-    # 1. Delta-Gate suppresses unactionable BTCUSDC front_run (RR=0.41x < 0.5x)
-    base_ps: Dict[str, Any] = {
+    # 1. Two bids resting behind bid walls, each with a linked plan: no wake, no attention flag
+    ps_walls: Dict[str, Any] = {
         "open_limit_orders": [
             {
-                "venue": "binance",
-                "symbol": "BTCUSDC",
-                "side": "BUY",
-                "order_id": "10976647800",
-                "price": 59680.0,
-                "qty": 0.015,
-                "filled_qty": 0.0,
-                "status": "NEW",
-                "dist_from_spot_pct": -0.95,
-                "fill_prob_1h_pct": 44.0,
-                "recommended_front_run_px": 60164.62,
-            }
-        ],
-        "active_ai_trade_plans": [
+                "venue": "binance", "symbol": "BTCUSDC", "side": "BUY", "order_id": "10976647800", "price": 59680.0,
+                "qty": 0.015, "filled_qty": 0.0, "status": "NEW", "dist_from_spot_pct": -0.95, "fill_prob_1h_pct": 44.0,
+                "wall_queue_pos": "BEHIND_BID_WALL", "bid_wall_ahead_px": 60164.62, "bid_wall_ahead_usd": 250000.0,
+            },
             {
-                "venue": "binance",
-                "symbol": "BTCUSDC",
-                "side": "BUY",
-                "order_state": "RESTING",
-                "entry_px": 59680.0,
-                "target_px": 60850.0,
-                "invalidation_px": 58500.0,
-                "status": "ACTIVE",
-            }
-        ],
-    }
-    snap_bad_rr = TelemetrySensorSnapshot(
-        evaluated_at_ts=t0 + 360.0,
-        prices_and_trends={"BTCUSDC": {"price": 60250.0}},
-        portfolio_summary=base_ps,
-    )
-    prev_eval = {
-        "ts": t0,
-        "delta_gate_meta": {
-            "eval_prices": {"BTCUSDC": 60250.0},
-            "open_order_ids": ["10976647800"],
-            "order_attention_flags": {},
-            "plan_states": {},
-        },
-    }
-    skip_bad, rsn_bad, _, meta_bad = evaluate_crypto_executor_delta_gate(
-        snap_bad_rr, prev_eval, now_ts=t0 + 360.0, min_target_rr=0.5
-    )
-    assert skip_bad is True and rsn_bad.startswith("quiet_flat")
-    assert meta_bad["order_attention_flags"] == {}
-
-    # Adding an actionable HYPEUSDC front_run (RR=1.45x >= 0.5x) wakes Delta-Gate AND Trigger highlights ONLY HYPEUSDC
-    ps_mixed = {
-        "open_limit_orders": [
-            *base_ps["open_limit_orders"],
-            {
-                "venue": "hyperliquid",
-                "symbol": "HYPEUSDC",
-                "side": "BUY",
-                "order_id": "617202101915",
-                "price": 59.5,
-                "qty": 16.8,
-                "filled_qty": 0.0,
-                "status": "NEW",
-                "dist_from_spot_pct": -0.58,
-                "fill_prob_1h_pct": 80.0,
-                "recommended_front_run_px": 59.506,
+                "venue": "hyperliquid", "symbol": "HYPEUSDC", "side": "BUY", "order_id": "617202101915", "price": 59.5,
+                "qty": 16.8, "filled_qty": 0.0, "status": "NEW", "dist_from_spot_pct": -0.58, "fill_prob_1h_pct": 80.0,
+                "wall_queue_pos": "BEHIND_BID_WALL", "bid_wall_ahead_px": 59.506, "bid_wall_ahead_usd": 90000.0,
             },
         ],
         "active_ai_trade_plans": [
-            *base_ps["active_ai_trade_plans"],
             {
-                "venue": "hyperliquid",
-                "symbol": "HYPEUSDC",
-                "side": "BUY",
-                "order_state": "RESTING",
-                "entry_px": 59.5,
-                "target_px": 61.4,
-                "invalidation_px": 58.2,
-                "status": "ACTIVE",
+                "venue": "binance", "symbol": "BTCUSDC", "side": "BUY", "order_state": "RESTING", "entry_px": 59680.0,
+                "target_px": 60850.0, "invalidation_px": 58500.0, "status": "ACTIVE",
+            },
+            {
+                "venue": "hyperliquid", "symbol": "HYPEUSDC", "side": "BUY", "order_state": "RESTING", "entry_px": 59.5,
+                "target_px": 61.4, "invalidation_px": 58.2, "status": "ACTIVE",
             },
         ],
     }
-    snap_mixed = TelemetrySensorSnapshot(
+    snap_walls = TelemetrySensorSnapshot(
         evaluated_at_ts=t0 + 360.0,
         prices_and_trends={"BTCUSDC": {"price": 60250.0}, "HYPEUSDC": {"price": 59.85}},
-        portfolio_summary=ps_mixed,
+        portfolio_summary=ps_walls,
     )
-    prev_mixed = {
+    prev_walls = {
         "ts": t0,
         "delta_gate_meta": {
             "eval_prices": {"BTCUSDC": 60250.0, "HYPEUSDC": 59.85},
@@ -427,39 +359,24 @@ def test_cycle2_unactionable_wall_trapped_suppression_equities_live_lh_and_cycle
             "plan_states": {},
         },
     }
-    skip_ok, rsn_ok, _, meta_ok = evaluate_crypto_executor_delta_gate(
-        snap_mixed, prev_mixed, now_ts=t0 + 360.0, min_target_rr=0.5
-    )
-    assert (skip_ok, rsn_ok) == (False, "open_order_wall_trapped")
-    assert meta_ok["order_attention_flags"] == {"hyperliquid:HYPEUSDC:617202101915": "open_order_wall_trapped"}
-    trig_prompt = build_supervisor_prompt(
-        snap_mixed,
+    skip_w, rsn_w, _, meta_w = evaluate_crypto_executor_delta_gate(snap_walls, prev_walls, now_ts=t0 + 360.0)
+    assert skip_w is True and rsn_w.startswith("quiet_flat")
+    assert meta_w["order_attention_flags"] == {}
+    wall_prompt = build_supervisor_prompt(
+        snap_walls,
         LogEventSummary(0, 0, 0),
         spec=topic_spec("auto_cryptotrade_executor"),
         compact_rules=False,
-        wake_reason="open_order_wall_trapped",
     )
-    assert "- Trigger: open_order_wall_trapped | HYPEUSDC wall_trapped(front_run=59.506,RR=1.45x)" in trig_prompt
-    assert "BTCUSDC wall_trapped" not in trig_prompt
-    s3_txt = trig_prompt[trig_prompt.index("### 3. TRADABLE MARKETS"):]
-    assert s3_txt.index("  * HYPEUSDC:") < s3_txt.index("  * BTCUSDC:")
-    # Sub-1e-4 Trigger prices (front_run & new_fill) format as plain decimals without scientific notation
+    assert "BEHIND_BID_WALL(wall=59.506/" in wall_prompt
+    assert "front_run" not in wall_prompt and "wall_trapped" not in wall_prompt
+    # Sub-1e-4 Trigger prices format as plain decimals without scientific notation
     from orchestratorOS.supervisor.prompt_formatters import _build_section0_trigger_context
 
     micro_trig, _ = _build_section0_trigger_context(
-        "open_order_wall_trapped+new_fill",
+        "new_fill",
         None,
         {
-            "open_limit_orders": [
-                {
-                    "order_id": "ord-micro",
-                    "symbol": "PEPEUSDC",
-                    "venue": "binance",
-                    "side": "BUY",
-                    "price": 0.000049,
-                    "recommended_front_run_px": 0.00005,
-                }
-            ],
             "last_cycle_execution_status": [
                 {"symbol": "PEPEUSDC", "side": "BUY", "status": "FILLED", "fill_px": 0.000048, "age_min": 2.0}
             ],
@@ -471,7 +388,6 @@ def test_cycle2_unactionable_wall_trapped_suppression_equities_live_lh_and_cycle
         now_ts=t0,
     )
     assert micro_trig is not None
-    assert "front_run=0.00005" in micro_trig
     assert "@0.000048" in micro_trig
     assert "@0.000012(BOT)" in micro_trig
     assert "e-05" not in micro_trig.lower()
