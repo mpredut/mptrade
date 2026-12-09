@@ -61,6 +61,7 @@ from intelligence.sentiment.evaluators.macro_telemetry_evaluator import (
     format_equity_macro_regime_line,
     format_etf_flows_summary_line,
     format_macro_benchmarks_summary_line,
+    format_onchain_flow_summary_line,
     resolve_futures_since_cash_close_pct,
 )
 from intelligence.sentiment.evaluators.microstructure_evaluator import (
@@ -945,6 +946,14 @@ def _format_macro_and_news_section(
                     f"- US Spot Crypto ETF Net Flows (Farside Daily){etf_tag}: {etf_s}"
                     f"{_age_sfx(etf_flows, parens=True, now_ts=ref_now, age_label='fetched')}"
                 )
+    if not is_equities_scope and (delta_plan is None or delta_plan.should_show("onchain_flow")):
+        onchain = _resolve_macro_sensor(sensors, macro, "onchain_flow", ps=ps)
+        if onchain_s := format_onchain_flow_summary_line(onchain):
+            onchain_tag = delta_plan.tag_for("onchain_flow") if delta_plan is not None else ""
+            lines.append(
+                f"- BTC On-Chain (CoinMetrics daily; netflow>0 = net deposits to exchanges){onchain_tag}: {onchain_s}"
+                f"{_age_sfx(onchain, parens=True, now_ts=ref_now)}"
+            )
     show_lh_table = delta_plan is None or delta_plan.should_show("long_horizon")
     show_lh_charts = delta_plan is None or delta_plan.should_show("annual_support_charts")
     if show_lh_table or show_lh_charts:

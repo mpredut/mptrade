@@ -8,7 +8,6 @@ from .onchain_flow_evaluator import (
     OnChainPillarBase,
     OnChainPillarContract,
     OnChainPillarFactory,
-    format_brief_onchain_signal,
 )
 
 __all__ = [
@@ -18,5 +17,4 @@ __all__ = [
     "OnChainPillarBase",
     "OnChainPillarContract",
     "OnChainPillarFactory",
-    "format_brief_onchain_signal",
 ]

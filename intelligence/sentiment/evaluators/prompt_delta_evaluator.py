@@ -39,6 +39,7 @@ from intelligence.sentiment.evaluators.long_horizon_evaluator import (
 )
 from intelligence.sentiment.evaluators.macro_telemetry_evaluator import (
     format_etf_flows_summary_line,
+    format_onchain_flow_summary_line,
 )
 from intelligence.sentiment.evaluators.price_series_evaluator import TelemetryEvaluatorFactory
 from intelligence.sentiment.evaluators.prompt_view_evaluator import (
@@ -96,6 +97,7 @@ PROMPT_DELTA_BLOCK_SPECS: Tuple[PromptDeltaBlockSpec, ...] = (
     PromptDeltaBlockSpec("venue_specs", "Venue_Specs", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "execution"),
     PromptDeltaBlockSpec("fear_greed", "Fear&Greed", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "macro"),
     PromptDeltaBlockSpec("etf_flows", "ETF_Flows", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "macro"),
+    PromptDeltaBlockSpec("onchain_flow", "OnChain", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "macro"),
     PromptDeltaBlockSpec("long_horizon", "Long_Horizon", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "macro"),
     PromptDeltaBlockSpec("annual_support_charts", "Charts_12m", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "macro"),
     PromptDeltaBlockSpec("kraken_xstocks", "xStocks", "G2", PROMPT_DELTA_GROUP_CADENCES["G2"], "xstocks"),
@@ -286,6 +288,11 @@ def _extract_block_fingerprints(
                 block_hashes["etf_flows"] = _hash_payload(etf_s)
                 if (age_v := _resolve_block_age_sec(dom_ages, "etf_flows", etf, now_ts)) is not None:
                     block_src_ages["etf_flows"] = age_v
+        onchain = _resolve_macro_map(sensors, "onchain_flow")
+        if onchain_s := format_onchain_flow_summary_line(onchain):
+            block_hashes["onchain_flow"] = _hash_payload(onchain_s)
+            if (age_v := _resolve_block_age_sec(dom_ages, "onchain_flow", onchain, now_ts)) is not None:
+                block_src_ages["onchain_flow"] = age_v
         sa = _resolve_macro_map(sensors, "sentiment_advisor")
         if sa and str(sa.get("summary") or "").strip():
             block_hashes["sentiment_advisor_summary"] = _hash_payload({

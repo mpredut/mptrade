@@ -5,7 +5,8 @@ Follows mptrade SSOT, SoC, 3-tier polymorphic design, and Producer-Consumer deco
   `cachedb/telemetry/onchain_flow_eval.json`, `statedb/system/onchain_watchlist_state.json`, and
   `cachedb/system/heartbeat/onchain_flow_collector.heartbeat`.
 - Passive Reader (`OnChainFlowCollector.fetch(..., allow_network=False)`): 0 ms read-only
-  access for `external_order_guard.py` (`GI_ONCHAIN`) and AI supervisor (`format_brief_onchain_signal`).
+  access for `external_order_guard.py` (`GI_ONCHAIN`). The AI supervisor reads the persisted eval through
+  its sensor snapshot (`format_onchain_flow_summary_line`, Section 2).
 """
 from __future__ import annotations
 
@@ -52,7 +53,6 @@ from intelligence.external.evaluators.onchain_flow_evaluator import (
     OnChainFlowConfig,
     OnChainFlowEvalSnapshot,
     OnChainFlowEvaluator,
-    format_brief_onchain_signal,
     is_onchain_snapshot_fresh,
     normalize_whale_movements,
 )
@@ -644,7 +644,6 @@ class OnChainFlowCollector:
         *,
         now: Optional[float] = None,
         allow_network: bool = False,
-        allow_stale: bool = False,
     ) -> Optional[OnChainFlowEvalSnapshot]:
         """Passive read-only consumer entrypoint for external_order_guard.py (0 ms, repair_files=False)."""
         if allow_network:
@@ -654,14 +653,9 @@ class OnChainFlowCollector:
         if not isinstance(raw, Mapping):
             return None
         snap = OnChainFlowEvalSnapshot.from_dict(raw)
-        if not allow_stale and not is_onchain_snapshot_fresh(snap, resolve_now_ts(now), self._resolve_max_stale_sec()):
+        if not is_onchain_snapshot_fresh(snap, resolve_now_ts(now), self._resolve_max_stale_sec()):
             return None
         return snap
-
-    def read_brief_signal(self, *, now: Optional[float] = None) -> Dict[str, Any]:
-        cfg = load_onchain_flow_ssot_config(conf_path=self.conf_path, margins=self.margins)
-        snap = self.fetch(allow_network=False, allow_stale=True)
-        return format_brief_onchain_signal(snap, now_ts=resolve_now_ts(now), max_age_sec=cfg.max_stale_sec)
 
     def run_once(self, *, now_ts: Optional[float] = None) -> Tuple[Dict[str, Any], OnChainFlowEvalSnapshot]:
         """Producer-only parallel collection + pure evaluation + atomic publication (single-writer locked)."""
@@ -757,14 +751,9 @@ class OnChainFlowCollector:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="mptrade Bitcoin On-Chain Flow Producer")
     parser.add_argument("--once", action="store_true", help="Run one parallel collection + evaluation cycle")
-    parser.add_argument("--signal", action="store_true", help="Print passive read-only brief AI signal (zero network)")
-    args = parser.parse_args(argv)
+    parser.parse_args(argv)
 
     collector = OnChainFlowCollector(start_sync=False)
-    if args.signal:
-        print(collector.read_brief_signal())
-        return 0
-
     single_instance("onchain_flow_collector")
     _, ev = collector.run_once()
     print(

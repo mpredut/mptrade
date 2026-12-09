@@ -2035,6 +2035,7 @@ class TelemetrySensorSnapshot:
     macro_benchmarks: Optional[Dict[str, Any]] = None
     macro_calendar: Optional[Dict[str, Any]] = None
     etf_flows: Optional[Dict[str, Any]] = None
+    onchain_flow: Optional[Dict[str, Any]] = None
     long_horizon: Optional[Dict[str, Any]] = None
     operator_regime_note: Optional[Dict[str, Any]] = None
     buy_pass_px: Optional[Dict[str, float]] = None

@@ -217,6 +217,7 @@ _WARM_OMITTED_HEADER_SPECS: tuple[tuple[str, str], ...] = (
     ("Venue_Specs(", "Venue Specs & Fees"),
     ("Fear&Greed(", "- Fear & Greed:"),
     ("ETF_Flows(", "- US Spot Crypto ETF Net Flows"),
+    ("OnChain(", "- BTC On-Chain ("),
     ("Long_Horizon(", "Multi-Month & Annual Structure"),
     ("xStocks(", "Kraken Tokenized Equities / xStocks"),
     ("HL_Summary(", "Hyperliquid Spot/Perp Equity Summary:"),

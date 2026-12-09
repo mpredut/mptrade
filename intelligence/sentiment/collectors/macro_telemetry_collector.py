@@ -38,6 +38,7 @@ from cachepaths import (
     CACHE_MACRO_CALENDAR_FILENAME,
     CACHE_MARKET_BREADTH_FILENAME,
     CACHE_NEWS_FEED_FILENAME,
+    CACHE_ONCHAIN_FLOW_EVAL_FILENAME,
     CACHE_WATCHER_ALL_PRICE_FILENAME,
     cache_symbol_variants,
     canonical_base_asset,
@@ -2352,6 +2353,8 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
         if str(scope or "").strip().lower() in ("equities", "equity"):
             for _crypto_attr in CRYPTO_ONLY_MACRO_SENSOR_KEYS:
                 setattr(snapshot, _crypto_attr, None)
+        elif oc_snap := _read_first_cached_dict(cache_dir, "onchain_flow_eval_file", CACHE_ONCHAIN_FLOW_EVAL_FILENAME, _rj)[0]:
+            snapshot.onchain_flow = oc_snap
 
         _mc.ensure_cacheprice_classes_bound()
         prices_data = _rj(os.path.join(cache_dir, _mc.CacheCurrentPriceManager.DEFAULT_FILENAME))

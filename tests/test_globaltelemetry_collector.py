@@ -1865,8 +1865,23 @@ def test_stale_http_fallbacks_preserve_disk_ts_and_section3b_and_domain_ages_ren
         {"open_orders_verified_ts:binance": now_1 - 240.0},
     )
 
+    save_json_state(
+        os.path.join(temp_cache_dir, "onchain_flow_eval.json"),
+        {
+            "ts": now_1 - 120.0,
+            "exchange_flow_zscore": -1.62,
+            "exchange_flow_state": "FAVORABLE_OUTFLOW",
+            "whale_state": "CLEAR",
+            "filters": {
+                "exchange_flow": {"metrics": {"netflow_trailing_btc": -41300.0, "trailing_days": 3, "latest_daily_date": "2026-11-25"}},
+                "onchain_context": {"metrics": {"mvrv": 0.9231}},
+            },
+        },
+    )
+
     orch = TelemetryCollectorFactory.create("macro_market_portfolio_snapshot", start_sync=False)
     snap = orch.read_snapshot(temp_cache_dir, now_ts=now_1)
+    assert orch.read_snapshot(temp_cache_dir, scope="equities", now_ts=now_1).onchain_flow is None
     assert snap.source_ages_sec["prices_newest"] == pytest.approx(2.0)
     assert snap.source_ages_sec["prices_oldest"] == pytest.approx(180.0)
     assert snap.source_ages_sec["venue_balances"] == pytest.approx(240.0)
@@ -1878,6 +1893,10 @@ def test_stale_http_fallbacks_preserve_disk_ts_and_section3b_and_domain_ages_ren
     assert "prices_oldest=3.0m" in prompt_txt
     assert "venue_balances=4.0m" in prompt_txt
     assert "source_ages(ob=125.0m/15s[stale], deriv=7.0m/30s[stale])" in prompt_txt
+    assert (
+        "- BTC On-Chain (CoinMetrics daily; netflow>0 = net deposits to exchanges): "
+        "exch_netflow_3d=-41.3K BTC (z=-1.62 FAVORABLE_OUTFLOW, as_of=2026-11-25) | MVRV=0.92 (age=2.0m)"
+    ) in prompt_txt
 
 
 def test_reverify_scheduled_step_noop_scope_isolation_and_sibling_ob_ts(temp_cache_dir, monkeypatch):

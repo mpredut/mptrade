@@ -35,6 +35,16 @@ def _make_rich_sensors(ts: float, *, anchor_ts: float | None = None) -> Telemetr
         "historical_values": [24, 26, 28, 30, 31, 29, 30],
         "ts": base_ts - 300.0,
     }
+    snap.onchain_flow = {
+        "ts": base_ts - 300.0,
+        "exchange_flow_zscore": 1.14,
+        "exchange_flow_state": "ELEVATED",
+        "whale_state": "CLEAR",
+        "filters": {
+            "exchange_flow": {"metrics": {"netflow_trailing_btc": 19827.44, "trailing_days": 3, "latest_daily_date": "2026-11-25"}},
+            "onchain_context": {"metrics": {"mvrv": 1.1158}},
+        },
+    }
     snap.market_breadth = {
         "advance_ratio": 0.4138,
         "median_change_pct": -0.8,
@@ -267,6 +277,10 @@ def test_multigroup_cadence_and_transparent_rendering() -> None:
     assert "Fear & Greed:" in full_prompt
     assert "Live Breaking News Feed" in full_prompt
     assert "BTC consolidating near $60.8k POC" in full_prompt
+    assert (
+        "- BTC On-Chain (CoinMetrics daily; netflow>0 = net deposits to exchanges): "
+        "exch_netflow_3d=+19.8K BTC (z=+1.14 ELEVATED, as_of=2026-11-25) | MVRV=1.12 (age=5.0m)"
+    ) in full_prompt
     assert audit_rendered_prompt_text(full_prompt) == []
 
     # Turn 2: Unchanged warm turn -> G1 (1/3), G2 (1/5), G3 omitted; G0 + live deltas preserved
@@ -286,6 +300,7 @@ def test_multigroup_cadence_and_transparent_rendering() -> None:
     assert plan2.action_for("scorecard") == "OMIT"
     assert plan2.action_for("fear_greed") == "OMIT"
     assert plan2.action_for("etf_flows") == "OMIT"
+    assert plan2.action_for("onchain_flow") == "OMIT"
     assert plan2.action_for("kraken_xstocks") == "OMIT"
     assert plan2.action_for("breaking_news") == "OMIT"
     assert plan2.action_for("sentiment_advisor_summary") == "OMIT"
@@ -298,6 +313,7 @@ def test_multigroup_cadence_and_transparent_rendering() -> None:
     assert "- Unchanged in thread (active from prior turn):" in warm_prompt_t2
     assert "Calendar(1/3)" in warm_prompt_t2
     assert "ETF_Flows(1/5)" in warm_prompt_t2
+    assert "OnChain(1/5)" in warm_prompt_t2 and "- BTC On-Chain (" not in warm_prompt_t2
     assert "News(3 prior)" in warm_prompt_t2
     assert "Recent_Fills[2](1/3)" in warm_prompt_t2
     # Elided blocks absent, while live G0 + advisor/geo live deltas remain present

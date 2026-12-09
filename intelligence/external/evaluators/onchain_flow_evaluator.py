@@ -405,6 +405,7 @@ class ExchangeFlowPillarEvaluator(OnChainPillarBase):
                 score += z_clamped * cfg.zscore_slope
                 metrics.update({
                     "netflow_trailing_btc": round(sum_tr, 2),
+                    "trailing_days": cfg.trailing_days,
                     "zscore_trailing": round(z_tr, 3),
                     "outlier_filtered": outlier_filtered,
                 })
@@ -567,8 +568,16 @@ class OnChainContextPillarEvaluator(OnChainPillarBase):
 
     def evaluate(self, collect_doc: Mapping[str, Any], cfg: OnChainFlowConfig, now_ts: float) -> PillarScore:
         score, flags, reasons = 50.0, [], []
-        flows = collect_doc.get("exchange_flows_daily") or []
-        mvrv = safe_float(flows[-1].get("mvrv"), default=None) if (isinstance(flows, list) and flows and isinstance(flows[-1], Mapping)) else None
+        flows = collect_doc.get("exchange_flows_daily")
+        # The newest row is price-only until CoinMetrics publishes the day (~02:30 UTC): read the last row with MVRV.
+        mvrv = next(
+            (
+                v
+                for r in reversed(flows if isinstance(flows, list) else ())
+                if isinstance(r, Mapping) and (v := safe_float(r.get("mvrv"), default=None)) is not None
+            ),
+            None,
+        )
         mp = collect_doc.get("mempool")
         fee = safe_int(mp.get("fastest_fee_sat_vb"), default=None) if isinstance(mp, Mapping) else None
 
@@ -688,31 +697,3 @@ class OnChainFlowEvaluator:
             flags=tuple(sorted(set(flags))),
             reasons=tuple(reasons),
         )
-
-
-def format_brief_onchain_signal(
-    eval_snap: OnChainFlowEvalSnapshot | None,
-    *,
-    now_ts: float,
-    max_age_sec: float,
-) -> Dict[str, Any]:
-    """Brief judgment-only summary for AI supervisor prompts (deterministic guards stay in code)."""
-    if eval_snap is None:
-        return {"available": False, "reason": "no_onchain_eval_snapshot"}
-    age_sec = max(0, safe_int(now_ts - eval_snap.ts, 0) or 0)
-    return {
-        "available": True,
-        "asset": eval_snap.asset,
-        "regime": eval_snap.regime,
-        "risk_score": eval_snap.composite_score,
-        "risk_level": eval_snap.risk_level,
-        "action_bias": eval_snap.action_bias,
-        "max_position_multiplier": eval_snap.max_position_multiplier,
-        "exchange_flow_state": eval_snap.exchange_flow_state,
-        "exchange_flow_zscore": eval_snap.exchange_flow_zscore,
-        "whale_state": eval_snap.whale_state,
-        "stablecoin_state": eval_snap.stablecoin_state,
-        "confidence": eval_snap.confidence,
-        "is_stale": not is_onchain_snapshot_fresh(eval_snap, now_ts, max_age_sec),
-        "age_sec": age_sec,
-    }

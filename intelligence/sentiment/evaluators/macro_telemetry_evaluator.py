@@ -1729,6 +1729,34 @@ def format_pretrade_etf_flows_line(data: Any, *, symbol: str = "") -> str:
     return format_etf_flows_summary_line(data, asset_order=order)
 
 
+def format_onchain_flow_summary_line(data: Any) -> str:
+    """Format a compact 1-line BTC on-chain summary from a persisted ``onchain_flow_eval.json`` document."""
+    filters = data.get("filters") if isinstance(data, dict) else None
+    if not isinstance(filters, dict):
+        return ""
+
+    def _metrics(pillar: str) -> Dict[str, Any]:
+        entry = filters.get(pillar)
+        metrics = entry.get("metrics") if isinstance(entry, dict) else None
+        return metrics if isinstance(metrics, dict) else {}
+
+    ef = _metrics("exchange_flow")
+    parts: List[str] = []
+    z = safe_float(data.get("exchange_flow_zscore"), default=None)
+    netflow = safe_float(ef.get("netflow_trailing_btc"), default=None)
+    if z is not None and netflow is not None:
+        days = safe_int(ef.get("trailing_days"), default=None)
+        parts.append(
+            f"exch_netflow{f'_{days}d' if days else ''}={fmt_signed(netflow / 1000.0, 1)}K BTC "
+            f"(z={fmt_signed(z)} {data.get('exchange_flow_state')}, as_of={ef.get('latest_daily_date')})"
+        )
+    if (mvrv := safe_pos_float(_metrics("onchain_context").get("mvrv"), default=None)) is not None:
+        parts.append(f"MVRV={mvrv:.2f}")
+    if (whale := str(data.get("whale_state") or "")) in ("WARNING_OUTFLOW", "CRITICAL_EXCHANGE_DUMP"):
+        parts.append(f"whales={whale}")
+    return " | ".join(parts)
+
+
 __all__ = [
     "AssetScopeFilterEvaluator",
     "CrossAssetRegimeEvaluator",
@@ -1754,6 +1782,7 @@ __all__ = [
     "format_equity_macro_regime_line",
     "format_etf_flows_summary_line",
     "format_macro_benchmarks_summary_line",
+    "format_onchain_flow_summary_line",
     "format_pretrade_etf_flows_line",
     "parse_farside_etf_flows_html",
     "reconcile_live_venue_equity_summary",

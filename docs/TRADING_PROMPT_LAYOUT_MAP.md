@@ -82,6 +82,7 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |    crypto scope BY DESIGN -- SPY/QQQ/VIX/DXY/US10Y benchmarks + kraken_xstocks cover |
 |    US macro risk; full equity bellwethers render on equities/all scopes [G1])        |
 |  - US Spot Crypto ETF Net Flows (daily + 5d + streak)                          [G2]  |
+|  - BTC On-Chain (3d exchange netflow z + MVRV, CoinMetrics daily, ~26h lag)    [G2]  |
 |  - Multi-Month & Annual Structure (configurable AI_LONG_HORIZON_MONTHS=36):    [G2]  |
 |    | Symbol | YTD | 30d | 90d | 52w Range | 3y Range | vs MA50 | vs MA200 | Swings | |
 |    (backed by durable incremental cachedb/prices/cache_ohlc_bars_{1d,4h,1h}_<SYM>.json; |
@@ -128,7 +129,7 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |---|---|---|---|
 | **G0** | Every turn | Clock/Trigger/Ages, Risk Engine, Free Cash, Positions, Open Orders + Linked Plans + R:R, Breadth, Benchmarks, Section 3 Unified Cards, Section 4 Bellwether Table | Always rendered live |
 | **G1** | Every 3 unchanged warm turns (or immediate on change) | Calendar, Cross-Market US Equities (equities/all scopes), Scorecard, Calibration, Recent Fills, Recent Intents | `Label(k/3)` + `[src_age=...]` if upstream feed age >= 2m |
-| **G2** | Every 5 unchanged warm turns (or immediate on change) | Venue Specs & Fees, Fear & Greed, ETF Flows, Multi-Month & Annual Structure (`Long_Horizon`), xStocks summary, HL summary | `Label(k/5)` + `[src_age=...]` if upstream feed age >= 2m |
+| **G2** | Every 5 unchanged warm turns (or immediate on change) | Venue Specs & Fees, Fear & Greed, ETF Flows, BTC On-Chain (`OnChain`), Multi-Month & Annual Structure (`Long_Horizon`), xStocks summary, HL summary | `Label(k/5)` + `[src_age=...]` if upstream feed age >= 2m |
 | **G3** | Event-only (shown on COLD / change / forced category) | Operator Strategic Note (`Operator_Note`), Macro Sentiment Advisor narrative, Geopolitical Shield narrative, Breaking News | `Label(unchanged)[src_age=...]` or `News(N prior)` |
 
 ## 4. Automated Mathematical & Structural Invariants (`verify_tools/audit_prompt_invariants.py`)

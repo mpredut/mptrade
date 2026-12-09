@@ -15,10 +15,10 @@ from intelligence.external.collectors.onchain_flow_collector import (
 from intelligence.external.evaluators.onchain_flow_evaluator import (
     OnChainFlowEvalSnapshot,
     OnChainFlowEvaluator,
-    format_brief_onchain_signal,
 )
 from intelligence.external.guards.onchain_flow_guard import OnChainFlowGuard
 from intelligence.internal.guards.guard_decision import BrakeAction
+from intelligence.sentiment.evaluators.macro_telemetry_evaluator import format_onchain_flow_summary_line
 from state_io import atomic_write_json
 from state_stores.onchain_watchlist_state import OnchainWatchlistStateStore
 from tests.conftest import make_test_margins
@@ -139,13 +139,22 @@ def test_external_order_guard_wiring_shadow_and_enforce():
         os.makedirs(os.path.dirname(col.eval_path), exist_ok=True)
         atomic_write_json(col.eval_path, ev_high.to_dict())
 
-        # Passive read roundtrip + brief AI signal
+        # Passive read roundtrip + the one-line summary the AI prompt shows (Section 2)
         loaded = col.fetch("BTCUSDC", now=now_ts, allow_network=False)
         assert isinstance(loaded, OnChainFlowEvalSnapshot)
-        brief = format_brief_onchain_signal(loaded, now_ts=now_ts, max_age_sec=cfg.max_stale_sec)
-        assert brief["available"] is True
-        assert brief["exchange_flow_state"] == "HIGH"
-        assert brief["is_stale"] is False
+        last_day = collect_high["exchange_flows_daily"][-1]["date_utc"]
+        assert format_onchain_flow_summary_line(loaded.to_dict()) == (
+            f"exch_netflow_3d=+66.0K BTC (z={ev_high.exchange_flow_zscore:+.2f} HIGH, as_of={last_day}) | MVRV=1.20"
+        )
+        assert format_onchain_flow_summary_line({}) == "" and format_onchain_flow_summary_line(None) == ""
+
+        # Until CoinMetrics publishes a day (~02:30 UTC) its row carries only a price: MVRV and z keep the last full row
+        price_only = {"date_utc": "2026-12-08", "netflow_btc": None, "mvrv": None, "price_usd": 55100.0}
+        ev_partial = OnChainFlowEvaluator.evaluate(
+            {**collect_high, "exchange_flows_daily": [*collect_high["exchange_flows_daily"], price_only]}, cfg, now_ts=now_ts
+        )
+        assert ev_partial.pillars["onchain_context"] == ev_high.pillars["onchain_context"]
+        assert ev_partial.exchange_flow_zscore == ev_high.exchange_flow_zscore and ev_partial.btc_price_usd == 55100.0
 
         # Watchlist state store roundtrip
         wl_doc = OnchainWatchlistStateStore.upsert_entries(
@@ -465,7 +474,7 @@ def test_p1_output_dedupe_confirmation_freshness_and_threshold_ssot():
         "BTCUSDC", "BUY", snapshot=ev_conf_300, now=now_ts + 2 * 86400.0
     )
     assert dec_old.allowed is True and dec_old.reason == "stale_onchain_eval_snapshot"
-    assert format_brief_onchain_signal(ev_conf_300, now_ts=now_ts + 2 * 86400.0, max_age_sec=1800.0)["is_stale"] is True
+    assert format_onchain_flow_summary_line(ev_conf_300.to_dict()).endswith(" | whales=CRITICAL_EXCHANGE_DUMP")
 
     # 4. Raising guard critical threshold from 250 -> 500 BTC eliminates HARD_VETO on 300 BTC despite pre-baked label
     dec_raised = OnChainFlowGuard(whale_warn_btc=50.0, whale_critical_btc=500.0, max_stale_sec=1800.0).check(
