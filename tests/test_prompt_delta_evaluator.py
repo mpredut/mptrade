@@ -39,7 +39,6 @@ def _make_rich_sensors(ts: float, *, anchor_ts: float | None = None) -> Telemetr
         "ts": base_ts - 300.0,
         "exchange_flow_zscore": 1.14,
         "exchange_flow_state": "ELEVATED",
-        "whale_state": "CLEAR",
         "filters": {
             "exchange_flow": {"metrics": {"netflow_trailing_btc": 19827.44, "trailing_days": 3, "latest_daily_date": "2026-11-25"}},
             "onchain_context": {"metrics": {"mvrv": 1.1158}},

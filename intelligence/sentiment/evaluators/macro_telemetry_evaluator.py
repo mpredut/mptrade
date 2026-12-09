@@ -1730,7 +1730,11 @@ def format_pretrade_etf_flows_line(data: Any, *, symbol: str = "") -> str:
 
 
 def format_onchain_flow_summary_line(data: Any) -> str:
-    """Format a compact 1-line BTC on-chain summary from a persisted ``onchain_flow_eval.json`` document."""
+    """Format a compact 1-line BTC on-chain summary from a persisted ``onchain_flow_eval.json`` document.
+
+    Empty without a live netflow reading (the evaluator drops the z-score 72h after the last daily row), so an
+    undated MVRV is never shown on its own.
+    """
     filters = data.get("filters") if isinstance(data, dict) else None
     if not isinstance(filters, dict):
         return ""
@@ -1741,20 +1745,17 @@ def format_onchain_flow_summary_line(data: Any) -> str:
         return metrics if isinstance(metrics, dict) else {}
 
     ef = _metrics("exchange_flow")
-    parts: List[str] = []
     z = safe_float(data.get("exchange_flow_zscore"), default=None)
     netflow = safe_float(ef.get("netflow_trailing_btc"), default=None)
-    if z is not None and netflow is not None:
-        days = safe_int(ef.get("trailing_days"), default=None)
-        parts.append(
-            f"exch_netflow{f'_{days}d' if days else ''}={fmt_signed(netflow / 1000.0, 1)}K BTC "
-            f"(z={fmt_signed(z)} {data.get('exchange_flow_state')}, as_of={ef.get('latest_daily_date')})"
-        )
-    if (mvrv := safe_pos_float(_metrics("onchain_context").get("mvrv"), default=None)) is not None:
-        parts.append(f"MVRV={mvrv:.2f}")
-    if (whale := str(data.get("whale_state") or "")) in ("WARNING_OUTFLOW", "CRITICAL_EXCHANGE_DUMP"):
-        parts.append(f"whales={whale}")
-    return " | ".join(parts)
+    days = safe_int(ef.get("trailing_days"), default=None)
+    if z is None or netflow is None or not days:
+        return ""
+    line = (
+        f"exch_netflow_{days}d={fmt_signed(netflow / 1000.0, 1)}K BTC "
+        f"(z={fmt_signed(z)} {data.get('exchange_flow_state')}, as_of={ef.get('latest_daily_date')})"
+    )
+    mvrv = safe_pos_float(_metrics("onchain_context").get("mvrv"), default=None)
+    return f"{line} | MVRV={mvrv:.2f}" if mvrv is not None else line
 
 
 __all__ = [

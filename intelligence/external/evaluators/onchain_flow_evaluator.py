@@ -1,4 +1,4 @@
-"""Pure stateless 3-tier Bitcoin on-chain whale, exchange-flow & stablecoin evaluator.
+"""Pure stateless 3-tier Bitcoin on-chain exchange-flow, stablecoin & valuation evaluator.
 
 Strictly pure (zero network, zero disk I/O, zero implicit clock calls):
 all evaluations depend solely on ``(collect_doc, cfg, now_ts)`` for live/replay parity.
@@ -8,7 +8,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-import math
 import statistics
 from typing import Any, Dict, Mapping, Tuple
 
@@ -37,14 +36,11 @@ def _utc_iso(ts: float) -> str:
 class OnChainFlowConfig:
     """Declarative SSOT parameters loaded fail-fast from macro_intelligence.conf [onchain_flow]."""
 
-    esplora_primary_base_url: str
-    esplora_fallback_base_url: str
     coinmetrics_asset_metrics_url: str
     coinmetrics_asset: str
     coinmetrics_metrics: Tuple[str, ...]
     defillama_stablecoins_url: str
     http_timeout_sec: float
-    esplora_pacing_sec: float
     daily_flow_lookback_days: int
     interval_sec: float
     max_stale_sec: float
@@ -54,18 +50,10 @@ class OnChainFlowConfig:
     zscore_slope: float
     favorable_z: float
     mad_outlier_z: float
-    reserve_sig_delta_btc: float
-    reserve_max_adj: float
-    whale_lookback_hours: int
-    whale_dormant_base_score: float
-    whale_large_migration_noise_btc: float
-    whale_min_inbound_log_btc: float
     stable_d24h_strong_usd: float
     stable_d7d_strong_usd: float
     mvrv_overheated: float
     mvrv_undervalued: float
-    mempool_high_fee_sat_vb: int
-    mempool_extreme_fee_sat_vb: int
     weights: Dict[str, float]
     risk_low_max: float
     risk_moderate_max: float
@@ -73,13 +61,10 @@ class OnChainFlowConfig:
     risk_high_max: float
     stale_fail_safe_scale: float
     min_confidence_full_scale: float
-    watchlist_seed: Dict[str, Dict[str, Any]]
     inflow_elevated_z: float = 1.0
     inflow_high_z: float = 2.0
     inflow_elevated_scale: float = 0.50
     inflow_high_scale: float = 0.25
-    whale_warn_btc: float = 50.0
-    whale_critical_btc: float = 250.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,14 +107,11 @@ class OnChainFlowEvalSnapshot:
     staleness_sec: int
     exchange_flow_state: str
     exchange_flow_zscore: float | None
-    whale_state: str
-    whale_to_exchange_24h_btc: float
     stablecoin_state: str
     pillars: Dict[str, PillarScore]
     weights: Dict[str, float]
     flags: Tuple[str, ...]
     reasons: Tuple[str, ...]
-    whale_unconfirmed_outflow_btc: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -151,9 +133,6 @@ class OnChainFlowEvalSnapshot:
             },
             "exchange_flow_state": self.exchange_flow_state,
             "exchange_flow_zscore": self.exchange_flow_zscore,
-            "whale_state": self.whale_state,
-            "whale_to_exchange_24h_btc": self.whale_to_exchange_24h_btc,
-            "whale_unconfirmed_outflow_btc": self.whale_unconfirmed_outflow_btc,
             "stablecoin_state": self.stablecoin_state,
             "filters": {k: v.to_dict() for k, v in self.pillars.items()},
             "weights": dict(self.weights),
@@ -200,117 +179,12 @@ class OnChainFlowEvalSnapshot:
             staleness_sec=safe_int(gate.get("staleness_sec"), 0) or 0,
             exchange_flow_state=str(raw.get("exchange_flow_state", "UNKNOWN")),
             exchange_flow_zscore=safe_float(raw.get("exchange_flow_zscore"), default=None),
-            whale_state=str(raw.get("whale_state", "UNKNOWN")),
-            whale_to_exchange_24h_btc=safe_nonneg_float(raw.get("whale_to_exchange_24h_btc"), 0.0) or 0.0,
-            whale_unconfirmed_outflow_btc=safe_nonneg_float(
-                raw.get("whale_unconfirmed_outflow_btc")
-                if raw.get("whale_unconfirmed_outflow_btc") is not None
-                else (pillars.get("whale_liquidation").metrics.get("unconfirmed_out_btc") if "whale_liquidation" in pillars else 0.0),
-                0.0,
-            ) or 0.0,
             stablecoin_state=str(raw.get("stablecoin_state", "UNKNOWN")),
             pillars=pillars,
             weights={str(k): safe_float(v, 0.0) or 0.0 for k, v in (raw.get("weights") or {}).items()},
             flags=tuple(str(x) for x in (raw.get("flags") or ())),
             reasons=tuple(str(x) for x in (raw.get("reasons") or ())),
         )
-
-
-_WHALE_SOURCE_PRIORITY: Dict[str, int] = {
-    "satoshi_whale": 3,
-    "custom_whale": 2,
-    "p2pk_satoshi": 1,
-    "external": 0,
-}
-_WHALE_DIRECTION_PRIORITY: Dict[str, int] = {
-    "outflow": 3,
-    "satoshi_migration": 2,
-    "inflow": 1,
-}
-
-
-def normalize_whale_movements(movements: Any) -> list[Dict[str, Any]]:
-    """Canonical SSOT output-level normalizer & deduplicator keyed by ``(txid, vout_index)``.
-
-    Prevents transactions with multiple watched inputs from double-counting the same output while
-    preserving explicit confirmation state (``confirmed: bool``) and merging ``source_addresses``.
-    """
-    deduped: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
-    order: list[Tuple[Any, ...]] = []
-    for raw in movements or ():
-        if not isinstance(raw, Mapping):
-            continue
-        txid = str(raw.get("txid") or "").strip()
-        vout_idx = safe_int(raw.get("vout_index"), default=None)
-        if vout_idx is not None and vout_idx < 0:
-            vout_idx = None
-        direction = str(raw.get("direction") or "outflow").strip().lower()
-        dest = str(raw.get("dest_address") or "").strip()
-        amt = round(safe_nonneg_float(raw.get("amount_btc"), 0.0) or 0.0, 8)
-        if amt <= 0.0:
-            continue
-        src_addr = str(raw.get("source_address") or "").strip()
-        src_addrs: list[str] = []
-        raw_src_list = raw.get("source_addresses")
-        if isinstance(raw_src_list, (list, tuple)):
-            for a in raw_src_list:
-                s_a = str(a or "").strip()
-                if s_a and s_a not in src_addrs:
-                    src_addrs.append(s_a)
-        if src_addr and src_addr not in src_addrs:
-            src_addrs.append(src_addr)
-        src_cat = str(raw.get("source_category") or "external").strip().lower()
-        dest_is_ex = _parse_bool_flag(raw.get("dest_is_exchange"), False)
-        confirmed = _parse_bool_flag(raw.get("confirmed"), True) if "confirmed" in raw else True
-        is_p2pk = _parse_bool_flag(raw.get("is_p2pk_legacy"), False)
-        tx_ts = safe_float(raw.get("tx_ts"), 0.0) or 0.0
-        block_height = safe_int(raw.get("block_height"), default=None)
-
-        if txid and vout_idx is not None:
-            key: Tuple[Any, ...] = ("vout", txid, vout_idx)
-        elif txid:
-            key = ("tx_fallback", txid, dest, amt)
-        else:
-            key = ("anon", len(order), direction, dest, amt)
-
-        existing = deduped.get(key)
-        if existing is None:
-            rec: Dict[str, Any] = {
-                "tx_ts": tx_ts,
-                "txid": txid,
-                "vout_index": vout_idx,
-                "direction": direction,
-                "source_address": src_addrs[0] if src_addrs else src_addr,
-                "source_addresses": src_addrs,
-                "source_category": src_cat,
-                "dest_address": dest,
-                "dest_is_exchange": dest_is_ex,
-                "amount_btc": amt,
-                "confirmed": confirmed,
-                "is_p2pk_legacy": is_p2pk,
-            }
-            if block_height is not None:
-                rec["block_height"] = block_height
-            deduped[key] = rec
-            order.append(key)
-        else:
-            for a in src_addrs:
-                if a not in existing["source_addresses"]:
-                    existing["source_addresses"].append(a)
-            if _WHALE_SOURCE_PRIORITY.get(src_cat, -1) > _WHALE_SOURCE_PRIORITY.get(existing["source_category"], -1):
-                existing["source_category"] = src_cat
-                if src_addr:
-                    existing["source_address"] = src_addr
-            if _WHALE_DIRECTION_PRIORITY.get(direction, -1) > _WHALE_DIRECTION_PRIORITY.get(existing["direction"], -1):
-                existing["direction"] = direction
-            existing["dest_is_exchange"] = bool(existing["dest_is_exchange"] or dest_is_ex)
-            existing["confirmed"] = bool(existing["confirmed"] or confirmed)
-            existing["is_p2pk_legacy"] = bool(existing["is_p2pk_legacy"] or is_p2pk)
-            if tx_ts > existing["tx_ts"]:
-                existing["tx_ts"] = tx_ts
-            if block_height is not None and existing.get("block_height") is None:
-                existing["block_height"] = block_height
-    return [deduped[k] for k in order]
 
 
 def is_onchain_snapshot_fresh(snapshot: Any, now_ts: float, max_stale_sec: float) -> bool:
@@ -414,18 +288,6 @@ class ExchangeFlowPillarEvaluator(OnChainPillarBase):
             elif not series_stale:
                 flags.append("short_exchange_flow_history")
 
-        wallets = collect_doc.get("wallets") or []
-        cold_delta = sum(
-            safe_float(w.get("delta_btc_prev"), 0.0) or 0.0
-            for w in wallets
-            if isinstance(w, Mapping) and w.get("category") == "exchange_cold"
-        )
-        metrics["tracked_exchange_cold_delta_btc"] = round(cold_delta, 4)
-        if abs(cold_delta) >= cfg.reserve_sig_delta_btc:
-            adj = max(-cfg.reserve_max_adj, min(cfg.reserve_max_adj, (cold_delta / cfg.reserve_sig_delta_btc) * 8.0))
-            score += adj
-            reasons.append(f"Tracked exchange cold reserves delta {cold_delta:+,.1f} BTC")
-
         if z_tr is not None and z_tr >= cfg.inflow_high_z:
             state = "HIGH"
         elif z_tr is not None and z_tr >= cfg.inflow_elevated_z:
@@ -436,89 +298,6 @@ class ExchangeFlowPillarEvaluator(OnChainPillarBase):
             state = "NEUTRAL"
 
         return PillarScore(self.pillar_name, _clamp_score(score), state, metrics, tuple(flags), tuple(reasons))
-
-
-class WhaleLiquidationPillarEvaluator(OnChainPillarBase):
-    pillar_name = "whale_liquidation"
-
-    def evaluate(self, collect_doc: Mapping[str, Any], cfg: OnChainFlowConfig, now_ts: float) -> PillarScore:
-        wallets = [
-            w for w in (collect_doc.get("wallets") or [])
-            if isinstance(w, Mapping) and w.get("category") in ("satoshi_whale", "custom_whale")
-        ]
-        cutoff = now_ts - cfg.whale_lookback_hours * 3600.0
-        norm_mvs = [
-            mv for mv in normalize_whale_movements(collect_doc.get("movements_24h") or ())
-            if (safe_float(mv.get("tx_ts"), 0.0) or 0.0) >= cutoff
-            and mv.get("source_category") in ("satoshi_whale", "custom_whale", "p2pk_satoshi")
-        ]
-        if not wallets and not norm_mvs:
-            return PillarScore(self.pillar_name, 45.0, "UNKNOWN", {"watched_whales_count": 0}, ("no_whale_wallets_tracked",), ())
-
-        score, reasons = cfg.whale_dormant_base_score, []
-        unconf_max_age_s = max(cfg.max_stale_sec, 3600.0)
-        doc_collected_ts = safe_float(collect_doc.get("collected_ts"), default=None)
-        unconf_out = 0.0
-        for w in wallets:
-            u_val = safe_float(w.get("unconfirmed_btc"), 0.0) or 0.0
-            if u_val >= -1.0:
-                continue
-            w_ts = safe_float(w.get("ts"), default=None)
-            eff_w_ts = w_ts if (w_ts is not None and w_ts > 0.0) else doc_collected_ts
-            if eff_w_ts is not None and eff_w_ts > 0.0 and (now_ts - eff_w_ts) > unconf_max_age_s:
-                continue
-            unconf_out += abs(u_val)
-        if unconf_out > 0.0:
-            score += min(35.0, 15.0 + math.log1p(unconf_out) * 5.0)
-            reasons.append(f"Watched whale unconfirmed mempool outflow: {unconf_out:,.2f} BTC")
-
-        confirmed_to_ex = unconf_to_ex = non_ex = 0.0
-        for mv in norm_mvs:
-            amt = safe_nonneg_float(mv.get("amount_btc"), 0.0) or 0.0
-            is_conf = _parse_bool_flag(mv.get("confirmed"), True)
-            if mv.get("dest_is_exchange"):
-                if is_conf:
-                    confirmed_to_ex += amt
-                else:
-                    unconf_to_ex += amt
-            elif mv.get("direction") in ("outflow", "satoshi_migration"):
-                non_ex += amt
-
-        total_to_ex = round(confirmed_to_ex, 4)
-        total_unconf_to_ex = round(unconf_to_ex, 4)
-        eff_unconf_out = round(max(unconf_out, total_unconf_to_ex), 4)
-        if total_to_ex >= cfg.whale_critical_btc:
-            score += 65.0
-            state = "CRITICAL_EXCHANGE_DUMP"
-            reasons.append(
-                f"CRITICAL: watched whales sent {total_to_ex:,.1f} BTC confirmed to exchanges in {cfg.whale_lookback_hours}h"
-            )
-        elif total_to_ex >= cfg.whale_warn_btc or eff_unconf_out >= cfg.whale_warn_btc:
-            score += 38.0
-            state = "WARNING_OUTFLOW"
-            reasons.append(
-                f"Watched whale outflow detected ({total_to_ex:,.1f} BTC confirmed, {eff_unconf_out:,.1f} BTC unconfirmed)"
-            )
-        elif non_ex >= cfg.whale_large_migration_noise_btc:
-            score += 20.0
-            state = "MIGRATION_NOISE_ONLY"
-            reasons.append(f"Large non-exchange whale migration ({non_ex:,.1f} BTC) -- not confirmed CEX dump")
-        elif non_ex >= cfg.whale_warn_btc:
-            score += 10.0
-            state = "MIGRATION_NOISE_ONLY"
-            reasons.append(f"Wallet-to-wallet P2PK/whale migration ({non_ex:,.1f} BTC, non-exchange)")
-        else:
-            state = "CLEAR"
-            reasons.append(f"All {len(wallets)} watched Satoshi-era/whale addresses dormant in {cfg.whale_lookback_hours}h")
-
-        metrics = {
-            "watched_whales_count": len(wallets),
-            "to_exchange_24h_btc": total_to_ex,
-            "unconfirmed_to_exchange_24h_btc": total_unconf_to_ex,
-            "non_exchange_migration_24h_btc": round(non_ex, 4),
-            "unconfirmed_out_btc": eff_unconf_out,
-        }
-        return PillarScore(self.pillar_name, _clamp_score(score), state, metrics, (), tuple(reasons))
 
 
 class StablecoinLiquidityPillarEvaluator(OnChainPillarBase):
@@ -576,9 +355,6 @@ class OnChainContextPillarEvaluator(OnChainPillarBase):
             ),
             None,
         )
-        mp = collect_doc.get("mempool")
-        fee = safe_int(mp.get("fastest_fee_sat_vb"), default=None) if isinstance(mp, Mapping) else None
-
         if mvrv is not None:
             if mvrv >= cfg.mvrv_overheated:
                 score += 18.0
@@ -588,20 +364,13 @@ class OnChainContextPillarEvaluator(OnChainPillarBase):
                 score -= 12.0
                 flags.append("mvrv_value_zone")
                 reasons.append(f"Compressed MVRV ({mvrv:.2f})")
-        if fee is not None:
-            if fee >= cfg.mempool_extreme_fee_sat_vb:
-                score += 22.0
-                flags.append("mempool_extreme_congestion")
-                reasons.append(f"Extreme mempool fee surge ({fee} sat/vB)")
-            elif fee >= cfg.mempool_high_fee_sat_vb:
-                score += 10.0
 
         state = "STRESSED" if score >= 65.0 else ("VALUE_ZONE" if score <= 40.0 else "NORMAL")
         return PillarScore(
             self.pillar_name,
             _clamp_score(score),
             state,
-            {"mvrv": round(mvrv, 4) if mvrv is not None else None, "fastest_fee_sat_vb": fee},
+            {"mvrv": round(mvrv, 4) if mvrv is not None else None},
             tuple(flags),
             tuple(reasons),
         )
@@ -609,7 +378,6 @@ class OnChainContextPillarEvaluator(OnChainPillarBase):
 
 for _cls in (
     ExchangeFlowPillarEvaluator,
-    WhaleLiquidationPillarEvaluator,
     StablecoinLiquidityPillarEvaluator,
     OnChainContextPillarEvaluator,
 ):
@@ -649,11 +417,10 @@ class OnChainFlowEvaluator:
             "HIGH" if composite <= cfg.risk_high_max else "CRITICAL"
         )
 
-        ef, wh, lq = pillars["exchange_flow"], pillars["whale_liquidation"], pillars["stablecoin_liquidity"]
-        if wh.state == "CRITICAL_EXCHANGE_DUMP" or composite >= cfg.risk_high_max:
-            regime = "ACTIVE_WHALE_EXCHANGE_DUMP" if wh.state == "CRITICAL_EXCHANGE_DUMP" else "CRITICAL_ONCHAIN_DISTRIBUTION"
-            bias, mult = "BLOCK_NEW_LONGS", 0.0
-        elif ef.state == "HIGH" or wh.state == "WARNING_OUTFLOW" or composite >= cfg.risk_elevated_max:
+        ef, lq = pillars["exchange_flow"], pillars["stablecoin_liquidity"]
+        if composite >= cfg.risk_high_max:
+            regime, bias, mult = "CRITICAL_ONCHAIN_DISTRIBUTION", "BLOCK_NEW_LONGS", 0.0
+        elif ef.state == "HIGH" or composite >= cfg.risk_elevated_max:
             regime = "HEAVY_EXCHANGE_INFLOW" if ef.state == "HIGH" else "HIGH_DISTRIBUTION_CAUTION"
             bias, mult = "DEFENSIVE_HOLD", cfg.inflow_high_scale
         elif ef.state == "ELEVATED" or composite > cfg.risk_moderate_max:
@@ -686,9 +453,6 @@ class OnChainFlowEvaluator:
             staleness_sec=staleness_sec,
             exchange_flow_state=ef.state,
             exchange_flow_zscore=safe_float(ef.metrics.get("zscore_trailing"), default=None),
-            whale_state=wh.state,
-            whale_to_exchange_24h_btc=safe_nonneg_float(wh.metrics.get("to_exchange_24h_btc"), 0.0) or 0.0,
-            whale_unconfirmed_outflow_btc=safe_nonneg_float(wh.metrics.get("unconfirmed_out_btc"), 0.0) or 0.0,
             stablecoin_state=lq.state,
             pillars=pillars,
             weights=dict(cfg.weights),

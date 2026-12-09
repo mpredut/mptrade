@@ -21,7 +21,6 @@ from cachepaths import (
     NAV_HISTORY_STATE_FILENAME,
     NOTIFICATION_DELIVERY_STATE_FILENAME,
     NOTIFY_QUEUE_STATE_FILENAME,
-    ONCHAIN_WATCHLIST_STATE_FILENAME,
     ORDER_LEDGER_ACTIVE_FILENAME,
     ORDER_RETRY_QUARANTINE_ALERTS_FILENAME,
     ORDER_RETRY_QUEUE_FILENAME,
@@ -240,14 +239,6 @@ CRITICAL_STATE_SPECS: tuple[StateFileSpec, ...] = (
         store_class="LlmQuotaStatusStore",
         subdomain="llm",
         storage_root="cachedb",
-    ),
-    StateFileSpec(
-        filename=ONCHAIN_WATCHLIST_STATE_FILENAME,
-        const_name="ONCHAIN_WATCHLIST_STATE_FILENAME",
-        owner_module="state_stores/onchain_watchlist_state.py",
-        store_class="OnchainWatchlistStateStore",
-        subdomain="system",
-        storage_root="statedb",
     ),
     StateFileSpec(
         filename=MANUAL_BUY_ALERT_STATE_FILENAME,

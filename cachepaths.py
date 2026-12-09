@@ -74,7 +74,6 @@ NOTIFICATION_DELIVERY_STATE_FILENAME = "notification_delivery_state.json"
 OS_RESOURCES_WATCHDOG_STATE_FILENAME = "os_resources_watchdog_state.json"
 CREDENTIALS_HEALTH_STATE_FILENAME = "credentials_health_state.json"
 PRICE_WATCHER_STATE_FILENAME = "price_watcher_state.json"
-ONCHAIN_WATCHLIST_STATE_FILENAME = "onchain_watchlist_state.json"
 
 CACHE_ORDERBOOK_DEPTH_PREFIX = "orderbook_depth_"
 CACHE_DERIVATIVES_TELEMETRY_PREFIX = "derivatives_telemetry_"
@@ -426,7 +425,6 @@ STATEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
             NOTIFICATION_DELIVERY_STATE_FILENAME,
             OS_RESOURCES_WATCHDOG_STATE_FILENAME,
             CREDENTIALS_HEALTH_STATE_FILENAME,
-            ONCHAIN_WATCHLIST_STATE_FILENAME,
         ),
         "prefixes": (
             "notify_queue_state.",
@@ -434,7 +432,6 @@ STATEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
             "notification_delivery_state.",
             "os_resources_watchdog_state.",
             "credentials_health_state.",
-            "onchain_watchlist_state.",
         ),
         "suffixes": (),
     },

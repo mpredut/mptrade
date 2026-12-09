@@ -515,7 +515,6 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
         self.onchain_flow_collector = OnChainFlowCollector(
             start_sync=True,
             cachedb_dir=None if is_default_cache else self.cache_dir,
-            statedb_dir=None if is_default_cache else os.path.join(self.cache_dir, "statedb"),
         )
 
         self._last_news_ts: float = 0.0
@@ -790,7 +789,7 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
         )
 
     def update_onchain_flow(self, force: bool = False, now: Optional[float] = None) -> bool:
-        """Collect Bitcoin exchange netflows, stablecoin liquidity, and watched whale addresses into cachedb/telemetry/."""
+        """Collect Bitcoin exchange netflows and stablecoin liquidity into cachedb/telemetry/."""
         eff_now = resolve_now_ts(self._resolve_step_now(now))
         fresh_guard = resolve_macro_fresh_guard_sec(
             getattr(self, "onchain_flow_interval_sec", None),
@@ -801,28 +800,25 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
                 existing = self.onchain_flow_collector.fetch(now=eff_now, allow_network=False)
                 if (
                     existing is not None
-                    and (existing.exchange_flow_zscore is not None or existing.whale_state != "UNKNOWN")
+                    and existing.exchange_flow_zscore is not None
                     and is_cache_fresh(existing.ts, eff_now, ttl_sec=fresh_guard)
                 ):
                     return True
             collect_doc, eval_snap = self.onchain_flow_collector.run_once(now_ts=eff_now)
             feed_tels = collect_doc.get("feed_telemetry") if isinstance(collect_doc, dict) else []
-            # Require at least one core GI_ONCHAIN feed (coinmetrics or esplora) to succeed so a double-failure
-            # triggers 0.25x retry backoff instead of sleeping a full 600s cycle.
+            # The exchange-flow feed drives GI_ONCHAIN: when it fails, return False so the step retries at
+            # 0.25x of its interval instead of sleeping a full 600s cycle.
             core_ok = any(
-                isinstance(t, dict)
-                and t.get("feed_name") in ("coinmetrics_flows", "esplora_wallets")
-                and t.get("status") in ("ok", "partial")
+                isinstance(t, dict) and t.get("feed_name") == "coinmetrics_flows" and t.get("status") == "ok"
                 for t in (feed_tels or ())
             )
             if core_ok:
                 logger.debug(
-                    "On-chain flow updated: score=%.2f (%s) regime=%s z=%s whale=%s",
+                    "On-chain flow updated: score=%.2f (%s) regime=%s z=%s",
                     eval_snap.composite_score,
                     eval_snap.risk_level,
                     eval_snap.regime,
                     eval_snap.exchange_flow_zscore,
-                    eval_snap.whale_state,
                 )
                 return True
         except Exception as exc:
@@ -1208,7 +1204,7 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
                 (not self.skip_external, "_last_macro_benchmarks_ts", eff_mb_itv, self.update_macro_benchmarks, (force,), 15.0, "macro_benchmarks", "macro_benchmarks_updated", None),
                 (not self.skip_external and hasattr(self, "macro_calendar_interval_sec"), "_last_macro_calendar_ts", getattr(self, "macro_calendar_interval_sec", 21600.0), self.update_macro_calendar, (force,), 12.0, "macro_calendar", "macro_calendar_updated", None),
                 (not self.skip_external and hasattr(self, "etf_flows_interval_sec"), "_last_etf_flows_ts", getattr(self, "etf_flows_interval_sec", 7200.0), self.update_etf_flows, (force,), 12.0, "etf_flows", "etf_flows_updated", None),
-                (not self.skip_external and hasattr(self, "onchain_flow_interval_sec"), "_last_onchain_flow_ts", getattr(self, "onchain_flow_interval_sec", 600.0), self.update_onchain_flow, (force,), 35.0, "onchain_flow", "onchain_flow_updated", None),
+                (not self.skip_external and hasattr(self, "onchain_flow_interval_sec"), "_last_onchain_flow_ts", getattr(self, "onchain_flow_interval_sec", 600.0), self.update_onchain_flow, (force,), 15.0, "onchain_flow", "onchain_flow_updated", None),
                 (not self.skip_external and hasattr(self, "long_horizon_interval_sec"), "_last_long_horizon_ts", getattr(self, "long_horizon_interval_sec", 21600.0), self.update_long_horizon, (force,), 20.0, "long_horizon", "long_horizon_updated", None),
                 (not self.skip_external and hasattr(self, "ohlc_intraday_archive_interval_sec"), "_last_ohlc_intraday_archive_ts", getattr(self, "ohlc_intraday_archive_interval_sec", 3600.0), self.update_intraday_ohlc_archives, (force,), 24.0, "ohlc_intraday_archive", "ohlc_intraday_archive_updated", None),
                 (not self.skip_external and bool(self._active_liquidation_collectors()), "_last_realized_liq_ts", getattr(self, "derivatives_interval_sec", 30.0), self.update_realized_liquidations, (force,), 5.0, "realized_liquidations", "realized_liquidations_updated", None),

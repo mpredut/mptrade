@@ -19,7 +19,6 @@ from .mt_state import MtStateStore
 from .nav_history_state import NavHistoryStateStore
 from .notification_delivery_state import NotificationDeliveryStateStore
 from .notify_queue_state import NotifyQueueStateStore
-from .onchain_watchlist_state import OnchainWatchlistStateStore
 from .order_retry_quarantine_alerts import OrderRetryQuarantineAlertsStore
 from .order_retry_queue import OrderRetryQueueStore
 from .orders_active import OrdersActiveStore
@@ -64,7 +63,6 @@ __all__ = [
     "NavHistoryStateStore",
     "NotificationDeliveryStateStore",
     "NotifyQueueStateStore",
-    "OnchainWatchlistStateStore",
     "OrderRetryQuarantineAlertsStore",
     "OrderRetryQueueStore",
     "OrdersActiveStore",
