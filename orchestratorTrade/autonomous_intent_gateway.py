@@ -192,6 +192,7 @@ from providers.order_id_context import (
     ScopedOrderIdSet,
     evaluate_order_cancel_policy,
     extract_client_order_id,
+    is_isolated_owner_row,
     is_unresolved_order_owner,
     normalize_cancel_target_ids,
     resolve_order_actor,
@@ -1018,7 +1019,7 @@ class AutonomousIntentGateway:
             if not extract_order_id(ord_item, default="") and not extract_client_order_id(ord_item, default=""):
                 continue
             ord_st = clean_upper_scalar(ord_item.get("status")) or ""
-            if is_non_fill_order_status(ord_st):
+            if is_non_fill_order_status(ord_st) or is_isolated_owner_row(ord_item):
                 continue
             actor = resolve_order_actor(ord_item, known_ai_order_ids=known_ai_oids, venue=inst_venue, symbol=inst.symbol)
             if actor not in actors:

@@ -627,10 +627,9 @@ def _reference_fills(provider, symbol: str, side: str, window_s: float, module: 
     """Fills a profit reference is built from: the venue history without the fills of isolated owners
     (``ISOLATED_FILL_OWNERS``), which only such an owner counts in its own reference. A read error propagates."""
     fills = provider.get_orders(symbol, side, window_s)
-    isolated = _order_id_ctx.ISOLATED_FILL_OWNERS
-    if not fills or resolve_caller_module(module) in isolated:
+    if not fills or resolve_caller_module(module) in _order_id_ctx.ISOLATED_FILL_OWNERS:
         return fills
-    return [o for o in fills if not (isinstance(o, dict) and o.get("owner") in isolated)]
+    return [o for o in fills if not _order_id_ctx.is_isolated_owner_row(o)]
 
 
 def _resolve_window_ref_from_orders(
@@ -877,7 +876,8 @@ def weight_limit(provider, symbol, order_type, price, required_qty, *, available
 def compute_symbol_risk_budget(
     filled_buys, open_buys, price, nav_usd, budget_nav_pct, replaced_buys=()
 ) -> Optional[dict]:
-    """Per-symbol 24h add budget shared by every buyer (bots, AI, operator).
+    """Per-symbol 24h add budget shared by every buyer (bots, AI, operator) but the isolated owners, whose
+    lot is their own cash cap (``ISOLATED_FILL_OWNERS``).
 
     ``budget = nav_usd * budget_nav_pct / 100``; ``used`` is the filled BUY notional of the window plus
     resting BUY orders. ``underwater`` is True when ``price`` is below the volume-weighted fill price of
@@ -894,7 +894,7 @@ def compute_symbol_risk_budget(
     def _qty_and_notional(orders, *, remaining: bool = False) -> Tuple[float, float]:
         qty_sum = usd_sum = 0.0
         for o in (orders or ()):
-            if not isinstance(o, dict):
+            if not isinstance(o, dict) or _order_id_ctx.is_isolated_owner_row(o):
                 continue
             o_px = extract_order_price(o, default=0.0) or 0.0
             o_qty = (

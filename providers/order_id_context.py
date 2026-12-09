@@ -110,9 +110,10 @@ REPRICEABLE_BOTS = frozenset({"tradeall", "monitororder", "manual"})
 # may therefore skip the trend-weighted 24h quantity budget (G_QLIMIT1). Every other caller keeps it.
 QUANTITY_POLICY_EXEMPT_BUY_BOTS = frozenset({"assetguardian", "rtrade", "vexecutor", "vexecutor_rise"})
 
-# Owners whose fills are no profit reference (G_PROF) for the other callers: a short round trip of one lot
-# is neither a sale the fleet has yet to buy back nor a buy-back of the fleet's sales. Such an owner still
-# sees every fill in its own reference.
+# Owners whose fills and resting orders are no reference for the other callers: a short round trip of one lot
+# is neither a sale the fleet has yet to buy back nor a buy-back of the fleet's sales (G_PROF), no use of the
+# AI's per-symbol risk budget and no bot entry or exit the AI's stop-loss grace and flip cooldown answer to.
+# Such an owner still sees every fill in its own profit reference.
 ISOLATED_FILL_OWNERS = frozenset({"rtrade"})
 
 BOT_PRIORITY_RANKS: dict[str, int] = {
@@ -208,6 +209,14 @@ def record_client_order_id(record: Any) -> Optional[str]:
         return None
     place_kw = record.get("place_kwargs")
     return clean_order_id(place_kw.get("client_order_id")) if isinstance(place_kw, dict) else None
+
+
+def is_isolated_owner_row(row: Any) -> bool:
+    """True for a fill or an open order of an isolated owner (``ISOLATED_FILL_OWNERS``): by the ``owner`` a venue
+    adds to its normalized fills, else by the owner its client order id names."""
+    if not isinstance(row, dict):
+        return False
+    return (row.get("owner") or resolve_order_owner(extract_client_order_id(row))) in ISOLATED_FILL_OWNERS
 
 
 def resolve_order_owner(client_order_id: Optional[str]) -> str:

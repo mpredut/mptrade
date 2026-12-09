@@ -7106,6 +7106,10 @@ def test_ai_guard_lane_and_symbol_risk_budget_pure():
     over = compute_symbol_risk_budget(fills, [], 52500.0, 10000.0, 30.0, replaced_buys=resting)
     assert over["used_usd"] == pytest.approx(3690.0) and over["left_usd"] == pytest.approx(510.0)
     assert budget["replaced_usd"] == 0.0
+    # An isolated owner (rtrade) uses none of the budget, neither with its fills nor with its resting bid
+    rt_fill = {"price": "52000", "executedQty": "0.5", "time": 3, "owner": "rtrade"}
+    rt_bid = {"price": "51000", "origQty": "0.2", "time": 4, "clientOrderId": "RT_rtrade-BTCUSDC_0_MXGJQ22M0V"}
+    assert compute_symbol_risk_budget(fills + [rt_fill], resting + [rt_bid], 52500.0, 17239.0, 30.0) == budget
 
     base = dict(symbol="BTCUSDC", venue="binance", min_notional_usd=10.0, override_min_confidence=0.92)
     # Guarded lane: gates passed, any confidence
@@ -7447,6 +7451,11 @@ def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_sharp_fall(tem
     inst.place.assert_not_called()
     # Only the operator bought (no bot fill): the grace does not apply
     inst._provider.get_trade_orders.return_value = inst._provider.get_trade_orders.return_value[:1]
+    assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 3600.0) is None
+    # Nor after the entry of an isolated owner (rtrade): its lot is its own to close, not a bot entry the AI waits on
+    inst._provider.get_trade_orders.return_value = [
+        {"orderId": "r1", "clientOrderId": "RT_rtrade-BTCUSDC_0_MXGJQ22M0V", "price": "50500", "qty": "0.01", "side": "BUY", "time": buy_ms},
+    ]
     assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 3600.0) is None
     # Compact rows alone identify nobody
     inst._provider.get_trade_orders.return_value = []
