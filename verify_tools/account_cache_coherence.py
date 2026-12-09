@@ -137,6 +137,9 @@ def _resolve_order_assets(venue: str, symbol: str, balance_items: Mapping[str, A
     else:
         b_raw, q_raw = split_symbol_assets(symbol) or (None, None)
         base_k = canonical_balance_asset_key(b_raw, venue=venue) if b_raw else ""
+        # Tokenized xStock pairs split to the underlying ticker (SPCXxUSD -> SPCX) while the balance row is keyed SPCXx.
+        if base_k not in balance_items and (pair_k := canonical_balance_asset_key(symbol, venue=venue)) in balance_items:
+            base_k = pair_k
         quote_k = (
             canonical_balance_asset_key(q_raw, venue=venue)
             if q_raw
