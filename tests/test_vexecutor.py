@@ -87,7 +87,9 @@ class _Venue:
         self.ambiguous = False
         self.lookup_error = False
         self.places = []
+        self.accepted = 0
         self.cancelled = []
+        self.cancel_fill = 0.0  # What the cancelled order had filled by then.
         self.status = OrderStatus("open", 0.0, 0.0, 0.0)
         self.falling = True
         self.spot = _AT_LAST_SAMPLE
@@ -100,7 +102,8 @@ class _Venue:
         if self.refuse_reason:
             kwargs["_outcome_context"].update(accepted=False, state="refused", reason=self.refuse_reason)
             return None
-        return {"orderId": "777", "status": "NEW", "price": price, "origQty": qty}
+        self.accepted += 1  # The first accepted order is 777, the next 778.
+        return {"orderId": str(776 + self.accepted), "status": "NEW", "price": price, "origQty": qty}
 
     def order_by_client_id(self, symbol, client_order_id, *, provider_name=None):
         if self.lookup_error:
@@ -112,7 +115,7 @@ class _Venue:
 
     def cancel_order(self, symbol, order_id, *, provider_name=None):
         self.cancelled.append(order_id)
-        self.status = OrderStatus("canceled", 0.0, 0.0, 0.0)
+        self.status = OrderStatus("canceled", self.cancel_fill, 0.0, 0.0)
 
     def series(self):
         return (
@@ -164,13 +167,15 @@ def test_one_bid_per_episode_capped_by_budget_and_free_cash(venue):
     assert order_id_context.bot_priority_rank(cid) == 0
     assert root["BTCUSDC"]["pending"]["order_id"] == "777"
 
-    # While the bid rests nothing new is submitted; once it fills the episode stays spent.
+    # While the bid rests nothing new is submitted; once it fills the episode stays spent: the only
+    # order that follows is the exit of the fill.
     venue.step(root)
     venue.status = OrderStatus("closed", order["qty"], 200.0, 0.2)
     venue.step(root)
     assert "pending" not in root["BTCUSDC"]
+    venue.status = OrderStatus("open", 0.0, 0.0, 0.0)
     venue.step(root)
-    assert len(venue.places) == 1
+    assert [p["side"] for p in venue.places] == ["BUY", "SELL"]
 
 
 def test_the_budget_caps_the_bid_when_free_cash_is_plentiful(venue):
@@ -207,7 +212,161 @@ def test_an_unfilled_bid_is_cancelled_after_its_validity_and_spends_the_episode(
     venue.step(root, 240.0)
     assert venue.cancelled == ["777"] and "pending" not in root["BTCUSDC"]
     venue.step(root)
-    assert len(venue.places) == 1
+    # Nothing filled, so no exit is owed either.
+    assert len(venue.places) == 1 and set(root) == {"BTCUSDC"}
+
+
+def _fill_bid(venue, root):
+    """Place the deep bid of the default 5% fall, fill it completely and end the fall; return the bid."""
+    venue.step(root)
+    (bid,) = venue.places
+    venue.status = OrderStatus("closed", bid["qty"], bid["qty"] * bid["price"], 0.0)
+    venue.falling = False
+    venue.step(root)
+    venue.status = OrderStatus("open", 0.0, 0.0, 0.0)
+    return bid
+
+
+def _exit_records(root):
+    return {key: record for key, record in root.items() if ":EXIT:" in key}
+
+
+def test_the_bid_plan_carries_the_price_the_fall_started_from():
+    fall = vx.evaluate_fall(*_series([(61, 100.0), (30, 99.0), (0, 95.0)]), NOW, ANCHOR_PCT)
+    assert fall["exit_price"] == pytest.approx(100.0)
+    # The reference of the widest triggered window, the one the fall is measured on.
+    wide = vx.evaluate_fall(*_series([(241, 100.0), (61, 95.0), (0, 90.0)]), NOW, ANCHOR_PCT)
+    assert wide["window_min"] == 240 and wide["exit_price"] == pytest.approx(100.0)
+
+
+def test_a_filled_bid_rests_its_exit_at_the_price_the_fall_started_from(venue):
+    root = {}
+    bid = _fill_bid(venue, root)
+    _, sell = venue.places
+    ((key, record),) = _exit_records(root).items()
+    assert key == f"BTCUSDC:EXIT:{int(root['BTCUSDC']['bid_episode_ts'])}"
+    assert sell["side"] == "SELL" and sell["module"] == vx.MODULE and sell["kind"] == "VEXECUTOR_EXIT"
+    assert sell["qty"] == pytest.approx(bid["qty"]) and sell["price"] == pytest.approx(100.0)
+    # A passive limit that skips the guards: it is the second leg of an order they passed at entry.
+    assert sell["post_only"] is True and sell["force"] is False and sell["wait_for_trend"] is False
+    assert sell["bypass_guards"] == vx.EXIT_BYPASS_GUARDS == {"all"}
+    assert sell["ttl_sec"] == pytest.approx(vx.EXIT_VALIDITY_SECONDS)
+    cid = sell["client_order_id"]
+    assert cid.startswith("VX_") and cid != bid["client_order_id"]
+    assert order_id_context.resolve_order_owner(cid) == "vexecutor"
+    assert not order_id_context.is_order_repriceable_by_monitororder(cid)
+    assert order_id_context.bot_priority_rank(cid) == 0
+    assert record["pending"]["order_id"] == "778" and record["qty"] == pytest.approx(bid["qty"])
+    assert record["deadline_ts"] == pytest.approx(venue.now + vx.EXIT_VALIDITY_SECONDS)
+
+    # While it rests nothing else is placed; once it fills the record is gone and nothing follows.
+    venue.step(root)
+    assert len(venue.places) == 2
+    venue.status = OrderStatus("closed", sell["qty"], sell["qty"] * 100.0, 0.0)
+    venue.step(root)
+    venue.step(root)
+    assert len(venue.places) == 2 and not _exit_records(root)
+
+
+def test_an_exit_cancelled_early_is_put_back_for_the_time_it_has_left(venue):
+    root = {}
+    bid = _fill_bid(venue, root)
+    ((key, record),) = _exit_records(root).items()
+    deadline_ts = record["deadline_ts"]
+    venue.status = OrderStatus("canceled", bid["qty"] * 0.25, 0.0, 0.0)  # Cancelled on the venue, a quarter filled.
+    venue.step(root, 3600.0)
+    venue.status = OrderStatus("open", 0.0, 0.0, 0.0)
+    first, second = venue.places[1:]
+    assert second["kind"] == "VEXECUTOR_EXIT" and second["price"] == pytest.approx(100.0)
+    assert second["qty"] == pytest.approx(bid["qty"] * 0.75)
+    assert second["ttl_sec"] == pytest.approx(deadline_ts - venue.now)
+    # The venue held the first order, so the next one has its own client order ID.
+    assert second["client_order_id"] != first["client_order_id"]
+    assert root[key]["pending"]["order_id"] == "779" and root[key]["deadline_ts"] == deadline_ts
+    venue.step(root)
+    assert len(venue.places) == 3
+
+
+def test_after_its_validity_the_exit_is_cancelled_and_the_rest_sold_at_the_market(venue):
+    root = {}
+    bid = _fill_bid(venue, root)
+    venue.cancel_fill = bid["qty"] * 0.25
+    venue.step(root, vx.EXIT_VALIDITY_SECONDS - 600.0)
+    assert not venue.cancelled and len(venue.places) == 2
+    venue.step(root, 600.0)
+    assert venue.cancelled == ["778"]
+    close = venue.places[2]
+    assert close["side"] == "SELL" and close["kind"] == "VEXECUTOR_EXIT_CLOSE"
+    assert close["force"] is True and close["post_only"] is False and close["bypass_guards"] == {"all"}
+    assert close["qty"] == pytest.approx(bid["qty"] * 0.75)
+    venue.status = OrderStatus("closed", close["qty"], close["qty"] * 90.0, 0.0)
+    venue.step(root)
+    venue.step(root)
+    assert len(venue.places) == 3 and not _exit_records(root)
+
+
+def test_a_refused_exit_is_retried_and_ends_when_nothing_sellable_is_left(venue):
+    root = {}
+    venue.step(root)
+    (bid,) = venue.places
+    venue.status = OrderStatus("closed", bid["qty"], bid["qty"] * bid["price"], 0.0)
+    venue.falling = False
+    # A refusal before the limit only delays the exit, and the attempt is retried under the same ID.
+    venue.refuse_reason = "balance_unavailable"
+    venue.step(root)
+    venue.step(root)
+    ((key, record),) = _exit_records(root).items()
+    assert "pending" not in record and [p["side"] for p in venue.places] == ["BUY", "SELL", "SELL"]
+    assert venue.places[1]["client_order_id"] == venue.places[2]["client_order_id"]
+    # A remainder under the venue minimum can never be sold: the record ends.
+    venue.refuse_reason = "below_min_notional"
+    venue.step(root)
+    assert not _exit_records(root)
+    venue.step(root)
+    assert len(venue.places) == 4
+
+
+def test_a_market_close_with_no_balance_left_ends_the_exit(venue):
+    root = {}
+    _fill_bid(venue, root)
+    venue.refuse_reason = "balance_unavailable"  # The lot was sold elsewhere while the exit rested.
+    venue.step(root, vx.EXIT_VALIDITY_SECONDS)
+    assert venue.cancelled == ["778"] and venue.places[-1]["kind"] == "VEXECUTOR_EXIT_CLOSE"
+    assert not _exit_records(root)
+    venue.step(root)
+    assert len(venue.places) == 3
+
+
+def test_a_bid_cancelled_after_a_partial_fill_exits_what_it_filled(venue):
+    root = {}
+    venue.step(root)
+    (bid,) = venue.places
+    venue.cancel_fill = bid["qty"] * 0.4
+    venue.falling = False
+    venue.step(root, root["BTCUSDC"]["pending"]["fall"]["validity_sec"])
+    assert venue.cancelled == ["777"]
+    sell = venue.places[1]
+    assert sell["side"] == "SELL" and sell["qty"] == pytest.approx(bid["qty"] * 0.4)
+
+
+def test_only_the_deep_bid_is_followed_by_an_exit(venue, monkeypatch):
+    monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: False)
+    _rising(monkeypatch)
+    venue.armed = {vsignal.RISE: (40.0, ANCHOR_PCT)}
+    root = {}
+    venue.step(root)
+    (entry,) = venue.places
+    venue.status = OrderStatus("closed", entry["qty"], 40.0, 0.0)
+    venue.step(root)
+    venue.step(root)
+    assert len(venue.places) == 1 and set(root) == {"BTCUSDC:RISE"}
+
+
+def test_the_order_monitor_keeps_the_exit_for_its_validity_under_the_global_cap():
+    import monitororder
+
+    assert 0.0 < vx.EXIT_VALIDITY_SECONDS <= monitororder.MAX_GLOBAL_ORDER_TTL_SEC
+    assert monitororder.resolve_effective_order_ttl("5", "VX_deadbeef", owner=vx.MODULE) == vx.EXIT_VALIDITY_SECONDS
 
 
 def test_a_submit_the_venue_never_saw_reopens_the_episode_only_after_clean_misses(venue):
@@ -370,7 +529,8 @@ def test_fall_and_rise_episodes_of_one_instrument_are_independent(venue, monkeyp
     _rising(monkeypatch)
     venue.status = OrderStatus("open", 0.0, 0.0, 0.0)
     venue.step(root)
-    assert [p["kind"] for p in venue.places] == ["VEXECUTOR_DEEP_BID", "VEXECUTOR_RISE_ENTRY"]
+    # The filled bid is followed by its exit; the rise entry of the same instrument is a separate episode.
+    assert [p["kind"] for p in venue.places] == ["VEXECUTOR_DEEP_BID", "VEXECUTOR_EXIT", "VEXECUTOR_RISE_ENTRY"]
     assert root["BTCUSDC"]["bid_episode_ts"] == root["BTCUSDC"]["episode_ts"]
     assert root["BTCUSDC:RISE"]["bid_episode_ts"] == root["BTCUSDC:RISE"]["episode_ts"] != root["BTCUSDC"]["episode_ts"]
 

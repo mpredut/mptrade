@@ -76,6 +76,19 @@ triggers and the later, deeper ones dominate.
    long history: 73 days of Binance 1-minute data give about zero at 4.5-6% and a loss at 3.5%, 190 days of
    Hyperliquid hourly candles +1.3% to +2.2% on 3 to 15 episodes. Its rise entry is armed without evidence
    of an edge.
+9. **For the deep bid the exit is the lever, not a better fill** (`vx_exit_study.py`, `results/vx_exit_study.txt`,
+   9 Dec 2026; fills of the rule as built, BTCUSDT 3%, ETHUSDT 4%, SOLUSDT 4.5%, and the traded pair BTCUSDC
+   from 2024). Selling once the price is back where the fall started (about +5.8% from the fill on BTC, +8% on
+   ETH, +8.8% on SOL), or at the market after 3 days, summed to +145 points on BTC, +121 on ETH, +266 on SOL and
+   +61 on BTCUSDC; selling a quarter of the way back gave +52, +39, +110 and +31. Shares from 0.75 to 1.5 of
+   that distance are a plateau. Limits of 1, 3, 7 and 30 days sum to 450, 532, 518 and 506 points over the three
+   long series, but the worst fill is -11% on BTC at 3 days against -28% at 30. At 3 days 12 of the 56 BTC fills
+   are closed at a loss, and 2022 on SOL and 2026 on BTC are negative years. A buyer at random minutes of the
+   same turbulent days loses with the same exit (-43 points on BTC). Lifting the bid when the price comes
+   close is the same as a shallower bid: on BTC the 24-hour total stays at +101 points for a lift of 0, 0.25 and
+   0.5% while fills rise from 56 to 73, and the lots still open after 30 days grow with the fills (scripts
+   `vx_reprice_*.py` in `~/exp/vpatterns/` on DEV). VExecutor places that exit since 9 Dec 2026
+   (`VX_EXIT_VALIDITY_HOURS`).
 
 Agrees with `offline/research/v_reversal/`: no timing edge at seconds to minutes; the size of the fall and the depth of
 the bid are the lever.

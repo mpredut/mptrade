@@ -523,7 +523,8 @@ class TestMonitororderTTLResolution:
         assert monitororder.resolve_effective_order_ttl("1", "RT_rtrade-TAOUSDC_1_abc", owner="rtrade") == 43500.0
         assert monitororder.resolve_effective_order_ttl("2", "TA_OR_abc_0", owner="tradeall") == 7200.0
         assert monitororder.resolve_effective_order_ttl("3", "MN_abc_0", owner="manual") == 86400.0
-        assert monitororder.resolve_effective_order_ttl("5", "VX_deadbeef", owner="vexecutor") == 57600.0
+        # The exit of a filled deep bid rests for VX_EXIT_VALIDITY_HOURS (72), longer than the bid itself (16h).
+        assert monitororder.resolve_effective_order_ttl("5", "VX_deadbeef", owner="vexecutor") == 259200.0
         assert monitororder.resolve_effective_order_ttl("4", "UNKNOWN_0", owner="unknown") == 14400.0
 
     def test_custom_ttl_from_map(self):

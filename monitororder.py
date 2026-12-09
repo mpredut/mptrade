@@ -95,7 +95,12 @@ _VX_MAX_WINDOW_MIN = max(
     require_pos_float(tok, "VX_WINDOWS_MIN")
     for tok in split_csv(required_env("VX_WINDOWS_MIN"))
 )
-VEXECUTOR_DEFAULT_ORDER_TTL_SEC = _VX_MAX_WINDOW_MIN * required_float_env("VX_BID_VALIDITY_WINDOWS") * 60.0
+# A deep bid rests up to VX_WINDOWS_MIN x VX_BID_VALIDITY_WINDOWS (16h), the exit of a filled bid up to
+# VX_EXIT_VALIDITY_HOURS. VExecutor cancels both itself; this TTL clears an orphan after a crash.
+VEXECUTOR_DEFAULT_ORDER_TTL_SEC = max(
+    _VX_MAX_WINDOW_MIN * required_float_env("VX_BID_VALIDITY_WINDOWS") * 60.0,
+    required_float_env("VX_EXIT_VALIDITY_HOURS") * 3600.0,
+)
 MODULE_ORDER_TTLS = {
     # An rtrade exit rests for RTRADE_FOLLOWUP_HOURS; the 5 minutes on top clear an orphan after a crash.
     "rtrade": required_float_env("RTRADE_FOLLOWUP_HOURS") * 3600.0 + required_float_env("RTRADE_DEFAULT_ORDER_TTL_SEC"),
@@ -105,7 +110,7 @@ MODULE_ORDER_TTLS = {
     "ai_executor": required_float_env("AI_EXECUTOR_DEFAULT_ORDER_TTL_SEC"),  # 4 minutes default (per-order custom_ttl_map overrides for deep passive limits)
     "monitororder": required_float_env("TRADEALL_DEFAULT_ORDER_TTL_SEC"),   # 2 hours
     "vexecutor_rise": required_float_env("VX_RISE_VALIDITY_MIN") * 60.0,     # Minutes: the entry fills near the market or is dropped
-    "vexecutor": VEXECUTOR_DEFAULT_ORDER_TTL_SEC,                           # Derived from VX_WINDOWS_MIN x VX_BID_VALIDITY_WINDOWS (16h)
+    "vexecutor": VEXECUTOR_DEFAULT_ORDER_TTL_SEC,                           # The longer of the deep bid and of its exit
 }
 
 

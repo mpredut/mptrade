@@ -1493,6 +1493,47 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             [(97.0, True, "VX_"), (100.1, False, "VR_")],
         )
 
+    def test_the_vexecutor_exit_passes_place_past_the_guards_for_what_the_wallet_holds(self):
+        """The exit of a filled deep bid through the real place(): a passive SELL at the exit price, then the
+        market close. The daily cap, the profit reference of another lot and the short trend refuse neither,
+        and the quantity is what the wallet holds (the venue kept its fee in the base asset)."""
+        import vexecutor as vx
+        from order_lifecycle import TrackedOrderLifecycle
+
+        self._clear_state()
+        p = _FakeProvider(price=100.0, free_bal=0.999)
+        p.seed_trade("BUY", age_sec=400.0, price=120.0)  # Another lot, bought far above the exit price.
+        inst = self._inst(p)
+        stm = MagicMock()
+        stm.should_wait.return_value = True
+        now = time.time()
+
+        def _record(episode_ts, deadline_ts, seq):
+            return {"episode_ts": episode_ts, "qty": 1.0, "price": 105.0, "deadline_ts": deadline_ts, "seq": seq}
+
+        # Two filled bids of the instrument: one exit still rests, the other is past its validity.
+        resting_key, close_key = vx._exit_key(SYMBOL, now - 3600.0), vx._exit_key(SYMBOL, now - 7200.0)
+        root = {
+            resting_key: _record(now - 3600.0, now + 3600.0, 0),
+            close_key: _record(now - 7200.0, now - 1.0, 1),
+        }
+        with patch("cacheManager.get_short_trend_manager", return_value=stm), \
+             patch.object(order_guard, "GT_S_ENFORCE_SELL", True), \
+             patch("order_guard.daily_limit_guard", return_value=(False, "daily_limit")), \
+             patch.object(vx.mkt, "place", side_effect=lambda symbol, side, price, qty, **kw: inst.place(side, price, qty, **kw)), \
+             patch.object(vx.mkt, "provider_name_for", return_value=p.name.lower()), \
+             patch.object(vx.VexecutorStateStore, "save_state"), \
+             patch.object(vx, "_lifecycle", side_effect=lambda symbol, validity_sec: TrackedOrderLifecycle(
+                 SimpleNamespace(), provider_name=p.name.lower(), max_age_seconds=validity_sec)):
+            vx._evaluate_exits(SYMBOL, root, "state.json", now)
+        self.assertEqual(
+            [(o[1], o[3], o[4]["post_only"], bool(o[4].get("force")), o[4]["kind"]) for o in p.placed],
+            [("SELL", 0.999, True, False, "VEXECUTOR_EXIT"), ("SELL", 0.999, False, True, "VEXECUTOR_EXIT_CLOSE")],
+        )
+        self.assertEqual(p.placed[0][2], 105.0)
+        self.assertEqual([root[k]["pending"]["order_id"] for k in (resting_key, close_key)], ["1", "2"])
+        self.assertEqual(oq.load_all(), [])  # The caller owns the retry: nothing is queued.
+
     def test_entry_gate_pass_price_names_the_line_of_each_gate(self):
         """A BUY the profit gate refuses passes the venue margin under the reference it was judged against;
         one the short-trend gate defers passes as a resting bid that margin under the spot."""

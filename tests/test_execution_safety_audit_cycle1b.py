@@ -608,14 +608,18 @@ def test_p2_2_vexecutor_persists_bid_episode_ts_atomically_before_submit_crash(t
     assert disk_state["BTCUSDC"]["bid_episode_ts"] == pytest.approx(t0)
     assert "pending" in disk_state["BTCUSDC"]
 
-    # On restart: pending reconciles to terminal -> bid_episode_ts stays set -> NO duplicate BUY
+    # On restart: pending reconciles to terminal (cancelled, nothing filled) -> bid_episode_ts stays set
+    # -> NO duplicate BUY, and no exit is owed.
+    from providers.strategy_executor import OrderStatus
+
+    unfilled = OrderStatus("canceled", 0.0, 0.0, 0.0)
     submits_after = []
     with (
         patch.object(vx, "_lifecycle", return_value=SimpleNamespace(
-            reconcile=lambda pending, persist: SimpleNamespace(outcome="terminal", intent=pending)
+            reconcile=lambda pending, persist: SimpleNamespace(outcome="terminal", intent=pending, status=unfilled)
         )),
         patch.object(vx, "_SUBMITTERS", {vx.vsignal.FALL: lambda *a, **kw: submits_after.append(a) or True}),
     ):
         vx._evaluate_order("BTCUSDC", vx.vsignal.FALL, 500.0, plan, disk_state, path, t0 + 30.0)
         vx._evaluate_order("BTCUSDC", vx.vsignal.FALL, 500.0, plan, disk_state, path, t0 + 60.0)
-    assert submits_after == []
+    assert submits_after == [] and set(disk_state) == {"BTCUSDC"}
