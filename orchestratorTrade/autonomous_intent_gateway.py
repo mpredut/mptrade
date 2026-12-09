@@ -54,6 +54,7 @@ from botcore import (
     load_key_value_conf,
     normalize_side,
     opposite_side,
+    require_pos_float,
     resolve_now_ts,
     safe_float,
     safe_nonneg_float,
@@ -270,6 +271,9 @@ class AutonomousIntentGateway:
             max_notional_usd=max_notional_usd,
             min_confidence=min_confidence,
             notify_enabled=notify_enabled,
+        )
+        self.buy_line_notional_usd: float = require_pos_float(
+            conf.get("autonomous_trading_buy_line_notional_usd"), "autonomous_trading_buy_line_notional_usd"
         )
         cb_cfg = parse_intent_circuit_breaker_config(conf)
         self.market_min_confidence: float = cb_cfg["market_min_confidence"]
@@ -650,9 +654,10 @@ class AutonomousIntentGateway:
     def resolve_buy_pass_prices(self) -> Dict[str, float]:
         """Per crypto symbol, the highest resting BUY the profit and short-trend gates pass now (read-only).
 
-        The same line a refusal names (``Instrument.entry_gate_pass_price``), for the largest order the AI may
-        send (a smaller one passes at least as high), floored to the venue tick, so the prompt can show it
-        before the AI prices a bid. A symbol whose line cannot be read is left out.
+        The same line a refusal names (``Instrument.entry_gate_pass_price``), for an order of
+        ``buy_line_notional_usd`` (a smaller one passes at least as high, a larger one may not), floored to the
+        venue tick, so the prompt can show it before the AI prices a bid. A symbol whose line cannot be read
+        is left out.
         """
         lines: Dict[str, float] = {}
         for inst in self.load_tradable_instruments(asset_scope="crypto").values():
@@ -662,7 +667,9 @@ class AutonomousIntentGateway:
             try:
                 spot_px = safe_pos_float(self._get_live_price(inst), default=None)
                 pass_px = (
-                    self._probe_ai_gate_pass_price(inst, "BUY", spot_px, spot_px, "trend_deferred", self.max_notional_usd)
+                    self._probe_ai_gate_pass_price(
+                        inst, "BUY", spot_px, spot_px, "trend_deferred", self.buy_line_notional_usd
+                    )
                     if spot_px
                     else None
                 )

@@ -947,7 +947,8 @@ def build_supervisor_prompt(
     buy_pass_px = getattr(sensors, "buy_pass_px", None)
     if not is_pure_sre and isinstance(buy_pass_px, dict) and buy_pass_px:
         context_items.append(
-            "- BUY gate lines (a resting bid at or under `buy_pass_px` passes the profit and short-trend gates now): "
+            f"- BUY gate lines (a resting bid of up to ${sensors.buy_pass_notional_usd:,.0f} at or under `buy_pass_px` "
+            "passes the profit and short-trend gates now; a larger one may need a lower price, named in its refusal): "
             + ", ".join(f"{sym} buy_pass_px={_fmt_plain_float(px)}" for sym, px in sorted(buy_pass_px.items()))
         )
     if not is_pure_sre:

@@ -892,6 +892,7 @@ class AutonomousAIReconciler:
         if spec.can_trade and str(scope).strip().lower() not in ("equities", "equity"):
             try:
                 sensors.buy_pass_px = self.intent_gateway.resolve_buy_pass_prices()
+                sensors.buy_pass_notional_usd = self.intent_gateway.buy_line_notional_usd
             except Exception as line_err:
                 logger.warning("[%s] BUY gate lines unavailable: %s", topic_key, line_err)
             try:

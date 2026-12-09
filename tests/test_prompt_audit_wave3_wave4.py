@@ -636,7 +636,7 @@ def test_buy_gate_lines_reach_the_crypto_prompt_from_the_gateway_reader():
 
         def entry_gate_pass_price(self, side, price, gate_reason, *, spot_price=None, qty=None):
             assert (side, gate_reason) == ("BUY", "trend_deferred") and price == spot_price == self._spot
-            assert abs(qty - 6000.0 / self._spot) < 1e-9  # The line of the largest order the AI may send.
+            assert abs(qty - 700.0 / self._spot) < 1e-9  # The line of the order size the prompt names.
             if self._line is None:
                 raise RuntimeError("history unavailable")
             return self._line
@@ -651,7 +651,7 @@ def test_buy_gate_lines_reach_the_crypto_prompt_from_the_gateway_reader():
     }
     gw = AutonomousIntentGateway.__new__(AutonomousIntentGateway)
     gw.guard_override_min_confidence = 0.92
-    gw.max_notional_usd = 6000.0
+    gw.buy_line_notional_usd = 700.0
     gw.load_tradable_instruments = lambda **kw: insts if kw == {"asset_scope": "crypto"} else {}
     gw._get_live_price = lambda inst: inst._spot
     assert gw.resolve_buy_pass_prices() == {"BTCUSDC": 41755.27}
@@ -659,10 +659,12 @@ def test_buy_gate_lines_reach_the_crypto_prompt_from_the_gateway_reader():
     logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
     base = dict(evaluated_at_ts=1796000000.0, prices_and_trends={"BTCUSDC": {"price": 47000.0}}, microstructure={}, portfolio_summary={})
     with_lines = build_supervisor_prompt(
-        SimpleNamespace(buy_pass_px={"BTCUSDC": 41755.27, "ARBUSDC": 0.094}, **base), logs, topic_spec("auto_cryptotrade_executor")
+        SimpleNamespace(buy_pass_px={"BTCUSDC": 41755.27, "ARBUSDC": 0.094}, buy_pass_notional_usd=700.0, **base),
+        logs, topic_spec("auto_cryptotrade_executor"),
     )
     assert (
-        "- BUY gate lines (a resting bid at or under `buy_pass_px` passes the profit and short-trend gates now): "
+        "- BUY gate lines (a resting bid of up to $700 at or under `buy_pass_px` passes the profit and short-trend "
+        "gates now; a larger one may need a lower price, named in its refusal): "
         "ARBUSDC buy_pass_px=0.094, BTCUSDC buy_pass_px=41755.27"
     ) in with_lines
     without = build_supervisor_prompt(SimpleNamespace(**base), logs, topic_spec("auto_cryptotrade_executor"))

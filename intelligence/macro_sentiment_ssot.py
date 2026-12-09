@@ -2045,6 +2045,7 @@ class TelemetrySensorSnapshot:
     long_horizon: Optional[Dict[str, Any]] = None
     operator_regime_note: Optional[Dict[str, Any]] = None
     buy_pass_px: Optional[Dict[str, float]] = None
+    buy_pass_notional_usd: Optional[float] = None  # The order size ``buy_pass_px`` holds for.
     price_watcher_alerts: Optional[Dict[str, Any]] = None
     breaking_news: List[Dict[str, Any]] = field(default_factory=list)
     active_heartbeats: Dict[str, Any] = field(default_factory=dict)
