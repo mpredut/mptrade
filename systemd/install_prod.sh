@@ -65,8 +65,11 @@ test "$(id -u)" -eq 0 || { echo "Run this installer with sudo." >&2; exit 1; }
 for unit in python_orchestrator.service pia.service piavpn.service; do
   install -m 0644 "$TMP_DIR/$unit" "/etc/systemd/system/$unit"
 done
-install -d -m 0755 /etc/systemd/resolved.conf.d /etc/ssh/sshd_config.d /etc/sysctl.d /etc/netplan /etc/logrotate.d /etc/sudoers.d
+install -d -m 0755 /etc/systemd/resolved.conf.d /etc/systemd/networkd.conf.d /etc/needrestart/conf.d \
+  /etc/ssh/sshd_config.d /etc/sysctl.d /etc/netplan /etc/logrotate.d /etc/sudoers.d
 install -m 0644 "$SYSTEMD_DIR/resolved-20-trading-cache.conf" /etc/systemd/resolved.conf.d/20-trading-cache.conf
+install -m 0644 "$SYSTEMD_DIR/networkd-10-keep-vpn-routing.conf" /etc/systemd/networkd.conf.d/10-keep-vpn-routing.conf
+install -m 0644 "$SYSTEMD_DIR/needrestart-mptrade.conf" /etc/needrestart/conf.d/mptrade.conf
 install -m 0644 "$SYSTEMD_DIR/sshd-20-trading.conf" /etc/ssh/sshd_config.d/20-trading.conf
 install -m 0644 "$SYSTEMD_DIR/sysctl-90-disable-ipv6.conf" /etc/sysctl.d/90-disable-ipv6.conf
 sysctl -p /etc/sysctl.d/90-disable-ipv6.conf >/dev/null 2>&1 || true

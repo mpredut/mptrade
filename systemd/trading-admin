@@ -21,9 +21,7 @@ TUSER="${TRADING_USER:-$(stat -c %U "$(svc_root)" 2>/dev/null || id -un)}"
 
 require_clean_repo() {              # refuse to run privileged repo scripts if edited locally
   local root="$1"
-  git -C "$root" -c safe.directory="$root" diff --quiet HEAD -- \
-      systemd/install_prod.sh systemd/install_clock_sync.sh \
-      systemd/resolved-20-trading-cache.conf systemd/chrony-trading.conf 2>/dev/null \
+  git -C "$root" -c safe.directory="$root" diff --quiet HEAD -- systemd 2>/dev/null \
     || { echo "REFUSED: privileged scripts differ from the committed version (git tree not clean)." >&2; exit 1; }
 }
 

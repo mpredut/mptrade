@@ -23,6 +23,8 @@ This directory contains the systemd services, administration tools, and deployme
    - `resolved-20-trading-cache.conf`: Systemd-resolved DNS cache drop-in.
    - `chrony-trading.conf` & `install_clock_sync.sh`: Low-latency multi-source chrony UTC sync (`time.cloudflare.com`, `ro.pool.ntp.org`, `europe.pool.ntp.org`) with zero-downtime install for PROD and DEV.
    - `netplan-99-force-gateway.yaml`: Direct uplink routing bypass for Proxmox hairpinning.
+   - `networkd-10-keep-vpn-routing.conf`: Stops `systemd-networkd` from removing the PIA policy rule and routes when it restarts (otherwise traffic leaves through the ISP uplink until the supervisor reconnects).
+   - `needrestart-mptrade.conf`: Defers the automatic restart of `python_orchestrator.service` and `systemd-networkd` after unattended library upgrades.
    - `logrotate-pia-daemon.conf`: Caps PIA daemon debug logs to prevent disk exhaustion.
    - `pia_settings_mtu.sh`: Pre-start WireGuard MTU clamp.
    - `DNS_RESILIENCE.md`: Hyperliquid DNS resolution resilience runbook (cache + connect-retry).
@@ -39,6 +41,12 @@ To manually test the PIA WireGuard tunnel and Binance connectivity on demand wit
 To install or reconfigure on the target machine:
 ```bash
 sudo env TRADING_ROOT="$PWD" TRADING_USER="$(id -un)" systemd/install_prod.sh
+```
+
+The installer restarts the VPN and the fleet. To apply only the two upgrade-safety drop-ins on a running host (nothing is restarted; both are read at the next networkd start or needrestart run):
+```bash
+sudo install -D -m 0644 systemd/networkd-10-keep-vpn-routing.conf /etc/systemd/networkd.conf.d/10-keep-vpn-routing.conf
+sudo install -D -m 0644 systemd/needrestart-mptrade.conf /etc/needrestart/conf.d/mptrade.conf
 ```
 
 For bare-metal rebuild procedures, see `docs/DISASTER_RECOVERY.md` and `docs/PROXMOX_DR.md`.

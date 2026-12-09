@@ -61,6 +61,7 @@ The entire deployment is reproducible and path-agnostic:
   - Installs `/usr/local/sbin/trading-admin` and validates `/etc/sudoers.d/trading`.
   - Installs DNS drop-in `resolved-20-trading-cache.conf` (tunnel `wgpia0` owns DNS resolution).
   - Installs direct gateway routing drop-in `netplan-99-force-gateway.yaml`.
+  - Installs the upgrade-safety drop-ins `networkd-10-keep-vpn-routing.conf` (a `systemd-networkd` restart keeps the PIA policy routing) and `needrestart-mptrade.conf` (unattended upgrades no longer restart the fleet or `systemd-networkd`).
   - Installs logrotate cap for PIA daemon debug log (`logrotate-pia-daemon.conf`).
   - Installs user-level `antigravity-cli-daemon.service` along with its drop-ins (`antigravity-cli-daemon.service.d/override.conf` waiting on VPN readiness via `wait_for_vpn.sh`, and `antigravity-cli-daemon.service.d/store-fix.conf` running `orchestratorOS/admin/agy_store_fix.py pre/post` to keep the Web UI conversation summary store synchronized), plus the isolated headless bot wrapper `~/.local/bin/agy-bot` (`systemd/agy-bot`, using `~/agy_bot_home` so automated bot prompts never overwrite the human Web UI store), and enables user lingering (`loginctl enable-linger`).
   - Sets up dynamic crontabs (`systemd/crontab.prod.txt` and `systemd/crontab.root.prod.txt`) including `manage_agy.sh`, `autonomous_ai_reconciler.py`, `sync_cache_to.sh dev` (every 30m PROD $\rightarrow$ DEV sync), and `run_backtest_cycle.sh remote` (02:00 / 14:00 backtest runs on DEV).
