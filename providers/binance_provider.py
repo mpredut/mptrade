@@ -37,6 +37,7 @@ from instrument_registry import casefold_get, venue_for_symbol
 
 from .base import MarketDataProvider
 from .ohlc_utils import candle_interval, candles_to_historical_points, ProviderError, require_pos_ohlc_interval
+from .order_id_context import resolve_order_owner
 from .order_ohlc_utils import (
     build_open_order_entry,
     extract_order_fee,
@@ -313,9 +314,10 @@ class BinanceProvider(MarketDataProvider):
         authoritative: bool = False,
         publish_cache: bool = False,
     ) -> List[dict]:
-        # Preserve get_trade_orders side and age filtering, then normalize shape.
+        # Preserve get_trade_orders side and age filtering, then normalize shape; ``owner`` is the bot or
+        # origin the client order id names (the profit reference isolates some owners by it).
         raw = _get_allorders().get_trade_orders(side, symbol, since_s) or []
-        return [normalize_order(o) for o in raw]
+        return [{**normalize_order(o), "owner": resolve_order_owner(o.get("clientOrderId"))} for o in raw]
 
     def get_trade_orders(
         self,

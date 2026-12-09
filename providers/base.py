@@ -298,7 +298,10 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         authoritative: bool = False,
         publish_cache: bool = False,
     ) -> List[dict]:
-        """Return normalized recent orders (fills aggregated by orderId), reading SSOT cache first unless ``authoritative=True``."""
+        """Return normalized recent orders (fills aggregated by orderId), reading SSOT cache first unless ``authoritative=True``.
+
+        A venue whose fills keep the client order id adds ``owner`` (``resolve_order_owner``) to each row; the
+        profit reference isolates some owners by it (``ISOLATED_FILL_OWNERS``)."""
         if not callable(getattr(self, "_fills_from_api", None)):
             return []
         self.validate_symbol(symbol)

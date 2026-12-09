@@ -648,6 +648,7 @@ def test_quantity_budget_bypass_on_buy_is_limited_to_self_capped_bots():
         assert err is None
         return ctx.bypass_quantity_policy
 
-    assert order_id_context.QUANTITY_POLICY_EXEMPT_BUY_BOTS == {"assetguardian", "vexecutor", "vexecutor_rise"}
+    assert order_id_context.QUANTITY_POLICY_EXEMPT_BUY_BOTS == {"assetguardian", "rtrade", "vexecutor", "vexecutor_rise"}
     assert gate("vexecutor") is True and gate("vexecutor_rise") is True and gate("assetguardian") is True
-    assert gate("tradeall") is False and gate("rtrade") is False and gate(None) is False
+    assert gate("rtrade") is True
+    assert gate("tradeall") is False and gate("monitortrades") is False and gate(None) is False

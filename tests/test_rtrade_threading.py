@@ -1381,11 +1381,12 @@ class RTradeThreadingTest(TempDirTestCase):
 
     def test_buy_first_round_quotes_no_sell_and_follows_the_exit_until_it_fills(self):
         bot = _bot()
-        places = []
+        places, bypasses = [], []
         price = [100.0]
 
         def fake_place(symbol, side, px, qty, **kwargs):
             places.append((side, px, qty, kwargs.get("kind"), kwargs.get("force")))
+            bypasses.append(set(kwargs["bypass_guards"]))
             price[0] = 99.4  # The market is still under the fill when the exit is priced.
             return {"orderId": len(places), "price": str(px)}
 
@@ -1396,6 +1397,7 @@ class RTradeThreadingTest(TempDirTestCase):
         ]
         with patch.object(rtrade, "RTRADE_PAIR_DIRECTIONS", ("BUY",)), \
              patch.object(rtrade, "RTRADE_FOLLOWUP_OFFSET_PCT", 0.005), \
+             patch.object(rtrade, "RTRADE_BYPASS_PROFIT_GUARD", False), \
              patch.object(rtrade.api, "get_current_price", side_effect=lambda _sym: price[0]), \
              patch.object(rtrade.mkt, "place", side_effect=fake_place), \
              patch.object(rtrade, "_order_fully_filled", return_value=True), \
@@ -1412,6 +1414,8 @@ class RTradeThreadingTest(TempDirTestCase):
             ("SELL", 99.8568, 40.0, "rtrade_followup", False),
         ])
         self.assertEqual((buy_res, sell_res), (99.36, 99.8568))
+        # The entry keeps the profit reference; neither order is sized by the 24h quantity budget.
+        self.assertEqual(bypasses, [{"GLLM1", "G_QLIMIT1"}, {"G_PROF", "GLLM1", "G_QLIMIT1"}])
         self.assertIsNone(bot._exit)
 
     def test_follow_exit_puts_a_cancelled_exit_back_and_closes_at_market_after_the_time_limit(self):
@@ -1470,7 +1474,7 @@ class RTradeThreadingTest(TempDirTestCase):
 
         # Before the limit a refusal only waits and tries again; past it, three refused market closes end it.
         self.assertEqual([call.kwargs["force"] for call in place.call_args_list], [False, True, True, True])
-        self.assertEqual(set(place.call_args_list[0].kwargs["bypass_guards"]), {"G_PROF", "GLLM1"})
+        self.assertEqual(set(place.call_args_list[0].kwargs["bypass_guards"]), {"G_PROF", "GLLM1", "G_QLIMIT1"})
         self.assertEqual(set(place.call_args_list[1].kwargs["bypass_guards"]), {"all"})
         self.assertEqual(sleeps, [rtrade.RTRADE_PLACE_FAILURE_BACKOFF_SEC] * 3)
         self.assertFalse(bot.is_sell_filled)

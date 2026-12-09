@@ -282,6 +282,35 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         self.assertEqual(self._ai_window_case("enforce", defensive, side="SELL")[1], [48.0, 48.0])
         self.assertEqual(order_guard.ai_bias_buy_trend(margins=_margins(dynamic_window_ai_bias_mode="off")), (None, "off"))
 
+    def test_the_fills_of_an_isolated_owner_are_no_profit_reference_for_the_other_bots(self):
+        import time
+        now_ms = int(time.time() * 1000.0)
+        # tradeall sold at 120; rtrade then ran one round trip of the same size: bought at 99.4, sold at 99.9.
+        rows = [
+            {"side": side, "price": px, "quantity": 5.0, "qty": 5.0, "timestamp": now_ms - int(age_h * 3600e3),
+             "time": now_ms - int(age_h * 3600e3), "clientOrderId": cid}
+            for age_h, side, px, cid in (
+                (2.0, "SELL", 120.0, "TA_OR_abfb8031ae8c436d9259"),
+                (1.0, "BUY", 99.4, "RT_rtrade-TAOUSDC_0_MXGJQ22M0V"),
+                (0.5, "SELL", 99.9, "RT_rtrade-TAOUSDC_0_MXGJQZL70W"),
+            )
+        ]
+        win = 48.0 * 3600.0
+        tiers = dict(dynamic_window_favorable_h=8, dynamic_window_flat_h=48, dynamic_window_adverse_h=72)
+        with patch("providers.market_api._get_allorders") as allorders, \
+                patch.object(order_guard, "_MARGINS", _margins(**tiers)):
+            allorders.return_value.get_trade_orders.side_effect = (
+                lambda side, _symbol, _since_s: [dict(row) for row in rows if row["side"] == side]
+            )
+            provider = BinanceProvider()
+            self.assertEqual([o["owner"] for o in provider.get_orders("TAOUSDC", "SELL", win)], ["tradeall", "rtrade"])
+            # Another bot: rtrade's sale at 99.9 is no sale to buy back under and its buy did not buy back the
+            # sale at 120; its buy at 99.4 is no cost a SELL has to clear either.
+            self.assertEqual(order_guard._nested_dynamic_window_ref(provider, "TAOUSDC", "BUY", win, "tradeall"), 120.0)
+            self.assertEqual(order_guard._reference_fills(provider, "TAOUSDC", "BUY", win, "assetguardian"), [])
+            # rtrade itself still reads every fill: its buy closed the sale at 120, its own sale at 99.9 is open.
+            self.assertEqual(order_guard._nested_dynamic_window_ref(provider, "TAOUSDC", "BUY", win, "rtrade"), 99.9)
+
     def test_a_wider_dynamic_window_is_never_more_permissive_than_a_narrower_one(self):
         import time
         now_ms = time.time() * 1000.0

@@ -613,6 +613,16 @@ def active_cycle_window_ref(opp_orders, same_orders=None, order_type="SELL", *, 
     return _aggregate_reference_prices(active_lots, active_opp, side, mode)
 
 
+def _reference_fills(provider, symbol: str, side: str, window_s: float, module: Optional[str] = None):
+    """Fills a profit reference is built from: the venue history without the fills of isolated owners
+    (``ISOLATED_FILL_OWNERS``), which only such an owner counts in its own reference. A read error propagates."""
+    fills = provider.get_orders(symbol, side, window_s)
+    isolated = _order_id_ctx.ISOLATED_FILL_OWNERS
+    if not fills or resolve_caller_module(module) in isolated:
+        return fills
+    return [o for o in fills if not (isinstance(o, dict) and o.get("owner") in isolated)]
+
+
 def _resolve_window_ref_from_orders(
     provider,
     symbol: str,
@@ -620,6 +630,7 @@ def _resolve_window_ref_from_orders(
     window_s: float,
     recent: list,
     eff_mode: str = "strict",
+    module: Optional[str] = None,
 ):
     """Compute window reference price from `recent` opposite-side orders and optional same-side orders."""
     prices = [
@@ -634,7 +645,7 @@ def _resolve_window_ref_from_orders(
         for o in recent
     ):
         try:
-            same_orders = provider.get_orders(symbol, side, window_s) or []
+            same_orders = _reference_fills(provider, symbol, side, window_s, module) or []
         except Exception:
             same_orders = []
         if same_orders or eff_mode in ("average", "last", "hybrid"):
@@ -646,7 +657,7 @@ def _resolve_window_ref_from_orders(
     return select_extreme_reference(prices, side, strict=True)
 
 
-def _nested_dynamic_window_ref(provider, symbol: str, side: str, window_s: float):
+def _nested_dynamic_window_ref(provider, symbol: str, side: str, window_s: float, module: Optional[str] = None):
     """Dynamic-mode reference of ``window_s``: the strictest of its own active-cycle reference and of those
     of the shorter configured dynamic windows.
 
@@ -660,10 +671,10 @@ def _nested_dynamic_window_ref(provider, symbol: str, side: str, window_s: float
     tiers = {_dynamic_window_sec_for_trend(side, trend, margins) for trend in ("bull", "flat", "bear")}
     refs = []
     for win_s in sorted({window_s} | {tier for tier in tiers if tier < window_s}):
-        recent = provider.get_orders(symbol, opp, win_s)
+        recent = _reference_fills(provider, symbol, opp, win_s, module)
         if recent is None:
             raise ProviderError(f"window_reference({symbol}): failed to read order history")
-        ref = _resolve_window_ref_from_orders(provider, symbol, side, win_s, recent, eff_mode="strict") if recent else None
+        ref = _resolve_window_ref_from_orders(provider, symbol, side, win_s, recent, "strict", module) if recent else None
         if ref is not None:
             refs.append(ref)
     return select_extreme_reference(refs, side, strict=True) if refs else None
@@ -692,12 +703,12 @@ def window_reference(
     if eff_mode == "off":
         return None
     if eff_mode == "dynamic":
-        return _nested_dynamic_window_ref(provider, symbol, side, window_s_f)
+        return _nested_dynamic_window_ref(provider, symbol, side, window_s_f, module)
     opp = opposite_side(side)
-    recent = provider.get_orders(symbol, opp, window_s_f)
+    recent = _reference_fills(provider, symbol, opp, window_s_f, module)
     if recent is None:
         raise ProviderError(f"window_reference({symbol}): failed to read order history")
-    return _resolve_window_ref_from_orders(provider, symbol, side, window_s_f, recent, eff_mode=eff_mode)
+    return _resolve_window_ref_from_orders(provider, symbol, side, window_s_f, recent, eff_mode, module)
 
 
 def get_chop_weight_cfg(provider_name):
@@ -1390,7 +1401,7 @@ def evaluate_math_profit_reference(
 
         def _fetch_dyn_window_ref() -> tuple[bool, Optional[float]]:
             try:
-                return True, _nested_dynamic_window_ref(provider, symbol, side, dyn_window_s)
+                return True, _nested_dynamic_window_ref(provider, symbol, side, dyn_window_s, module)
             except (ProviderError, Exception) as exc:
                 print(f"[GUARD] {side} {symbol}: dynamic window history unavailable ({exc}) -> BLOCKED")
                 return False, None

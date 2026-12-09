@@ -10,12 +10,22 @@ below describe the live profile as of 23 August 2026.
 coordinator described further down stays in the code behind its flag. Since 9 December 2026 a round is:
 
 1. Entry. Only the sides listed in `RTRADE_PAIR_DIRECTIONS` (now `BUY`) quote, 0.64% away from the
-   price, re-centred every 32 seconds, through every guard. The other side places nothing.
+   price, re-centred every 32 seconds, through every guard but the 24h quantity budget (see below).
+   The other side places nothing.
 2. Exit. When the entry fills, its exit is placed `RTRADE_FOLLOWUP_OFFSET_PCT` (0.5%) away from the
    fill, in profit, past the profit guard. The opposite worker follows that order: it puts it back when
    something cancels it or a guard refuses it, and rtrade opens no other lot meanwhile.
 3. Time limit. `RTRADE_FOLLOWUP_HOURS` (12) after the entry fill, what is left is closed at market
    past every guard, at a loss if that is where the price is. The next round starts from the new state.
+
+Since 9 December 2026 the lot is also kept apart from the rest of the fleet. One lot of
+`RTRADE_NOTIONAL_USDC` at a time is rtrade's own cash cap, so the 24h quantity budget (`G_QLIMIT1`)
+sizes neither its entry nor its exit (`QUANTITY_POLICY_EXEMPT_BUY_BOTS`); free cash still does. And
+its fills are no profit reference for the other bots (`ISOLATED_FILL_OWNERS`): an rtrade exit is not a
+sale they must buy back under, an rtrade entry neither buys back their sales nor counts as their cost.
+rtrade's own profit reference still reads every fill. Binance fills carry the owner in the client
+order id; the daily order count (`GO1`) and the others' 24h budget still count every fill (a finished
+round trip nets to zero in that budget).
 
 A restart adopts the resting exit (its placement time stays the start of the time limit) and cancels
 any other leftover order. `monitororder` leaves rtrade orders alone for the follow-up hours plus

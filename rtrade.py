@@ -1060,6 +1060,8 @@ _TERMINAL_UNFILLED_REFUSALS = _TERMINAL_QTY_OR_LIMIT_REFUSALS | frozenset({
 
 
 class TradingBot:
+    _exit = None  # The resting exit of a filled entry: order_id, qty, price, entry_ts (see _place_exit).
+
     def __init__(self, symbol, qty, DEFAULT_ADJUSTMENT_PERCENT):
         self.symbol = symbol
         self.qty = qty
@@ -1077,7 +1079,6 @@ class TradingBot:
         )
         self.buy_filled = False
         self.sell_filled = False
-        self._exit = None  # The resting exit of a filled entry: order_id, qty, price, entry_ts (see _place_exit).
         self.DEFAULT_ADJUSTMENT_PERCENT = DEFAULT_ADJUSTMENT_PERCENT
         self.lock = threading.RLock()
         self._needs_startup_reconcile = True
@@ -1125,8 +1126,11 @@ class TradingBot:
                     pending.clear()
             cond.notify_all()
 
+    # The exit of a filled entry skips the profit reference and, like the entry, the 24h quantity budget.
+    _EXIT_BYPASS_GUARDS = ("G_PROF", "GLLM1", "G_QLIMIT1")
+
     def _place_exit(self, side: str, price, qty: float, *, market: bool = False, entry_ts=None,
-                    bypass_guards=("G_PROF", "GLLM1")):
+                    bypass_guards=_EXIT_BYPASS_GUARDS):
         """Place the exit of a filled entry and remember it for the leg that follows it (``_follow_exit``)."""
         venue_name = resolve_symbol_provider_name(self.symbol, market_api=mkt, lowercase=True) or ""
         place_kw = _build_rtrade_place_kwargs(
@@ -1158,7 +1162,7 @@ class TradingBot:
         every guard, at a loss if that is where the price is. Until then the lot stays this bot's only one.
         """
         with self.lock:
-            pending = dict(getattr(self, "_exit", None) or {})
+            pending = dict(self._exit or {})
         order_id, price = pending.get("order_id"), pending.get("price")
         qty = safe_pos_float(pending.get("qty"), default=0.0) or 0.0
         entry_ts = safe_pos_float(pending.get("entry_ts"), default=None) or time.time()
@@ -1182,7 +1186,7 @@ class TradingBot:
                 print(f"[{self.symbol}] {side} exit not filled in {RTRADE_FOLLOWUP_HOURS}h: closing {qty} at market")
             order = self._place_exit(
                 side, price, qty, market=overdue, entry_ts=entry_ts,
-                bypass_guards=("all",) if overdue else ("G_PROF", "GLLM1"),
+                bypass_guards=("all",) if overdue else self._EXIT_BYPASS_GUARDS,
             )
             order_id = extract_order_id(order, default=None)
             if overdue and order is not None:
@@ -1237,7 +1241,9 @@ class TradingBot:
             price=target_price,
             qty=target_qty,
             is_forced=False,
-            bypass_guards={"G_PROF", "GLLM1"} if RTRADE_BYPASS_PROFIT_GUARD else {"GLLM1"},
+            # One lot of RTRADE_NOTIONAL_USDC at a time is rtrade's own cash cap: the 24h quantity budget
+            # (G_QLIMIT1) sizes neither the entry nor its exit (QUANTITY_POLICY_EXEMPT_BUY_BOTS).
+            bypass_guards={"GLLM1", "G_QLIMIT1"} | ({"G_PROF"} if RTRADE_BYPASS_PROFIT_GUARD else set()),
             kind="rtrade_legacy_quote",
             hours=normal_hours,
             cancelorders=True,
@@ -1828,7 +1834,7 @@ class TradingBot:
                         print(f"[{self.symbol}] Failed to fetch current price. Retrying in {WAIT_FOR_ORDER} seconds...")
                     else:
                         print(f"[{self.symbol}] Current price: {format_price_log(current_price)}")
-                        if not getattr(self, "_exit", None) and _trend_too_strong(self.symbol):
+                        if not self._exit and _trend_too_strong(self.symbol):
                             self._cancel_all_rtrade_open_orders()
                         else:
                             buy_result, sell_result = self._run_pair(executor, current_price)
@@ -1843,7 +1849,7 @@ class TradingBot:
                                 ratio_label = "PROFIT: Profit ratio" if filled_buy_price < filled_sell_price else "LOSS: Loss ratio"
                                 print(f"[{self.symbol}] {ratio_label} {filled_sell_price / filled_buy_price:.2f}")
                                 time.sleep(1)
-                            elif getattr(self, "_exit", None):
+                            elif self._exit:
                                 continue  # The entry filled after its exit leg had left the round: follow the exit now.
                             with self.lock:
                                 self.buy_filled = self.sell_filled = False
@@ -1854,7 +1860,7 @@ class TradingBot:
                     time.sleep(WAIT_FOR_ORDER)
                 except Exception as e:
                     print(f"[{self.symbol}] Unexpected error: {e}")
-                    if not getattr(self, "_exit", None):  # A lot waiting for its exit is kept and followed again.
+                    if not self._exit:  # A lot waiting for its exit is kept and followed again.
                         with self.lock:
                             self.buy_filled = self.sell_filled = False
                         self._cancel_all_rtrade_open_orders()
