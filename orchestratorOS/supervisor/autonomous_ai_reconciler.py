@@ -1074,6 +1074,11 @@ class AutonomousAIReconciler:
         )
         if trade_executed:
             executed = True
+        if spec.can_trade and str(scope).strip().lower() not in ("equities", "equity"):
+            try:
+                self.intent_gateway.record_position_stops(plan, getattr(sensors, "portfolio_summary", None), now_ts=now)
+            except Exception as stop_err:
+                logger.warning("[%s] Position stops unavailable: %s", topic_key, stop_err)
 
         raw_issues = list(plan.get("diagnosed_issues") or []) if (spec.can_self_heal and isinstance(plan.get("diagnosed_issues"), list)) else []
         if spec.can_self_heal:

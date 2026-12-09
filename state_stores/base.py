@@ -203,3 +203,15 @@ class StateStoreBase:
         if skip_if_unchanged:
             kwargs["skip_if_unchanged"] = True
         save_json_state(path, value, **kwargs)
+
+    @classmethod
+    def update_locked(cls, cachedb_dir: str, mutate: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        """Run ``mutate`` on this store's JSON dict under the generation lock and persist the result."""
+        path = cls.resolve_path(cachedb_dir)
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with cls.generation_lock(path):
+            loaded = cls.load_state_file(path, fail_closed=False)
+            state = dict(loaded) if isinstance(loaded, dict) else {}
+            mutate(state)
+            cls.save_state_file(path, state, sort_keys=True, skip_if_unchanged=True)
+            return state

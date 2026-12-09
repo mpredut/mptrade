@@ -1,6 +1,7 @@
 """Layer 2.5 dedicated package providing 1:1 symmetric typed owners for every critical ``mptrade`` state file."""
 from __future__ import annotations
 
+from .ai_position_stop_state import AiPositionStopStateStore
 from .assetguardian_state import AssetguardianStateStore
 from .auto_order_intents_state import AutoOrderIntentsStateStore
 from .base import StateFileSpec, StateStoreBase
@@ -44,6 +45,7 @@ from .venue_balances_state import (
 from .venue_fee_maintenance_state import VenueFeeMaintenanceStateStore
 
 __all__ = [
+    "AiPositionStopStateStore",
     "AssetguardianStateStore",
     "AutoOrderIntentsStateStore",
     "CRITICAL_STATE_SPECS",

@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from cachepaths import (
+    AI_POSITION_STOP_STATE_FILENAME,
     ASSETGUARDIAN_STATE_FILENAME,
     AUTO_ORDER_INTENTS_STATE_FILENAME,
     CACHE_FEE_SCHEDULE_FILENAME,
@@ -253,6 +254,13 @@ CRITICAL_STATE_SPECS: tuple[StateFileSpec, ...] = (
         const_name="MANUAL_BUY_ALERT_STATE_FILENAME",
         owner_module="state_stores/manual_buy_alert_state.py",
         store_class="ManualBuyAlertStateStore",
+        subdomain="orders",
+    ),
+    StateFileSpec(
+        filename=AI_POSITION_STOP_STATE_FILENAME,
+        const_name="AI_POSITION_STOP_STATE_FILENAME",
+        owner_module="state_stores/ai_position_stop_state.py",
+        store_class="AiPositionStopStateStore",
         subdomain="orders",
     ),
 )

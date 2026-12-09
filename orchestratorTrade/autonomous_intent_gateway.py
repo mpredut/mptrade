@@ -164,11 +164,13 @@ from providers.intent_state import (
     _intent_order_ids,
     append_intent_history,
     collect_known_ai_order_ids,
+    extract_hold_invalidation_levels,
     extract_intent_cancel_order_ids,
     extract_intent_side,
     parse_intent_gateway_config,
     parse_pos_epoch_s,
     resolve_hold_cancel_target,
+    symbols_match_intent_scope_and_quote,
     validate_and_build_intent_dict,
 )
 from providers.intent_state_store import (
@@ -179,6 +181,7 @@ from providers.intent_state_store import (
 )
 from providers.intent_telemetry import (
     TERMINAL_TRADE_PLAN_STATUSES,
+    evaluate_position_stop,
     extract_frozen_trade_plan_status,
 )
 from providers.order_id_context import (
@@ -199,6 +202,7 @@ from providers.portfolio_state_store import (
 from providers.quantity import clamp_notional_to_wallet_balance, resolve_assets
 from providers.venue_fee_maintenance import build_persisted_venue_fee_resolver, read_persisted_venue_fee_spec
 from state_io import cachedb_exists, read_json_dict
+from state_stores.ai_position_stop_state import AiPositionStopStateStore
 from state_stores.manual_buy_alert_state import ManualBuyAlertStateStore
 
 # Symmetric guard bypass set for autonomous AI orders across both BUY and SELL:
@@ -1236,6 +1240,51 @@ class AutonomousIntentGateway:
         if under_sale:
             ManualBuyAlertStateStore.update_locked(self.cache_dir, _email_due_alerts)
         return titles
+
+    def record_position_stops(
+        self, plan: Any, portfolio_summary: Any, *, now_ts: Optional[float] = None
+    ) -> Dict[str, Any]:
+        """Keep the first stop a HOLD names for each held position until that position's next BUY; returns the stop map.
+
+        ``evaluate_position_stop`` decides per position row of the snapshot the LLM turn was built from: a kept
+        stop stays, a stop whose position has bought since or is flat is dropped, and a position without one
+        takes the ``invalidation_px`` its HOLD names in ``plan`` when that is a venue profit margin under the
+        price. The map lives in ``ai_position_stop_state.json`` and ``summarize_position_stop_plans`` turns it
+        into the ``HELD`` plan lines of the next prompt. No order is placed or blocked here.
+        """
+        summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
+        named = extract_hold_invalidation_levels(plan)
+        held: List[Tuple[str, str, str, Mapping[str, Any]]] = []
+        for pos in summary.get("tradable_positions") or ():
+            if not isinstance(pos, Mapping):
+                continue
+            venue = normalize_venue_name(clean_scalar_str(pos.get("venue")) or "")
+            symbol = clean_scalar_str(pos.get("symbol")) or ""
+            if venue and symbol:
+                held.append((f"{venue}:{symbol}", venue, symbol, pos))
+
+        def _keep_first_named(stops: Dict[str, Any]) -> None:
+            for key, venue, symbol, pos in held:
+                named_px = next(
+                    (
+                        px
+                        for (n_venue, n_symbol), px in named.items()
+                        if symbols_match_intent_scope_and_quote(n_symbol, symbol, venue_a=n_venue, venue_b=venue)
+                    ),
+                    None,
+                )
+                prior = stops.get(key)
+                stop = evaluate_position_stop(
+                    pos, prior_stop=prior, named_px=named_px, margin_pct=get_margin_cfg(venue), now_ts=now_ts
+                )
+                if stop is None:
+                    if stops.pop(key, None) is not None:
+                        logger.info("[LLM TRADER] Position stop dropped: %s (flat or bought since)", key)
+                elif stop != prior:
+                    stops[key] = stop
+                    logger.info("[LLM TRADER] Position stop kept: %s invalidation=%s", key, stop["invalidation_px"])
+
+        return AiPositionStopStateStore.update_locked(self.cache_dir, _keep_first_named) if held else {}
 
     @staticmethod
     def _rollback_canceled_orders(

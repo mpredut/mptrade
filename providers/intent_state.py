@@ -663,28 +663,50 @@ def _intent_venue_symbol_side_key(
     )
 
 
+def _raw_trading_decisions(plan: Any) -> tuple[Any, ...]:
+    """The raw decision items of an LLM plan: the multi-coin list, then the single legacy decision."""
+    if not isinstance(plan, dict):
+        return ()
+    raw_multi = next(
+        (plan[k] for k in ("market_trading_decisions", "trading_decisions", "decisions") if isinstance(plan.get(k), list)),
+        (),
+    )
+    raw_single = plan.get("market_trading_decision")
+    return (*raw_multi, *([raw_single] if isinstance(raw_single, dict) and raw_single else ()))
+
+
+def _raw_decision_side(item: Mapping[str, Any]) -> str:
+    """BUY / SELL, or the upper-cased verb of a raw decision dict (HOLD when it names none)."""
+    raw_val = item.get("decision") or item.get("action") or item.get("side")
+    if isinstance(raw_val, bool) or raw_val is None:
+        return "HOLD"
+    return normalize_side(raw_val) or str(raw_val).strip().upper() or "HOLD"
+
+
+def extract_hold_invalidation_levels(plan: Any) -> dict[tuple[str, str], float]:
+    """Map ``(venue, symbol)`` to the stop (``invalidation_px``) each HOLD decision of an LLM plan names.
+
+    ``normalize_trading_decisions`` validates plan levels against a BUY/SELL side and drops them on a HOLD;
+    the stop a HOLD names for a held position is read here, from the raw plan.
+    """
+    levels: dict[tuple[str, str], float] = {}
+    for item in _raw_trading_decisions(plan):
+        if not isinstance(item, dict) or _raw_decision_side(item) != "HOLD":
+            continue
+        inv_px = extract_raw_intent_trade_plan_levels(item)[0]
+        sym = _clean_intent_symbol(item.get("symbol"))
+        if sym and isinstance(inv_px, float) and inv_px > 0.0:
+            levels.setdefault((normalize_venue_name(item.get("venue")) or "", sym), inv_px)
+    return levels
+
+
 def normalize_trading_decisions(plan: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract and deduplicate single or multi-coin trading decisions from Gemini's JSON plan."""
-    if not isinstance(plan, dict):
-        return []
-    raw_multi = None
-    for k in ("market_trading_decisions", "trading_decisions", "decisions"):
-        if isinstance(plan.get(k), list):
-            raw_multi = plan.get(k)
-            break
-    raw_single = plan.get("market_trading_decision")
     candidates: list[dict[str, Any]] = []
-    for item in (
-        *(raw_multi if isinstance(raw_multi, list) else ()),
-        *([raw_single] if isinstance(raw_single, dict) and raw_single else ()),
-    ):
+    for item in _raw_trading_decisions(plan):
         if isinstance(item, dict):
             d = dict(item)
-            raw_val = d.get("decision") or d.get("action") or d.get("side")
-            if isinstance(raw_val, bool) or raw_val is None:
-                raw_side = "HOLD"
-            else:
-                raw_side = normalize_side(raw_val) or str(raw_val).strip().upper() or "HOLD"
+            raw_side = _raw_decision_side(d)
             d["decision"] = raw_side
             raw_sym = d.get("symbol")
             clean_sym = _clean_intent_symbol(raw_sym)
@@ -1181,6 +1203,7 @@ __all__ = [
     "collect_known_ai_order_ids",
     "decision_has_cancel_directive",
     "eval_doc_was_actionable",
+    "extract_hold_invalidation_levels",
     "extract_intent_cancel_order_ids",
     "extract_intent_horizon_hours",
     "extract_intent_limit_price",
