@@ -86,7 +86,7 @@ EXIT = "EXIT"
 # quantity budget and the trend, flow and LLM guards would refuse or shrink it and leave part of the lot
 # without its exit. Venue filters, the account-cache permit and the balance check still apply.
 EXIT_BYPASS_GUARDS = frozenset({"all"})
-# Refusals of the market close that mean the lot is no longer there to sell.
+# Refusals that mean the wallet does not hold the lot (a balance read that fails gives the same reason).
 NOTHING_TO_SELL_REASONS = frozenset({"insufficient_funds", "balance_unavailable"})
 BUDGET_KEY = "vexecutor.fall_usd"
 FALL_PCT_KEY = "vexecutor.fall_pct"
@@ -283,7 +283,9 @@ def _submit_order(
     salt = "" if exit_seq is None else f":exit:{exit_seq}"
     cid = cid_prefix + hashlib.sha256(f"{owner}:{symbol}:{math.trunc(episode_ts)}{salt}".encode("utf-8")).hexdigest()[:28]
     pname = mkt.provider_name_for(symbol)
-    lifecycle = _lifecycle(symbol, plan["validity_sec"])
+    # The time an exit has left differs every cycle: its attempts share the lifecycle of the full exit
+    # validity, which audits a refusal that repeats once. The accepted order is reconciled on its own.
+    lifecycle = _lifecycle(symbol, plan["validity_sec"] if exit_seq is None else EXIT_VALIDITY_SECONDS)
     intent = lifecycle.new_intent(
         intent_id=cid, client_order_id=cid, symbol=symbol, side=side, requested_qty=qty,
         requested_price=price, kind=order_kind, metadata={kind.lower(): plan},
@@ -431,7 +433,7 @@ def _owe_exit(symbol: str, bid: dict, filled_qty: float, episode_ts: float, root
     if qty is not None and price is not None:
         root[_exit_key(symbol, episode_ts)] = {
             "episode_ts": episode_ts, "qty": qty, "price": price,
-            "deadline_ts": now_ts + EXIT_VALIDITY_SECONDS, "seq": 0,
+            "deadline_ts": now_ts + EXIT_VALIDITY_SECONDS, "seq": 0, "missing": 0,
         }
 
 
@@ -440,7 +442,9 @@ def _evaluate_exits(symbol: str, root: dict, path: str, now_ts: float) -> None:
 
     The SELL rests at the exit price and is put back when something cancels or refuses it. Once the
     validity of the exit is over, what is left is sold at the market, at a loss if that is where the price
-    is. A record ends when its order has filled, or when nothing sellable is left of the lot.
+    is. A record ends when its order has filled, when what is left can never pass the venue filters, or
+    when the wallet has not held the lot for ``VX_ORDER_MISSING_CONFIRMATIONS`` attempts in a row: someone
+    else sold it, and an exit kept open would later sell what another bot buys.
     """
     for key in [k for k in root if k.startswith(_state_key(symbol, EXIT) + ":")]:
         entry = root[key]
@@ -470,8 +474,12 @@ def _evaluate_exits(symbol: str, root: dict, path: str, now_ts: float) -> None:
             reason = result.intent.get("refusal_reason") or ""
             how = "at market, its validity is over" if overdue else f"@ {entry['price']:.8g}"
             _log_exit(symbol, f"exit SELL {qty:.8f} {how}: {result.outcome} {reason}", result.outcome, now_ts)
+            lot_missing = result.outcome == "refused" and reason in NOTHING_TO_SELL_REASONS
+            missing = entry["missing"] + 1 if lot_missing else 0
+            root[key] = {**root[key], "missing": missing}
+            VexecutorStateStore.save_state(root, path)
             if result.outcome != "refused" or not (
-                is_terminal_filter_refusal(reason) or (overdue and reason in NOTHING_TO_SELL_REASONS)
+                is_terminal_filter_refusal(reason) or missing >= ORDER_MISSING_CONFIRMATIONS
             ):
                 continue
         root.pop(key, None)

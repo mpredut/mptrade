@@ -1,4 +1,5 @@
 """VExecutor: the deep bid of a fall leg, the near-market entry of a rise leg, episode gating and observe-only patterns."""
+import copy
 from types import SimpleNamespace
 
 import numpy as np
@@ -94,6 +95,7 @@ class _Venue:
         self.falling = True
         self.spot = _AT_LAST_SAMPLE
         self.armed = {vsignal.FALL: (500.0, ANCHOR_PCT)}
+        self.saved = None  # The state as last written to disk.
 
     def place(self, symbol, side, price, qty, **kwargs):
         self.places.append({"symbol": symbol, "side": side, "price": price, "qty": qty, **kwargs})
@@ -123,9 +125,15 @@ class _Venue:
             np.array([100.0, 95.0 if self.falling else 99.0]),
         )
 
+    def save_state(self, root, path):
+        self.saved = copy.deepcopy(root)
+
     def step(self, root, seconds=60.0):
         self.now += seconds
+        before = copy.deepcopy(root)
         vx.evaluate_symbol("BTCUSDC", self.armed, ["BTCUSDC"], root, STATE, self.now)
+        # Every cycle reads the state back from disk: what a cycle changes it also has to save.
+        assert root == before or root == self.saved
 
 
 @pytest.fixture
@@ -138,7 +146,7 @@ def venue(monkeypatch):
             retry_on_lookup_error=False, max_age_seconds=validity_sec, clock=lambda: v.now,
         ),
     )
-    monkeypatch.setattr(vx.VexecutorStateStore, "save_state", lambda root, path: None)
+    monkeypatch.setattr(vx.VexecutorStateStore, "save_state", v.save_state)
     monkeypatch.setattr(vx, "_read_series", lambda symbol, symbols, now_ts: v.series())
     monkeypatch.setattr(vx.mkt, "place", v.place)
     monkeypatch.setattr(
@@ -326,15 +334,66 @@ def test_a_refused_exit_is_retried_and_ends_when_nothing_sellable_is_left(venue)
     assert len(venue.places) == 4
 
 
-def test_a_market_close_with_no_balance_left_ends_the_exit(venue):
+def test_an_exit_ends_once_the_wallet_has_not_held_the_lot_for_the_confirmations(venue):
+    """The AI stop-loss or another bot sold the lot: the exit is not kept open to sell what is bought later."""
     root = {}
     _fill_bid(venue, root)
-    venue.refuse_reason = "balance_unavailable"  # The lot was sold elsewhere while the exit rested.
-    venue.step(root, vx.EXIT_VALIDITY_SECONDS)
-    assert venue.cancelled == ["778"] and venue.places[-1]["kind"] == "VEXECUTOR_EXIT_CLOSE"
-    assert not _exit_records(root)
+    venue.status = OrderStatus("canceled", 0.0, 0.0, 0.0)  # Someone cancelled the resting exit and took the lot.
+    venue.refuse_reason = "balance_unavailable"
+    for _ in range(vx.ORDER_MISSING_CONFIRMATIONS - 1):
+        venue.step(root)
+        assert len(_exit_records(root)) == 1
     venue.step(root)
-    assert len(venue.places) == 3
+    assert not _exit_records(root)
+    attempts = len(venue.places)
+    venue.refuse_reason = None  # The wallet holds the asset again: it is another bot's.
+    venue.step(root)
+    assert len(venue.places) == attempts
+
+
+def test_one_balance_refusal_does_not_end_an_exit_before_or_after_its_validity(venue):
+    root = {}
+    _fill_bid(venue, root)
+    venue.status = OrderStatus("canceled", 0.0, 0.0, 0.0)
+    venue.refuse_reason = "insufficient_funds"  # One balance read that failed, or a balance not yet released.
+    venue.step(root)
+    venue.refuse_reason = None
+    venue.status = OrderStatus("open", 0.0, 0.0, 0.0)
+    venue.step(root)
+    ((key, record),) = _exit_records(root).items()
+    assert record["pending"]["order_id"] == "779" and record["missing"] == 0
+    # The same at the market close: the lot is closed by the attempt that follows the refused one.
+    venue.refuse_reason = "balance_unavailable"
+    venue.step(root, vx.EXIT_VALIDITY_SECONDS)
+    assert venue.cancelled == ["779"] and venue.places[-1]["kind"] == "VEXECUTOR_EXIT_CLOSE"
+    assert _exit_records(root)[key]["missing"] == 1
+    venue.refuse_reason = None
+    venue.step(root)
+    assert venue.places[-1]["kind"] == "VEXECUTOR_EXIT_CLOSE" and root[key]["pending"]["order_id"] == "780"
+
+
+def test_exit_attempts_share_one_lifecycle_so_a_refusal_that_repeats_is_audited_once(venue, monkeypatch):
+    """The time an exit has left differs every cycle; a lifecycle per remaining time would audit every attempt."""
+    events, lifecycles = [], {}
+
+    def lifecycle(symbol, validity_sec):
+        if validity_sec not in lifecycles:
+            lifecycles[validity_sec] = TrackedOrderLifecycle(
+                venue, provider_name="binance", missing_confirmations=vx.ORDER_MISSING_CONFIRMATIONS,
+                max_age_seconds=validity_sec, clock=lambda: venue.now,
+                audit=SimpleNamespace(record=lambda event, **fields: events.append((event, fields["side"]))),
+            )
+        return lifecycles[validity_sec]
+
+    monkeypatch.setattr(vx, "_lifecycle", lifecycle)
+    root = {}
+    _fill_bid(venue, root)
+    venue.status = OrderStatus("canceled", 0.0, 0.0, 0.0)
+    venue.refuse_reason = "account_cache_not_fresh"
+    for _ in range(4):
+        venue.step(root)
+    assert [p["side"] for p in venue.places].count("SELL") == 5 and len(_exit_records(root)) == 1
+    assert events.count(("submit_refused", "SELL")) == 1
 
 
 def test_a_bid_cancelled_after_a_partial_fill_exits_what_it_filled(venue):

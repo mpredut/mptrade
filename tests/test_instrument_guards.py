@@ -1509,7 +1509,10 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         now = time.time()
 
         def _record(episode_ts, deadline_ts, seq):
-            return {"episode_ts": episode_ts, "qty": 1.0, "price": 105.0, "deadline_ts": deadline_ts, "seq": seq}
+            return {
+                "episode_ts": episode_ts, "qty": 1.0, "price": 105.0, "deadline_ts": deadline_ts, "seq": seq,
+                "missing": 0,
+            }
 
         # Two filled bids of the instrument: one exit still rests, the other is past its validity.
         resting_key, close_key = vx._exit_key(SYMBOL, now - 3600.0), vx._exit_key(SYMBOL, now - 7200.0)
