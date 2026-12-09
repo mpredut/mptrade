@@ -1234,31 +1234,44 @@ def evaluate_position_stop(
     margin_pct: Any = None,
     now_ts: Optional[float] = None,
 ) -> Optional[dict[str, Any]]:
-    """The stop a held position carries now (``invalidation_px``, ``set_ts``, ``buy_ts_ms``), or None.
+    """The stop a held position carries now (``invalidation_px``, ``set_ts``, ``buy_ts_ms``, ``held_qty``), or None.
 
     A position the AI did not open has no trade plan, so its stop used to be chosen again every cycle and
     could follow the price down to the bid (ARBUSDC, 8 Dec 2026: 0.1035, 0.0995, 0.1028, 0.1026, then sold at
     the 24h low). The first ``invalidation_px`` a HOLD names for the position (``named_px``) is kept instead,
-    until the position's next BUY fill (``last_buy_ts_ms`` moves) or until it is flat; later names are ignored.
-    A row without a last BUY time (a failed fills read) is no evidence of a new BUY. A name counts only when it
-    is at least ``margin_pct`` (the venue profit margin) under the price: closer is noise, above the price it
-    is a typo.
+    and later names are ignored, until the position is flat or rebuilt: a BUY that adds more than the position
+    held, so the new lots outweigh the old ones. A smaller add keeps the stop and the record only follows the
+    position (``buy_ts_ms``, ``held_qty``): on 9 Dec 2026 a 73 USD tradeall add to a 985 USD ARB position had
+    let the stop be named again 90 minutes after the first. A row without a last BUY time or a quantity (a
+    failed read) is no evidence of a BUY. A name counts only when it is at least ``margin_pct`` (the venue
+    profit margin) under the price: closer is noise, above the price it is a typo.
     """
     if not isinstance(position, Mapping) or not _is_exitable_position(position):
         return None
     buy_ts_ms = safe_nonneg_int(position.get("last_buy_ts_ms"), default=0)
-    if (
-        isinstance(prior_stop, Mapping)
-        and safe_pos_float(prior_stop.get("invalidation_px"), default=None) is not None
-        and buy_ts_ms in (0, safe_nonneg_int(prior_stop.get("buy_ts_ms"), default=0))
-    ):
-        return dict(prior_stop)
+    held_qty = round(
+        (safe_pos_float(position.get("free_base"), default=0.0) or 0.0)
+        + (safe_pos_float(position.get("locked_base_qty"), default=0.0) or 0.0),
+        8,
+    )
+    if isinstance(prior_stop, Mapping) and safe_pos_float(prior_stop.get("invalidation_px"), default=None) is not None:
+        prior_buy_ts_ms = safe_nonneg_int(prior_stop.get("buy_ts_ms"), default=0)
+        prior_qty = safe_pos_float(prior_stop.get("held_qty"), default=None)
+        bought = buy_ts_ms not in (0, prior_buy_ts_ms)
+        # Rebuilt: the lots bought since outweigh what the stop last saw (a record without a quantity predates the rule).
+        if not (bought and (prior_qty is None or held_qty - prior_qty > prior_qty)):
+            return {**prior_stop, "buy_ts_ms": buy_ts_ms or prior_buy_ts_ms, "held_qty": held_qty or prior_qty}
     px = safe_pos_float(position.get("price"), default=None)
     named = safe_pos_float(named_px, default=None)
     margin = safe_pos_float(margin_pct, default=None)
     if px is None or named is None or margin is None or named > px * (1.0 - margin / 100.0):
         return None
-    return {"invalidation_px": named, "set_ts": round(resolve_now_ts(now_ts), 3), "buy_ts_ms": buy_ts_ms}
+    return {
+        "invalidation_px": named,
+        "set_ts": round(resolve_now_ts(now_ts), 3),
+        "buy_ts_ms": buy_ts_ms,
+        "held_qty": held_qty,
+    }
 
 
 def summarize_position_stop_plans(
@@ -1275,8 +1288,8 @@ def summarize_position_stop_plans(
 
     ``position_stops`` is the ``{"<venue>:<symbol>": stop}`` map of ``evaluate_position_stop``. A stop is judged
     like a filled plan's invalidation, from the moment it was named: with ``invalidation_close_min`` set only a
-    closed bar of that length beyond it flags the record INVALIDATED. A stop whose position has bought since
-    or is flat is skipped. The records join ``active_ai_trade_plans``, so the prompt line, the delta-gate wake
+    closed bar of that length beyond it flags the record INVALIDATED. A stop whose position is flat or was
+    rebuilt by a larger BUY is skipped. The records join ``active_ai_trade_plans``, so the prompt line, the delta-gate wake
     on a first INVALIDATED and the long-horizon chart read them as they read a plan.
     """
     if not isinstance(position_stops, Mapping) or not position_stops:

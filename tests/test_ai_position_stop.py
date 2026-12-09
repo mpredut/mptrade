@@ -1,4 +1,4 @@
-"""The first stop a HOLD names for a held position is kept until that position's next BUY and confirmed by a closed bar.
+"""The first stop a HOLD names for a held position is kept until a larger BUY rebuilds it and confirmed by a closed bar.
 
 A position the AI did not open (bot or operator lots) has no trade plan, so its stop used to be chosen again every
 cycle. The price path is the ARBUSDC sequence of 8 Dec 2026: the AI named 0.1035, 0.0995, 0.1028 and 0.1026 for
@@ -30,9 +30,11 @@ T_NAMED = T_1845 - 15.7 * 3600.0  # the HOLD of 03:03 EET that named 0.1035
 BUY1_MS = 1_796_644_955_000  # the operator's fill of 7 Dec 14:02 EET
 BUY2_MS = 1_796_731_885_000  # the tradeall fill of 8 Dec 14:11 EET
 KEY = "binance:ARBUSDC"
+HELD_QTY = 51_661.0  # the ARB the four lots of 7-8 Dec added up to
+ADD_QTY = 721.9  # the tradeall add of 9 Dec 05:50 EET to a 9,662 ARB position: 7% of it
 HELD_LEGEND = (
     "  * Active AI Trade Plans (Persistent Exit/Invalidation Memory; `HELD` = position without a plan of yours, "
-    "with the first `invalidation_px` your HOLD named for it (kept until its next BUY)):"
+    "with the first `invalidation_px` your HOLD named for it (kept until a BUY larger than the position)):"
 )
 
 
@@ -41,8 +43,9 @@ def _position(price, **overrides):
         "venue": "binance",
         "symbol": "ARBUSDC",
         "price": price,
-        "value_usd": round(51_661.0 * price, 2),
-        "effective_max_sell_usd": round(51_661.0 * price, 2),
+        "free_base": HELD_QTY,
+        "value_usd": round(HELD_QTY * price, 2),
+        "effective_max_sell_usd": round(HELD_QTY * price, 2),
         "last_buy_px": 0.1061,
         "last_buy_ts_ms": BUY1_MS,
     }
@@ -51,7 +54,7 @@ def _position(price, **overrides):
 
 
 def _stop(px=0.1035, **overrides):
-    return {"invalidation_px": px, "set_ts": T_NAMED, "buy_ts_ms": BUY1_MS, **overrides}
+    return {"invalidation_px": px, "set_ts": T_NAMED, "buy_ts_ms": BUY1_MS, "held_qty": HELD_QTY, **overrides}
 
 
 def _bar(end_offset_s: float, close: float, high: float, low: float) -> list:
@@ -75,31 +78,61 @@ def _hold(symbol="ARBUSDC", venue="binance", **fields):
     return {"decision": "HOLD", "symbol": symbol, "venue": venue, "confidence": 0.85, **fields}
 
 
-def test_the_first_named_stop_is_kept_until_the_next_buy():
+def test_the_first_named_stop_is_kept_until_a_larger_buy_rebuilds_the_position():
     pos = _position(0.1060)
     assert evaluate_position_stop(pos, margin_pct=MARGIN_PCT) is None
     first = evaluate_position_stop(pos, named_px=0.1035, margin_pct=MARGIN_PCT, now_ts=T_NAMED)
-    assert first == {"invalidation_px": 0.1035, "set_ts": T_NAMED, "buy_ts_ms": BUY1_MS}
+    assert first == {"invalidation_px": 0.1035, "set_ts": T_NAMED, "buy_ts_ms": BUY1_MS, "held_qty": HELD_QTY}
 
     # The later names of that day leave it alone, lower or higher, while the price falls towards it.
     for later, price in ((0.0995, 0.1036), (0.1028, 0.1033), (0.1026, 0.1029), (None, 0.1025)):
         kept = evaluate_position_stop(_position(price), prior_stop=first, named_px=later, margin_pct=MARGIN_PCT)
         assert kept == first and kept is not first
 
-    # A BUY fill after it (any buyer) ends it; the HOLD of that cycle names the next one.
-    bought = _position(0.1071, last_buy_px=0.107132, last_buy_ts_ms=BUY2_MS)
-    assert evaluate_position_stop(bought, prior_stop=first, margin_pct=MARGIN_PCT) is None
-    renamed = evaluate_position_stop(bought, prior_stop=first, named_px=0.0995, margin_pct=MARGIN_PCT, now_ts=T_1845)
-    assert renamed == {"invalidation_px": 0.0995, "set_ts": T_1845, "buy_ts_ms": BUY2_MS}
+    # A smaller add keeps the stop: the record follows the position, the level and its age stay.
+    added = _position(0.1015, free_base=HELD_QTY + ADD_QTY, last_buy_px=0.1015, last_buy_ts_ms=BUY2_MS)
+    through_add = evaluate_position_stop(added, prior_stop=first, named_px=0.0990, margin_pct=MARGIN_PCT, now_ts=T_1845)
+    assert through_add == {**first, "buy_ts_ms": BUY2_MS, "held_qty": HELD_QTY + ADD_QTY}
+    # So does a sale, and an add as large as what is held (it does not outweigh it).
+    sold = _position(0.1040, free_base=30_000.0, last_buy_ts_ms=BUY2_MS)
+    after_sale = evaluate_position_stop(sold, prior_stop=through_add, named_px=0.0990, margin_pct=MARGIN_PCT)
+    assert after_sale == {**first, "buy_ts_ms": BUY2_MS, "held_qty": 30_000.0}
+    doubled = _position(0.1040, free_base=40_000.0, locked_base_qty=20_000.0, last_buy_ts_ms=BUY2_MS + 60_000)
+    assert evaluate_position_stop(doubled, prior_stop=after_sale, margin_pct=MARGIN_PCT) == {
+        **first,
+        "buy_ts_ms": BUY2_MS + 60_000,
+        "held_qty": 60_000.0,
+    }
 
-    # A row that lost its last BUY time (a failed fills read) keeps the stop.
+    # A BUY that adds more than the position held rebuilds it: the stop ends and the HOLD of that cycle names the next.
+    rebuilt = _position(0.1071, free_base=60_000.5, last_buy_px=0.107132, last_buy_ts_ms=BUY2_MS + 60_000)
+    assert evaluate_position_stop(rebuilt, prior_stop=after_sale, margin_pct=MARGIN_PCT) is None
+    renamed = evaluate_position_stop(rebuilt, prior_stop=after_sale, named_px=0.0995, margin_pct=MARGIN_PCT, now_ts=T_1845)
+    assert renamed == {"invalidation_px": 0.0995, "set_ts": T_1845, "buy_ts_ms": BUY2_MS + 60_000, "held_qty": 60_000.5}
+    # The same quantity without a newer BUY (a transfer in, a late balance read) rebuilds nothing.
+    assert evaluate_position_stop({**rebuilt, "last_buy_ts_ms": BUY2_MS}, prior_stop=after_sale, margin_pct=MARGIN_PCT) == {
+        **after_sale,
+        "held_qty": 60_000.5,
+    }
+
+    # A record written before the quantity was tracked takes it on its first pass; a BUY before that ends it.
+    legacy = {"invalidation_px": 0.1035, "set_ts": T_NAMED, "buy_ts_ms": BUY1_MS}
+    assert evaluate_position_stop(pos, prior_stop=legacy, margin_pct=MARGIN_PCT) == first
+    assert evaluate_position_stop(added, prior_stop=legacy, margin_pct=MARGIN_PCT) is None
+
+    # A row that lost its last BUY time or its quantities (a failed read) keeps the stop as it was.
     no_fills = {k: v for k, v in _position(0.1036).items() if k != "last_buy_ts_ms"}
     assert evaluate_position_stop(no_fills, prior_stop=first, named_px=0.0995, margin_pct=MARGIN_PCT) == first
+    no_qty = {k: v for k, v in added.items() if k != "free_base"}
+    assert evaluate_position_stop(no_qty, prior_stop=first, margin_pct=MARGIN_PCT) == {**first, "buy_ts_ms": BUY2_MS}
 
-    # A flat or dust position carries no stop.
-    dust = _position(0.1029, value_usd=2.96, effective_max_sell_usd=0.0)
+    # A flat or dust position carries no stop; inventory locked in resting SELL orders is still a position.
+    dust = _position(0.1029, free_base=28.74511, value_usd=2.96, effective_max_sell_usd=0.0)
     assert evaluate_position_stop(dust, prior_stop=first, named_px=0.0995, margin_pct=MARGIN_PCT) is None
-    locked = _position(0.1029, value_usd=0.0, effective_max_sell_usd=0.0, locked_base_usd=5300.0, replace_max_sell_usd=5300.0)
+    locked = _position(
+        0.1029, free_base=0.0, locked_base_qty=HELD_QTY, value_usd=0.0, effective_max_sell_usd=0.0,
+        locked_base_usd=5300.0, replace_max_sell_usd=5300.0,
+    )
     assert evaluate_position_stop(locked, prior_stop=first, margin_pct=MARGIN_PCT) == first
     assert evaluate_position_stop(None, prior_stop=first, margin_pct=MARGIN_PCT) is None
 
@@ -222,7 +255,7 @@ def test_the_kept_stop_is_a_plan_line_confirmed_by_the_closed_bar():
     assert has_active_ai_trade_ownership({"active_ai_trade_plans": hit}) == (False, "")
 
 
-def test_the_stop_line_yields_to_a_filled_ai_plan_scope_and_a_newer_buy():
+def test_the_stop_line_yields_to_a_filled_ai_plan_scope_and_a_larger_buy():
     now = T_1845 + 20.0
     assert len(_records(BARS[:1], 0.1037, now)) == 1
     ai_plan = {"venue": "binance", "symbol": "ARBUSDC", "side": "BUY", "order_state": "FILLED", "status": "ACTIVE"}
@@ -233,7 +266,10 @@ def test_the_stop_line_yields_to_a_filled_ai_plan_scope_and_a_newer_buy():
     assert len(_records(BARS[:1], 0.1037, now, active_plans=[resting, other, "junk"])) == 1
 
     assert _records(BARS[:1], 0.1037, now, scope="equities") == []
-    assert _records(BARS[:1], 0.1037, now, positions=[_position(0.1037, last_buy_ts_ms=BUY2_MS)]) == []
+    smaller_add = _position(0.1037, free_base=HELD_QTY + ADD_QTY, last_buy_ts_ms=BUY2_MS)
+    assert [r["invalidation_px"] for r in _records(BARS[:1], 0.1037, now, positions=[smaller_add])] == [0.1035]
+    larger_buy = _position(0.1037, free_base=HELD_QTY * 2 + 1.0, last_buy_ts_ms=BUY2_MS)
+    assert _records(BARS[:1], 0.1037, now, positions=[larger_buy]) == []
     assert _records(BARS[:1], 0.1037, now, positions=[_position(0.1037, value_usd=2.96, effective_max_sell_usd=0.0)]) == []
     assert _records(BARS[:1], 0.1037, now, positions=[_position(0.1037, symbol="TAOUSDC")]) == []
     for empty in (None, {}, [], "stops"):
@@ -283,7 +319,7 @@ def test_gateway_keeps_the_first_stop_across_cycles(gateway):
     # No HOLD names a level: nothing is kept.
     assert gateway.record_position_stops(_plan(_hold()), _summary(0.1060), now_ts=T_NAMED - 600.0) == {}
     # 00:18 and 03:03 EET: 0.1035. BTC has no HOLD level of its own and takes none from ARB.
-    first = {KEY: {"invalidation_px": 0.1035, "set_ts": T_NAMED, "buy_ts_ms": BUY1_MS}}
+    first = {KEY: {"invalidation_px": 0.1035, "set_ts": T_NAMED, "buy_ts_ms": BUY1_MS, "held_qty": HELD_QTY}}
     assert gateway.record_position_stops(_plan(_hold(invalidation_px=0.1035)), _summary(0.1060), now_ts=T_NAMED) == first
     # 17:25, 18:49, 18:58 EET: the stop the AI names moves, the kept one does not; neither does a SELL or a silent cycle.
     for dec in (
@@ -299,13 +335,27 @@ def test_gateway_keeps_the_first_stop_across_cycles(gateway):
     assert gateway.record_position_stops(_plan(), None, now_ts=T_1845) == {}
     assert _saved(gateway) == first
 
-    # tradeall buys again: the old stop ends and the HOLD of that cycle names the position's next one.
-    bought = _summary(0.1071, last_buy_px=0.107132, last_buy_ts_ms=BUY2_MS)
-    assert gateway.record_position_stops(_plan(_hold()), bought, now_ts=T_1845) == {}
-    second = {KEY: {"invalidation_px": 0.0995, "set_ts": T_1845 + 360.0, "buy_ts_ms": BUY2_MS}}
-    assert gateway.record_position_stops(_plan(_hold(invalidation_px=0.0995)), bought, now_ts=T_1845 + 360.0) == second
+    # tradeall adds 7% to the position: the stop stays, whatever the HOLD of that cycle names (9 Dec, 05:50 EET).
+    added = _summary(0.1015, free_base=HELD_QTY + ADD_QTY, last_buy_px=0.1015, last_buy_ts_ms=BUY2_MS)
+    through_add = {KEY: {**first[KEY], "buy_ts_ms": BUY2_MS, "held_qty": HELD_QTY + ADD_QTY}}
+    with patch("orchestratorTrade.autonomous_intent_gateway.logger") as log:
+        assert gateway.record_position_stops(_plan(_hold(invalidation_px=0.0990)), added, now_ts=T_1845) == through_add
+    assert [c.args[0] for c in log.info.call_args_list] == [
+        "[LLM TRADER] Position stop held through a smaller BUY: %s invalidation=%s"
+    ]
+    # A sale only moves the quantity the record remembers, without a log line.
+    sold = _summary(0.1040, free_base=30_000.0, last_buy_px=0.1015, last_buy_ts_ms=BUY2_MS)
+    with patch("orchestratorTrade.autonomous_intent_gateway.logger") as log:
+        assert gateway.record_position_stops(_plan(_hold()), sold, now_ts=T_1845)[KEY]["held_qty"] == 30_000.0
+    assert log.info.call_args_list == []
+
+    # A BUY larger than what is held rebuilds the position: the old stop ends and the HOLD names the next one.
+    rebuilt = _summary(0.1071, free_base=70_000.0, last_buy_px=0.107132, last_buy_ts_ms=BUY2_MS + 60_000)
+    assert gateway.record_position_stops(_plan(_hold()), rebuilt, now_ts=T_1845) == {}
+    second = {KEY: {"invalidation_px": 0.0995, "set_ts": T_1845 + 360.0, "buy_ts_ms": BUY2_MS + 60_000, "held_qty": 70_000.0}}
+    assert gateway.record_position_stops(_plan(_hold(invalidation_px=0.0995)), rebuilt, now_ts=T_1845 + 360.0) == second
     # The position is sold: the stop goes with it.
-    flat = _summary(0.1029, value_usd=2.96, effective_max_sell_usd=0.0, last_buy_px=0.107132, last_buy_ts_ms=BUY2_MS)
+    flat = _summary(0.1029, free_base=28.7, value_usd=2.96, effective_max_sell_usd=0.0, last_buy_ts_ms=BUY2_MS + 60_000)
     assert gateway.record_position_stops(_plan(_hold(invalidation_px=0.0904)), flat, now_ts=T_1845 + 2400.0) == {}
     assert _saved(gateway) == {}
 

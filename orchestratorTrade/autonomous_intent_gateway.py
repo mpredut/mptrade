@@ -1244,12 +1244,12 @@ class AutonomousIntentGateway:
     def record_position_stops(
         self, plan: Any, portfolio_summary: Any, *, now_ts: Optional[float] = None
     ) -> Dict[str, Any]:
-        """Keep the first stop a HOLD names for each held position until that position's next BUY; returns the stop map.
+        """Keep the first stop a HOLD names for each held position until a larger BUY rebuilds it; returns the stop map.
 
         ``evaluate_position_stop`` decides per position row of the snapshot the LLM turn was built from: a kept
-        stop stays, a stop whose position has bought since or is flat is dropped, and a position without one
-        takes the ``invalidation_px`` its HOLD names in ``plan`` when that is a venue profit margin under the
-        price. The map lives in ``ai_position_stop_state.json`` and ``summarize_position_stop_plans`` turns it
+        stop stays and follows the position through sales and smaller adds, a stop whose position is flat or
+        was rebuilt by a BUY larger than what it held is dropped, and a position without one takes the
+        ``invalidation_px`` its HOLD names in ``plan`` when that is a venue profit margin under the price. The map lives in ``ai_position_stop_state.json`` and ``summarize_position_stop_plans`` turns it
         into the ``HELD`` plan lines of the next prompt. No order is placed or blocked here.
         """
         summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
@@ -1279,10 +1279,17 @@ class AutonomousIntentGateway:
                 )
                 if stop is None:
                     if stops.pop(key, None) is not None:
-                        logger.info("[LLM TRADER] Position stop dropped: %s (flat or bought since)", key)
-                elif stop != prior:
-                    stops[key] = stop
+                        logger.info("[LLM TRADER] Position stop dropped: %s (flat or rebuilt by a larger BUY)", key)
+                    continue
+                stops[key] = stop
+                if not isinstance(prior, Mapping) or prior.get("set_ts") != stop["set_ts"]:
                     logger.info("[LLM TRADER] Position stop kept: %s invalidation=%s", key, stop["invalidation_px"])
+                elif prior.get("buy_ts_ms") != stop["buy_ts_ms"]:
+                    logger.info(
+                        "[LLM TRADER] Position stop held through a smaller BUY: %s invalidation=%s",
+                        key,
+                        stop["invalidation_px"],
+                    )
 
         return AiPositionStopStateStore.update_locked(self.cache_dir, _keep_first_named) if held else {}
 

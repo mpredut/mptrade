@@ -3042,7 +3042,7 @@ def _format_portfolio_section(
         # A HELD record is the stop kept on a position that has no plan (see summarize_position_stop_plans).
         held_lbl = (
             "; `HELD` = position without a plan of yours, with the first `invalidation_px` your HOLD named for it "
-            "(kept until its next BUY)"
+            "(kept until a BUY larger than the position)"
             if any(str(pl.get("order_state") or "").strip().upper() == "HELD" for pl in unlinked_plans)
             else ""
         )
