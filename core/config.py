@@ -503,7 +503,7 @@ def load_ini_config(
     inline_comments: bool = True,
     preserve_case: bool = False,
 ) -> configparser.ConfigParser:
-    """Load and cache an INI ``.conf`` file by ``(mtime_ns, size)`` using ``ConfigParser(interpolation=None)``."""
+    """Load and cache an INI ``.conf`` file by ``(mtime_ns, size, inode)`` using ``ConfigParser(interpolation=None)``."""
     if isinstance(path, bool) or not isinstance(path, (str, os.PathLike)) or not str(path).strip():
         raise ValueError(f"Invalid INI configuration path: {path!r}")
     abs_path = os.path.abspath(os.fspath(path))
@@ -512,7 +512,7 @@ def load_ini_config(
             raise FileNotFoundError(f"Missing mandatory configuration file: {path}")
         return empty_ini_config(inline_comments=inline_comments, preserve_case=preserve_case)
     st = os.stat(abs_path)
-    sig = (st.st_mtime_ns, st.st_size, bool(inline_comments), bool(preserve_case))
+    sig = (st.st_mtime_ns, st.st_size, st.st_ino, bool(inline_comments), bool(preserve_case))
     with _INI_CONFIG_LOCK:
         cached = _INI_CONFIG_CACHE.get(abs_path)
         if cached is not None and cached[0] == sig:

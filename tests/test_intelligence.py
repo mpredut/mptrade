@@ -315,6 +315,7 @@ from rtrade_pair_store import RTradePairStore
 from cachetrend import KalmanStateTracker
 from state_io import (
     atomic_snapshot_file,
+    atomic_write_text,
     read_json_dict_recovering as read_json_cached,
     read_json_recovering,
     save_json_state,
@@ -3660,6 +3661,13 @@ def test_iter71_dotenv_strict_ini_cache_memo_and_sibling_sync(tmp_path):
     cp_raw = botcore.load_ini_config(ini_file, inline_comments=False)
     assert cp_inline.get("sec", "url") == "https://example.com/a;b"
     assert cp_raw.get("sec", "url") == "https://example.com/a;b # comment"
+    # ... and sees an atomic rewrite of the same size inside the same mtime tick (the inode is part of the signature)
+    first_stat = ini_file.stat()
+    assert botcore.load_ini_config(ini_file, inline_comments=True).get("sec", "url") == "https://example.com/a;b"
+    atomic_write_text(str(ini_file), "[sec]\nurl = https://example.com/c;d # comment\n")
+    os.utime(ini_file, ns=(first_stat.st_atime_ns, first_stat.st_mtime_ns))
+    assert ini_file.stat().st_size == first_stat.st_size
+    assert botcore.load_ini_config(ini_file, inline_comments=True).get("sec", "url") == "https://example.com/c;d"
 
     # 4. _extract_sorted_ts_px and compute_24h_price_metrics handle unhashable/malformed boundary elements safely
     series_with_malformed = [
