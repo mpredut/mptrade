@@ -213,6 +213,13 @@ def _old_exposed_checkpoint(pair_id):
 
 
 class RTradeThreadingTest(TempDirTestCase):
+    def setUp(self):
+        super().setUp()
+        # The pair tests below drive two entry legs; the live profile (BUY-first only) has its own tests.
+        directions = patch.object(rtrade, "RTRADE_PAIR_DIRECTIONS", ("BUY", "SELL"))
+        directions.start()
+        self.addCleanup(directions.stop)
+
     def _pair_store(self, subdir: str = "rtrade-store") -> tuple[str, RTradePairStore]:
         root = os.path.join(self.tmp, subdir)
         os.makedirs(root, exist_ok=True)
@@ -1288,21 +1295,33 @@ class RTradeThreadingTest(TempDirTestCase):
         self.assertAlmostEqual(placed_orders[2][2], 40.0, places=6)
 
     def test_startup_reconcile_from_cache_resumes_one_sided_or_cancels_pair(self):
-        # Case 1: Only SELL open on reboot -> BUY had filled; resume buy_filled=True & cancel stale SELL
+        # Case 1: Only SELL open on reboot -> BUY had filled; the resting exit is adopted, not cancelled
         bot = _bot()
+        resting = {"price": 103.5, "origQty": 2.5, "timestamp": 1_000.0, "clientOrderId": "RT_sell"}
         with patch.object(
             rtrade.api,
             "get_open_orders",
-            side_effect=lambda side, sym, allowed_owners=None: (
-                {} if side == "BUY" else {501: {"price": 103.5, "clientOrderId": "RT_sell"}}
-            ),
-        ), patch.object(rtrade.mkt, "latest_fill_price", return_value=97.25), \
+            side_effect=lambda side, sym, allowed_owners=None: {} if side == "BUY" else {501: resting},
+        ), patch.object(rtrade, "RTRADE_FOLLOWUP_OFFSET_PCT", 0.005), \
              patch.object(rtrade.api, "cancel_open_orders") as mock_cancel:
             bot._reconcile_startup_from_cache()
         self.assertTrue(bot.is_buy_filled)
         self.assertFalse(bot.is_sell_filled)
-        self.assertEqual(bot.filled_buy_price, 97.25)
-        mock_cancel.assert_called_once_with("SELL", "TAOUSDC", allowed_owners={"rtrade"})
+        self.assertEqual(bot.filled_buy_price, round(103.5 / 1.005, 4))
+        self.assertEqual(bot._exit, {"order_id": 501, "qty": 2.5, "price": 103.5, "entry_ts": 1_000.0})
+        mock_cancel.assert_not_called()
+
+        # Case 1b: BUY-first only -> a lone open BUY cannot be an exit; it is a leftover entry quote
+        bot1b = _bot()
+        with patch.object(rtrade, "RTRADE_PAIR_DIRECTIONS", ("BUY",)), patch.object(
+            rtrade.api,
+            "get_open_orders",
+            side_effect=lambda side, sym, allowed_owners=None: {502: dict(resting)} if side == "BUY" else {},
+        ), patch.object(rtrade.api, "cancel_open_orders") as mock_cancel1b:
+            bot1b._reconcile_startup_from_cache()
+        self.assertFalse(bot1b.is_sell_filled)
+        self.assertIsNone(getattr(bot1b, "_exit", None))
+        self.assertEqual(mock_cancel1b.call_count, 2)
 
         # Case 2: Both BUY and SELL open on reboot -> cancel both, neither side marked filled
         bot2 = _bot()
@@ -1353,13 +1372,125 @@ class RTradeThreadingTest(TempDirTestCase):
              patch.object(inst_mod.order_guard, "profit_guard", side_effect=AssertionError("Stage 3 profit_guard must not run after early abort")) as pg_mock, \
              patch.object(rtrade.mkt, "place", side_effect=lambda sym, side, px, qty, **kw: instrument.place(side, px, qty, **kw)):
             res = bot._place_legacy_side_order(
-                "SELL", False, lambda: False, 250.0, 1.0,
-                0.0064, 1, 5.0, 5.0, None, outcome_ctx,
+                "SELL", False, lambda: False, 250.0, 1.0, 5.0, None, outcome_ctx,
             )
 
         self.assertIsNone(res)
         self.assertEqual(outcome_ctx.get("reason"), "aborted_by_caller")
         pg_mock.assert_not_called()
+
+    def test_buy_first_round_quotes_no_sell_and_follows_the_exit_until_it_fills(self):
+        bot = _bot()
+        places = []
+        price = [100.0]
+
+        def fake_place(symbol, side, px, qty, **kwargs):
+            places.append((side, px, qty, kwargs.get("kind"), kwargs.get("force")))
+            price[0] = 99.4  # The market is still under the fill when the exit is priced.
+            return {"orderId": len(places), "price": str(px)}
+
+        statuses = [
+            OrderStatus("closed", 40.0, 3974.4, 0.1),  # The venue placed and filled 40 of the 100 asked for.
+            OrderStatus("open", 0.0, 0.0, 0.0),
+            OrderStatus("closed", 40.0, 3994.27, 0.1),
+        ]
+        with patch.object(rtrade, "RTRADE_PAIR_DIRECTIONS", ("BUY",)), \
+             patch.object(rtrade, "RTRADE_FOLLOWUP_OFFSET_PCT", 0.005), \
+             patch.object(rtrade.api, "get_current_price", side_effect=lambda _sym: price[0]), \
+             patch.object(rtrade.mkt, "place", side_effect=fake_place), \
+             patch.object(rtrade, "_order_fully_filled", return_value=True), \
+             patch.object(rtrade, "_followup_force", return_value=False), \
+             patch.object(rtrade.mkt, "order_status", side_effect=statuses), \
+             patch.object(rtrade.time, "sleep", return_value=None):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                buy_res, sell_res = bot._run_pair(executor, 100.0)
+
+        # One entry quote 0.64% under the price, then the exit 0.5% over the fill for what was filled; the
+        # SELL leg quoted nothing of its own.
+        self.assertEqual(places, [
+            ("BUY", 99.36, 100.0, "rtrade_legacy_quote", False),
+            ("SELL", 99.8568, 40.0, "rtrade_followup", False),
+        ])
+        self.assertEqual((buy_res, sell_res), (99.36, 99.8568))
+        self.assertIsNone(bot._exit)
+
+    def test_follow_exit_puts_a_cancelled_exit_back_and_closes_at_market_after_the_time_limit(self):
+        bot = _bot()
+        bot._exit = {"order_id": 7, "qty": 10.0, "price": 100.5, "entry_ts": 1_000.0}
+        places = []
+
+        def fake_place(symbol, side, price, qty, **kwargs):
+            places.append((side, price, qty, kwargs.get("force")))
+            return {"orderId": 7 + len(places)}
+
+        now = [1_100.0]
+        sleeps = []
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            if len(sleeps) == 2:  # The second wait runs past the time limit.
+                now[0] = 1_000.0 + 12 * 3600.0
+
+        with patch.object(rtrade, "RTRADE_FOLLOWUP_HOURS", 12), \
+             patch.object(rtrade.time, "time", side_effect=lambda: now[0]), \
+             patch.object(rtrade.time, "sleep", side_effect=fake_sleep), \
+             patch.object(rtrade.api, "get_current_price", return_value=97.0), \
+             patch.object(rtrade.mkt, "place", side_effect=fake_place), \
+             patch.object(rtrade.mkt, "order_status",
+                          side_effect=[OrderStatus("canceled", 4.0, 402.0, 0.0), OrderStatus("open", 0.0, 0.0, 0.0)]), \
+             patch.object(rtrade, "_cancel_order_confirmed",
+                          return_value=OrderStatus("canceled", 1.0, 100.5, 0.0)) as cancel:
+            result = bot._follow_exit("SELL", bot.mark_sell_filled)
+
+        # Someone cancelled the exit after 4 of 10 filled: the other 6 go back at the same price. When the
+        # 12 hours are over the order is cancelled (1 more had filled) and the last 5 are sold at market.
+        self.assertEqual(places, [("SELL", 100.5, 6.0, False), ("SELL", 97.0, 5.0, True)])
+        cancel.assert_called_once_with("TAOUSDC", "8")
+        self.assertEqual(result, 97.0)
+        self.assertTrue(bot.is_sell_filled)
+        self.assertIsNone(bot._exit)
+
+    def test_follow_exit_retries_a_refused_exit_and_leaves_the_lot_only_after_the_time_limit(self):
+        bot = _bot()
+        bot._exit = {"order_id": None, "qty": 10.0, "price": 100.5, "entry_ts": 1_000.0}
+        now = [1_100.0]
+        sleeps = []
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            now[0] = 1_000.0 + 12 * 3600.0
+
+        with patch.object(rtrade, "RTRADE_FOLLOWUP_HOURS", 12), \
+             patch.object(rtrade, "RTRADE_MAX_FAILURES", 2), \
+             patch.object(rtrade.time, "time", side_effect=lambda: now[0]), \
+             patch.object(rtrade.time, "sleep", side_effect=fake_sleep), \
+             patch.object(rtrade.api, "get_current_price", return_value=97.0), \
+             patch.object(rtrade.mkt, "place", return_value=None) as place:
+            self.assertIsNone(bot._follow_exit("SELL", bot.mark_sell_filled))
+
+        # Before the limit a refusal only waits and tries again; past it, three refused market closes end it.
+        self.assertEqual([call.kwargs["force"] for call in place.call_args_list], [False, True, True, True])
+        self.assertEqual(set(place.call_args_list[0].kwargs["bypass_guards"]), {"G_PROF", "GLLM1"})
+        self.assertEqual(set(place.call_args_list[1].kwargs["bypass_guards"]), {"all"})
+        self.assertEqual(sleeps, [rtrade.RTRADE_PLACE_FAILURE_BACKOFF_SEC] * 3)
+        self.assertFalse(bot.is_sell_filled)
+        self.assertIsNone(bot._exit)
+
+    def test_run_keeps_a_pending_exit_through_a_strong_trend_and_an_error(self):
+        bot = _bot()
+        bot._exit = {"order_id": 7, "qty": 10.0, "price": 100.5, "entry_ts": 1_000.0}
+        bot.buy_filled = True
+        with patch.object(rtrade.api, "get_current_price", return_value=100.0), \
+             patch.object(rtrade, "_trend_too_strong", return_value=True) as trend, \
+             patch.object(bot, "_run_pair", side_effect=[RuntimeError("boom"), SystemExit]) as run_pair, \
+             patch.object(rtrade.api, "cancel_open_orders") as mock_cancel, \
+             patch.object(rtrade.time, "sleep"):
+            with self.assertRaises(SystemExit):
+                bot.run()
+        trend.assert_not_called()
+        self.assertEqual(run_pair.call_count, 2)
+        mock_cancel.assert_not_called()
+        self.assertTrue(bot.is_buy_filled)
 
 
 # ---------------------------------------------------------------------------

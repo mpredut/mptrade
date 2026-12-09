@@ -65,19 +65,13 @@ DEFAULTS = [
     (mt, "MT_NOTIFY_ONLY", True),
     (mt, "TP_REFERENCE", "last"),
     (rt, "WAIT_FOR_ORDER", 32),
-    (rt, "MIN_adjustment_percent", 0.002),
     (rt, "RTRADE_NOTIONAL_USDC", 500),
     (rt, "DEFAULT_ADJUSTMENT_PERCENT", _RT_ADJ),
     (rt, "RTRADE_INITIAL_SPREAD_PCT", 0.1),
-    (rt, "RTRADE_BUY_DECAY_PCT", 0.005),
-    (rt, "RTRADE_SELL_DECAY_PCT", 0.01),
-    (rt, "RTRADE_BUY_DESPERATE_HOURS_BASE", 0.3),
-    (rt, "RTRADE_SELL_DESPERATE_HOURS_BASE", 0.23),
-    (rt, "RTRADE_DESPERATE_SAFEBACK_SEC", 1 * 3600 + 60),
     (rt, "RTRADE_BUY_NORMAL_HOURS", 16),
     (rt, "RTRADE_SELL_NORMAL_HOURS", 12),
-    (rt, "RTRADE_FOLLOWUP_OFFSET_PCT", 0.01),
-    (rt, "RTRADE_FOLLOWUP_HOURS", 2.7),
+    (rt, "RTRADE_FOLLOWUP_OFFSET_PCT", 0.005),
+    (rt, "RTRADE_FOLLOWUP_HOURS", 12),
     (rt, "RTRADE_BAD_DAY_TOLERANCE_PCT", 0.1),
     (rt, "RTRADE_BAD_DAY_MULTIPLIER", 1.7),
     (rt, "RTRADE_ZERO_EPSILON", 0.0001),
@@ -86,7 +80,7 @@ DEFAULTS = [
     (rt, "RTRADE_PAIR_POLL_SEC", 1),
     (rt, "RTRADE_PAIR_MAX_ACTIVE_ROUNDS", 4),
     (rt, "RTRADE_PAIR_START_INTERVAL_SEC", 8),
-    (rt, "RTRADE_PAIR_DIRECTIONS", ("BUY", "SELL")),
+    (rt, "RTRADE_PAIR_DIRECTIONS", ("BUY",)),
     (rt, "RTRADE_INSUFFICIENT_FUNDS_BACKOFF_SEC", 180),
     (rt, "RTRADE_PLACE_FAILURE_BACKOFF_SEC", 180),
     (rt, "RTRADE_FAST_FILL_RATIO", 0.25),
@@ -119,7 +113,6 @@ OVERRIDES = [
     (mt, "MT_SELL_SAFEBACK_HOURS", "4", "MT_SELL_SAFEBACK_HOURS", 4),
     (mt, "MT_BUY_SAFEBACK_HOURS", "24", "MT_BUY_SAFEBACK_HOURS", 24),
     (rt, "RTRADE_NOTIONAL_USDC", "250", "RTRADE_NOTIONAL_USDC", 250),
-    (rt, "RTRADE_BUY_DECAY_PCT", "0.02", "RTRADE_BUY_DECAY_PCT", 0.02),
     (rt, "RTRADE_BAD_DAY_MULTIPLIER", "2.0", "RTRADE_BAD_DAY_MULTIPLIER", 2.0),
     (rt, "RTRADE_MAX_FAILURES", "3", "RTRADE_MAX_FAILURES", 3),
     (rt, "RTRADE_DEFAULT_ADJUSTMENT_PCT", "0.02", "DEFAULT_ADJUSTMENT_PERCENT", 0.02),
@@ -315,8 +308,6 @@ class TestModuleSpecifics(unittest.TestCase):
                     m.clear()
 
     def test_rtrade_buy_sell_asymmetry_preserved(self):
-        self.assertNotEqual(rt.RTRADE_BUY_DECAY_PCT, rt.RTRADE_SELL_DECAY_PCT)
-        self.assertNotEqual(rt.RTRADE_BUY_DESPERATE_HOURS_BASE, rt.RTRADE_SELL_DESPERATE_HOURS_BASE)
         self.assertNotEqual(rt.RTRADE_BUY_NORMAL_HOURS, rt.RTRADE_SELL_NORMAL_HOURS)
 
 

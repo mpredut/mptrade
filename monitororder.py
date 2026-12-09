@@ -97,7 +97,8 @@ _VX_MAX_WINDOW_MIN = max(
 )
 VEXECUTOR_DEFAULT_ORDER_TTL_SEC = _VX_MAX_WINDOW_MIN * required_float_env("VX_BID_VALIDITY_WINDOWS") * 60.0
 MODULE_ORDER_TTLS = {
-    "rtrade": required_float_env("RTRADE_DEFAULT_ORDER_TTL_SEC"),            # 5 minutes
+    # An rtrade exit rests for RTRADE_FOLLOWUP_HOURS; the 5 minutes on top clear an orphan after a crash.
+    "rtrade": required_float_env("RTRADE_FOLLOWUP_HOURS") * 3600.0 + required_float_env("RTRADE_DEFAULT_ORDER_TTL_SEC"),
     "tradeall": required_float_env("TRADEALL_DEFAULT_ORDER_TTL_SEC"),       # 2 hours
     "spot_dca": required_float_env("SPOT_DCA_DEFAULT_ORDER_TTL_SEC"),     # 24 hours
     "manual": required_float_env("MANUAL_DEFAULT_ORDER_TTL_SEC"),         # 24 hours

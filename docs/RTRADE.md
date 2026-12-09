@@ -4,6 +4,30 @@ A reference document for `rtrade.py`, `strategies/rtrade_pair.py` and
 `rtrade_pair_store.py`. The effective configuration remains `config.env`; the values
 below describe the live profile as of 23 August 2026.
 
+## The engine that runs (classic, since 6 October 2026)
+
+`RTRADE_PAIR_COORDINATOR_ENABLED=false`: the classic two-worker engine runs, one lot at a time. The
+coordinator described further down stays in the code behind its flag. Since 9 December 2026 a round is:
+
+1. Entry. Only the sides listed in `RTRADE_PAIR_DIRECTIONS` (now `BUY`) quote, 0.64% away from the
+   price, re-centred every 32 seconds, through every guard. The other side places nothing.
+2. Exit. When the entry fills, its exit is placed `RTRADE_FOLLOWUP_OFFSET_PCT` (0.5%) away from the
+   fill, in profit, past the profit guard. The opposite worker follows that order: it puts it back when
+   something cancels it or a guard refuses it, and rtrade opens no other lot meanwhile.
+3. Time limit. `RTRADE_FOLLOWUP_HOURS` (12) after the entry fill, what is left is closed at market
+   past every guard, at a loss if that is where the price is. The next round starts from the new state.
+
+A restart adopts the resting exit (its placement time stays the start of the time limit) and cancels
+any other leftover order. `monitororder` leaves rtrade orders alone for the follow-up hours plus
+`RTRADE_DEFAULT_ORDER_TTL_SEC`. The regime filter still keeps the bot out of a directional market, but
+only before an entry: a lot waiting for its exit is followed through any regime.
+
+On 148 days of TAOUSDC ticks (14 July - 9 December 2026, one 500 USDC lot, fees included, no
+guards) the old profile (both sides, exit 1%, 2.7 hours) lost 141 USDC; SELL-first lost in all 45
+settings tried, because it sells the first upward push and buys back higher when the time runs out;
+BUY-first with 0.5% and 12 hours came out about flat (+33 USDC, 162 round trips, 90% reached the
+exit, worst round trip -8.5% of the lot). Scripts: DEV `~/exp/agents_audit_1209/rtrade_grid.py`.
+
 ## Financial verdict
 
 rtrade is a spot market-making/spread bot on `TAOUSDC`. The mechanics aim to capture the

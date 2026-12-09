@@ -96,14 +96,8 @@ def _touch_rtrade_heartbeat(*, force=False, now=None):
 load_dotenv()
 
 WAIT_FOR_ORDER = required_float_env("RTRADE_WAIT_FOR_ORDER_SEC")
-MIN_adjustment_percent = required_float_env("RTRADE_MIN_ADJUSTMENT_PCT")
 RTRADE_NOTIONAL_USDC = required_float_env("RTRADE_NOTIONAL_USDC")
 RTRADE_INITIAL_SPREAD_PCT = required_float_env("RTRADE_INITIAL_SPREAD_PCT")
-RTRADE_BUY_DECAY_PCT = required_float_env("RTRADE_BUY_DECAY_PCT")
-RTRADE_SELL_DECAY_PCT = required_float_env("RTRADE_SELL_DECAY_PCT")
-RTRADE_BUY_DESPERATE_HOURS_BASE = required_float_env("RTRADE_BUY_DESPERATE_HOURS_BASE")
-RTRADE_SELL_DESPERATE_HOURS_BASE = required_float_env("RTRADE_SELL_DESPERATE_HOURS_BASE")
-RTRADE_DESPERATE_SAFEBACK_SEC = required_float_env("RTRADE_DESPERATE_SAFEBACK_SEC")
 RTRADE_BUY_NORMAL_HOURS = required_float_env("RTRADE_BUY_NORMAL_HOURS")
 RTRADE_SELL_NORMAL_HOURS = required_float_env("RTRADE_SELL_NORMAL_HOURS")
 RTRADE_FOLLOWUP_OFFSET_PCT = required_float_env("RTRADE_FOLLOWUP_OFFSET_PCT")
@@ -126,6 +120,8 @@ RTRADE_PAIR_POLL_SEC = required_float_env("RTRADE_PAIR_POLL_SEC")
 RTRADE_PAIR_MAX_ACTIVE_ROUNDS = required_int_env("RTRADE_PAIR_MAX_ACTIVE_ROUNDS")
 RTRADE_PAIR_START_INTERVAL_SEC = required_float_env("RTRADE_PAIR_START_INTERVAL_SEC")
 RTRADE_PAIR_DIRECTIONS = split_csv(required_env("RTRADE_PAIR_DIRECTIONS"), upper=True)
+if not RTRADE_PAIR_DIRECTIONS or any(s not in {"BUY", "SELL"} for s in RTRADE_PAIR_DIRECTIONS):
+    raise ValueError("RTRADE_PAIR_DIRECTIONS accepts only BUY,SELL")
 RTRADE_INSUFFICIENT_FUNDS_BACKOFF_SEC = required_float_env("RTRADE_INSUFFICIENT_FUNDS_BACKOFF_SEC")
 RTRADE_PLACE_FAILURE_BACKOFF_SEC = required_float_env("RTRADE_PLACE_FAILURE_BACKOFF_SEC")
 RTRADE_INTENT_MISSING_CONFIRMATIONS = required_int_env("RTRADE_INTENT_MISSING_CONFIRMATIONS")
@@ -941,15 +937,20 @@ def _effective_adjustment_fraction(symbol: str, base_adjustment: float, *, bypas
     )
 
 
-def _order_fully_filled(symbol, order_id):
-    """Support the legacy loop through provider-neutral order status."""
+def _order_status(symbol, order_id):
+    """Provider-neutral order status for the legacy loop; None when it cannot be read."""
     if not order_id:
-        return False
+        return None
     try:
-        return mkt.order_status(symbol, str(order_id)).fully_filled
+        return mkt.order_status(symbol, str(order_id))
     except Exception as exc:
         print(f"[{symbol}] order status {order_id} unavailable: {exc}")
-        return False
+        return None
+
+
+def _order_fully_filled(symbol, order_id):
+    status = _order_status(symbol, order_id)
+    return bool(status is not None and status.fully_filled)
 
 
 def _preflight_routed_order(symbol, side, qty, price=None, *, market=False, kind=None):
@@ -1007,16 +1008,16 @@ def _place_failure_backoff(reason):
 
 
 def _followup_exit_price(symbol, side, fill_ref_price):
-    """Anchor follow-up exit price to ensure the limit order targets profit."""
+    """Exit price of a filled entry: RTRADE_FOLLOWUP_OFFSET_PCT in profit from the fill, never through the market."""
     current_price = safe_pos_float(api.get_current_price(symbol), 0.0)
     fill_ref_price = safe_pos_float(fill_ref_price, 0.0) or current_price
     if current_price <= 0:
         current_price = fill_ref_price
     side_u = str(side).upper()
     if side_u == "SELL":
-        return round(max(current_price, fill_ref_price) * (1 + RTRADE_FOLLOWUP_OFFSET_PCT), 4)
+        return round(max(current_price, fill_ref_price * (1 + RTRADE_FOLLOWUP_OFFSET_PCT)), 4)
     if side_u == "BUY":
-        return round(min(current_price, fill_ref_price) * (1 - RTRADE_FOLLOWUP_OFFSET_PCT), 4)
+        return round(min(current_price, fill_ref_price * (1 - RTRADE_FOLLOWUP_OFFSET_PCT)), 4)
     raise ValueError(f"Invalid side: {side}")
 
 
@@ -1076,6 +1077,7 @@ class TradingBot:
         )
         self.buy_filled = False
         self.sell_filled = False
+        self._exit = None  # The resting exit of a filled entry: order_id, qty, price, entry_ts (see _place_exit).
         self.DEFAULT_ADJUSTMENT_PERCENT = DEFAULT_ADJUSTMENT_PERCENT
         self.lock = threading.RLock()
         self._needs_startup_reconcile = True
@@ -1123,37 +1125,86 @@ class TradingBot:
                     pending.clear()
             cond.notify_all()
 
+    def _place_exit(self, side: str, price, qty: float, *, market: bool = False, entry_ts=None,
+                    bypass_guards=("G_PROF", "GLLM1")):
+        """Place the exit of a filled entry and remember it for the leg that follows it (``_follow_exit``)."""
+        venue_name = resolve_symbol_provider_name(self.symbol, market_api=mkt, lowercase=True) or ""
+        place_kw = _build_rtrade_place_kwargs(
+            venue=venue_name,
+            symbol=self.symbol,
+            side=side,
+            price=price,
+            qty=qty,
+            is_forced=market,
+            bypass_guards=set(bypass_guards),
+            kind="rtrade_followup",
+            hours=RTRADE_FOLLOWUP_HOURS,
+            cancelorders=True,
+            extra={"allow_math_reference_sell": True} if side == "SELL" else {},
+        )
+        order = mkt.place(self.symbol, side, price, qty, **place_kw)
+        with self.lock:
+            self._exit = {
+                "order_id": extract_order_id(order, default=None), "qty": qty, "price": price,
+                "entry_ts": entry_ts or time.time(),
+            }
+        return order
+
+    def _follow_exit(self, side: str, mark_filled):
+        """Follow the exit of a filled entry until the lot is closed; return the exit price, None if it could not be.
+
+        The exit rests at its profit target and is put back when something cancels it or a guard refuses it.
+        Once RTRADE_FOLLOWUP_HOURS have passed since the entry fill, what is left is closed at market past
+        every guard, at a loss if that is where the price is. Until then the lot stays this bot's only one.
+        """
+        with self.lock:
+            pending = dict(getattr(self, "_exit", None) or {})
+        order_id, price = pending.get("order_id"), pending.get("price")
+        qty = safe_pos_float(pending.get("qty"), default=0.0) or 0.0
+        entry_ts = safe_pos_float(pending.get("entry_ts"), default=None) or time.time()
+        failures = 0
+        while True:
+            _touch_rtrade_heartbeat()
+            overdue = time.time() - entry_ts >= RTRADE_FOLLOWUP_HOURS * 3600.0
+            if order_id:
+                status = _cancel_order_confirmed(self.symbol, order_id) if overdue else _order_status(self.symbol, order_id)
+                if status is None or not status.terminal:
+                    time.sleep(WAIT_FOR_ORDER)
+                    continue
+                qty = max(0.0, qty - status.filled_qty)
+                if status.fully_filled or qty <= 1e-12:
+                    print(f"[{self.symbol}] {side} exit filled at {format_price_log(price)}")
+                    result = mark_filled(price)
+                    break
+                order_id = None
+            if overdue:
+                price = safe_pos_float(api.get_current_price(self.symbol), default=None) or price
+                print(f"[{self.symbol}] {side} exit not filled in {RTRADE_FOLLOWUP_HOURS}h: closing {qty} at market")
+            order = self._place_exit(
+                side, price, qty, market=overdue, entry_ts=entry_ts,
+                bypass_guards=("all",) if overdue else ("G_PROF", "GLLM1"),
+            )
+            order_id = extract_order_id(order, default=None)
+            if overdue and order is not None:
+                result = mark_filled(price)
+                break
+            if overdue and (failures := failures + 1) > RTRADE_MAX_FAILURES:
+                print(f"[{self.symbol}] {side} market exit refused {failures} times; leaving the lot to the fleet.")
+                result = None
+                break
+            time.sleep(WAIT_FOR_ORDER if order is not None else RTRADE_PLACE_FAILURE_BACKOFF_SEC)
+        with self.lock:
+            self._exit = None
+        return result
+
     def _place_legacy_side_order(
         self, side: str, is_buy: bool, is_opp_filled, target_price: float, target_qty: float,
-        adjustment_percent: float, failure_count: int, desp_hours_base: float, normal_hours: float,
-        submit_cache_permit, outcome_context: dict,
+        normal_hours: float, submit_cache_permit, outcome_context: dict,
     ):
         if safe_pos_float(target_price, default=None) is None:
             outcome_context.update(accepted=False, state="refused", reason="invalid_price")
             return None
         venue_name = resolve_symbol_provider_name(self.symbol, market_api=mkt, lowercase=True) or ""
-        if is_opp_filled():
-            if adjustment_percent == MIN_adjustment_percent:
-                print(f"[{self.symbol}] entering the urgent {side} path")
-            desp_extra = {} if is_buy else {"allow_math_reference_sell": True}
-            place_kw = _build_rtrade_place_kwargs(
-                venue=venue_name,
-                symbol=self.symbol,
-                side=side,
-                price=target_price,
-                qty=target_qty,
-                is_forced=False,
-                bypass_guards={"G_PROF", "GLLM1"},
-                kind="rtrade_legacy_quote",
-                safeback_seconds=RTRADE_DESPERATE_SAFEBACK_SEC,
-                hours=desp_hours_base / failure_count,
-                cancelorders=True,
-                cache_permit=submit_cache_permit,
-                include_cache_permit=True,
-                outcome_context=outcome_context,
-                extra=desp_extra,
-            )
-            return mkt.place(self.symbol, side, target_price, target_qty, **place_kw)
         extra_place_kwargs = {}
         if isinstance(getattr(self, "_pair_precheck_pending", None), set):
             def abort_fn():
@@ -1204,8 +1255,6 @@ class TradingBot:
         is_side_filled = (lambda: self.is_buy_filled) if is_buy else (lambda: self.is_sell_filled)
         is_opp_filled = (lambda: self.is_sell_filled) if is_buy else (lambda: self.is_buy_filled)
         mark_filled = self.mark_buy_filled if is_buy else self.mark_sell_filled
-        decay_pct = RTRADE_BUY_DECAY_PCT if is_buy else RTRADE_SELL_DECAY_PCT
-        desp_hours_base = RTRADE_BUY_DESPERATE_HOURS_BASE if is_buy else RTRADE_SELL_DESPERATE_HOURS_BASE
         normal_hours = RTRADE_BUY_NORMAL_HOURS if is_buy else RTRADE_SELL_NORMAL_HOURS
         sign = -1.0 if is_buy else 1.0
 
@@ -1230,32 +1279,28 @@ class TradingBot:
             avg_px = round(total_cost / total_qty, 4) if total_cost > 0 else fallback_px
             setattr(self, filled_attr, avg_px)
             opp_price = _followup_exit_price(self.symbol, opp_side, avg_px)
-            followup_extra = {"allow_math_reference_sell": True} if opp_side == "SELL" else {}
             followup_forced = _parse_bool_flag(_followup_force(self.symbol, opp_side), False)
             if followup_forced or safe_pos_float(opp_price, default=None) is not None:
-                venue_name = resolve_symbol_provider_name(self.symbol, market_api=mkt, lowercase=True) or ""
-                followup_kw = _build_rtrade_place_kwargs(
-                    venue=venue_name,
-                    symbol=self.symbol,
-                    side=opp_side,
-                    price=opp_price,
-                    qty=total_qty,
-                    is_forced=followup_forced,
-                    bypass_guards={"G_PROF", "GLLM1"},
-                    kind="rtrade_followup",
-                    hours=RTRADE_FOLLOWUP_HOURS,
-                    cancelorders=True,
-                    extra=followup_extra,
-                )
-                mkt.place(self.symbol, opp_side, opp_price, total_qty, **followup_kw)
+                self._place_exit(opp_side, opp_price, total_qty, market=followup_forced)
             completed = True
             return mark_filled(avg_px)
+
+        def _filled_qty(order_id, requested):
+            """What the venue filled of an entry; the pipeline may have placed less than rtrade asked for."""
+            status = _order_status(self.symbol, order_id)
+            return status.filled_qty if status is not None and status.filled_qty > 0 else requested
 
         try:
             while True:
                 _touch_rtrade_heartbeat()
                 if getattr(self, "_round_aborted", False) and not is_opp_filled():
                     return _complete_followup(msg=f"Aborting {side} loop because {opp_side} worker exited without fill.")
+                if is_opp_filled():
+                    completed = True
+                    return self._follow_exit(side, mark_filled)
+                if side not in RTRADE_PAIR_DIRECTIONS:  # An exit-only leg quotes nothing until the entry leg fills.
+                    time.sleep(RTRADE_PAIR_POLL_SEC)
+                    continue
                 current_price = safe_pos_float(api.get_current_price(self.symbol), 0.0) or current_price
                 current_price = safe_pos_float(current_price, 0.0) or safe_pos_float(filled_opp_price, 0.0)
                 if current_price <= 0:
@@ -1263,9 +1308,6 @@ class TradingBot:
                     if (failure_count := failure_count + 1) > max_failures:
                         return _complete_followup()
                     continue
-
-                if is_opp_filled():
-                    adjustment_percent = max(MIN_adjustment_percent, adjustment_percent * (1.0 - decay_pct))
 
                 calculated_price = round(current_price * (1.0 + sign * adjustment_percent), 4)
                 target_price = calculated_price if pending_replacement_price is None else pending_replacement_price
@@ -1288,8 +1330,7 @@ class TradingBot:
                 try:
                     placed_order = self._place_legacy_side_order(
                         side, is_buy, is_opp_filled, target_price, target_qty,
-                        adjustment_percent, failure_count, desp_hours_base, normal_hours,
-                        submit_cache_permit, outcome_context,
+                        normal_hours, submit_cache_permit, outcome_context,
                     )
                 except Exception:
                     self._finish_side_precheck(side, aborted=not is_opp_filled())
@@ -1339,15 +1380,8 @@ class TradingBot:
 
                 if _order_fully_filled(self.symbol, order_id):
                     print(f"[{self.symbol}] {side} order filled at {format_price_log(filled_px)}")
-                    print(f"[{self.symbol}] Starting urgent {opp_side} follow-up (1)")
-                    return _complete_followup(target_qty, filled_px)
-
-                if not order_id:
-                    recent_fill_px = mkt.latest_fill_price(self.symbol, side, WAIT_FOR_ORDER)
-                    if recent_fill_px is not None:
-                        print(f"[{self.symbol}] {side} order may have been filled :-) at {format_price_log(recent_fill_px)}")
-                        print(f"[{self.symbol}] Starting urgent {opp_side} follow-up (2)")
-                        return _complete_followup(target_qty, recent_fill_px)
+                    print(f"[{self.symbol}] Starting {opp_side} follow-up (1)")
+                    return _complete_followup(_filled_qty(order_id, target_qty), filled_px)
 
                 current_price = safe_pos_float(api.get_current_price(self.symbol), 0.0) or current_price
                 bad_day = (
@@ -1370,8 +1404,8 @@ class TradingBot:
                 if not final_status:
                     if _order_fully_filled(self.symbol, order_id):
                         print(f"[{self.symbol}] Cancel {side} order failed. Maybe it was filled :-)? Moving to {opp_side} ...")
-                        print(f"[{self.symbol}] Starting urgent {opp_side} follow-up (3)")
-                        return _complete_followup(target_qty, getattr(self, filled_attr))
+                        print(f"[{self.symbol}] Starting {opp_side} follow-up (3)")
+                        return _complete_followup(_filled_qty(order_id, target_qty), getattr(self, filled_attr))
                     print(f"[{self.symbol}] Cancel {side} order remains ambiguous; replacement is deferred.")
                     return None
 
@@ -1387,7 +1421,7 @@ class TradingBot:
                     return None
                 if remaining_qty <= max(1e-12, target_qty * 1e-9):
                     print(f"[{self.symbol}] {side} filled during cancellation; moving to {opp_side}.")
-                    return _complete_followup(target_qty, getattr(self, filled_attr))
+                    return _complete_followup(fill_f or target_qty, getattr(self, filled_attr))
                 step_filled = max(0.0, target_qty - remaining_qty)
                 if step_filled > 1e-12:
                     cumulative_filled_qty += step_filled
@@ -1416,7 +1450,7 @@ class TradingBot:
         with cond:
             self._round_placed_order = False
             self._round_aborted = False
-            self._pair_precheck_pending = {"BUY", "SELL"}
+            self._pair_precheck_pending = set(RTRADE_PAIR_DIRECTIONS)
         buy_future = executor.submit(self.repetitive_buy, current_price, self.filled_sell_price)
         sell_future = executor.submit(self.repetitive_sell, current_price, self.filled_buy_price)
         wait((buy_future, sell_future))
@@ -1524,8 +1558,6 @@ class TradingBot:
             raise ValueError("RTRADE_PAIR_MAX_ACTIVE_ROUNDS must be >= 1")
         if RTRADE_PAIR_START_INTERVAL_SEC <= 0:
             raise ValueError("RTRADE_PAIR_START_INTERVAL_SEC must be > 0")
-        if not RTRADE_PAIR_DIRECTIONS or any(s not in {"BUY", "SELL"} for s in RTRADE_PAIR_DIRECTIONS):
-            raise ValueError("RTRADE_PAIR_DIRECTIONS accepts only BUY,SELL")
         if RTRADE_INSUFFICIENT_FUNDS_BACKOFF_SEC <= 0:
             raise ValueError("RTRADE_INSUFFICIENT_FUNDS_BACKOFF_SEC must be > 0")
         if RTRADE_PLACE_FAILURE_BACKOFF_SEC <= 0:
@@ -1737,45 +1769,45 @@ class TradingBot:
         api.cancel_open_orders("SELL", self.symbol, allowed_owners={"rtrade"})
         api.cancel_open_orders("BUY", self.symbol, allowed_owners={"rtrade"})
 
-    def _resume_after_single_side_fill(self, filled_side: str, stale_side: str, normal_hours: float, attr_name: str, mark_fn):
-        last_px = safe_pos_float(
-            mkt.latest_fill_price(self.symbol, filled_side, normal_hours * 3600.0), getattr(self, attr_name)
-        )
-        if last_px > 0:
-            mark_fn(round(last_px, 4))
-            print(
-                f"[{self.symbol}] startup recovery: resumed after {filled_side} fill at "
-                f"{format_price_log(getattr(self, attr_name))}; cancelling stale {stale_side} order(s) to continue follow-up."
-            )
-        api.cancel_open_orders(stale_side, self.symbol, allowed_owners={"rtrade"})
-
     def _reconcile_startup_from_cache(self):
-        """Reconcile open RT_ orders and recent fill state from the cached API on reboot."""
+        """Reconcile open RT_ orders from the cached API on reboot.
+
+        A single open order on the exit side of an enabled entry direction is the resting exit of a lot
+        entered before the restart: it is adopted and followed again, its placement time staying the start
+        of the allotted time. Anything else is a leftover quote and is cancelled.
+        """
         try:
-            open_buys = api.get_open_orders("BUY", self.symbol, allowed_owners={"rtrade"})
-            open_sells = api.get_open_orders("SELL", self.symbol, allowed_owners={"rtrade"})
+            open_by_side = {
+                side: api.get_open_orders(side, self.symbol, allowed_owners={"rtrade"}) for side in ("BUY", "SELL")
+            }
         except Exception as exc:
             print(f"[{self.symbol}] startup cache check warning: {exc}")
             return
-        has_buys = isinstance(open_buys, dict) and bool(open_buys)
-        has_sells = isinstance(open_sells, dict) and bool(open_sells)
-        if not has_buys and not has_sells:
+        open_by_side = {side: orders for side, orders in open_by_side.items() if isinstance(orders, dict) and orders}
+        if not open_by_side:
             return
         try:
-            if has_sells and not has_buys:
-                self._resume_after_single_side_fill(
-                    "BUY", "SELL", RTRADE_BUY_NORMAL_HOURS, "filled_buy_price", self.mark_buy_filled
-                )
-            elif has_buys and not has_sells:
-                self._resume_after_single_side_fill(
-                    "SELL", "BUY", RTRADE_SELL_NORMAL_HOURS, "filled_sell_price", self.mark_sell_filled
-                )
-            else:
-                print(
-                    f"[{self.symbol}] startup recovery: cancelling {len(open_buys)} BUY and "
-                    f"{len(open_sells)} SELL leftover RT_ orders."
-                )
-                self._cancel_all_rtrade_open_orders()
+            if len(open_by_side) == 1:
+                (exit_side, orders), = open_by_side.items()
+                is_buy_entry = exit_side == "SELL"
+                (order_id, order), = list(orders.items())[:1]
+                px = safe_pos_float(order.get("price"), default=None) if isinstance(order, dict) else None
+                qty = safe_pos_float(order.get("origQty"), default=None) if isinstance(order, dict) else None
+                if len(orders) == 1 and ("BUY" if is_buy_entry else "SELL") in RTRADE_PAIR_DIRECTIONS and px and qty:
+                    with self.lock:
+                        self._exit = {"order_id": order_id, "qty": qty, "price": px, "entry_ts": order.get("timestamp")}
+                    offset = RTRADE_FOLLOWUP_OFFSET_PCT if is_buy_entry else -RTRADE_FOLLOWUP_OFFSET_PCT
+                    (self.mark_buy_filled if is_buy_entry else self.mark_sell_filled)(round(px / (1.0 + offset), 4))
+                    print(
+                        f"[{self.symbol}] startup recovery: following the resting {exit_side} exit {order_id} "
+                        f"at {format_price_log(px)} again."
+                    )
+                    return
+            print(
+                f"[{self.symbol}] startup recovery: cancelling "
+                f"{sum(len(orders) for orders in open_by_side.values())} leftover RT_ order(s)."
+            )
+            self._cancel_all_rtrade_open_orders()
         except Exception as exc:
             print(f"[{self.symbol}] startup order cleanup warning: {exc}")
 
@@ -1796,7 +1828,7 @@ class TradingBot:
                         print(f"[{self.symbol}] Failed to fetch current price. Retrying in {WAIT_FOR_ORDER} seconds...")
                     else:
                         print(f"[{self.symbol}] Current price: {format_price_log(current_price)}")
-                        if _trend_too_strong(self.symbol):
+                        if not getattr(self, "_exit", None) and _trend_too_strong(self.symbol):
                             self._cancel_all_rtrade_open_orders()
                         else:
                             buy_result, sell_result = self._run_pair(executor, current_price)
@@ -1811,6 +1843,8 @@ class TradingBot:
                                 ratio_label = "PROFIT: Profit ratio" if filled_buy_price < filled_sell_price else "LOSS: Loss ratio"
                                 print(f"[{self.symbol}] {ratio_label} {filled_sell_price / filled_buy_price:.2f}")
                                 time.sleep(1)
+                            elif getattr(self, "_exit", None):
+                                continue  # The entry filled after its exit leg had left the round: follow the exit now.
                             with self.lock:
                                 self.buy_filled = self.sell_filled = False
                             if pair_ok:
@@ -1820,9 +1854,10 @@ class TradingBot:
                     time.sleep(WAIT_FOR_ORDER)
                 except Exception as e:
                     print(f"[{self.symbol}] Unexpected error: {e}")
-                    with self.lock:
-                        self.buy_filled = self.sell_filled = False
-                    self._cancel_all_rtrade_open_orders()
+                    if not getattr(self, "_exit", None):  # A lot waiting for its exit is kept and followed again.
+                        with self.lock:
+                            self.buy_filled = self.sell_filled = False
+                        self._cancel_all_rtrade_open_orders()
                     time.sleep(1)
 
 

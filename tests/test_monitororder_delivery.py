@@ -519,7 +519,8 @@ class TestMonitororderNotifications(unittest.TestCase):
 
 class TestMonitororderTTLResolution:
     def test_module_default_ttl(self):
-        assert monitororder.resolve_effective_order_ttl("1", "RT_rtrade-TAOUSDC_1_abc", owner="rtrade") == 300.0
+        # An rtrade exit rests for RTRADE_FOLLOWUP_HOURS (12); the 5 minutes on top clear an orphan.
+        assert monitororder.resolve_effective_order_ttl("1", "RT_rtrade-TAOUSDC_1_abc", owner="rtrade") == 43500.0
         assert monitororder.resolve_effective_order_ttl("2", "TA_OR_abc_0", owner="tradeall") == 7200.0
         assert monitororder.resolve_effective_order_ttl("3", "MN_abc_0", owner="manual") == 86400.0
         assert monitororder.resolve_effective_order_ttl("5", "VX_deadbeef", owner="vexecutor") == 57600.0
@@ -548,7 +549,7 @@ class TestMonitororderTTLExpiration:
             "711457409": {
                 "price": 277.4,
                 "quantity": 1.8,
-                "timestamp": now - 400.0,
+                "timestamp": now - 43600.0,
                 "clientOrderId": "RT_rtrade-TAOUSDC_1_abc",
             }
         }
@@ -712,7 +713,7 @@ class TestOrderRetryTTL:
             "711457499": {
                 "price": 277.4,
                 "quantity": 1.8,
-                "timestamp": now - 400.0,
+                "timestamp": now - 43600.0,
                 "clientOrderId": "RT_rtrade-TAOUSDC_1_abc",
             }
         }
