@@ -169,7 +169,7 @@ def load_onchain_flow_ssot_config(
         inflow_elevated_z=safe_pos_float(m.get("onchain_inflow_elevated_z"), 1.0) or 1.0,
         inflow_high_z=safe_pos_float(m.get("onchain_inflow_high_z"), 2.0) or 2.0,
         inflow_elevated_scale=safe_pos_float(m.get("onchain_inflow_elevated_scale"), 0.50) or 0.50,
-        inflow_high_scale=safe_pos_float(m.get("onchain_inflow_high_scale"), 0.25) or 0.25,
+        inflow_high_scale=safe_pos_float(m.get("onchain_inflow_high_scale"), 0.50) or 0.50,
     )
 
 

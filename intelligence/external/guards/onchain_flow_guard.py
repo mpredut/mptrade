@@ -51,14 +51,14 @@ class OnChainFlowGuard(OrderGuardEvaluatorBase):
         inflow_elevated_z: float = 1.0,
         inflow_high_z: float = 2.0,
         inflow_elevated_scale: float = 0.50,
-        inflow_high_scale: float = 0.25,
+        inflow_high_scale: float = 0.50,
         max_stale_sec: Optional[float] = None,
     ) -> None:
         super().__init__(collector=collector)
         self.inflow_elevated_z = safe_pos_float(inflow_elevated_z, default=1.0) or 1.0
         self.inflow_high_z = max(self.inflow_elevated_z, safe_pos_float(inflow_high_z, default=2.0) or 2.0)
         self.inflow_elevated_scale = clean_scale(inflow_elevated_scale, default=0.50, min_positive=True, allow_percent=True)
-        self.inflow_high_scale = clean_scale(inflow_high_scale, default=0.25, min_positive=True, allow_percent=True)
+        self.inflow_high_scale = clean_scale(inflow_high_scale, default=0.50, min_positive=True, allow_percent=True)
         self.max_stale_sec = safe_pos_float(max_stale_sec, default=None) or resolve_onchain_flow_max_stale_sec()
 
     def check(
@@ -144,7 +144,7 @@ def build_onchain_flow_guard(
         inflow_elevated_z=safe_pos_float(margins.get("onchain_inflow_elevated_z"), default=1.0) or 1.0,
         inflow_high_z=safe_pos_float(margins.get("onchain_inflow_high_z"), default=2.0) or 2.0,
         inflow_elevated_scale=clean_scale(margins.get("onchain_inflow_elevated_scale"), default=0.50, min_positive=True),
-        inflow_high_scale=clean_scale(margins.get("onchain_inflow_high_scale"), default=0.25, min_positive=True),
+        inflow_high_scale=clean_scale(margins.get("onchain_inflow_high_scale"), default=0.50, min_positive=True),
         max_stale_sec=max_stale_sec,
     )
 

@@ -64,7 +64,7 @@ class OnChainFlowConfig:
     inflow_elevated_z: float = 1.0
     inflow_high_z: float = 2.0
     inflow_elevated_scale: float = 0.50
-    inflow_high_scale: float = 0.25
+    inflow_high_scale: float = 0.50
 
 
 @dataclass(frozen=True, slots=True)
