@@ -7118,6 +7118,14 @@ def test_ai_guard_lane_and_symbol_risk_budget_pure():
     # A SELL below the profit gate is a stop-loss: never blocked on confidence, only labelled
     ok, usd, rsn, m = evaluate_ai_guard_lane(decision="SELL", confidence=0.86, gate_reason="profit_guard", effective_usd=800.0, **base)
     assert ok and usd == 800.0 and rsn == "" and m == {"gate_reason": "profit_guard", "guard_lane": "override"}
+    # A SELL over its reference but under the margin is a thin profit, not a stop-loss: refused at any
+    # confidence, with the price at which it passes rounded up
+    ok, _, rsn, m = evaluate_ai_guard_lane(
+        decision="SELL", confidence=0.97, gate_reason="profit_below_margin", gate_pass_px=50575.123, effective_usd=800.0, **base
+    )
+    assert not ok
+    assert rsn == "ai_guard_lane(BTCUSDC@binance:SELL refused by profit_below_margin, not overridable; passes at >=50575.2)"
+    assert m == {"gate_pass_px": 50575.123, "gate_reason": "profit_below_margin"}
     # A short-trend refusal is final at any confidence; only the profit gate is overridable
     ok, _, rsn, m = evaluate_ai_guard_lane(decision="BUY", confidence=0.97, gate_reason="trend_deferred", effective_usd=800.0, **base)
     assert not ok and rsn == "ai_guard_lane(BTCUSDC@binance:BUY refused by trend_deferred, not overridable)"

@@ -1561,6 +1561,17 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         self.assertIsNone(inst.entry_gate_pass_price("BUY", 99.9, "trend_deferred"))
         self.assertIsNone(inst.entry_gate_pass_price("SELL", 101.0, "profit_guard", spot_price=100.0))
         self.assertIsNone(inst.entry_gate_pass_price("BUY", 99.0, "gate_unavailable", spot_price=100.0))
+        # A SELL the profit gate refuses is a loss exit only under its reference. At or over it (by its limit
+        # or by the spot it would execute at) it is a profit thinner than the margin, with its own passing line.
+        bought = self._inst(_FakeProvider(price=100.4))
+        bought._provider.seed_trade("BUY", age_sec=400.0, price=100.0)
+        self.assertEqual(bought.probe_entry_gates("SELL", 99.0, spot_price=98.9), "profit_guard")
+        self.assertEqual(bought.probe_entry_gates("SELL", 100.5, spot_price=100.4), "profit_below_margin")
+        self.assertEqual(bought.probe_entry_gates("SELL", 99.0, spot_price=100.4), "profit_below_margin")
+        self.assertIsNone(bought.probe_entry_gates("SELL", 100.0 * (1.0 + margin) * 1.0001, spot_price=100.4))
+        self.assertAlmostEqual(
+            bought.entry_gate_pass_price("SELL", 100.5, "profit_below_margin", spot_price=100.4), 100.0 * (1.0 + margin)
+        )
         # The pure rule behind it, symmetric for a SELL and silent for a verdict that carries no reference.
         refused = order_guard.ProfitRefVerdict(False, diff_pct=(46300.0 - 45950.0) / 46300.0 * 100.0, threshold_pct=1.15)
         self.assertAlmostEqual(order_guard.profit_gate_pass_price("BUY", 45950.0, refused), 46300.0 * (1.0 - 0.0115))

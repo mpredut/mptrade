@@ -958,8 +958,9 @@ def evaluate_ai_stop_loss_deferral(
     return True, "", metrics
 
 
-# Gate refusals the override confidence never lifts: the short-trend gate and malformed orders hold on both lanes.
-NON_OVERRIDABLE_GATE_REASONS: frozenset[str] = frozenset({"trend_deferred", "invalid_order"})
+# Gate refusals the override confidence never lifts: the short-trend gate and malformed orders hold on both
+# lanes, and a SELL at or over its profit reference but under the margin is a thin profit, not a stop-loss.
+NON_OVERRIDABLE_GATE_REASONS: frozenset[str] = frozenset({"trend_deferred", "invalid_order", "profit_below_margin"})
 # Probe read failures (the gate read raised): fail closed on BUY (cannot bypass GT_S), while a SELL proceeds
 # under lane ``gate_read_failure`` instead of ``override`` so an exit is not trapped or mislabelled as a stop-loss.
 GATE_READ_FAILURE_REASONS: frozenset[str] = frozenset({"gate_unavailable"})
@@ -1020,18 +1021,22 @@ def evaluate_ai_guard_lane(
 
     - Guarded lane (default): the order passed the deterministic profit/trend gates the bots obey
       (``gate_reason`` is None).
-    - Non-overridable refusals (``trend_deferred``, ``invalid_order``): block at any confidence on both sides.
+    - Non-overridable refusals (``trend_deferred``, ``invalid_order``, ``profit_below_margin``): block at any
+      confidence on both sides.
     - Gate read failures (``gate_unavailable``): fail closed on BUY at any confidence (prevents bypassing GT_S);
       on SELL proceed with lane ``gate_read_failure``, not ``override``, so exits are not trapped or mislabelled.
     - Override lane: the profit gate refused it. A BUY needs ``confidence >= override_min_confidence`` and is
-      blocked below it. A SELL is the stop-loss lane (an exit below the profit gate) and is never blocked on
-      confidence: the declared number does not separate good stop-losses from bad ones.
+      blocked below it. A SELL is the stop-loss lane (an exit under its profit reference) and is never blocked
+      on confidence: the declared number does not separate good stop-losses from bad ones. A SELL over the
+      reference but under the margin arrives as ``profit_below_margin`` and is refused: it locks in less than
+      the margin and is no loss exit.
     - BUY adds are capped by the per-symbol risk budget when the position is underwater or the order
       rides the override lane; an exhausted budget blocks, a partial one clamps ``effective_usd``.
     - ``override_min_confidence <= 0`` disables the lanes (legacy bypass-all); ``risk_budget_required``
       with no usable budget fails closed on BUY.
-    - ``gate_pass_px``: the price at which a BUY the gate refused would pass it. The refusal names it, rounded
-      down, so the next cycle can re-issue the bid on the right side of the line instead of guessing it.
+    - ``gate_pass_px``: the price at which the order the gate refused would pass it. The refusal names it,
+      rounded to the passing side (a BUY down, a SELL up), so the next cycle can re-issue the order on the
+      right side of the line instead of guessing it.
     """
     usd = safe_nonneg_float(effective_usd, default=0.0) or 0.0
     thr = safe_nonneg_float(override_min_confidence, default=DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE)
@@ -1041,13 +1046,15 @@ def evaluate_ai_guard_lane(
     refusal = clean_scalar_str(gate_reason)
     metrics: dict[str, Any] = {}
     lane = "guarded"
-    pass_px = safe_pos_float(gate_pass_px, default=None) if side == "BUY" and refusal is not None else None
+    names_line = refusal is not None and (side == "BUY" or refusal in NON_OVERRIDABLE_GATE_REASONS)
+    pass_px = safe_pos_float(gate_pass_px, default=None) if names_line else None
     pass_hint = ""
     if pass_px is not None:
         metrics["gate_pass_px"] = pass_px
-        step = 10.0 ** (math.floor(math.log10(pass_px)) - 5)  # Six significant digits, rounded down.
+        step = 10.0 ** (math.floor(math.log10(pass_px)) - 5)  # Six significant digits, rounded to the passing side.
         who = "a resting bid passes" if refusal == "trend_deferred" else "passes"
-        pass_hint = f"; {who} at <={math.floor(pass_px / step) * step:.6g}"
+        line = f"<={math.floor(pass_px / step) * step:.6g}" if side == "BUY" else f">={math.ceil(pass_px / step) * step:.6g}"
+        pass_hint = f"; {who} at {line}"
     if thr > 0.0:
         conf = safe_nonneg_float(confidence, default=0.0) or 0.0
         if refusal is not None:

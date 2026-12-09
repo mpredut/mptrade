@@ -147,7 +147,10 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   margin below spot fills only on a further drop and skips the trend gate. An order that passes is placed.
 - **Override lane:** an order refused by the profit gate is placed only when
   `confidence >= autonomous_trading_guard_override_min_confidence`. On `SELL` this is the stop-loss lane (an exit
-  below the profit gate). A refused order below that confidence is rejected with `ai_guard_lane(...)`. Malformed
+  under its profit reference), which is not confidence-gated. A `SELL` that would execute at or over the reference
+  but under the margin is `profit_below_margin`: a profit thinner than the margin, not a loss exit, refused at any
+  confidence with the price at which it passes (5 of the AI's last 75 `SELL` evaluations on 9 Dec 2026, at +0.2% to
+  +1.1%). A refused order below the override confidence is rejected with `ai_guard_lane(...)`. Malformed
   orders (`invalid_order`) and `trend_deferred` are non-overridable on both sides. A failed gate read
   (`gate_unavailable`) fails closed on `BUY` at any confidence (so a probe error can never bypass `GT_S`), while on
   `SELL` it proceeds with lane `gate_read_failure`: an exit is not trapped and is not mislabelled as a stop-loss

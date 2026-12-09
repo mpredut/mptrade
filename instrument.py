@@ -1689,8 +1689,10 @@ class Instrument:
         Returns ``trend_deferred`` or ``profit_guard`` (the trend verdict first, since callers treat it as final)
         or None when the order would pass. The trend gate judges a BUY that can execute now: a resting bid at
         least the venue profit margin below ``spot_price`` fills only on a further drop and is exempt, the
-        same rule ``place()`` applies. No sizing, no venue call and no side effects; guard read errors
-        propagate so callers can fail closed.
+        same rule ``place()`` applies. A SELL the profit gate refuses although it would execute at or over
+        its reference (the better of its limit and ``spot_price``) is ``profit_below_margin``: a profit
+        thinner than the margin, not a loss exit. No sizing, no venue call and no side effects; guard read
+        errors propagate so callers can fail closed.
         """
         side_u = normalize_side(side)
         px = safe_pos_float(price, default=None)
@@ -1707,6 +1709,11 @@ class Instrument:
                     return "gate_unavailable"
                 if verdict.reason == "invalid_order":
                     return "invalid_order"
+                if side_u == "SELL":
+                    pass_px = order_guard.profit_gate_pass_price("SELL", px, verdict)
+                    exec_px = max(px, safe_pos_float(spot_price, default=None) or px)
+                    if pass_px is not None and exec_px >= pass_px / (1.0 + margin_pct / 100.0):
+                        return "profit_below_margin"
                 return "profit_guard"
         return None
 
@@ -1726,17 +1733,23 @@ class Instrument:
     def entry_gate_pass_price(
         self, side: str, price: float, gate_reason: Optional[str], *, spot_price: Optional[float] = None,
     ) -> Optional[float]:
-        """The price at which a BUY that ``probe_entry_gates`` refused for ``gate_reason`` passes that gate.
+        """The price at which an order that ``probe_entry_gates`` refused for ``gate_reason`` passes that gate.
 
         ``trend_deferred``: the highest resting bid the short-trend gate exempts, the venue profit margin under
         ``spot_price``, lowered to the line of the profit gate when that bid would still face it.
-        ``profit_guard``: that margin under the reference the profit gate judged the order against.
-        None for a SELL, for another reason, or when the reference is not known. Read-only.
+        ``profit_guard``: that margin under the reference the profit gate judged the BUY against.
+        ``profit_below_margin``: that margin over the reference the profit gate judged the SELL against.
+        None for another side and reason, or when the reference is not known. Read-only.
         """
         px = safe_pos_float(price, default=None)
-        if normalize_side(side) != "BUY" or px is None:
+        side_u = normalize_side(side)
+        if px is None or side_u not in ("BUY", "SELL"):
             return None
         margin_pct = order_guard.get_margin_cfg(self._provider.name)
+        if side_u == "SELL":
+            if gate_reason != "profit_below_margin":
+                return None
+            return order_guard.profit_gate_pass_price("SELL", px, self._entry_profit_verdict("SELL", px, margin_pct))
         if gate_reason == "trend_deferred":
             spot = safe_pos_float(spot_price, default=None)
             if spot is None:

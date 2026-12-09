@@ -629,9 +629,9 @@ class AutonomousIntentGateway:
     def _probe_ai_gate_pass_price(
         inst: Any, decision: str, price: float, spot_price: float, gate_reason: Optional[str],
     ) -> Optional[float]:
-        """The price at which a BUY refused by a deterministic gate would pass it; the refusal shows it to the AI."""
+        """The price at which an order refused by a deterministic gate would pass it; the refusal shows it to the AI."""
         probe = getattr(inst, "entry_gate_pass_price", None)
-        if decision != "BUY" or not gate_reason or not callable(probe):
+        if not gate_reason or not callable(probe):
             return None
         try:
             pass_px = probe(decision, price, gate_reason, spot_price=spot_price)
