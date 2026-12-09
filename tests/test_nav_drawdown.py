@@ -167,6 +167,27 @@ def test_nav_drawdown_multiday_sharpe_and_retention():
     assert "Unified NAV=$10,100.00" in summary and "7d_maxdd=-8.00%" in summary
 
 
+def test_attribution_report_values_the_account_with_the_recorders_timestamped_prices(tmp_path, monkeypatch):
+    """The report's NAV point comes from the loader the NAV recorder samples, so a pair no producer refreshes
+    any more (TAOUSD, two days old) does not value the TAO held on Binance."""
+    import providers.nav_history_store as nav_store
+
+    now_s = 1_795_631_300.0
+    caches = {
+        "binance": {"venue": "binance", "items": {"USDC": {"free": "1000.0", "locked": "0.0"}, "TAO": {"free": "4.0", "locked": "0.0"}}}
+    }
+    prices = {
+        "items": {
+            "TAOUSD": [[int((now_s - 172_800.0) * 1000), 191.50]],
+            "TAOUSDC": [[int((now_s - 2.0) * 1000), 173.70]],
+        }
+    }
+    monkeypatch.setattr(nav_store, "_load_workspace_balances_and_prices", lambda _ws, now_ts=None: (caches, {}, prices))
+    (tmp_path / "cachedb").mkdir()
+    attr = load_and_evaluate_ai_attribution(str(tmp_path), lookback_days=7.0, now_ts=now_s)
+    assert attr["unified_nav_drawdown"]["current_nav_usd"] == pytest.approx(1000.0 + 4.0 * 173.70, abs=0.05)
+
+
 def test_nav_drawdown_gateway_shadow_vs_enforce_attribution_and_section3c(tmp_path):
     """End-to-end test: disk snapshot RMW, gateway shadow vs enforce asymmetric guard, attribution report, and Section 3C."""
     now_s = datetime.now(timezone.utc).timestamp()

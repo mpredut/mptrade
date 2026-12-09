@@ -98,6 +98,18 @@ def _load_workspace_balances_and_prices(
     return bal_caches, vb, cp_out
 
 
+def load_live_nav_point(
+    workspace_dir: str, *, now_ts: Optional[float] = None, scope: str = "all",
+) -> Optional[dict[str, Any]]:
+    """The current mark-to-market NAV point of the workspace, from the balances and the timestamped prices
+    the recorder samples (read-only)."""
+    eff_now = resolve_now_ts(now_ts)
+    bc_map, vb_map, cp_map = _load_workspace_balances_and_prices(workspace_dir, now_ts=eff_now)
+    return build_nav_history_point(
+        vb_map, venue_balance_caches=bc_map, live_prices=cp_map, now_ts=eff_now, scope=_normalize_nav_scope(scope),
+    )
+
+
 def record_nav_history_snapshot(
     workspace_dir: str,
     *,
@@ -166,19 +178,13 @@ def load_and_evaluate_nav_drawdown(
     history = load_nav_history_state(workspace_dir)
     cur_pt: Optional[Mapping[str, Any]] = current_point
     if cur_pt is None and include_live_point:
-        bc_map, vb_map, cp_map = _load_workspace_balances_and_prices(workspace_dir, now_ts=eff_now)
-        cur_pt = build_nav_history_point(
-            vb_map,
-            venue_balance_caches=bc_map,
-            live_prices=cp_map,
-            now_ts=eff_now,
-            scope=scope_norm,
-        )
+        cur_pt = load_live_nav_point(workspace_dir, now_ts=eff_now, scope=scope_norm)
     return evaluate_nav_drawdown_metrics(history, now_ts=eff_now, current_point=cur_pt, scope=scope_norm)
 
 
 __all__ = [
     "load_and_evaluate_nav_drawdown",
+    "load_live_nav_point",
     "load_nav_history_state",
     "record_nav_history_snapshot",
 ]

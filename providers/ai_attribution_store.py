@@ -25,10 +25,8 @@ from .ai_circuit_breaker import parse_intent_circuit_breaker_config
 from .ai_survival_guard import extract_live_prices_from_cache_payload
 from .execution_audit import iter_audit_jsonl_paths
 from .intent_state_store import load_durable_intents_state
-from .nav_drawdown import build_nav_history_point
-from .nav_history_store import load_nav_history_state
+from .nav_history_store import load_live_nav_point, load_nav_history_state
 from .order_ledger import OrderLedgerReader
-from .portfolio_state_store import load_venue_balance_caches, load_venue_balances_state_dict
 from .venue_fee_maintenance import read_persisted_venue_fee_spec
 
 _LOG_DAY_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
@@ -96,15 +94,9 @@ def load_and_evaluate_ai_attribution(
     eval_path = _workspace_cachedb_path(workspace_dir, "auto_cryptotrade_executor_eval.json")
     crypto_eval = read_json_dict(eval_path, default={})
     nav_history = load_nav_history_state(workspace_dir)
-    bal_caches = load_venue_balance_caches(cache_dir)
-    vb_state = load_venue_balances_state_dict(cache_dir)
-    cur_nav_pt = build_nav_history_point(
-        vb_state,
-        venue_balance_caches=bal_caches,
-        live_prices=live_prices,
-        now_ts=eff_now,
-        scope="all",
-    )
+    # The same balances and timestamped prices the NAV recorder samples: the flat price map above keeps
+    # entries no producer refreshes any more, which valued the account 3.5% too high on 9 Dec 2026.
+    cur_nav_pt = load_live_nav_point(workspace_dir, now_ts=eff_now)
 
     def _persisted_rt_fee_bps(venue: str, symbol: str, order_type: str) -> Optional[float]:
         spec = read_persisted_venue_fee_spec(venue, symbol, cache_dir=cache_dir, now_ts=eff_now)
