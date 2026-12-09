@@ -25,14 +25,16 @@ financial decisions.
 There are two ways of using the same domain:
 
 1. the global outbox: `Instrument.place` persists before the submit, and
-   `order_retry_worker.py` is the single consumer that resumes and tracks the records;
+   `order_executor_worker.py` is the single consumer that resumes and tracks the records
+   (its outbox pass is `order_retry_worker.process_once`);
 2. a lifecycle with state owned by the strategy: the strategy synchronously calls
    `order_retry.TrackedOrderLifecycle.submit/reconcile`, supplying the callback through
    which the intent is persisted atomically into its campaign.
 
 `TrackedOrderLifecycle` is not, and does not start, a separate process. It is a state
 machine called once per tick by AssetGuardian, spot-DCA and trailing. The fleet's
-continuous process remains `order_retry_worker.py`, and it consumes only the global outbox.
+continuous process is `order_executor_worker.py`: its outbox pass consumes only the global outbox and
+its open-order pass (`monitororder.py`) expires orders at their TTL and chases the near-market ones.
 The worker is a separate OS process, not a thread started by `Instrument.place`.
 Placement does no polling and does not wait for the terminal status: it finishes after
 persistence, the guards and a single submit call to the provider.
@@ -84,7 +86,7 @@ invalidated its campaign.
 | rtrade hard stop | audited execution and recovery through the lifecycle; the MARKET policy stays in the coordinator | `cachedb/rtrade_pairs.json` |
 | T212 strategy | its own lifecycle based on active orders and the position delta | the T212 state |
 | T212 one-shot | its own reconciliation, without a universal client ID | a profile plus ticker marker |
-| `monitororder` | not live; no longer extended | excluded from the next migration |
+| `monitororder` (open-order pass of `order_executor_worker.py`) | replacements go through the outbox as `awaiting_cancel` | the outbox plus `statedb/orders/monitororder_state.json` |
 
 ## Declared reconciliation capabilities
 

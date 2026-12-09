@@ -323,25 +323,17 @@ def load_monitororder_state(path: str | None = None, *, now_ts: float | None = N
             tier_s = clean_scalar_str(raw_entry[2]) or "transient"
             if until_f is not None and until_f > eff_now:
                 lru_dict_put(_reprice_refusal_cooldowns, k_clean, (until_f, reason_s, tier_s), MAX_TRACKED_ORDER_IDS)
-    for key_name in ("passive_target_order_ids", "seen_outside_band_order_ids"):
-        # Legacy passive_target_order_ids migrate into seen_outside_band_order_ids so
-        # resting orders are picked up smoothly with a fresh dwell clock once price enters band.
+    for key_name, target_set in (
+        ("seen_outside_band_order_ids", _seen_outside_band_order_ids),
+        ("derived_replacement_order_ids", _derived_replacement_order_ids),
+    ):
         raw_ids = data.get(key_name)
         if isinstance(raw_ids, list):
             for raw_id in raw_ids[-MAX_TRACKED_ORDER_IDS:]:
                 if (clean_id := clean_order_id_str(raw_id)):
-                    _seen_outside_band_order_ids.add(clean_id)
-    raw_derived = data.get("derived_replacement_order_ids")
-    if isinstance(raw_derived, list):
-        for raw_id in raw_derived[-MAX_TRACKED_ORDER_IDS:]:
-            if (clean_id := clean_order_id_str(raw_id)):
-                _derived_replacement_order_ids.add(clean_id)
+                    target_set.add(clean_id)
     _monitororder_state_dirty = False
     return True
-
-
-def _api_is_mocked() -> bool:
-    return hasattr(api, "_mock_name") or hasattr(getattr(api, "get_open_orders", None), "_mock_name")
 
 
 def save_monitororder_state(
@@ -352,8 +344,7 @@ def save_monitororder_state(
     if not force and (not _monitororder_state_persistence_enabled or not _monitororder_state_dirty):
         return False
     target = path if path is not None else _monitororder_state_path
-    if target is None and _api_is_mocked():
-        return False
+
     def _pos_float_map(src: dict) -> dict[str, float]:
         return {
             str(k): val
@@ -507,63 +498,15 @@ def _record_replacement_success(
     print(f"Updated order from {price} to {new_price}. New ID: {raw_new_id} (derived replacement)")
 
 
-_ORIG_GET_TTL_MAP = order_retry.get_accepted_order_ttl_map
-_ORIG_GET_OWNER_MAP = order_retry.get_accepted_order_owner_map
+def _accepted_order_maps(venue: str) -> tuple[dict, dict, dict]:
+    """TTL, owner and client-order-ID maps of the accepted orders of one venue ("" = every venue).
 
-
-def _resolve_accepted_order_maps(
-    custom_ttl_map: dict | None = None,
-    accepted_owner_map: dict | None = None,
-    *,
-    provider_name: str | None = None,
-) -> tuple[dict, dict, dict]:
-    prov_arg = (
-        None
-        if provider_name is None or isinstance(provider_name, bool) or hasattr(provider_name, "_mock_name")
-        else clean_scalar_str(provider_name)
-    )
-    if (
-        custom_ttl_map is None
-        and accepted_owner_map is None
-        and order_retry.get_accepted_order_ttl_map is _ORIG_GET_TTL_MAP
-        and order_retry.get_accepted_order_owner_map is _ORIG_GET_OWNER_MAP
-    ):
-        try:
-            if prov_arg is not None:
-                try:
-                    return order_retry.get_accepted_order_maps(provider_name=prov_arg)
-                except TypeError:
-                    pass
-            return order_retry.get_accepted_order_maps()
-        except Exception:
-            return {}, {}, {}
-    if custom_ttl_map is None:
-        try:
-            if prov_arg is not None:
-                try:
-                    custom_ttl_map = order_retry.get_accepted_order_ttl_map(provider_name=prov_arg)
-                except TypeError:
-                    custom_ttl_map = order_retry.get_accepted_order_ttl_map()
-            else:
-                custom_ttl_map = order_retry.get_accepted_order_ttl_map()
-        except Exception:
-            custom_ttl_map = {}
-    if accepted_owner_map is None:
-        try:
-            if prov_arg is not None:
-                try:
-                    accepted_owner_map = order_retry.get_accepted_order_owner_map(provider_name=prov_arg)
-                except TypeError:
-                    accepted_owner_map = order_retry.get_accepted_order_owner_map()
-            else:
-                accepted_owner_map = order_retry.get_accepted_order_owner_map()
-        except Exception:
-            accepted_owner_map = {}
-    return (
-        custom_ttl_map if isinstance(custom_ttl_map, dict) else {},
-        accepted_owner_map if isinstance(accepted_owner_map, dict) else {},
-        {},
-    )
+    Empty when the outbox cannot be read: the module TTLs and the client-ID owners still apply.
+    """
+    try:
+        return order_retry.get_accepted_order_maps(provider_name=venue or None)
+    except Exception:  # noqa: BLE001
+        return {}, {}, {}
 
 
 def _should_notify_order_launched(owner):
@@ -767,12 +710,7 @@ def _improves_fill_monotonically(
     symbol: str, order_type: str, target_price: float, current_order_price: float
 ) -> tuple[bool, float]:
     """Return ``(improves_toward_fill, rounded_target_price)`` without pushing an order away from spot."""
-    round_px = getattr(mkt, "round_price", None)
-    eff_px = (
-        safe_pos_float(round_px(symbol, target_price), default=target_price)
-        if (callable(round_px) and not hasattr(round_px, "_mock_name"))
-        else target_price
-    )
+    eff_px = safe_pos_float(mkt.round_price(symbol, target_price), default=target_price)
     improves = (
         (eff_px < current_order_price - 1e-12 and target_price < current_order_price - 1e-12)
         if order_type == "SELL"
@@ -1434,21 +1372,13 @@ def _carry_over_replacement_tracking(
     _mark_state_dirty()
 
 
-def monitor_open_orders_by_type(
-    symbol,
-    order_type,
-    failed_orders=None,
-    *,
-    custom_ttl_map: dict | None = None,
-    accepted_owner_map: dict | None = None,
-    _cycle_maps: list[tuple[dict, dict, dict]] | None = None,
-):
+def monitor_open_orders_by_type(symbol, order_type, *, accepted_maps: dict | None = None):
     """Reprice eligible open orders without owning a second retry loop.
 
     Each replacement is persisted as ``awaiting_cancel`` before the old venue
     order is touched. Only explicit venue confirmation of cancellation makes that
-    durable record submittable. ``failed_orders`` remains a compatibility-only
-    argument for legacy callers; this function neither writes nor drains it.
+    durable record submittable. ``accepted_maps`` is the caller's per-tick cache of the
+    accepted-order snapshot of each venue; without it the outbox is read on every call.
     """
     if clean_upper_scalar(symbol) is None:
         return
@@ -1511,25 +1441,10 @@ def monitor_open_orders_by_type(
 
     initial_prices = initial_sell_prices if order_type == "SELL" else initial_buy_prices
     prov_key = normalize_venue_name(provider_name, default="") if provider_name else ""
-    if isinstance(_cycle_maps, list) and custom_ttl_map is None and accepted_owner_map is None:
-        if not _cycle_maps:
-            _cycle_maps.append({})
-        slot0 = _cycle_maps[0]
-        if isinstance(slot0, dict):
-            if prov_key not in slot0:
-                slot0[prov_key] = _resolve_accepted_order_maps(provider_name=prov_key or None)
-            cached_maps = slot0[prov_key]
-        else:
-            cached_maps = slot0
-        if len(cached_maps) == 3:
-            custom_ttl_map, accepted_owner_map, accepted_cid_map = cached_maps
-        else:
-            custom_ttl_map, accepted_owner_map = cached_maps
-            accepted_cid_map = {}
-    else:
-        custom_ttl_map, accepted_owner_map, accepted_cid_map = _resolve_accepted_order_maps(
-            custom_ttl_map, accepted_owner_map, provider_name=prov_key or None
-        )
+    maps_by_venue = accepted_maps if accepted_maps is not None else {}
+    if prov_key not in maps_by_venue:
+        maps_by_venue[prov_key] = _accepted_order_maps(prov_key)
+    custom_ttl_map, accepted_owner_map, accepted_cid_map = maps_by_venue[prov_key]
 
     replace_bypass_guards = sorted(REPLACE_BYPASS_GUARDS)
     replace_wait_for_trend = False
@@ -1797,8 +1712,7 @@ def _seed_warmup_orders(orders: dict) -> None:
 def warmup_open_orders():
     """Seed existing open orders into tracking sets and reload persisted drift/anti-churn state."""
     global _monitororder_initialized
-    if _monitororder_state_path is not None or not _api_is_mocked():
-        load_monitororder_state(_monitororder_state_path)
+    load_monitororder_state(_monitororder_state_path)
     _warmup_pending_pairs.clear()
     for symbol in sym.monitored_order_symbols():
         sym_key = clean_upper_scalar(symbol) or str(symbol).upper()

@@ -14,43 +14,19 @@ from botcore import (
     clean_order_id,
     clean_scalar_str,
     clean_upper_scalar,
-    extract_order_id,
     normalize_side,
     safe_pos_float,
 )
 
 from providers.intent_state import build_ai_enforce_place_kwargs_base
-from providers.order_status_ssot import (
-    PARTIAL_VENUE_STATUSES,
-    classify_terminal_non_fill_bucket,
-    is_filled_venue_status,
-    parse_venue_status_reason,
-)
 
 from .models import (
     CrossingMode,
-    ExecutionState,
     OrderIntent,
-    RefusalDisposition,
     RetryMode,
     normalize_bypass_tokens,
 )
-from .policy import classify_refusal_disposition, resolve_execution_policy
-
-_TERMINAL_BUCKET_TO_EXECUTION_STATE: dict[str, ExecutionState] = {
-    "REJECTED": ExecutionState.REJECTED_PERMANENT,
-    "CANCELED": ExecutionState.CANCELED,
-    "EXPIRED": ExecutionState.EXPIRED,
-    "FAILED": ExecutionState.FAILED,
-}
-
-_DISPOSITION_TO_EXECUTION_STATE: dict[RefusalDisposition, ExecutionState] = {
-    RefusalDisposition.DEFERRED: ExecutionState.DEFERRED,
-    RefusalDisposition.AMBIGUOUS: ExecutionState.SUBMIT_AMBIGUOUS,
-    RefusalDisposition.REJECTED_PERMANENT: ExecutionState.REJECTED_PERMANENT,
-    RefusalDisposition.RETRY_TRANSIENT: ExecutionState.FAILED,
-}
-
+from .policy import resolve_execution_policy
 
 def build_intent_place_kwargs(
     intent: OrderIntent,
@@ -119,43 +95,6 @@ def build_intent_place_kwargs(
         kwargs["ttl_sec"] = intent.effective_ttl_sec
 
     return kwargs
-
-
-def _classify_venue_status_token(venue_status: str) -> Optional[ExecutionState]:
-    if venue_status == "REPLACED":
-        return ExecutionState.REPLACED
-    bucket = classify_terminal_non_fill_bucket(venue_status, include_failed=True)
-    return _TERMINAL_BUCKET_TO_EXECUTION_STATE.get(bucket) if bucket else None
-
-
-def classify_submission_outcome(
-    order_res: Any,
-    outcome_context: Optional[Mapping[str, Any]] = None,
-) -> tuple[ExecutionState, Optional[str]]:
-    """Classify the raw return payload and ``_outcome_context`` of a submission attempt."""
-    if extract_order_id(order_res, default=None) is not None:
-        venue_status = ""
-        if isinstance(order_res, Mapping):
-            venue_status = clean_upper_scalar(order_res.get("status")) or ""
-        if is_filled_venue_status(venue_status):
-            return ExecutionState.FILLED, None
-        if venue_status in PARTIAL_VENUE_STATUSES:
-            return ExecutionState.PARTIAL, None
-        if (term_state := _classify_venue_status_token(venue_status)) is not None:
-            return term_state, venue_status.lower()
-        return ExecutionState.OPEN, None
-
-    ctx = outcome_context if isinstance(outcome_context, Mapping) else {}
-    state_s = (clean_scalar_str(ctx.get("state")) or "").lower()
-    category_s = (clean_scalar_str(ctx.get("category")) or "").lower()
-    reason_s = clean_scalar_str(ctx.get("reason"))
-    pre_submit_refused = state_s == "refused" or category_s == "refused_pre_submit"
-    if pre_submit_refused and (v_tok := parse_venue_status_reason(reason_s)):
-        if (term_state := _classify_venue_status_token(v_tok)) is not None:
-            return term_state, reason_s
-    submit_attempted = not pre_submit_refused
-    disposition = classify_refusal_disposition(reason_s, submit_attempted=submit_attempted)
-    return _DISPOSITION_TO_EXECUTION_STATE[disposition], reason_s
 
 
 def build_producer_intent_and_kwargs(
@@ -338,5 +277,4 @@ __all__ = [
     "build_intent_place_kwargs",
     "build_producer_intent_and_kwargs",
     "build_producer_place_kwargs",
-    "classify_submission_outcome",
 ]

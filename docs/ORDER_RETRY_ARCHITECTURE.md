@@ -13,13 +13,13 @@ a strategy without its own lifecycle
   -> Instrument.place
   -> persists the intent into cachedb/order_retry_queue.jsonl
   -> performs a single submit, with no terminal polling
-  -> order_retry_worker.py reads the outbox later
+  -> order_executor_worker.py reads the outbox later (order_retry_worker.process_once)
   -> lookup/status/retry according to the record's state
 ```
 
 `order_retry.py` is a library. It defines the outbox format, the atomic operations and the
-shared state machine; it does not run on its own. `order_retry_worker.py` is the single OS
-process that consumes the global outbox. Only its main loop calls `process_once`; an
+shared state machine; it does not run on its own. `order_executor_worker.py` is the single OS
+process that consumes the global outbox. Only its loop calls `order_retry_worker.process_once`; an
 `Instrument.place` call neither starts the worker nor waits for the order to become terminal.
 
 `RETRY_DEDUP=false` keeps a separate record for each intent. Two independent intents on the
@@ -46,7 +46,7 @@ ticks of the strategy's process, not a thread and not a hidden daemon.
 
 ## What the cache threads in the worker process are
 
-An `order_retry_worker.py` process can end up with several threads once it touches the
+The `order_executor_worker.py` process can end up with several threads once it touches the
 Binance path. They are not additional consumers of the queue:
 
 - `MainThread` owns the single `process_once` loop and reads the JSONL;

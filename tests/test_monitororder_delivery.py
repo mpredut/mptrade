@@ -89,28 +89,18 @@ def isolated_retry_queue(tmp_path, monkeypatch):
 
 
 def test_failed_replacement_is_submitted_once_and_left_to_shared_outbox():
-    failed_legacy = [{
-        "symbol": "TAOUSDC", "order_type": "SELL",
-        "price": 999.0, "quantity": 7.0,
-    }]
     monitororder.initial_sell_prices.clear()
     open_orders = {"old-1": {"price": 100.0, "quantity": 2.0}}
 
     with _replacement_env(open_orders, 99.9) as (place, _), \
          patch.object(monitororder, "_native_replace_enabled_for", return_value=False), \
          patch.object(monitororder.time, "sleep") as sleep:
-        monitororder.monitor_open_orders_by_type(
-            "TAOUSDC", "SELL", failed_legacy,
-        )
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
 
     place.assert_called_once()
     assert place.call_args.args[:2] == ("TAOUSDC", "SELL")
     assert place.call_args.kwargs["smart"] is False
     assert place.call_args.kwargs["post_only"] is False
-    assert failed_legacy == [{
-        "symbol": "TAOUSDC", "order_type": "SELL",
-        "price": 999.0, "quantity": 7.0,
-    }]
     sleep.assert_not_called()
 
 
@@ -857,7 +847,7 @@ def test_single_pass_ttl_and_owner_maps_reused_per_cycle_and_dynamic_provider_na
             "clientOrderId": "TA_OR_hype_1",
         }
     }
-    cycle_maps = []
+    cycle_maps = {}
     completed_providers = []
 
     def _capture_complete(_mod, _claim, *, order=None, provider_name=None, **_kw):
@@ -874,8 +864,8 @@ def test_single_pass_ttl_and_owner_maps_reused_per_cycle_and_dynamic_provider_na
         patch.object(monitororder.order_lifecycle, "complete_accepted_claim", side_effect=_capture_complete),
     ):
         # First call populates cycle_maps via a single initial map read (+ replacement enqueue/claim/activate writes)
-        monitororder.monitor_open_orders_by_type("HYPEUSD", "BUY", _cycle_maps=cycle_maps)
-        assert len(cycle_maps) == 1
+        monitororder.monitor_open_orders_by_type("HYPEUSD", "BUY", accepted_maps=cycle_maps)
+        assert list(cycle_maps) == ["kraken"]
         loads_after_first = spy_cycle_load.call_count
         # Subsequent call in the same cycle with an order already closer than passive target does 0 extra map loads
         close_orders = {
@@ -887,7 +877,7 @@ def test_single_pass_ttl_and_owner_maps_reused_per_cycle_and_dynamic_provider_na
             }
         }
         with patch.object(monitororder.api, "get_open_orders", return_value=close_orders):
-            monitororder.monitor_open_orders_by_type("HYPEUSD", "BUY", _cycle_maps=cycle_maps)
+            monitororder.monitor_open_orders_by_type("HYPEUSD", "BUY", accepted_maps=cycle_maps)
         assert spy_cycle_load.call_count == loads_after_first
 
     assert mock_filter.call_args.kwargs["provider_name"] == "Kraken"
@@ -1027,7 +1017,7 @@ def test_monitororder_expires_ai_executor_orders_by_ttl_without_repricing():
         patch.object(monitororder.mkt, "cancel_order", side_effect=lambda sym, oid: (canceled.append((sym, oid)), True)[1]),
         patch.object(monitororder.mkt, "place", side_effect=lambda *a, **kw: placed.append((a, kw))),
         patch.object(monitororder, "_resolve_provider_name", return_value="hyperliquid"),
-        patch.object(monitororder, "_resolve_accepted_order_maps", return_value=(
+        patch.object(monitororder, "_accepted_order_maps", return_value=(
             {"900123": 240.0, "900124": 3600.0},
             {"900123": "ai_executor", "900124": "ai_executor"},
             {},

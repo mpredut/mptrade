@@ -3536,8 +3536,7 @@ def test_iter69_spot_engine_sma_zero_ms_timestamps_and_monitororder_initial_pric
         lambda side, sym: {555: {"orderId": 555, "price": 100.1, "origQty": 1.0, "executedQty": 0.0, "clientOrderId": "TA_1"}},
     )
     monkeypatch.setattr(monitororder.api, "get_current_price", lambda sym: 105.0)
-    monkeypatch.setattr(monitororder.order_retry, "get_accepted_order_ttl_map", lambda: {})
-    monkeypatch.setattr(monitororder.order_retry, "get_accepted_order_owner_map", lambda: {})
+    monkeypatch.setattr(monitororder.order_retry, "get_accepted_order_maps", lambda provider_name=None: ({}, {}, {}))
     monitororder.monitor_open_orders_by_type("BTCUSDC", "SELL")
     assert monitororder.initial_sell_prices[555] == pytest.approx(100.0)
 

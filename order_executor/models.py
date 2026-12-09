@@ -1,4 +1,4 @@
-"""Canonical domain models and lifecycle states for the centralized order executor.
+"""Canonical domain models for the centralized order executor.
 
 Pure Layer-4 domain definitions with zero network I/O, zero disk I/O, and zero
 dependency on higher-level orchestration modules (``instrument``, ``order_retry``,
@@ -23,7 +23,6 @@ from botcore import (
     split_csv,
 )
 from cachepaths import normalize_venue_name
-from providers.order_ledger import OrderLedgerState
 
 
 def normalize_bypass_tokens(
@@ -75,48 +74,6 @@ PRIORITY_LANE_RANK: dict[PriorityLane, int] = {
 }
 
 
-class ExecutionState(StringEnum):
-    """Unified lifecycle state machine from order intent to permanent terminal resolution."""
-
-    INTENT = "INTENT"
-    DEFERRED = "DEFERRED"
-    SUBMITTING = "SUBMITTING"
-    SUBMIT_AMBIGUOUS = "SUBMIT_AMBIGUOUS"
-    OPEN = "OPEN"
-    PARTIAL = "PARTIAL"
-    REPLACING = "REPLACING"
-    ESCALATING = "ESCALATING"
-    CANCELING = "CANCELING"
-    FILLED = "FILLED"
-    CANCELED = "CANCELED"
-    EXPIRED = "EXPIRED"
-    REPLACED = "REPLACED"
-    REJECTED_PERMANENT = "REJECTED_PERMANENT"
-    FAILED = "FAILED"
-
-
-ACTIVE_EXECUTION_STATES: frozenset[ExecutionState] = frozenset({
-    ExecutionState.INTENT,
-    ExecutionState.DEFERRED,
-    ExecutionState.SUBMITTING,
-    ExecutionState.SUBMIT_AMBIGUOUS,
-    ExecutionState.OPEN,
-    ExecutionState.PARTIAL,
-    ExecutionState.REPLACING,
-    ExecutionState.ESCALATING,
-    ExecutionState.CANCELING,
-})
-
-TERMINAL_EXECUTION_STATES: frozenset[ExecutionState] = frozenset({
-    ExecutionState.FILLED,
-    ExecutionState.CANCELED,
-    ExecutionState.EXPIRED,
-    ExecutionState.REPLACED,
-    ExecutionState.REJECTED_PERMANENT,
-    ExecutionState.FAILED,
-})
-
-
 class RefusalDisposition(StringEnum):
     """Canonical disposition separating wait/defer, transient retry, ambiguous submit, and permanent refusal."""
 
@@ -147,52 +104,6 @@ class RetryMode(StringEnum):
     QUEUE = "queue"
     CALLER_OWNED = "caller_owned"
     NONE = "none"
-
-
-_EXECUTION_TO_LEDGER_STATE: dict[ExecutionState, OrderLedgerState] = {
-    ExecutionState.INTENT: OrderLedgerState.INTENT,
-    ExecutionState.DEFERRED: OrderLedgerState.INTENT,
-    ExecutionState.SUBMITTING: OrderLedgerState.SUBMITTED,
-    ExecutionState.SUBMIT_AMBIGUOUS: OrderLedgerState.SUBMIT_UNKNOWN,
-    ExecutionState.OPEN: OrderLedgerState.OPEN,
-    ExecutionState.PARTIAL: OrderLedgerState.PARTIAL,
-    ExecutionState.REPLACING: OrderLedgerState.CANCELING,
-    ExecutionState.ESCALATING: OrderLedgerState.CANCELING,
-    ExecutionState.CANCELING: OrderLedgerState.CANCELING,
-    ExecutionState.FILLED: OrderLedgerState.FILLED,
-    ExecutionState.CANCELED: OrderLedgerState.CANCELED,
-    ExecutionState.EXPIRED: OrderLedgerState.EXPIRED,
-    ExecutionState.REPLACED: OrderLedgerState.REPLACED,
-    ExecutionState.REJECTED_PERMANENT: OrderLedgerState.REJECTED,
-    ExecutionState.FAILED: OrderLedgerState.FAILED,
-}
-
-
-def _coerce_execution_state(state: ExecutionState | str) -> ExecutionState:
-    if isinstance(state, ExecutionState):
-        return state
-    raw = clean_upper_scalar(state) or ""
-    return ExecutionState(raw)
-
-
-def is_terminal_execution_state(state: ExecutionState | str) -> bool:
-    """Return True when ``state`` is a permanent end-of-life state."""
-    return _coerce_execution_state(state) in TERMINAL_EXECUTION_STATES
-
-
-def is_active_execution_state(state: ExecutionState | str) -> bool:
-    """Return True when ``state`` is non-terminal and still managed by the executor."""
-    return _coerce_execution_state(state) in ACTIVE_EXECUTION_STATES
-
-
-def is_deferred_execution_state(state: ExecutionState | str) -> bool:
-    """Return True when ``state`` is explicitly deferred (waiting for guard/cooldown re-evaluation)."""
-    return _coerce_execution_state(state) == ExecutionState.DEFERRED
-
-
-def execution_state_to_ledger_state(state: ExecutionState | str) -> OrderLedgerState:
-    """Project an ``ExecutionState`` onto its canonical ``OrderLedgerState``."""
-    return _EXECUTION_TO_LEDGER_STATE[_coerce_execution_state(state)]
 
 
 @dataclass(frozen=True)
@@ -452,20 +363,13 @@ class OrderIntent:
 
 
 __all__ = [
-    "ACTIVE_EXECUTION_STATES",
     "CrossingMode",
     "ExecutionPolicy",
-    "ExecutionState",
     "OrderIntent",
     "PRIORITY_LANE_RANK",
     "PriorityLane",
     "RefusalDisposition",
     "RepriceMode",
     "RetryMode",
-    "TERMINAL_EXECUTION_STATES",
-    "execution_state_to_ledger_state",
-    "is_active_execution_state",
-    "is_deferred_execution_state",
-    "is_terminal_execution_state",
     "normalize_bypass_tokens",
 ]

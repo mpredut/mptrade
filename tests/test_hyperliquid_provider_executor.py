@@ -1974,8 +1974,6 @@ def test_wave_b_hl_spot_order_preserves_avg_px_and_status(monkeypatch):
 
 def test_audit_hl_partial_fill_preserves_orig_qty_and_replace_post_only_refusal(monkeypatch):
     """H1+L3: HL partial 'filled' emits origQty + PARTIALLY_FILLED (ledger receives final fill), and bare 'post only' replace error raises SubmissionRefused."""
-    from order_executor.models import ExecutionState
-    from order_executor.submission import classify_submission_outcome
     from providers.order_ledger import OrderLedgerState, apply_order_event, update_recently_closed
     from providers.order_ohlc_utils import extract_orig_qty
     from providers.strategy_executor import SubmissionRefused
@@ -1987,7 +1985,6 @@ def test_audit_hl_partial_fill_preserves_orig_qty_and_replace_post_only_refusal(
     assert partial["avgPrice"] == pytest.approx(25.0)
     assert partial["status"] == "PARTIALLY_FILLED"
     assert extract_orig_qty(partial) == pytest.approx(10.0)
-    assert classify_submission_outcome(partial)[0] == ExecutionState.PARTIAL
 
     full = HyperliquidProvider._build_order_result(12346, True, "filled 10.0 @ 25.0", orig_qty=10.0)
     assert full["origQty"] == pytest.approx(10.0)

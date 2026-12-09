@@ -211,10 +211,9 @@ PROCS.CONF
     ├── tradeall                  (tradeall.py)
     ├── monitortrades             (monitortrades.py)
     ├── vexecutor                 (vexecutor.py; patterns from the pure vsignal.py)
-    ├── monitororder              (monitororder.py)
     ├── rtrade                    (rtrade.py)
     ├── pricewatcher             (market_monitor/pricewatcher.py)
-    ├── order_retry               (order_retry_worker.py)
+    ├── order_executor            (order_executor_worker.py; libraries order_retry_worker.py, monitororder.py)
     ├── globaltelemetry_collector (intelligence/globaltelemetry_collector.py)
     └── macro_analyzer            (intelligence/macro_analyzer.py)
 ```

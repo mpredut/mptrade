@@ -13,9 +13,9 @@ import order_retry as oq
 import order_retry_worker as orw
 from order_executor import (
     MARKET_ESCALATION_RETRY_TTL_SEC,
-    OrderExecutorEngine,
     REPLACE_BYPASS_GUARDS,
 )
+import order_executor_worker as oew
 from providers.strategy_executor import OrderReconciliationCapabilities, OrderStatus
 from state_stores import MonitororderStateStore
 
@@ -303,7 +303,7 @@ def test_bug_live_3_reliable_not_found_clears_unknown_submission_state_on_price_
 
 
 def test_monitororder_state_store_persists_all_anti_churn_and_drift_maps(tmp_path) -> None:
-    """MonitororderStateStore round-trips initial prices, cooldowns, near-market clocks, and migrates legacy passive_target_order_ids."""
+    """MonitororderStateStore round-trips initial prices, cooldowns and near-market clocks."""
     monitororder.reset_monitororder_state_for_test()
     state_path = str(tmp_path / "monitororder_state.json")
     now_ts = 1_796_560_000.0
@@ -321,11 +321,6 @@ def test_monitororder_state_store_persists_all_anti_churn_and_drift_maps(tmp_pat
     raw_saved = MonitororderStateStore.load_state(state_path)
     assert raw_saved["initial_sell_prices"]["101"] == pytest.approx(155.3)
     assert "104" not in raw_saved["reprice_refusal_cooldowns"]
-    assert "passive_target_order_ids" not in raw_saved
-
-    # Verify legacy passive_target_order_ids on disk migrates cleanly into seen_outside_band_order_ids
-    raw_saved["passive_target_order_ids"] = ["627257311539"]
-    MonitororderStateStore.save_state(raw_saved, state_path)
 
     monitororder.reset_monitororder_state_for_test()
     assert monitororder.load_monitororder_state(state_path, now_ts=now_ts) is True
@@ -335,52 +330,33 @@ def test_monitororder_state_store_persists_all_anti_churn_and_drift_maps(tmp_pat
     assert "104" not in monitororder._reprice_refusal_cooldowns
     assert monitororder._near_market_since["105"] == pytest.approx(now_ts - 45.0)
     assert "106" in monitororder._seen_outside_band_order_ids
-    assert "627257311539" in monitororder._seen_outside_band_order_ids
     monitororder.reset_monitororder_state_for_test()
 
 
-def test_ssot_replace_bypass_guards_and_engine_outbox_mutation_seq() -> None:
-    """REPLACE_BYPASS_GUARDS includes both GT_S and math_reference; engine detects in-place outbox mutations."""
+def test_ssot_replace_bypass_guards_and_executor_outbox_mutation_seq(monkeypatch) -> None:
+    """REPLACE_BYPASS_GUARDS includes both GT_S and math_reference; the executor detects in-place outbox mutations."""
     assert {"G_PROF", "math_reference", "GT_S", "G_QLIMIT1", "G_QLIMIT2", "intelligence", "llm", "daily_limit"} <= REPLACE_BYPASS_GUARDS
 
     seq_box = [10]
-    load_all_spy = MagicMock(return_value=[])
-    retry_mod = SimpleNamespace(
-        RETRY_ENABLED=True,
-        RetryQueueCorruptionError=RuntimeError,
-        outbox_mutation_seq=lambda: seq_box[0],
-        load_all=load_all_spy,
-    )
-    retry_worker_mod = SimpleNamespace(
-        WORKER_POLL_SEC=30.0,
-        process_once=lambda _mkt, now=None: {"attempted": 0, "expired": 0, "observed": 0, "remaining": 1},
-    )
+    passes: list[float] = []
 
-    def _mon_mutate(symbol, side, _cycle_maps=None):
+    def _mon_mutate(symbol, side, accepted_maps=None):
         if symbol == "TAOUSDC" and side == "SELL":
             seq_box[0] += 1  # Simulates in-place awaiting_cancel refresh without changing queue length!
 
-    monitor_mod = SimpleNamespace(
-        MONITOR_OPEN_ORDER_INTERVAL=3.0,
-        TIME_SLEEP_ERROR=1.0,
-        monitor_open_orders_by_type=_mon_mutate,
-    )
-    engine = OrderExecutorEngine(
-        mkt_api=SimpleNamespace(stop=False),
-        retry_mod=retry_mod,
-        retry_worker_mod=retry_worker_mod,
-        monitor_mod=monitor_mod,
-        symbols_fn=lambda: ("TAOUSDC",),
-        heartbeat_fn=lambda *_a, **_kw: None,
-    )
-    rep1 = engine.run_cycle(now=1000.0)
-    assert rep1.retry_ran is True
-    assert engine._immediate_retry_requested is True
-    load_all_spy.assert_not_called()
-
-    # Next tick 3s later triggers immediate retry even though retry_poll_sec is 30s
-    rep2 = engine.run_cycle(now=1003.0)
-    assert rep2.retry_ran is True
+    monkeypatch.setattr(oew.oq, "RETRY_ENABLED", True)
+    monkeypatch.setattr(oew.oq, "outbox_mutation_seq", lambda: seq_box[0])
+    monkeypatch.setattr(oew.orw, "process_once", lambda _mkt, now=None: passes.append(now) or {"attempted": 0, "remaining": 1})
+    monkeypatch.setattr(oew.mo, "monitor_open_orders_by_type", _mon_mutate)
+    monkeypatch.setattr(oew.sym, "monitored_order_symbols", lambda: ["TAOUSDC"])
+    monkeypatch.setattr(oew, "touch_module_heartbeat", lambda *_a, **_kw: None)
+    executor = oew.OrderExecutor()
+    executor.run_cycle(1000.0)
+    # The next tick, 3s later, drains the outbox again although the poll interval is 30s.
+    executor.run_cycle(1003.0)
+    assert passes == [1000.0, 1003.0]
+    executor.run_cycle(1006.0)
+    assert passes == [1000.0, 1003.0, 1006.0]
 
 
 def test_step_5b1_hl_top_level_error_logging_and_cancel_cooldown(capsys, monkeypatch) -> None:
@@ -601,7 +577,7 @@ def test_step_5b1_hl_agent_wallet_expiry_health_and_email_alert(monkeypatch, tmp
     assert rep_ok["status"] == "ok"
     assert rep_ok["alert"] is False
 
-    # 6. OrderExecutorEngine is decoupled from auth probing; monitor_credentials_health owns scheduling + email=True
+    # 6. The order executor loop is decoupled from auth probing; monitor_credentials_health owns scheduling + email=True
     auth_calls = 0
 
     def _counting_check(**kw):
@@ -609,19 +585,13 @@ def test_step_5b1_hl_agent_wallet_expiry_health_and_email_alert(monkeypatch, tmp
         auth_calls += 1
         return hp.check_execution_auth_health(**kw)
 
-    engine = OrderExecutorEngine(
-        mkt_api=SimpleNamespace(stop=False, providers=lambda: [SimpleNamespace(name="Hyperliquid", check_execution_auth_health=_counting_check)]),
-        retry_mod=SimpleNamespace(RETRY_ENABLED=False),
-        retry_worker_mod=SimpleNamespace(WORKER_POLL_SEC=30.0),
-        monitor_mod=SimpleNamespace(
-            MONITOR_OPEN_ORDER_INTERVAL=3.0,
-            TIME_SLEEP_ERROR=1.0,
-            monitor_open_orders_by_type=lambda *a, **kw: None,
-        ),
-        symbols_fn=lambda: (),
-        heartbeat_fn=lambda *a, **kw: None,
-    )
-    engine.run_cycle(now=now_s)
+    monkeypatch.setattr(oew, "mkt", SimpleNamespace(
+        stop=False, providers=lambda: [SimpleNamespace(name="Hyperliquid", check_execution_auth_health=_counting_check)],
+    ))
+    monkeypatch.setattr(oew.oq, "RETRY_ENABLED", False)
+    monkeypatch.setattr(oew.sym, "monitored_order_symbols", lambda: [])
+    monkeypatch.setattr(oew, "touch_module_heartbeat", lambda *a, **kw: None)
+    oew.OrderExecutor().run_cycle(now_s)
     assert auth_calls == 0
 
     dispatched: list[dict] = []
@@ -666,12 +636,10 @@ def test_audit_wave_a_core_monitororder_retry_and_hl_fixes(tmp_path, monkeypatch
     import order_lifecycle
     from botcore import OrderedIdSet
     from order_executor import (
-        ExecutionState,
         OrderIntent,
         RefusalDisposition,
         build_intent_place_kwargs,
         classify_refusal_disposition,
-        classify_submission_outcome,
         resolve_execution_policy,
         should_escalate_to_market,
     )
@@ -688,18 +656,9 @@ def test_audit_wave_a_core_monitororder_retry_and_hl_fixes(tmp_path, monkeypatch
     # 2. vol_1h_pct = 0.0 clamps to 0.35% floor (not 1.0% fallback)
     assert order_lifecycle.resolve_near_market_band_pct("BTCUSDC", 50000.0, vol_1h_pct=0.0, tick_size=0.0) == pytest.approx(0.35)
 
-    # 3. Post-submit timeout/502/503 is AMBIGUOUS (never RETRY_TRANSIENT); terminal venue statuses mapped
+    # 3. Post-submit timeout/502/503 is AMBIGUOUS (never RETRY_TRANSIENT)
     assert classify_refusal_disposition("Read timed out", submit_attempted=True) == RefusalDisposition.AMBIGUOUS
     assert classify_refusal_disposition("502 Bad Gateway", submit_attempted=True) == RefusalDisposition.AMBIGUOUS
-    assert classify_submission_outcome(None, {"state": "unknown", "reason": "Read timed out"}) == (
-        ExecutionState.SUBMIT_AMBIGUOUS, "Read timed out"
-    )
-    assert classify_submission_outcome({"orderId": "1", "status": "REJECTED"}) == (
-        ExecutionState.REJECTED_PERMANENT, "rejected"
-    )
-    assert classify_submission_outcome({"orderId": "1", "status": "PARTIALLY_FILLED"}) == (
-        ExecutionState.PARTIAL, None
-    )
 
     # 4. BUY MARKET escalation honors profit_guard_ok on tradeall; manual bypasses G_PROF; non-repriceable cannot escalate
     p_ta = resolve_execution_policy("tradeall", market_escalation_sec=180.0, market_escalation_max_drift_pct=1.5)

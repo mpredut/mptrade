@@ -4,22 +4,15 @@ from __future__ import annotations
 import pytest
 
 from order_executor import (
-    ACTIVE_EXECUTION_STATES,
     CrossingMode,
     ExecutionPolicy,
-    ExecutionState,
     OrderIntent,
     PRIORITY_LANE_RANK,
     PriorityLane,
     RefusalDisposition,
     RepriceMode,
     RetryMode,
-    TERMINAL_EXECUTION_STATES,
     classify_refusal_disposition,
-    execution_state_to_ledger_state,
-    is_active_execution_state,
-    is_deferred_execution_state,
-    is_terminal_execution_state,
     normalize_policy_owner,
     resolve_execution_policy,
     should_escalate_to_market,
@@ -29,29 +22,6 @@ from providers.order_id_context import (
     REPRICEABLE_BOTS,
 )
 from providers.order_ledger import OrderLedgerState
-
-
-def test_execution_state_partition_and_ledger_projection() -> None:
-    all_states = set(ExecutionState)
-    assert ACTIVE_EXECUTION_STATES | TERMINAL_EXECUTION_STATES == all_states
-    assert ACTIVE_EXECUTION_STATES.isdisjoint(TERMINAL_EXECUTION_STATES)
-
-    for st in ACTIVE_EXECUTION_STATES:
-        assert is_active_execution_state(st) is True
-        assert is_terminal_execution_state(st) is False
-        assert isinstance(execution_state_to_ledger_state(st), OrderLedgerState)
-
-    for st in TERMINAL_EXECUTION_STATES:
-        assert is_terminal_execution_state(st) is True
-        assert is_active_execution_state(st) is False
-        assert isinstance(execution_state_to_ledger_state(st), OrderLedgerState)
-
-    assert is_deferred_execution_state(ExecutionState.DEFERRED) is True
-    assert is_deferred_execution_state("DEFERRED") is True
-    assert is_deferred_execution_state(ExecutionState.OPEN) is False
-    assert execution_state_to_ledger_state(ExecutionState.SUBMIT_AMBIGUOUS) == OrderLedgerState.SUBMIT_UNKNOWN
-    assert execution_state_to_ledger_state(ExecutionState.REJECTED_PERMANENT) == OrderLedgerState.REJECTED
-    assert execution_state_to_ledger_state(ExecutionState.REPLACED) == OrderLedgerState.REPLACED
 
 
 def test_priority_lane_ordering() -> None:

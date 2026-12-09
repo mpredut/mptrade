@@ -12,10 +12,8 @@ import order_retry as oq
 import tradeall as ta
 from instrument import Instrument
 from order_executor import (
-    ExecutionState,
     OrderIntent,
     build_intent_place_kwargs,
-    classify_submission_outcome,
     resolve_execution_policy,
 )
 from providers.hyperliquid_provider import HyperliquidProvider
@@ -106,24 +104,6 @@ def test_build_intent_place_kwargs_crossing_modes_and_retry_modes() -> None:
     assert kw_mkt["post_only"] is False
     assert kw_mkt["intent_id"] == "mt_stop_1"
     assert kw_mkt["smart"] is False
-
-
-def test_classify_submission_outcome() -> None:
-    assert classify_submission_outcome({"orderId": "10", "status": "FILLED"}) == (ExecutionState.FILLED, None)
-    assert classify_submission_outcome({"orderId": "11", "status": "NEW"}) == (ExecutionState.OPEN, None)
-    assert classify_submission_outcome(
-        None, {"state": "refused", "reason": "defer_wait"}
-    ) == (ExecutionState.DEFERRED, "defer_wait")
-    assert classify_submission_outcome(
-        None, {"category": "refused_pre_submit", "reason": "below_min_notional"}
-    ) == (ExecutionState.REJECTED_PERMANENT, "below_min_notional")
-    assert classify_submission_outcome(
-        None, {"state": "refused", "reason": "profit_guard"}
-    ) == (ExecutionState.FAILED, "profit_guard")
-    assert classify_submission_outcome(
-        None, {"state": "unknown", "reason": "submit_ambiguous"}
-    ) == (ExecutionState.SUBMIT_AMBIGUOUS, "submit_ambiguous")
-    assert classify_submission_outcome(None, {}) == (ExecutionState.SUBMIT_AMBIGUOUS, None)
 
 
 def test_tradeall_and_vexecutor_emit_canonical_policy_kwargs(monkeypatch) -> None:
@@ -849,11 +829,9 @@ def test_step_5b4_intent_execution_and_venue_fee_maintenance_canonical_intents(m
     import botcore
     from order_executor import (
         CrossingMode,
-        ExecutionState,
         RetryMode,
         build_ai_enforce_place_kwargs,
         build_fee_reserve_order_intent_and_kwargs,
-        classify_submission_outcome,
     )
     from providers import intent_execution as ie
     from providers import venue_fee_maintenance as vfm
@@ -1009,16 +987,6 @@ def test_step_5b4_intent_execution_and_venue_fee_maintenance_canonical_intents(m
     assert seen_place_kwargs and seen_place_kwargs[0]["module"] == "ai_executor"
     assert seen_place_kwargs[0]["smart"] is False
     assert alerts and "REFUSED" in str(alerts[0].get("title") or "")
-
-    # 4. Compound terminal venue statuses classified accurately by classify_submission_outcome
-    assert classify_submission_outcome({"orderId": "1", "status": "MINTRADENTLREJECTED"}) == (
-        ExecutionState.REJECTED_PERMANENT,
-        "mintradentlrejected",
-    )
-    assert classify_submission_outcome({"orderId": "2", "status": "EXPIRED_IN_MATCH"}) == (
-        ExecutionState.EXPIRED,
-        "expired_in_match",
-    )
 
     # 5. Venue fee maintenance -> P2_PASSIVE PASSIVE_ONLY OrderIntent + rejects REJECTED order dict
     fee_intent, fee_kw = build_fee_reserve_order_intent_and_kwargs(
@@ -1374,14 +1342,12 @@ def test_full_flow_adversarial_audit_regressions(monkeypatch, tmp_path) -> None:
     from instrument import Instrument, _accepted_order_payload, _zero_fill_terminal_non_fill_status
     import monitororder as mo
     from order_executor import (
-        ExecutionState,
         OrderIntent,
         RefusalDisposition,
         build_ai_enforce_place_kwargs,
         build_intent_place_kwargs,
         build_producer_place_kwargs,
         classify_refusal_disposition,
-        classify_submission_outcome,
         resolve_execution_policy,
     )
     import order_retry as oq
@@ -1453,15 +1419,9 @@ def test_full_flow_adversarial_audit_regressions(monkeypatch, tmp_path) -> None:
     )
     assert ai_true_bg["bypass_guards"] is True
 
-    # 4. classify_refusal_disposition & classify_submission_outcome on venue_status:*
+    # 4. classify_refusal_disposition on venue_status:*
     assert classify_refusal_disposition("venue_status:MINTRADENTLREJECTED", submit_attempted=False) == RefusalDisposition.REJECTED_PERMANENT
     assert classify_refusal_disposition("venue_status:EXPIRED", submit_attempted=False) == RefusalDisposition.RETRY_TRANSIENT
-    assert classify_submission_outcome(None, {"state": "refused", "reason": "venue_status:EXPIRED"}) == (
-        ExecutionState.EXPIRED, "venue_status:EXPIRED"
-    )
-    assert classify_submission_outcome(None, {"state": "refused", "reason": "venue_status:MINTRADENTLREJECTED"}) == (
-        ExecutionState.REJECTED_PERMANENT, "venue_status:MINTRADENTLREJECTED"
-    )
 
     # 5. venue_fee_maintenance policy stays 1:1 aligned with QUANTITY_POLICY_EXEMPT_BUY_BOTS SSOT
     assert resolve_execution_policy("venue_fee_maintenance").quantity_policy_exempt_buy == (
@@ -1633,22 +1593,3 @@ def test_pass1_audit_compound_status_case_insensitive_filter_and_default_post_on
     assert refused_audits
     assert refused_audits[-1].get("order_id") == "hl-rej-100"
     assert refused_audits[-1].get("venue_status") == "BADALOPXREJECTED"
-
-
-def test_classify_submission_outcome_recognizes_replaced_and_compound_statuses():
-    from order_executor.models import ExecutionState
-    from order_executor.submission import classify_submission_outcome
-
-    assert classify_submission_outcome({"orderId": "1", "status": "REPLACED"}, {}) == (
-        ExecutionState.REPLACED, "replaced"
-    )
-    assert classify_submission_outcome({"orderId": "2", "status": "BADALOPXREJECTED"}, {}) == (
-        ExecutionState.REJECTED_PERMANENT, "badalopxrejected"
-    )
-    assert classify_submission_outcome({"orderId": "3", "status": "EXPIRED_IN_MATCH"}, {}) == (
-        ExecutionState.EXPIRED, "expired_in_match"
-    )
-    assert classify_submission_outcome(
-        None, {"state": "refused", "reason": "venue_status:BADALOPXREJECTED"}
-    ) == (ExecutionState.REJECTED_PERMANENT, "venue_status:BADALOPXREJECTED")
-
