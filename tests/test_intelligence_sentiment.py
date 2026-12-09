@@ -1,4 +1,5 @@
 """Unit tests for Pillar 3: Sentiment Intelligence (Fear & Greed, Market Breadth, Contrarian Triggers, Euphoria/Panic Guards)."""
+import gzip
 import ast
 import cacheManager as cm
 import external_order_guard as eog
@@ -20510,6 +20511,10 @@ def test_llm_trace_archival_retention_and_repair_xhigh_agy_fallback(tmp_path, mo
 
     crypto_traces = sorted((trace_dir / "auto_cryptotrade_executor").glob("*.txt"))
     assert len(crypto_traces) == 2
+    # The trace the ring buffer dropped is kept, compressed, in the sibling archive directory (logs/archive on PROD)
+    archived = sorted((tmp_path / "archive").glob("llm_trace_auto_cryptotrade_executor_*.log.gz"))
+    assert len(archived) == 1
+    assert "crypto prompt #0" in gzip.decompress(archived[0].read_bytes()).decode("utf-8")
     latest_crypto = crypto_traces[-1].read_text(encoding="utf-8")
     assert "TOPIC:          auto_cryptotrade_executor" in latest_crypto
     assert "PROMPT_MODE:    stateless_with_memory" in latest_crypto

@@ -47,6 +47,7 @@ from botcore import (
     is_us_rth_open,
     normalize_side,
     obj_attr,
+    obj_attr_first,
     resolve_patched_attr,
     safe_float,
     safe_nonneg_float,
@@ -386,6 +387,14 @@ class Instrument:
                 setattr(ctx, fail_open_attr, None)
             else:
                 raise
+
+    @staticmethod
+    def _scale_fields(ctx: _PlaceContext) -> dict[str, Any]:
+        """Ledger fields of a guard-scaled order: the applied scale and the guard reason that set it."""
+        if not 0.0 < ctx.applied_scale < 1.0:
+            return {}
+        reason = obj_attr_first(ctx.regime_context, "intelligence_scale_reason", "intelligence_reason")
+        return {"scale": ctx.applied_scale, "scale_reason": reason}
 
     def _record_prequeued_audit(
         self, ctx: _PlaceContext, event: str, *, include_order_meta: bool = True, **extra: Any
@@ -864,6 +873,7 @@ class Instrument:
                 vst=ctx.order.get("status") if isinstance(ctx.order, dict) else None,
                 **({"fq": ord_fq} if ord_fq is not None else {}),
                 **({"avg_px": ord_avg_px} if ord_avg_px is not None else {}),
+                **self._scale_fields(ctx),
             )
 
     # -- Provider identity and access. -----------------------------------------
@@ -1559,13 +1569,13 @@ class Instrument:
                             ctx.prequeued_claim = self._sync_claimed_qty(
                                 ctx.prequeued_claim, ctx.qty, ctx.applied_scale
                             )
-                            if ctx.prequeued_intent_id and ctx.applied_scale < 1.0:
-                                self._record_prequeued_audit(
-                                    ctx, "submit_scaled", include_order_meta=False, scale=ctx.applied_scale
-                                )
 
         if ctx.reason or not self._check_abort_and_execution_gate(ctx):
             return None
+
+        # Every guard-scaled order leaves one SCALED ledger event: the scale and the guard reason that set it.
+        if ctx.prequeued_intent_id and (scale_fields := self._scale_fields(ctx)):
+            self._record_prequeued_audit(ctx, "submit_scaled", include_order_meta=False, **scale_fields)
 
         if ctx.prequeued_claim is not None:
             if not ctx.caller_owns_retry:

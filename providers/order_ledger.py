@@ -337,6 +337,7 @@ def build_order_event(
     fee: Any = None,
     fee_asset: object = None,
     scale: Any = None,
+    scale_reason: object = None,
     iid: object = None,
     cid: object = None,
     vid: object = None,
@@ -368,6 +369,7 @@ def build_order_event(
         ("kind", clean_scalar_str(kind)),
         ("vst", clean_upper_scalar(vst)),
         ("reason", _clean_reason(reason)),
+        ("scale_reason", _clean_reason(scale_reason)),
         ("src", clean_scalar_str(src)),
         ("key", clean_scalar_str(key)),
     )
@@ -1105,6 +1107,7 @@ class OrderLedgerWriter(FileOrderLedgerBase):
             fee=kw.get("fee"),
             fee_asset=kw.get("fee_asset") or kw.get("feeAsset"),
             scale=kw.get("scale"),
+            scale_reason=kw.get("scale_reason"),
             iid=intent_id,
             cid=kw.get("client_order_id") or extract_client_order_id(kw, default=None),
             vid=kw.get("order_id") or extract_order_id(kw, default=None),

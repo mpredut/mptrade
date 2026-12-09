@@ -1,8 +1,10 @@
 """intelligence/sentiment/llm_trace_logger.py -- Bounded per-topic LLM prompt/response trace archiver.
 
 Archives full initialization prompts, intermediate/resume prompts, and complete model responses
-under ``logs/llm_traces/<topic_key>/`` with automatic ring-buffer pruning so stateless transports
-(e.g. headless Qwen CLI) retain full human-readable decision history alongside Antigravity threads.
+under ``logs/llm_traces/<topic_key>/`` so stateless transports (e.g. headless Qwen CLI) retain full
+human-readable decision history alongside Antigravity threads. The newest files stay readable in place
+(ring buffer); older ones move, compressed, to the sibling ``archive`` directory (``logs/archive``), where
+``manage_logs.sh`` deletes them after ``LOG_DELETE_AFTER_DAYS``.
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ from typing import Any, Optional
 
 from botcore import optional_env, safe_nonneg_float, safe_nonneg_int, safe_pos_float
 from core.llm_topics import canonical_topic_key
-from state_io import atomic_write_text
+from state_io import atomic_gzip_file, atomic_write_text
 
 logger = logging.getLogger("intelligence.sentiment.llm_trace_logger")
 
@@ -133,11 +135,18 @@ def _prune_old_traces(topic_dir: str, retention: int) -> None:
     overflow = len(entries) - retention
     if overflow <= 0:
         return
+    topic_slug = os.path.basename(topic_dir)
+    archive_dir = os.path.join(os.path.dirname(os.path.dirname(topic_dir)), "archive")
     for old_name in entries[:overflow]:
+        old_path = os.path.join(topic_dir, old_name)
         try:
-            os.remove(os.path.join(topic_dir, old_name))
-        except OSError:
-            pass
+            # ``.log.gz``: the age-based log retention deletes it and the nightly backup skips it, like any log.
+            atomic_gzip_file(old_path, os.path.join(archive_dir, f"llm_trace_{topic_slug}_{old_name[:-4]}.log.gz"), remove_source=True)
+        except Exception:
+            try:
+                os.remove(old_path)
+            except OSError:
+                pass
 
 
 __all__ = [

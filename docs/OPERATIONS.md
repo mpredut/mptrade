@@ -99,6 +99,24 @@ fleet in ONE place; for local testing use separate keys or a demo account, or st
 server first. (The guard in `--supervise` refuses to start on `/home/mariusp`, but
 `fleet_supervisor`/`restart_bots` have NO such guard — be careful.)
 
+## What is kept for later analysis, and for how long
+- **Orders:** `statedb/orders/orders_closed_YYYY-MM.jsonl` (every terminal order: owner, side, quantity, price, fee) is never
+  deleted. `order_events_YYYY-MM-DD.jsonl` (every submit, guard block, scale, cancel and status) is kept 180 days
+  (`ORDER_EVENTS_DELETE_AFTER_DAYS`). An order a guard sized down leaves a `SCALED` event with `scale` and
+  `scale_reason`, the guard reason, which carries the reading it acted on.
+- **AI decisions:** `statedb/orders/auto_order_intents_state.json` keeps every intent (thesis, confidence, size, lane,
+  `size_guard_scaled`); the cycle summaries are in `logger/autonomous_ai_reconciler_YYYY-MM-DD.log`.
+- **AI prompts and answers:** the newest `LLM_TRACE_MAX_FILES_PER_TOPIC` per topic stay readable in
+  `logs/llm_traces/<topic>/`; older ones move to `logs/archive/llm_trace_<topic>_*.log.gz` and are kept
+  `LOG_DELETE_AFTER_DAYS` (read one with `zcat`).
+- **Bot output:** dated `logger/<module>_YYYY-MM-DD.log`, compressed after `LOG_COMPRESS_AFTER_DAYS` and deleted after
+  `LOG_DELETE_AFTER_DAYS`. `logs/*.log` are short console streams (`LOGROTATE_KEEP` rotations of `LOGROTATE_MAX_SIZE`).
+- **Not archived here:** telemetry snapshots under `cachedb/telemetry/` are overwritten on every run. The market and
+  on-chain history used in research (Binance klines, CoinMetrics flows, DefiLlama stablecoin supply) is public and can
+  be fetched again in full.
+- PROD copies `cachedb/` and `statedb/` to DEV every hour (`offline/runners/sync_cache_to.sh dev`), so the ledger is
+  there for heavy analysis.
+
 ## Quick diagnostics
 ```bash
 ./healthcheck.sh --check                 # state of every process (read-only)

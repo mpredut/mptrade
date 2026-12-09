@@ -1737,11 +1737,14 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             self.assertAlmostEqual(tracked[0]["qty"], 4.0)
             self.assertAlmostEqual(tracked[0]["place_kwargs"]["applied_scale"], 0.4)
 
-            # Verify execution audit events
+            # Verify execution audit events: a scaled order journals its scale (no guard reason for a trend scale)
             audits = read_audit_events()
-            self.assertEqual([a["event"] for a in audits], ["submit_requested", "submit_accepted"])
+            self.assertEqual([a["event"] for a in audits], ["submit_requested", "submit_scaled", "submit_accepted"])
             self.assertEqual(audits[0]["intent_id"], "intent-gtm-1")
-            self.assertEqual(audits[1]["order_id"], "1")
+            self.assertAlmostEqual(audits[1]["qty"], 4.0)
+            self.assertAlmostEqual(audits[1]["scale"], 0.4)
+            self.assertNotIn("scale_reason", audits[1])
+            self.assertEqual(audits[2]["order_id"], "1")
 
         # ------------------------------------------------------------------
         # 3. Permit-gated market dispatch re-check with late intelligence scaling
@@ -1764,6 +1767,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
                 # At Stage 3 (pre-persist), keep scale=1.0; at dispatch final_profit_check, recommend 0.5 scale
                 if len(p_perm.preflight_calls) >= 1:
                     late_regime["suggested_scale"] = 0.5
+                    late_regime["intelligence_reason"] = "stablecoin_supply_shrinking (7d=-0.04%)"
                 return True
 
             ctx_perm = {}
@@ -1800,6 +1804,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             )
             self.assertAlmostEqual(audits[1]["qty"], 5.0)
             self.assertAlmostEqual(audits[1]["scale"], 0.5)
+            self.assertEqual(audits[1]["scale_reason"], "stablecoin_supply_shrinking (7d=-0.04%)")
 
         # ------------------------------------------------------------------
         # 4. Post-persist SubmissionRefused vs mid-flight abort vs unknown

@@ -1475,6 +1475,35 @@ def test_retry_giveup_audit_event_expires_deferred_intent_from_active_ledger(tmp
     assert reader.list_closed_files() == []
 
 
+def test_scaled_event_journals_scale_and_guard_reason_without_touching_the_order_record(tmp_path):
+    """A guard-scaled order keeps its scale and the guard reason in the event journal; the folded order record's
+    ``reason`` (read as a refusal reason elsewhere) is not set by it."""
+    cdb = str(tmp_path / "cachedb")
+    t0 = 1_796_830_000.0
+    writer = OrderLedgerWriter(cachedb_dir=cdb)
+    reader = OrderLedgerReader(cachedb_dir=cdb)
+    reconciler = OrderLedgerReconciler(cachedb_dir=cdb, use_singletons=False, reconcile_grace_sec=30.0)
+
+    common = {"intent_id": "outbox-5ca1ed01", "venue": "binance", "symbol": "ARBUSDC"}
+    assert writer.record_audit_event("submit_requested", ts=t0, fields={"side": "buy", "qty": 377.4, "price": 0.1013}, **common)
+    assert writer.record_audit_event(
+        "submit_scaled", ts=t0 + 0.1, **common,
+        fields={"side": "buy", "qty": 377.4, "scale": 0.5, "scale_reason": "stablecoin_supply_shrinking (7d=-0.04%)"},
+    )
+    assert writer.record_audit_event("submit_accepted", ts=t0 + 1.0, fields={"side": "buy", "qty": 377.4, "order_id": "573300001"}, **common)
+
+    with open(order_ledger_events_path(utc_day_for_ts(t0), cachedb_dir=cdb), encoding="utf-8") as fh:
+        rows = [json.loads(line) for line in fh if line.strip()]
+    scaled = [r for r in rows if r["ev"] == OrderEventType.SCALED.value]
+    assert len(scaled) == 1 and scaled[0]["scale"] == 0.5
+    assert scaled[0]["scale_reason"] == "stablecoin_supply_shrinking (7d=-0.04%)"
+    assert all("scale_reason" not in r for r in rows if r["ev"] != OrderEventType.SCALED.value)
+
+    reconciler.reconcile_once(now_ts=t0 + 5.0)
+    active = [r for r in reader.list_active_orders(apply_tail=False) if r.get("iid") == "outbox-5ca1ed01"]
+    assert len(active) == 1 and active[0]["qty"] == 377.4 and "reason" not in active[0]
+
+
 def test_compound_terminal_non_fill_statuses_and_ai_orphan_iid_adoption(tmp_path):
     """Compound terminal non-fill venue statuses classify as terminal (never open), and AI orphan adoption populates iid."""
     from providers.order_ledger import OrderEventType, ledger_row_to_audit_record
