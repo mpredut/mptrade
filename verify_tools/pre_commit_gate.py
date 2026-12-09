@@ -41,6 +41,7 @@ from verify_tools.ssot_ast_audit import (
     audit_equity_quote_provenance_ast,
     audit_equity_suffix_endswith_ast,
     audit_evaluator_clock_purity_ast,
+    audit_fallback_probes_ast,
     audit_import_cycles_ast,
     audit_layer_dag_ast,
     audit_producer_only_caches_ast,
@@ -568,6 +569,13 @@ DETERMINISTIC_GATES: tuple[DeterministicGate, ...] = (
         "removed_shim_imports_ast",
         "Block imports of retired compatibility shims (e.g. providers.tracked_order)",
         lambda ctx: audit_removed_shim_imports_ast(
+            ctx.root, rel_paths=ctx.python_rels, _parsed_cache=ctx.parsed_cache
+        ),
+    ),
+    DeterministicGate(
+        "fallback_probes_ast",
+        "Freeze getattr/hasattr probes of constants and modules and `_mock_name` checks per file (counts only go down)",
+        lambda ctx: audit_fallback_probes_ast(
             ctx.root, rel_paths=ctx.python_rels, _parsed_cache=ctx.parsed_cache
         ),
     ),

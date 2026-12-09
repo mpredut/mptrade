@@ -1,3 +1,4 @@
+import ast
 import credentials
 import order_guard
 import os
@@ -15,6 +16,7 @@ from tests.conftest import TempDirTestCase, preserved_runtime_modules, stop_poll
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from verify_tools.direct_order_api_inventory import inventory, scan_direct_calls
+from verify_tools.fallback_probe_inventory import count_probes
 from verify_tools.ownership_inventory import build_inventory, find_overlaps
 from verify_tools.pre_commit_gate import (
     DETERMINISTIC_GATES,
@@ -24,6 +26,7 @@ from verify_tools.pre_commit_gate import (
 )
 from verify_tools.ssot_ast_audit import (
     audit_bespoke_atomic_writers,
+    audit_fallback_probes_ast,
     audit_removed_shim_imports_ast,
 )
 from verify_tools.translation_audit import TEXT_FILENAMES, TEXT_SUFFIXES
@@ -151,6 +154,44 @@ def test_new_direct_submit_is_detected(tmp_path: Path):
     assert {(call.path, call.function, call.method) for call in calls} == {
         ("new_strategy.py", "trade", "order_market_buy"),
     }
+
+
+def test_production_fallback_probes_match_the_frozen_counts():
+    """Zero Static Fallbacks as a gate: the repository holds exactly the probes frozen on 9 Dec 2026."""
+    assert audit_fallback_probes_ast() == []
+    assert "fallback_probes_ast" in {gate.name for gate in DETERMINISTIC_GATES}
+
+
+def test_a_new_fallback_probe_fails_and_a_frozen_count_only_goes_down(tmp_path: Path):
+    source = textwrap.dedent(
+        """
+        def run(provider, retry_mod, api, order):
+            limit = getattr(provider, "MAX_ORDERS", 5)
+            flagged = hasattr(provider, "SUPPORTS_X")
+            process = getattr(retry_mod, "process_once", None)
+            if hasattr(api, "_mock_name"):
+                return None
+            # Not probes of a name the code defines: a required read and an optional field of a record.
+            return limit, flagged, process, getattr(provider, "MAX_ORDERS"), getattr(order, "price", None)
+        """
+    )
+    held = {"constant": 2, "module": 1, "mock": 1}
+    assert count_probes(ast.parse(source)) == held
+    (tmp_path / "tests").mkdir()
+    for rel in ("bot.py", "tests/test_bot.py"):  # Test code is not production code.
+        (tmp_path / rel).write_text(source, encoding="utf-8")
+
+    new = audit_fallback_probes_ast(tmp_path, frozen={})
+    assert len(new) == 3 and all(line.startswith("bot.py: ") and "frozen at 0" in line for line in new)
+    assert audit_fallback_probes_ast(tmp_path, ["bot.py", "tests/test_bot.py"], frozen={"bot.py": held}) == []
+    # A probe was removed: its count follows it down, on a full scan and on the staged file alike.
+    for rel_paths in (None, ["bot.py"]):
+        (stale,) = audit_fallback_probes_ast(tmp_path, rel_paths, frozen={"bot.py": {**held, "mock": 2}})
+        assert "frozen at 2 but 1 found" in stale
+    # Only a full scan can tell that a file with a frozen count is gone.
+    frozen = {"bot.py": held, "gone.py": {"mock": 1}}
+    (gone,) = audit_fallback_probes_ast(tmp_path, frozen=frozen)
+    assert gone.startswith("gone.py: ") and audit_fallback_probes_ast(tmp_path, ["bot.py"], frozen=frozen) == []
 
 
 def _tracked_text_files():

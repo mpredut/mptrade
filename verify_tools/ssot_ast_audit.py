@@ -19,7 +19,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
@@ -29,6 +29,7 @@ import cachepaths as _cachepaths
 import instrument_registry as _instrument_registry
 from state_io import read_text_file
 from state_stores.registry import CRITICAL_STATE_SPECS, expected_store_class_name
+from verify_tools.fallback_probe_inventory import FROZEN_PROBES, PROBE_KINDS, count_probes
 from verify_tools.translation_audit import PROD_PYTHON_SKIP_TOP, find_first_non_ascii_line
 
 ParsedCache = dict[str, tuple[str | None, ast.Module | None, str | None]]
@@ -1369,6 +1370,45 @@ def audit_removed_shim_imports_ast(
         _, fulls = _imported_roots_and_full(tree, include_dynamic=True)
         if "providers.tracked_order" in fulls:
             violations.append(f"{rel}: removed compatibility shim providers.tracked_order")
+    return violations
+
+
+def audit_fallback_probes_ast(
+    root: Path = _ROOT,
+    rel_paths: Sequence[str] | None = None,
+    *,
+    _parsed_cache: ParsedCache | None = None,
+    frozen: Mapping[str, Mapping[str, int]] = FROZEN_PROBES,
+) -> list[str]:
+    """Audit that no production file holds more fallback probes than its frozen count, nor a stale count.
+
+    A full scan (``rel_paths`` None) also reports the frozen entry of a file that is gone.
+    """
+    root = Path(root)
+    found_by_rel: dict[str, dict[str, int]] = {}
+    for rel in _normalize_target_rels(root, rel_paths):
+        if not _is_prod_python_rel(rel):
+            continue
+        _, tree, _ = parse_module_cached(root / rel, rel, _parsed_cache)
+        if tree is not None:
+            found_by_rel[rel] = count_probes(tree)
+    if rel_paths is None:
+        for rel in frozen:
+            found_by_rel.setdefault(rel, {})
+    violations: list[str] = []
+    for rel in sorted(found_by_rel):
+        for kind in PROBE_KINDS:
+            found, allowed = found_by_rel[rel].get(kind, 0), frozen.get(rel, {}).get(kind, 0)
+            if found > allowed:
+                violations.append(
+                    f"{rel}: {found} '{kind}' fallback probe(s), frozen at {allowed}: read the name directly or "
+                    "declare it on the base contract (AGENTS.md, Zero Static Fallbacks)"
+                )
+            elif found < allowed:
+                violations.append(
+                    f"{rel}: '{kind}' fallback probes frozen at {allowed} but {found} found: lower the count in "
+                    "verify_tools/fallback_probe_inventory.py"
+                )
     return violations
 
 
