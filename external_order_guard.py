@@ -75,8 +75,11 @@ def check_external_order_guards(
     now: Optional[float] = None,
     bypass_guards: Optional[set[str]] = None,
     profit_depth: Optional[float] = None,
+    only_guards: Optional[frozenset[str]] = None,
 ) -> Tuple[bool, str, float]:
     """Evaluate external orderbook depth (GI_OBOOK), whale positioning (GI_WHALE), and funding (GI_FUNDING).
+
+    ``only_guards`` limits the evaluation to the named guard codes (the AI gateway asks for ``GI_ONCHAIN`` alone).
 
     ``profit_depth`` is the SELL profit diff divided by the G_PROF margin threshold (resolved by
     ``profit_guard``). When it reaches ``profit_release_diff_mult``, a GI_WHALE/GI_OBOOK DEFER_WAIT
@@ -126,7 +129,11 @@ def check_external_order_guards(
         g_mode = resolve_cascaded_guard_mode(
             m, "external_guard_mode", mode_key, optional_keys=frozenset({"external_guard_mode"})
         )
-        if g_mode == "off" or GUARD_REGISTRY[guard_id].is_bypassed(bypassed):
+        if (
+            (only_guards is not None and guard_id not in only_guards)
+            or g_mode == "off"
+            or GUARD_REGISTRY[guard_id].is_bypassed(bypassed)
+        ):
             return None
         try:
             snap = fetch_guard_snapshot(collector_fn(), symbol, now=now_ts, allow_network=False)

@@ -156,6 +156,12 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   (`NON_OVERRIDABLE_GATE_REASONS`). On the AI's orders of 2 Nov - 4 Dec 2026 this turned the worst case of the
   lanes (the model declaring the override confidence whenever a gate refuses) from a loss into a small gain.
   The former AI-only 5-minute acceleration gate was removed: over 180 days its condition showed no predictive value.
+- **On-chain inflow brake:** a `BUY` on either lane is sized by `GI_ONCHAIN` exactly as a bot order is
+  (`check_external_order_guards(..., only_guards=AI_BUY_SIZE_GUARDS)`): 0.5x while the 3-day BTC exchange netflow
+  z-score is at or above `onchain_inflow_elevated_z`. It only shrinks the order (never below the gateway minimum
+  notional) and records `size_guard_scaled` on the intent; a `SELL` is not touched. Reason (9 Dec 2026): the AI's
+  29 `BUY` fills made under that state on 3-4 Dec (21.8k USD) hold 30% of the loss of its 115 `BUY` fills since
+  25 Oct, each scored as sold at +1.35% or marked to market after 30 days.
 - **Risk budget:** `compute_symbol_risk_budget` ([`order_guard.py`](file:///home/predut/mptrade/order_guard.py)) caps a
   `BUY` at `autonomous_trading_risk_budget_nav_pct` of unified NAV per symbol per 24h, counting every buyer's fills
   plus resting bids. It binds when the position is underwater (price below the 24h volume-weighted buy price) or the

@@ -10,6 +10,8 @@ Operational Architecture:
    - Confidence threshold verification (`autonomous_trading_min_confidence`, e.g. >= 0.85).
    - Symmetric USD notional bounds (`[autonomous_trading_min_notional_usd, autonomous_trading_max_notional_usd]`, up to $2,000 USD) clamped to available spot wallet balance.
    - Symmetric bypass of ALL deterministic/strategy/daily-cap/LLM guards (`AUTONOMOUS_BYPASS_GUARDS` includes `"all"`, `"daily_limit"`, `"profit_guard"`, `"trend"`, `"qlimit"`, `"intelligence"`, `"llm"`) across both `BUY` and `SELL`.
+   - Inside the two-lane scope (crypto pairs) a `BUY` is still sized by the bots' on-chain inflow brake
+     (`AI_BUY_SIZE_GUARDS` = `GI_ONCHAIN`), on both lanes.
 3. Modes of Operation:
    - "shadow": Simulates order, validates operational preflight, logs simulated action, dispatches phone alerts via ntfy.
    - "enforce": Preflights operational safety, clamps to live spot wallet balance, and submits market order via canonical `Instrument.place()`.
@@ -91,6 +93,7 @@ from intelligence.sentiment.collectors.guard_probe_collector import (
     probe_deterministic_guards,
 )
 import notify_engine.ntfyapi as _ntfyapi
+from external_order_guard import check_external_order_guards
 from order_guard import compute_symbol_risk_budget, get_margin_cfg
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
 from providers.ai_circuit_breaker import (
@@ -210,7 +213,9 @@ from state_stores.manual_buy_alert_state import ManualBuyAlertStateStore
 # macro risk are evaluated directly by the Gemini model on complete cachedb telemetry, so ALL
 # order_guard gates (GO1 daily/cooldown, G_PROF profit reference, GT_* trends, G_QLIMIT*, GI_*, GLLM*)
 # are bypassed symmetrically. Only confidence, USD bounds, real spot wallet balance clamping,
-# and exchange lot/minNotional filters apply.
+# and exchange lot/minNotional filters apply. Inside the two-lane scope a by=AI BUY is still sized by the
+# guards of AI_BUY_SIZE_GUARDS (the bots' on-chain inflow brake), on both lanes.
+AI_BUY_SIZE_GUARDS: frozenset[str] = frozenset({"GI_ONCHAIN"})
 AUTONOMOUS_BYPASS_GUARDS: frozenset[str] = frozenset({
     "all",
     "daily_limit",
@@ -1740,6 +1745,20 @@ class AutonomousIntentGateway:
 
         lanes_on = self._is_guard_lane_scope(symbol, venue)
         budget_on = self._is_risk_budget_enabled(decision, symbol, venue)
+        if decision == "BUY" and lanes_on:
+            size_ok, size_reason, size_scale = check_external_order_guards(
+                symbol, decision, price, venue=venue, now=now_ts, only_guards=AI_BUY_SIZE_GUARDS
+            )
+            if not size_ok:
+                return _block(size_reason, {})
+            if size_scale < 1.0:
+                scaled_usd = max(effective_usd * size_scale, min(effective_usd, self.min_notional_usd))
+                logger.info(
+                    "[LLM TRADER] Scaled %s %s notional from $%.2f to $%.2f (%s).",
+                    decision, inst.symbol, effective_usd, scaled_usd, size_reason,
+                )
+                effective_usd = scaled_usd
+                intent["size_guard_scaled"] = size_reason
         if lanes_on or budget_on:
             gate_reason = self._probe_ai_entry_gates(inst, decision, price, live_spot_px) if lanes_on else None
             lane_ok, lane_usd, lane_reason, lane_metrics = evaluate_ai_guard_lane(

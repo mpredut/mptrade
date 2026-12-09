@@ -7228,6 +7228,38 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
     inst.probe_entry_gates.return_value = None
     rec = _run(_lane_intent("BUY", conf=0.86, px=49800.0))
     assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "guarded" and "guard_gate_reason" not in rec
+    assert "size_guard_scaled" not in rec and inst.place.call_args.kwargs["qty"] == pytest.approx(1000.0 / 49800.0)
+
+    # The bots' on-chain inflow brake sizes an AI BUY on both lanes and never refuses it; a SELL is not touched
+    import external_order_guard
+    from intelligence.external.collectors.onchain_flow_collector import OnChainFlowCollector
+    from state_io import atomic_write_json
+    from tests.conftest import make_test_margins
+
+    onchain = OnChainFlowCollector(cachedb_dir=os.path.join(ws, "onchain_cachedb"))
+    atomic_write_json(
+        onchain.eval_path,
+        {"ts": time.time(), "decision_gate": {}, "exchange_flow_zscore": 1.5, "exchange_flow_state": "ELEVATED"},
+    )
+    brake = make_test_margins()["onchain_inflow_elevated_scale"]
+    with patch.object(external_order_guard, "get_onchain_flow_collector", return_value=onchain):
+        rec = _run(_lane_intent("BUY", conf=0.86, px=49750.0))
+        assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "guarded"
+        assert rec["size_guard_scaled"].startswith("elevated_btc_exchange_net_inflow")
+        assert inst.place.call_args.kwargs["qty"] == pytest.approx(brake * 1000.0 / 49750.0)
+        inst.probe_entry_gates.return_value = "profit_guard"
+        rec = _run(_lane_intent("BUY", conf=0.93, px=49740.0))
+        assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override"
+        assert inst.place.call_args.kwargs["qty"] == pytest.approx(brake * 1000.0 / 49740.0)
+        inst._provider.free_balance.return_value = 0.5
+        rec = _run(_lane_intent("SELL", conf=0.88, px=50150.0))
+        assert rec["status"] == "EXECUTED" and "size_guard_scaled" not in rec
+        inst._provider.free_balance.return_value = 5000.0
+        # Lanes off (legacy bypass-all): the brake does not apply
+        gw.guard_override_min_confidence = 0.0
+        rec = _run(_lane_intent("BUY", conf=0.86, px=49730.0))
+        assert rec["status"] == "EXECUTED" and "size_guard_scaled" not in rec
+        gw.guard_override_min_confidence = 0.92
 
     # SELL below the profit gate is a stop-loss: it goes out at ordinary confidence and is never trend-gated
     inst.probe_entry_gates.return_value = "profit_guard"
