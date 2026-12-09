@@ -1197,14 +1197,15 @@ class Instrument:
                 and getattr(order_guard.profit_guard, "__name__", "") == "profit_guard"
             ):
                 guard_px_stage1 = ctx.quantity_price if ctx.is_market else ctx.price
+                # The requested quantity: sizing only lowers it, and the post-sizing stage judges the final one.
                 cm_kwargs = self._build_profit_guard_kwargs(
                     ctx.profit_window_ref,
                     ctx.regime_context,
-                    None,
+                    ctx.qty,
                     None,
                     ctx.profit_reference_mode,
                     ctx.caller_module,
-                    include_qty=False,
+                    include_qty=ctx.qty is not None,
                 )
                 if not order_guard.check_math_profit_reference(
                     self._provider,
@@ -1683,7 +1684,9 @@ class Instrument:
                 else:
                     preempt_tx.set_reason(f"{ctx.caller_module or 'bot'} placement refused ({ctx.reason})")
 
-    def probe_entry_gates(self, side: str, price: float, *, spot_price: Optional[float] = None) -> Optional[str]:
+    def probe_entry_gates(
+        self, side: str, price: float, *, spot_price: Optional[float] = None, qty: Optional[float] = None,
+    ) -> Optional[str]:
         """Read-only verdict of the deterministic short-trend (GT_S) and profit (G_PROF) gates for a candidate order.
 
         Returns ``trend_deferred`` or ``profit_guard`` (the trend verdict first, since callers treat it as final)
@@ -1691,8 +1694,9 @@ class Instrument:
         least the venue profit margin below ``spot_price`` fills only on a further drop and is exempt, the
         same rule ``place()`` applies. A SELL the profit gate refuses although it would execute at or over
         its reference (the better of its limit and ``spot_price``) is ``profit_below_margin``: a profit
-        thinner than the margin, not a loss exit. No sizing, no venue call and no side effects; guard read
-        errors propagate so callers can fail closed.
+        thinner than the margin, not a loss exit. ``qty`` is the order quantity when the caller knows it (the
+        dynamic profit reference pairs it with the open lots it would close). No sizing, no venue call and no
+        side effects; guard read errors propagate so callers can fail closed.
         """
         side_u = normalize_side(side)
         px = safe_pos_float(price, default=None)
@@ -1703,7 +1707,7 @@ class Instrument:
         if side_u == "BUY" and not resting and self._short_trend_defers(side_u):
             return "trend_deferred"
         if order_guard.get_profit_guard_mode_cfg(self._provider.name, side_u) != "off":
-            verdict = self._entry_profit_verdict(side_u, px, margin_pct)
+            verdict = self._entry_profit_verdict(side_u, px, margin_pct, qty)
             if not verdict.allowed:
                 if verdict.reason == "history_unavailable":
                     return "gate_unavailable"
@@ -1717,7 +1721,7 @@ class Instrument:
                 return "profit_guard"
         return None
 
-    def _entry_profit_verdict(self, side_u: str, px: float, margin_pct: float):
+    def _entry_profit_verdict(self, side_u: str, px: float, margin_pct: float, qty: Optional[float] = None):
         """The profit-reference verdict of a candidate order as ``probe_entry_gates`` judges it (read-only)."""
         regime_ctx = self._resolve_regime_context()
         window_ref = self._call_profit_guard_window_ref(self.symbol, side_u, None, regime_context=regime_ctx)
@@ -1727,11 +1731,12 @@ class Instrument:
             side_u,
             px,
             margin_pct,
-            **self._build_profit_guard_kwargs(window_ref, regime_ctx, None, None, None, None, include_qty=False),
+            **self._build_profit_guard_kwargs(window_ref, regime_ctx, qty, None, None, None, include_qty=qty is not None),
         )
 
     def entry_gate_pass_price(
         self, side: str, price: float, gate_reason: Optional[str], *, spot_price: Optional[float] = None,
+        qty: Optional[float] = None,
     ) -> Optional[float]:
         """The price at which an order that ``probe_entry_gates`` refused for ``gate_reason`` passes that gate.
 
@@ -1749,19 +1754,19 @@ class Instrument:
         if side_u == "SELL":
             if gate_reason != "profit_below_margin":
                 return None
-            return order_guard.profit_gate_pass_price("SELL", px, self._entry_profit_verdict("SELL", px, margin_pct))
+            return order_guard.profit_gate_pass_price("SELL", px, self._entry_profit_verdict("SELL", px, margin_pct, qty))
         if gate_reason == "trend_deferred":
             spot = safe_pos_float(spot_price, default=None)
             if spot is None:
                 return None
             rest_px = spot * (1.0 - margin_pct / 100.0)
             profit_px = order_guard.profit_gate_pass_price(
-                "BUY", rest_px, self._entry_profit_verdict("BUY", rest_px, margin_pct)
+                "BUY", rest_px, self._entry_profit_verdict("BUY", rest_px, margin_pct, qty)
             )
             return rest_px if profit_px is None else min(rest_px, profit_px)
         if gate_reason != "profit_guard":
             return None
-        return order_guard.profit_gate_pass_price("BUY", px, self._entry_profit_verdict("BUY", px, margin_pct))
+        return order_guard.profit_gate_pass_price("BUY", px, self._entry_profit_verdict("BUY", px, margin_pct, qty))
 
     def floor_price_to_tick(self, price: float) -> Optional[float]:
         """The highest venue-valid price at or under ``price``; None when the venue grid yields none.

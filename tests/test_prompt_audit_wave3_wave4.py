@@ -634,8 +634,9 @@ def test_buy_gate_lines_reach_the_crypto_prompt_from_the_gateway_reader():
         def __init__(self, symbol, venue, spot, line):
             self.symbol, self.provider_name, self._spot, self._line = symbol, venue, spot, line
 
-        def entry_gate_pass_price(self, side, price, gate_reason, *, spot_price=None):
+        def entry_gate_pass_price(self, side, price, gate_reason, *, spot_price=None, qty=None):
             assert (side, gate_reason) == ("BUY", "trend_deferred") and price == spot_price == self._spot
+            assert abs(qty - 6000.0 / self._spot) < 1e-9  # The line of the largest order the AI may send.
             if self._line is None:
                 raise RuntimeError("history unavailable")
             return self._line
@@ -650,6 +651,7 @@ def test_buy_gate_lines_reach_the_crypto_prompt_from_the_gateway_reader():
     }
     gw = AutonomousIntentGateway.__new__(AutonomousIntentGateway)
     gw.guard_override_min_confidence = 0.92
+    gw.max_notional_usd = 6000.0
     gw.load_tradable_instruments = lambda **kw: insts if kw == {"asset_scope": "crypto"} else {}
     gw._get_live_price = lambda inst: inst._spot
     assert gw.resolve_buy_pass_prices() == {"BTCUSDC": 41755.27}

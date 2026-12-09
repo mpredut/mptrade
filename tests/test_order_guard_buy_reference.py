@@ -311,6 +311,46 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             # rtrade itself still reads every fill: its buy closed the sale at 120, its own sale at 99.9 is open.
             self.assertEqual(order_guard._nested_dynamic_window_ref(provider, "TAOUSDC", "BUY", win, "rtrade"), 99.9)
 
+    def test_a_dynamic_buy_of_a_known_size_answers_to_the_dearest_open_sales_it_buys_back(self):
+        import time
+        now_ms = time.time() * 1000.0
+        # Three sales still open in the 48h window, none in the 8h tier: 0.5 at 120, 1.0 at 110, 0.2 at 95.
+        fills = [(30.0, "SELL", 120.0, 0.5), (20.0, "SELL", 110.0, 1.0), (9.0, "SELL", 95.0, 0.2)]
+
+        class _Fills:
+            name = "binance"
+
+            def get_orders(self, symbol, side, window_s):
+                return [
+                    {"side": s, "price": px, "quantity": qty, "timestamp": now_ms - age_h * 3600e3}
+                    for age_h, s, px, qty in fills if s == side and age_h * 3600.0 <= window_s
+                ]
+
+        provider = _Fills()
+        flat_s = 48.0 * 3600.0
+        tiers = dict(dynamic_window_favorable_h=8, dynamic_window_flat_h=48, dynamic_window_adverse_h=72)
+        with patch.object(order_guard, "_MARGINS", _margins(binance_buy_reference="dynamic", **tiers)), \
+                patch.object(order_guard, "_symbol_trend", return_value="flat"):
+            ref = lambda qty: order_guard._nested_dynamic_window_ref(provider, "X", "BUY", flat_s, None, qty)
+            # No quantity, or more than is open: the lowest open sale, as before.
+            self.assertEqual([ref(None), ref(2.0)], [95.0, 95.0])
+            # A known quantity buys back the dearest units first and answers to the last lot it reaches.
+            self.assertEqual([ref(0.5), ref(0.6), ref(1.5), ref(1.6)], [120.0, 110.0, 110.0, 95.0])
+            # 0.4 at 115 buys back part of the sale at 120; 1.0 at 115 would reach the one at 110.
+            small = order_guard.evaluate_math_profit_reference(provider, "X", "BUY", 115.0, 1.15, qty=0.4)
+            large = order_guard.evaluate_math_profit_reference(provider, "X", "BUY", 115.0, 1.15, qty=1.0)
+            unsized = order_guard.evaluate_math_profit_reference(provider, "X", "BUY", 115.0, 1.15)
+            self.assertEqual([small.allowed, large.allowed, unsized.allowed], [True, False, False])
+            self.assertAlmostEqual(order_guard.profit_gate_pass_price("BUY", 115.0, large), 110.0 * (1.0 - 0.0115))
+            # A sale inside a shorter tier keeps its strict hold on a buy larger than itself: the strictest
+            # window still wins, so a defensive regime is never looser than a less defensive one.
+            fills.append((2.0, "SELL", 100.0, 0.1))
+            self.assertEqual([ref(0.1), ref(0.4), ref(None)], [100.0, 100.0, 95.0])
+        # The pairing is symmetric (a SELL closes the cheapest buys first) and belongs to the dynamic mode only.
+        buys = [(0.5, 90.0), (1.0, 100.0), (0.2, 105.0)]
+        paired = lambda qty, mode="dynamic": order_guard._aggregate_reference_prices(buys, [], "SELL", mode, qty)
+        self.assertEqual([paired(0.5), paired(1.6), paired(9.0), paired(0.5, "strict")], [90.0, 105.0, 105.0, 105.0])
+
     def test_a_wider_dynamic_window_is_never_more_permissive_than_a_narrower_one(self):
         import time
         now_ms = time.time() * 1000.0

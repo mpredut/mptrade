@@ -7208,16 +7208,21 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
     assert rec["circuit_breaker_reason"].startswith("ai_guard_lane(BTCUSDC@binance:BUY refused by profit_guard")
     assert rec["guard_gate_reason"] == "profit_guard" and "guard_lane" not in rec
     inst.place.assert_not_called()
-    # The instrument receives the live spot and decides itself whether the bid rests deep enough to skip the trend gate
+    # The instrument receives the live spot and decides itself whether the bid rests deep enough to skip the trend
+    # gate, and the order's own quantity, which the dynamic profit reference pairs with the sales it buys back
     assert inst.probe_entry_gates.call_args.args == ("BUY", 49900.0)
-    assert inst.probe_entry_gates.call_args.kwargs == {"spot_price": pytest.approx(50000.0)}
+    assert inst.probe_entry_gates.call_args.kwargs == {
+        "spot_price": pytest.approx(50000.0), "qty": pytest.approx(1000.0 / 49900.0),
+    }
 
     # The refusal names the price the instrument says would pass, so the next cycle can re-issue the bid there
     inst.entry_gate_pass_price.return_value = 49426.0
     rec = _run(_lane_intent("BUY", conf=0.88, px=49900.0))
     assert rec["circuit_breaker_reason"].endswith("; passes at <=49426)")
     assert inst.entry_gate_pass_price.call_args.args == ("BUY", 49900.0, "profit_guard")
-    assert inst.entry_gate_pass_price.call_args.kwargs == {"spot_price": pytest.approx(50000.0)}
+    assert inst.entry_gate_pass_price.call_args.kwargs == {
+        "spot_price": pytest.approx(50000.0), "qty": pytest.approx(1000.0 / 49900.0),
+    }
     inst.entry_gate_pass_price.return_value = None
 
     # A short-trend refusal is final: even a very sure BUY is rejected
@@ -7295,7 +7300,13 @@ def test_gateway_lowers_a_near_miss_resting_bid_onto_the_gate_line(temp_workspac
     gw.guard_override_min_confidence = 0.92
     inst = _make_mock_inst(price=50000.0, free_balance=5000.0, place_return={"orderId": "line_ord", "status": "NEW"})
     line = 49426.0
-    inst.probe_entry_gates.side_effect = lambda _side, px, spot_price=None: None if px <= line else "profit_guard"
+    probe_qtys = []
+
+    def _probe(_side, px, spot_price=None, qty=None):
+        probe_qtys.append(qty * px)  # The probe is asked about the order's own size.
+        return None if px <= line else "profit_guard"
+
+    inst.probe_entry_gates.side_effect = _probe
     inst.entry_gate_pass_price.return_value = 49426.37
     inst.floor_price_to_tick.return_value = line
 
@@ -7308,6 +7319,8 @@ def test_gateway_lowers_a_near_miss_resting_bid_onto_the_gate_line(temp_workspac
     assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "guarded" and "guard_gate_reason" not in rec
     assert rec["limit_price"] == line and rec["requested_price"] == line
     assert rec["gate_repriced"] == "profit_guard:49620->49426"
+    assert probe_qtys and all(usd == pytest.approx(probe_qtys[0]) for usd in probe_qtys)
+    assert inst.entry_gate_pass_price.call_args.kwargs["qty"] == pytest.approx(probe_qtys[0] / 49620.0)
     inst.floor_price_to_tick.assert_called_once_with(49426.37)
     assert inst.place.call_args.kwargs["price"] == pytest.approx(line)
     inst.place.reset_mock()

@@ -230,6 +230,12 @@ AUTONOMOUS_BYPASS_GUARDS: frozenset[str] = frozenset({
 MODE_RANK = {"off": 0, "shadow": 1, "enforce": 2}
 
 
+def _notional_qty(notional_usd: Optional[float], price: float) -> Optional[float]:
+    """Base quantity of an order of ``notional_usd`` at ``price``; None when either is unknown."""
+    usd, px = safe_pos_float(notional_usd, default=None), safe_pos_float(price, default=None)
+    return usd / px if usd is not None and px is not None else None
+
+
 def _normalize_max_mode(max_mode: Any) -> str:
     norm = "off" if isinstance(max_mode, bool) else str(max_mode or "shadow").strip().lower()
     return norm if norm in MODE_RANK else "off"
@@ -628,13 +634,15 @@ class AutonomousIntentGateway:
     @staticmethod
     def _probe_ai_gate_pass_price(
         inst: Any, decision: str, price: float, spot_price: float, gate_reason: Optional[str],
+        notional_usd: Optional[float] = None,
     ) -> Optional[float]:
-        """The price at which an order refused by a deterministic gate would pass it; the refusal shows it to the AI."""
+        """The price at which an order of ``notional_usd`` refused by a deterministic gate would pass it; the
+        refusal shows it to the AI."""
         probe = getattr(inst, "entry_gate_pass_price", None)
         if not gate_reason or not callable(probe):
             return None
         try:
-            pass_px = probe(decision, price, gate_reason, spot_price=spot_price)
+            pass_px = probe(decision, price, gate_reason, spot_price=spot_price, qty=_notional_qty(notional_usd, price))
         except Exception:
             return None
         return pass_px if isinstance(pass_px, float) and pass_px > 0.0 else None
@@ -642,8 +650,9 @@ class AutonomousIntentGateway:
     def resolve_buy_pass_prices(self) -> Dict[str, float]:
         """Per crypto symbol, the highest resting BUY the profit and short-trend gates pass now (read-only).
 
-        The same line a refusal names (``Instrument.entry_gate_pass_price``), floored to the venue tick, so the
-        prompt can show it before the AI prices a bid. A symbol whose line cannot be read is left out.
+        The same line a refusal names (``Instrument.entry_gate_pass_price``), for the largest order the AI may
+        send (a smaller one passes at least as high), floored to the venue tick, so the prompt can show it
+        before the AI prices a bid. A symbol whose line cannot be read is left out.
         """
         lines: Dict[str, float] = {}
         for inst in self.load_tradable_instruments(asset_scope="crypto").values():
@@ -652,7 +661,11 @@ class AutonomousIntentGateway:
                 continue
             try:
                 spot_px = safe_pos_float(self._get_live_price(inst), default=None)
-                pass_px = self._probe_ai_gate_pass_price(inst, "BUY", spot_px, spot_px, "trend_deferred") if spot_px else None
+                pass_px = (
+                    self._probe_ai_gate_pass_price(inst, "BUY", spot_px, spot_px, "trend_deferred", self.max_notional_usd)
+                    if spot_px
+                    else None
+                )
                 pass_px = inst.floor_price_to_tick(pass_px) if pass_px else None
             except Exception as line_err:
                 logger.debug("[LLM TRADER] BUY gate line unavailable on %s: %s", symbol, line_err)
@@ -672,6 +685,7 @@ class AutonomousIntentGateway:
 
     def _reprice_near_miss_bid(
         self, inst: Any, intent: Dict[str, Any], decision: str, symbol: str, venue: str, price: float, confidence: float,
+        notional_usd: Optional[float] = None,
     ) -> float:
         """Lower a resting AI BUY that misses a deterministic gate by less than the venue margin onto the passing line.
 
@@ -681,7 +695,7 @@ class AutonomousIntentGateway:
         if decision != "BUY" or not self._is_guard_lane_scope(symbol, venue):
             return price
         spot_px = self._resolve_live_spot_px(inst, price, True)
-        gate_reason = self._probe_ai_entry_gates(inst, decision, price, spot_px)
+        gate_reason = self._probe_ai_entry_gates(inst, decision, price, spot_px, notional_usd)
         try:
             margin_pct = get_margin_cfg(venue)
         except Exception:
@@ -690,7 +704,7 @@ class AutonomousIntentGateway:
             decision=decision,
             price=price,
             gate_reason=gate_reason,
-            gate_pass_px=self._probe_ai_gate_pass_price(inst, decision, price, spot_px, gate_reason),
+            gate_pass_px=self._probe_ai_gate_pass_price(inst, decision, price, spot_px, gate_reason, notional_usd),
             confidence=confidence,
             margin_pct=margin_pct,
             invalidation_px=intent.get("invalidation_px"),
@@ -707,7 +721,7 @@ class AutonomousIntentGateway:
         margin_f = safe_pos_float(margin_pct, default=None)
         if margin_f is not None and ((price - new_px) / price * 100.0) >= margin_f:
             return price
-        if self._probe_ai_entry_gates(inst, decision, new_px, spot_px) is not None:
+        if self._probe_ai_entry_gates(inst, decision, new_px, spot_px, notional_usd) is not None:
             return price
         logger.info(
             "[LLM TRADER] Repriced BUY %s limit %.8g -> %.8g: the bid missed the %s gate by less than the venue margin.",
@@ -717,13 +731,16 @@ class AutonomousIntentGateway:
         intent["limit_price"] = intent["requested_price"] = new_px
         return new_px
 
-    def _probe_ai_entry_gates(self, inst: Any, decision: str, price: float, spot_price: float) -> Optional[str]:
-        """Ask the instrument which deterministic gate (short trend, profit) would refuse this order; None = pass."""
+    def _probe_ai_entry_gates(
+        self, inst: Any, decision: str, price: float, spot_price: float, notional_usd: Optional[float] = None,
+    ) -> Optional[str]:
+        """Ask the instrument which deterministic gate (short trend, profit) would refuse this order of
+        ``notional_usd``; None = pass."""
         probe = getattr(inst, "probe_entry_gates", None)
         if not callable(probe):
             return None
         try:
-            verdict = probe(decision, price, spot_price=spot_price)
+            verdict = probe(decision, price, spot_price=spot_price, qty=_notional_qty(notional_usd, price))
         except Exception as gate_err:
             logger.warning("[LLM TRADER] Deterministic gate probe failed on %s %s: %s", decision, inst.symbol, gate_err)
             return "gate_unavailable"
@@ -1760,14 +1777,18 @@ class AutonomousIntentGateway:
                 effective_usd = scaled_usd
                 intent["size_guard_scaled"] = size_reason
         if lanes_on or budget_on:
-            gate_reason = self._probe_ai_entry_gates(inst, decision, price, live_spot_px) if lanes_on else None
+            gate_reason = (
+                self._probe_ai_entry_gates(inst, decision, price, live_spot_px, effective_usd) if lanes_on else None
+            )
             lane_ok, lane_usd, lane_reason, lane_metrics = evaluate_ai_guard_lane(
                 decision=decision,
                 symbol=symbol,
                 venue=venue,
                 confidence=confidence,
                 gate_reason=gate_reason,
-                gate_pass_px=self._probe_ai_gate_pass_price(inst, decision, price, live_spot_px, gate_reason),
+                gate_pass_px=self._probe_ai_gate_pass_price(
+                    inst, decision, price, live_spot_px, gate_reason, effective_usd
+                ),
                 effective_usd=effective_usd,
                 min_notional_usd=self.min_notional_usd,
                 override_min_confidence=(
@@ -2089,7 +2110,7 @@ class AutonomousIntentGateway:
         if resume_reconcile_cid and mode == "enforce" and reconcile_open_intent_by_client_id(inst, intent, now, log=logger):
             return intent
         if is_limit and mode in ("enforce", "shadow"):
-            price = self._reprice_near_miss_bid(inst, intent, decision, symbol, venue, price, confidence)
+            price = self._reprice_near_miss_bid(inst, intent, decision, symbol, venue, price, confidence, effective_usd)
 
         # Bot-order cancels come only from structured fields (cancel_bot_open_orders, cancel_order_ids) and the
         # insufficient-balance unlock rule; free-text thesis wording must never change broker calls.

@@ -495,8 +495,13 @@ def _order_ts_qty_price(o):
     )
 
 
-def _aggregate_reference_prices(active_lots, valid_opp, side: str, mode: str):
-    """Aggregate active lots into a reference price symmetrically for BUY and SELL."""
+def _aggregate_reference_prices(active_lots, valid_opp, side: str, mode: str, order_qty=None):
+    """Aggregate active lots into a reference price symmetrically for BUY and SELL.
+
+    In ``dynamic`` mode an order of a known quantity closes the open lots that suit it best first (a BUY the
+    dearest sales, a SELL the cheapest buys) and is judged against the last lot it reaches; with no quantity,
+    or with more than is open, against the strict extreme. A small buy-back of what was sold dear is thus not
+    held under the cheapest sale still open."""
     active_prices = []
     valid_weighted = []
     for item in (active_lots or []):
@@ -513,6 +518,11 @@ def _aggregate_reference_prices(active_lots, valid_opp, side: str, mode: str):
     if not active_prices:
         return None
     strict_ref = select_extreme_reference(active_prices, side, strict=True)
+    if mode == "dynamic" and (uncovered := safe_pos_float(order_qty, default=None)) is not None:
+        for lot_qty, lot_px in sorted(valid_weighted, key=lambda lot: lot[1], reverse=side == "BUY"):
+            uncovered -= lot_qty
+            if uncovered <= 1e-12:
+                return lot_px
     if mode in ("on", "strict", "dynamic"):
         return strict_ref
     if mode == "off":
@@ -545,7 +555,7 @@ def _aggregate_reference_prices(active_lots, valid_opp, side: str, mode: str):
     return strict_ref
 
 
-def active_cycle_window_ref(opp_orders, same_orders=None, order_type="SELL", *, reference_mode=None):
+def active_cycle_window_ref(opp_orders, same_orders=None, order_type="SELL", *, reference_mode=None, order_qty=None):
     """Compute the window reference price from opposite-side fills, excluding earlier
     cycles that were already closed by subsequent same-side fills within the window.
 
@@ -569,7 +579,7 @@ def active_cycle_window_ref(opp_orders, same_orders=None, order_type="SELL", *, 
     if not valid_opp:
         return None
     default_lots = [(qty, px) for _, qty, px in valid_opp]
-    default_ref = _aggregate_reference_prices(default_lots, valid_opp, side, mode)
+    default_ref = _aggregate_reference_prices(default_lots, valid_opp, side, mode, order_qty)
     if len(valid_opp) <= 1 or not same_orders:
         return default_ref
 
@@ -610,7 +620,7 @@ def active_cycle_window_ref(opp_orders, same_orders=None, order_type="SELL", *, 
     active_opp = [(lot[3], lot[0], lot[2]) for lot in lots if lot[0] > lot[1] * 0.02 + 1e-12 and lot[2] > 0]
     if not active_lots:
         return default_ref
-    return _aggregate_reference_prices(active_lots, active_opp, side, mode)
+    return _aggregate_reference_prices(active_lots, active_opp, side, mode, order_qty)
 
 
 def _reference_fills(provider, symbol: str, side: str, window_s: float, module: Optional[str] = None):
@@ -631,8 +641,10 @@ def _resolve_window_ref_from_orders(
     recent: list,
     eff_mode: str = "strict",
     module: Optional[str] = None,
+    order_qty=None,
 ):
     """Compute window reference price from `recent` opposite-side orders and optional same-side orders."""
+    lot_modes = ("average", "last", "hybrid", "dynamic")  # Modes that read the quantities of the open lots.
     prices = [
         px
         for o in recent
@@ -648,18 +660,23 @@ def _resolve_window_ref_from_orders(
             same_orders = _reference_fills(provider, symbol, side, window_s, module) or []
         except Exception:
             same_orders = []
-        if same_orders or eff_mode in ("average", "last", "hybrid"):
-            active_ref = active_cycle_window_ref(recent, same_orders, side, reference_mode=eff_mode)
+        if same_orders or eff_mode in lot_modes:
+            active_ref = active_cycle_window_ref(
+                recent, same_orders, side, reference_mode=eff_mode, order_qty=order_qty
+            )
             if active_ref is not None and active_ref > 0:
                 return active_ref
-    if eff_mode in ("average", "last", "hybrid"):
-        return active_cycle_window_ref(recent, None, side, reference_mode=eff_mode)
+    if eff_mode in lot_modes:
+        return active_cycle_window_ref(recent, None, side, reference_mode=eff_mode, order_qty=order_qty)
     return select_extreme_reference(prices, side, strict=True)
 
 
-def _nested_dynamic_window_ref(provider, symbol: str, side: str, window_s: float, module: Optional[str] = None):
+def _nested_dynamic_window_ref(
+    provider, symbol: str, side: str, window_s: float, module: Optional[str] = None, order_qty=None,
+):
     """Dynamic-mode reference of ``window_s``: the strictest of its own active-cycle reference and of those
-    of the shorter configured dynamic windows.
+    of the shorter configured dynamic windows, for an order of ``order_qty`` when that is known
+    (``_aggregate_reference_prices``).
 
     A window counts only the opposite fills that later same-side fills have not closed, so a wider window can
     keep one old, far lot as its only open one and be more permissive than a narrower window. Nesting keeps a
@@ -674,7 +691,11 @@ def _nested_dynamic_window_ref(provider, symbol: str, side: str, window_s: float
         recent = _reference_fills(provider, symbol, opp, win_s, module)
         if recent is None:
             raise ProviderError(f"window_reference({symbol}): failed to read order history")
-        ref = _resolve_window_ref_from_orders(provider, symbol, side, win_s, recent, "strict", module) if recent else None
+        ref = (
+            _resolve_window_ref_from_orders(provider, symbol, side, win_s, recent, "dynamic", module, order_qty)
+            if recent
+            else None
+        )
         if ref is not None:
             refs.append(ref)
     return select_extreme_reference(refs, side, strict=True) if refs else None
@@ -1344,10 +1365,12 @@ def evaluate_math_profit_reference(
     regime_context=None,
     reference_mode: Optional[str] = None,
     module: Optional[str] = None,
+    qty: Optional[float] = None,
 ) -> ProfitRefVerdict:
     """Evaluate deterministic price reference and margin thresholds, returning a structured ``ProfitRefVerdict``.
 
-    Pure mathematical calculation (0 tokens, deterministic, no AI or macro push alerts).
+    Pure mathematical calculation (0 tokens, deterministic, no AI or macro push alerts). ``qty`` is the order
+    quantity when the caller knows it: the dynamic mode pairs it with the open lots it would close.
     ``diff_pct``/``threshold_pct`` are populated only when a concrete historical reference cleared,
     so bypassed/off/no-reference paths stay fail-closed (``profit_depth=None``) for profit release.
     """
@@ -1401,7 +1424,7 @@ def evaluate_math_profit_reference(
 
         def _fetch_dyn_window_ref() -> tuple[bool, Optional[float]]:
             try:
-                return True, _nested_dynamic_window_ref(provider, symbol, side, dyn_window_s, module)
+                return True, _nested_dynamic_window_ref(provider, symbol, side, dyn_window_s, module, qty)
             except (ProviderError, Exception) as exc:
                 print(f"[GUARD] {side} {symbol}: dynamic window history unavailable ({exc}) -> BLOCKED")
                 return False, None
@@ -1489,6 +1512,7 @@ def check_math_profit_reference(
     regime_context=None,
     reference_mode: Optional[str] = None,
     module: Optional[str] = None,
+    qty: Optional[float] = None,
 ) -> bool:
     """Boolean compatibility wrapper around ``evaluate_math_profit_reference``."""
     return evaluate_math_profit_reference(
@@ -1501,6 +1525,7 @@ def check_math_profit_reference(
         regime_context=regime_context,
         reference_mode=reference_mode,
         module=module,
+        qty=qty,
     ).allowed
 
 
@@ -1535,6 +1560,7 @@ def resolve_math_profit_reference_verdict(
     regime_context=None,
     reference_mode: Optional[str] = None,
     module: Optional[str] = None,
+    qty: Optional[float] = None,
 ) -> ProfitRefVerdict:
     """Return a structured ``ProfitRefVerdict`` while honoring ``check_math_profit_reference`` monkeypatches."""
     cm_kwargs: dict[str, Any] = {"window_ref": window_ref, "regime_context": regime_context}
@@ -1542,6 +1568,8 @@ def resolve_math_profit_reference_verdict(
         cm_kwargs["reference_mode"] = reference_mode
     if module is not None:
         cm_kwargs["module"] = module
+    if qty is not None:
+        cm_kwargs["qty"] = qty
     if check_math_profit_reference is _ORIG_CHECK_MATH_PROFIT_REFERENCE:
         return evaluate_math_profit_reference(
             provider, symbol, order_type, price, profit_percentage, **cm_kwargs
@@ -1625,6 +1653,7 @@ def evaluate_profit_guard(
             regime_context=regime_context,
             reference_mode=reference_mode,
             module=module,
+            qty=qty,
         )
         if not ref_verdict.allowed:
             return ProfitGuardVerdict(False, reason="profit_guard", profit_depth=ref_verdict.profit_depth)

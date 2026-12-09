@@ -60,7 +60,7 @@ To ensure absolute transparency between microsecond execution and qualitative re
 * **LLM:** 🚫 **NO LLM** — Deterministic math, $0\text{ ms}$.
 * **Guards & Triggers:**
   1. `GO1` (`daily_limit_guard`): Rolling 24h trade count limit per symbol.
-  2. `G_PROF` (`order_guard.profit_guard`): Mathematical profit reference floor against historical buys (for SELL) and active-cycle sells (for BUY). The fills of isolated owners (`ISOLATED_FILL_OWNERS` in `providers/order_id_context.py`: `rtrade`) are no reference for the other callers; such an owner still counts every fill in its own reference.
+  2. `G_PROF` (`order_guard.profit_guard`): Mathematical profit reference floor against historical buys (for SELL) and active-cycle sells (for BUY). In `dynamic` mode an order of a known quantity is paired with the open lots it would close, the dearest sales first for a `BUY`, and answers to the last one it reaches (`_aggregate_reference_prices`); with no quantity it answers to the strict extreme. The fills of isolated owners (`ISOLATED_FILL_OWNERS` in `providers/order_id_context.py`: `rtrade`) are no reference for the other callers; such an owner still counts every fill in its own reference.
   3. `G_QLIMIT1` (`check_qlimit1_weight_limit`): 24h Gaussian persistence curve ($w(t) = \exp(-\frac{(t-\mu)^2}{2\sigma^2})$ over $0 \dots 1.4 \times T$) scaling allowed daily order volume. BUYs of self-capped bots (`QUANTITY_POLICY_EXEMPT_BUY_BOTS` in `providers/order_id_context.py`: `assetguardian` tiers, `vexecutor` deep bids, the one `rtrade` lot) may skip it; every other BUY keeps it.
   4. `G_QLIMIT2` (`check_qlimit2_order_guards`):
      - `ParabolicSurgeGuard`: Anti-FOMO 2h vertical surge/dump detector.
