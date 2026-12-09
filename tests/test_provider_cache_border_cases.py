@@ -344,6 +344,7 @@ from tests.conftest import (
     MockHttpResponse,
     load_venue_modules,
     make_test_margins,
+    preserved_runtime_modules,
 )
 import tradeall
 from trailing_core import TrailingAdapterBase, TrailingCore, extract_trailing_intent_action_asset
@@ -5137,7 +5138,8 @@ def test_wave29_ssot_price_candidates_t212_peek_lexicon_and_border_cases(tmp_pat
     )
     fut_mgr = SimpleNamespace(get_persisted_sync_state=lambda: ("v1", real_now_ms + 3_600_000))
     with monkeypatch.context() as mp:
-        mp.setattr("cacheaccount.account_cache_health", ach_stub)
+        # _cm_override reads cacheManager first: a stub on cacheaccount alone leaves the real writer enabled for later tests.
+        mp.setattr("cacheManager.account_cache_health", ach_stub)
         mp.setattr("cacheaccount._bapi_ws_bridge.initialize_ws_bridge_once", lambda: None)
         mp.setattr("cacheaccount.is_live_network_backfill_enabled", lambda: False)
         start_account_cache_daemon(cache_getter=lambda _n: fut_mgr)
@@ -5288,7 +5290,10 @@ def test_wave30_open_lots_vwap_short_trend_freshness_and_shutdown_border_cases(t
     assert fresh_summary["freshest_age_seconds"] == pytest.approx(45.0)
 
     # 3. cachepaths._sync_cachepaths_reexports updates state_io & macro_sentiment_ssot across reload
-    importlib.reload(cachepaths)
+    with preserved_runtime_modules():
+        importlib.reload(cachepaths)
+        assert state_io.resolve_cachedb_filepath is cachepaths.resolve_cachedb_filepath
+        assert mss.cache_symbol_variants is cachepaths.cache_symbol_variants
     assert state_io.resolve_cachedb_filepath is cachepaths.resolve_cachedb_filepath
     assert mss.cache_symbol_variants is cachepaths.cache_symbol_variants
 

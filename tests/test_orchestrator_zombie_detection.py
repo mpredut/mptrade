@@ -9,8 +9,9 @@ from market_monitor.pricechecker import PriceChecker
 from market_monitor.pricefetcher import is_rth_equity_symbol
 from notify_engine import ntfymailer as _mailer, ntfyapi as _na, ntfypolicy as _ng, ntfydispatcher as _nd
 from notify_engine.ntfydispatcher import NtfyDispatcher as NotificationServer
+import orchestratorTrade.orchestrator as orchestrator_mod
 from orchestratorTrade.orchestrator import BotManager
-from tests.conftest import TempDirTestCase
+from tests.conftest import TempDirTestCase, preserved_runtime_modules
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -308,7 +309,8 @@ class OrchestratorZombieDetectionTest(TempDirTestCase, IsolatedAsyncioTestCase):
         ]
         self.manager.processes["removed_bot"] = MagicMock()
         self.manager.stop_bot = AsyncMock()
-        with patch("orchestratorTrade.orchestrator.ROOT_DIR", self.tmp):
+        # The hot reload re-executes cachepaths, state_io and botcore for real and rebinds the orchestrator's names.
+        with preserved_runtime_modules(orchestrator_mod), patch("orchestratorTrade.orchestrator.ROOT_DIR", self.tmp):
             await self.manager._reload_runtime_modules_and_manifest()
         self.manager.stop_bot.assert_awaited_once_with("removed_bot")
         self.assertNotIn("removed_bot", self.manager.processes)

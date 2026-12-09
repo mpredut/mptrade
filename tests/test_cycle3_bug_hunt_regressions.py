@@ -1245,6 +1245,9 @@ def test_wave_g_paper_isolation_spot_engine_watchdog_tradeall_cancel_xstock_and_
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
+    # pricewatcher requires these at import; without a .env (fresh worktree, CI) the test must not depend on file order.
+    monkeypatch.setenv("CMC_API_KEY", os.environ.get("CMC_API_KEY") or "test-cmc-key")
+    monkeypatch.setenv("NTFY_TOPIC_PRICE", os.environ.get("NTFY_TOPIC_PRICE") or "ntfy-price-test")
     import kraken.kraken_xstock_watch as kxw
     import market_monitor.pricewatcher as pw
     import strategies.spot_engine as se

@@ -1,5 +1,6 @@
 """Global safety and cleanup for the test suite."""
 
+import contextlib
 import importlib
 import ipaddress
 import json
@@ -169,6 +170,7 @@ import credentials as _credentials_init  # noqa: E402
 import monitortrades as _mt_init  # noqa: E402
 import order_retry as _order_retry_init  # noqa: E402
 from notify_engine import ntfymailer as _mailer_init  # noqa: E402
+import account_cache_health as _ach_init  # noqa: E402
 
 
 @pytest.fixture
@@ -267,6 +269,40 @@ def _isolate_binance_rest_credentials(_isolation_patch):
     """Keep the Binance REST client keyless so gitignored binance_api/.env keys never build a live client in tests."""
     _isolation_patch.setattr(_credentials_init, "api_key", "")
     _isolation_patch.setattr(_credentials_init, "api_secret", "")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_account_cache_writer():
+    """A test that enabled the account-cache writer never leaves it on: the read-only managers of the tests
+    that run after it would accept producer writes, so their result would depend on the file order."""
+    yield
+    _ach_init.disable_writer()
+
+
+# Modules the fleet reloads in place (orchestrator hot reload, botcore re-import of its core submodules).
+_RELOADABLE_RUNTIME_MODULES = ("cachepaths", "state_io", "botcore", *_botcore_init._CORE_SUBMODULE_NAMES)
+
+
+@contextlib.contextmanager
+def preserved_runtime_modules(*extra_modules):
+    """Let the block reload cachepaths, state_io, botcore or its core submodules; afterwards they, and
+    ``extra_modules``, hold the objects they held before.
+
+    ``importlib.reload`` re-executes a module in place: its classes and functions become new objects while the
+    test modules collected earlier keep the old ones, so an identity check (``is``) in a later test passes or
+    fails with the order the files run in. The saved namespaces are put back and the re-export syncs run again,
+    so every module is bound to the objects it had before the block.
+    """
+    modules = [sys.modules[name] for name in _RELOADABLE_RUNTIME_MODULES if name in sys.modules] + list(extra_modules)
+    saved = [(mod, dict(vars(mod))) for mod in modules]
+    try:
+        yield
+    finally:
+        for mod, namespace in saved:
+            vars(mod).clear()
+            vars(mod).update(namespace)
+        sys.modules["cachepaths"]._sync_cachepaths_reexports()
+        _botcore_init._sync_reexport_modules()
 
 
 @pytest.fixture(autouse=True)

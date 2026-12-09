@@ -11,7 +11,7 @@ import unittest
 from binance_api import bapi_client
 from botcore import resolve_cli_env_path
 from pathlib import Path
-from tests.conftest import TempDirTestCase
+from tests.conftest import TempDirTestCase, preserved_runtime_modules
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from verify_tools.direct_order_api_inventory import inventory, scan_direct_calls
@@ -951,7 +951,9 @@ def test_cachepaths_symbol_case_delegates_to_symbol_api_preserving_dag(tmp_path)
     )
     import importlib
 
-    importlib.reload(cachepaths)
+    with preserved_runtime_modules():
+        importlib.reload(cachepaths)
+        assert cachepaths.cache_24_price_filename("SPCXXUSD") == "cache_24_price_SPCXxUSD.jsonl"
     assert cachepaths.cache_24_price_filename("SPCXXUSD") == "cache_24_price_SPCXxUSD.jsonl"
 
 
