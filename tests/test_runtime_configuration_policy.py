@@ -11,7 +11,7 @@ import unittest
 from binance_api import bapi_client
 from botcore import resolve_cli_env_path
 from pathlib import Path
-from tests.conftest import TempDirTestCase, preserved_runtime_modules
+from tests.conftest import TempDirTestCase, preserved_runtime_modules, stop_poll_loop_after_publish
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from verify_tools.direct_order_api_inventory import inventory, scan_direct_calls
@@ -622,14 +622,13 @@ def test_cross_process_serialized_state_merges_preserve_sibling_entries(tmp_path
     kr_cls = MarketDataProvider.resolve_venue_provider_class("kraken")
 
     def _fake_ledger_fills(_client, *, pairs, lookback_sec):
-        stop_ev.set()
         return {
             "TAOUSD": [
                 {"id": "fill_tao_1", "orderId": "oid_tao_1", "time": now_ms - 2000, "price": 420.0, "qty": 1.0}
             ]
         }
 
-    with patch.object(kr_cls, "fetch_ledger_fills_by_symbol", side_effect=_fake_ledger_fills):
+    with patch.object(kr_cls, "fetch_ledger_fills_by_symbol", side_effect=_fake_ledger_fills), stop_poll_loop_after_publish(stop_ev):
         cacheaccount.run_kraken_trade_poll_loop(
             SimpleNamespace(),
             cache_file=str(kr_cache),

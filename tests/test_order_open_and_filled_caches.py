@@ -31,6 +31,7 @@ from cachepaths import (
     legacy_filenames_for,
 )
 from intelligence.sentiment.collectors.portfolio_collector import TradablePositionsAndOrdersCollector
+from tests.conftest import stop_poll_loop_after_publish
 
 
 def test_cross_venue_order_filled_and_open_filenames_and_factory_registration():
@@ -397,10 +398,9 @@ def test_kraken_poll_loop_preserves_older_fills_outside_lookback_window(tmp_path
     kr_cls = MarketDataProvider.resolve_venue_provider_class("kraken")
 
     def _windowed_ledger(_client, *, pairs, lookback_sec):
-        stop_ev.set()
         return {"HYPEUSD": [new_fill]}
 
-    with patch.object(kr_cls, "fetch_ledger_fills_by_symbol", side_effect=_windowed_ledger):
+    with patch.object(kr_cls, "fetch_ledger_fills_by_symbol", side_effect=_windowed_ledger), stop_poll_loop_after_publish(stop_ev):
         cacheaccount.run_kraken_trade_poll_loop(
             SimpleNamespace(),
             cache_file=str(kr_trade),

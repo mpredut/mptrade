@@ -288,6 +288,27 @@ def _isolate_llm_soft_timeout_flag():
     _llm_client_init.LlmClient._JSON_MODE_LOCAL.exceeded_soft_timeout = False
 
 
+@contextlib.contextmanager
+def stop_poll_loop_after_publish(stop_event):
+    """Set ``stop_event`` once an account poll loop's sync has published its fills.
+
+    The loop gives an in-flight sync 0.4 s after a stop request and then returns without it. A fake fetch that
+    requests the stop itself made the test read the cache before the write whenever the machine was busy.
+    """
+    import cacheaccount
+
+    real_publish = cacheaccount.publish_venue_fills_bundle
+
+    def _publish_then_stop(*args, **kwargs):
+        try:
+            return real_publish(*args, **kwargs)
+        finally:
+            stop_event.set()
+
+    with unittest.mock.patch.object(cacheaccount, "publish_venue_fills_bundle", side_effect=_publish_then_stop):
+        yield
+
+
 # Modules the fleet reloads in place (orchestrator hot reload, botcore re-import of its core submodules).
 _RELOADABLE_RUNTIME_MODULES = ("cachepaths", "state_io", "botcore", *_botcore_init._CORE_SUBMODULE_NAMES)
 
