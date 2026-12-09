@@ -171,6 +171,7 @@ import monitortrades as _mt_init  # noqa: E402
 import order_retry as _order_retry_init  # noqa: E402
 from notify_engine import ntfymailer as _mailer_init  # noqa: E402
 import account_cache_health as _ach_init  # noqa: E402
+from intelligence.sentiment import llm_client as _llm_client_init  # noqa: E402
 
 
 @pytest.fixture
@@ -277,6 +278,14 @@ def _isolate_account_cache_writer():
     that run after it would accept producer writes, so their result would depend on the file order."""
     yield
     _ach_init.disable_writer()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_llm_soft_timeout_flag():
+    """``LlmClient._execute_cli`` clears the thread-local soft-timeout flag before each call; a test that stubs
+    it would inherit a flag an earlier test left set and skip the /compact turn (thread rotation instead)."""
+    yield
+    _llm_client_init.LlmClient._JSON_MODE_LOCAL.exceeded_soft_timeout = False
 
 
 # Modules the fleet reloads in place (orchestrator hot reload, botcore re-import of its core submodules).
