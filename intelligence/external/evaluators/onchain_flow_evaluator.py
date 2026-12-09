@@ -73,8 +73,6 @@ class OnChainFlowConfig:
     risk_high_max: float
     stale_fail_safe_scale: float
     min_confidence_full_scale: float
-    exchange_entity_keywords: Tuple[str, ...]
-    whale_entity_keywords: Tuple[str, ...]
     watchlist_seed: Dict[str, Dict[str, Any]]
     inflow_elevated_z: float = 1.0
     inflow_high_z: float = 2.0

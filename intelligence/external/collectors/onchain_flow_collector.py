@@ -109,9 +109,9 @@ def _req_pos_int(cfg: Any, sec: str, key: str) -> int:
     return val
 
 
-def _req_csv(cfg: Any, sec: str, key: str, *, lower: bool = False) -> Tuple[str, ...]:
+def _req_csv(cfg: Any, sec: str, key: str) -> Tuple[str, ...]:
     raw = _req_str(cfg, sec, key)
-    items = tuple((t.lower() if lower else t) for t in (x.strip() for x in raw.replace("\n", ",").split(",")) if t)
+    items = tuple(t for t in (x.strip() for x in raw.replace("\n", ",").split(",")) if t)
     if not items:
         raise ValueError(f"Empty CSV list for [{sec}].{key}")
     return items
@@ -202,8 +202,6 @@ def load_onchain_flow_ssot_config(
         risk_high_max=_req_pos_float(cfg, "onchain_flow", "risk_high_max"),
         stale_fail_safe_scale=_req_pos_float(cfg, "onchain_flow", "stale_fail_safe_scale"),
         min_confidence_full_scale=_req_pos_float(cfg, "onchain_flow", "min_confidence_full_scale"),
-        exchange_entity_keywords=_req_csv(cfg, "onchain_flow", "exchange_entity_keywords", lower=True),
-        whale_entity_keywords=_req_csv(cfg, "onchain_flow", "whale_entity_keywords", lower=True),
         watchlist_seed=seed,
         inflow_elevated_z=safe_pos_float(m.get("onchain_inflow_elevated_z"), 1.0) or 1.0,
         inflow_high_z=safe_pos_float(m.get("onchain_inflow_high_z"), 2.0) or 2.0,
