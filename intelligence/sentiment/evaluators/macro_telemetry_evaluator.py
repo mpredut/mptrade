@@ -1729,6 +1729,9 @@ def format_pretrade_etf_flows_line(data: Any, *, symbol: str = "") -> str:
     return format_etf_flows_summary_line(data, asset_order=order)
 
 
+ONCHAIN_FLOW_LINE_LABEL = "BTC On-Chain (CoinMetrics daily; netflow>0 = net deposits to exchanges)"
+
+
 def format_onchain_flow_summary_line(data: Any) -> str:
     """Format a compact 1-line BTC on-chain summary from a persisted ``onchain_flow_eval.json`` document.
 
@@ -1767,6 +1770,7 @@ __all__ = [
     "InstitutionalPostureDivergenceEvaluator",
     "LiveVenueEquityReconciliationEvaluator",
     "MACRO_BENCHMARK_SPECS",
+    "ONCHAIN_FLOW_LINE_LABEL",
     "MacroTelemetryEvaluatorBase",
     "apply_asset_scope_filter",
     "build_cycle_fallback_prices",

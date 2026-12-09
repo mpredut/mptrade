@@ -181,6 +181,7 @@ from cachepaths import (
     CACHE_MACRO_BENCHMARKS_FILENAME,
     CACHE_MACRO_CALENDAR_FILENAME,
     CACHE_MARKET_BREADTH_FILENAME,
+    CACHE_ONCHAIN_FLOW_EVAL_FILENAME,
     CACHE_SENTIMENT_EVAL_FILENAME,
     CACHE_WHALE_SNAPSHOT_PREFIX,
     MICROSTRUCTURE_CYCLE_HISTORY_FILENAME,
@@ -1610,6 +1611,11 @@ def load_cached_macro_calendar_snapshot(cache_dir: str) -> Optional[Dict[str, An
 def load_cached_etf_flows_snapshot(cache_dir: str) -> Optional[Dict[str, Any]]:
     """Load cached daily US Spot BTC/ETH ETF net flows snapshot from ``cache_dir`` without network I/O."""
     return load_cached_macro_snapshot(cache_dir, "etf_flows_files", CACHE_ETF_FLOWS_FILENAME)
+
+
+def load_cached_onchain_flow_snapshot(cache_dir: str) -> Optional[Dict[str, Any]]:
+    """Load the cached BTC on-chain flow evaluation (``onchain_flow_eval.json``) from ``cache_dir`` without network I/O."""
+    return load_cached_macro_snapshot(cache_dir, "onchain_flow_eval_file", CACHE_ONCHAIN_FLOW_EVAL_FILENAME)
 
 
 def load_cached_long_horizon_snapshot(cache_dir: str) -> Optional[Dict[str, Any]]:

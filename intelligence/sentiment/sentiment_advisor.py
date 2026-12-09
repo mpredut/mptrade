@@ -30,6 +30,7 @@ from intelligence.macro_sentiment_ssot import (
     load_cached_derivatives_telemetry,
     load_cached_etf_flows_snapshot,
     load_cached_geopolitical_eval,
+    load_cached_onchain_flow_snapshot,
     MarketBreadthSnapshot,
     normalize_market_bias,
     normalize_recommended_action,
@@ -40,10 +41,12 @@ from intelligence.sentiment.collectors.macro_telemetry_collector import (
     load_cached_macro_benchmarks,
 )
 from intelligence.sentiment.evaluators.macro_telemetry_evaluator import (
+    ONCHAIN_FLOW_LINE_LABEL,
     enrich_macro_benchmarks_live_state,
     format_compact_usd,
     format_equity_macro_regime_line,
     format_etf_flows_summary_line,
+    format_onchain_flow_summary_line,
 )
 from intelligence.sentiment.llm_client import LlmClient
 import intelligence.sentiment.collectors.microstructure_collector as _mc
@@ -546,6 +549,8 @@ class SentimentAdvisor(CachedTopicAssessmentAgent):
             if isinstance(eff_etf := load_cached_etf_flows_snapshot(cache_dir), dict) and eff_etf:
                 if etf_line := format_etf_flows_summary_line(eff_etf):
                     prompt_context.append(f"- US Spot Crypto ETF Net Flows (Farside Daily): {etf_line}")
+            if onchain_line := format_onchain_flow_summary_line(load_cached_onchain_flow_snapshot(cache_dir)):
+                prompt_context.append(f"- {ONCHAIN_FLOW_LINE_LABEL}: {onchain_line}")
             prompt_context.extend(struct_lines)
         except Exception:
             pass

@@ -15871,7 +15871,21 @@ def test_faza3b_spot_etf_flows_collector_parser_pretrade_and_prompt(tmp_path, mo
         else:
             assert "US Spot ETF Net Flows" not in pt_snap.data
 
-    # 6. SentimentAdvisor includes cached Spot ETF Net Flows in its LLM prompt context
+    # 6. SentimentAdvisor includes cached Spot ETF Net Flows and the BTC on-chain line in its LLM prompt context
+    from state_io import atomic_write_json
+
+    atomic_write_json(
+        str(cdir / cachepaths.CACHE_ONCHAIN_FLOW_EVAL_FILENAME),
+        {
+            "ts": t_now + 7200.0,
+            "exchange_flow_zscore": -1.62,
+            "exchange_flow_state": "FAVORABLE_OUTFLOW",
+            "filters": {
+                "exchange_flow": {"metrics": {"netflow_trailing_btc": -41300.0, "trailing_days": 3, "latest_daily_date": "2026-11-25"}},
+                "onchain_context": {"metrics": {"mvrv": 0.9231}},
+            },
+        },
+    )
     captured_prompts = []
 
     class _FakeGemini:
@@ -15893,6 +15907,10 @@ def test_faza3b_spot_etf_flows_collector_parser_pretrade_and_prompt(tmp_path, mo
     adv.review(force_refresh=True, now_ts=t_now + 7260.0, allow_llm=True)
     assert captured_prompts and "- US Spot Crypto ETF Net Flows (Farside Daily):" in captured_prompts[0]
     assert format_etf_flows_summary_line(snap) in captured_prompts[0]
+    assert (
+        "- BTC On-Chain (CoinMetrics daily; netflow>0 = net deposits to exchanges): "
+        "exch_netflow_3d=-41.3K BTC (z=-1.62 FAVORABLE_OUTFLOW, as_of=2026-11-25) | MVRV=0.92\n"
+    ) in captured_prompts[0]
 
 
 def test_iter4_slope_unit_scaling_resting_plan_target_hit_and_post_sell_lifo_reset():
