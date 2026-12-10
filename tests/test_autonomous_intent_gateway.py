@@ -3373,8 +3373,10 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["guard_override_min_confidence"] == pytest.approx(0.92)
     assert cb_cfg["risk_budget_nav_pct"] == pytest.approx(45.0)
     assert cb_cfg["stop_loss_bot_entry_grace_min"] == pytest.approx(60.0)
+    # A deep-bid fill is held from the AI's stop-loss for as long as its exit runs; the rise entry has no exit.
     assert cb_cfg["stop_loss_owner_entry_grace_min"] == {
-        "vexecutor": pytest.approx(1440.0), "vexecutor_rise": pytest.approx(1440.0),
+        "vexecutor": pytest.approx(float(root_cfg["vx_exit_validity_hours"]) * 60.0),
+        "vexecutor_rise": pytest.approx(1440.0),
     }
     assert not any("kinematic" in key or "accel" in key for key in cb_cfg)
 
