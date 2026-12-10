@@ -17,12 +17,15 @@ from botcore import (
     clean_scale,
     clean_upper_scalar,
     extract_current_price_item,
+    extract_order_id,
     extract_order_price,
+    extract_timestamp_s,
     first_pos_float,
     fmt_signed,
     normalize_epoch_sec,
     normalize_side,
     opposite_side,
+    profit_diff_pct,
     resolve_now_ts,
     safe_float,
     safe_nonneg_float,
@@ -46,7 +49,6 @@ from .ai_circuit_breaker import (
     DEFAULT_SCORECARD_COOLDOWN_HOURS,
     DEFAULT_SCORECARD_MAX_LOSS_STREAK,
     DEFAULT_SCORECARD_WINDOW_TRADES,
-    DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
     DEFAULT_STOP_LOSS_US_OPEN_GRACE_MIN,
     DEFAULT_TARGET_EV_FEE_MULT,
     DEFAULT_XSTOCK_SELL_COOLDOWN_HOURS,
@@ -79,7 +81,7 @@ from .intent_telemetry import (
     extract_frozen_trade_plan_status,
     resolve_symbol_price_bars,
 )
-from .order_id_context import ScopedOrderIdSet
+from .order_id_context import AI_OWNER, ScopedOrderIdSet, extract_client_order_id
 from .order_ohlc_utils import extract_executed_qty
 from .order_status_ssot import (
     ACCEPTED_WORKING_VENUE_STATUSES,
@@ -886,11 +888,6 @@ def evaluate_ai_stop_loss_deferral(
     *,
     symbol: str,
     venue: str,
-    now_ts: float,
-    recent_bot_buy: Optional[Mapping[str, Any]] = None,
-    bot_entry_grace_min: float = DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
-    owner_buys: Optional[Mapping[str, Optional[Mapping[str, Any]]]] = None,
-    owner_entry_grace_min: Optional[Mapping[str, float]] = None,
     vel_5m: Optional[float] = None,
     margin_pct: Optional[float] = None,
     us_open_age_min: Optional[float] = None,
@@ -902,14 +899,11 @@ def evaluate_ai_stop_loss_deferral(
       (``us_open_age_min`` is the time since that open, None outside the regular session). The opening flush
       often reverses: on 2021-2026 one-minute data a fall of 2% or more that ended inside the first 15 minutes
       was followed by +0.1% to +0.3% one hour later on BTC, ETH, SOL, ARB and TAO (owner's rule, 7 Dec 2026).
-    - Bot-entry grace: a position a bot bought less than ``bot_entry_grace_min`` ago is the bot's to manage.
-      Right after a drawdown buy "structure broken" is always true, so an immediate stop only sells the low.
-      ``owner_buys`` holds the latest BUY of each bot owner with its own grace in ``owner_entry_grace_min``
-      (an entry that needs longer, such as a deep bid held through its tested horizon).
     - Sharp fall: while the price is falling by at least one profit margin per kinematic window, selling loses
       on average against holding. On 2021-2026 one-minute data (BTC, ETH, SOL, TAO, ARB) selling into such a
       fall and buying back 20 minutes later lost in every symbol; acceleration and braking added nothing.
-    Missing or stale inputs never defer: an exit is not blocked by a failed read.
+    Missing or stale inputs never defer: an exit is not blocked by a failed read. Which lots a stop-loss may
+    close at all is ``evaluate_ai_stop_loss_scope``.
     """
     metrics: dict[str, Any] = {}
     open_age = safe_nonneg_float(us_open_age_min, default=None)
@@ -921,28 +915,6 @@ def evaluate_ai_stop_loss_deferral(
             f"ai_stop_loss_us_open_grace({symbol}@{venue}: US cash open {open_age:.1f}m ago < {open_grace:g}m)",
             metrics,
         )
-    graces = [(None, recent_bot_buy, safe_nonneg_float(bot_entry_grace_min, default=DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN))]
-    graces += [
-        (owner, buy, safe_nonneg_float((owner_entry_grace_min or {}).get(owner), default=0.0))
-        for owner, buy in (owner_buys or {}).items()
-    ]
-    eff_now = resolve_now_ts(now_ts)
-    for owner, buy, grace_min in graces:
-        if not grace_min > 0.0 or not isinstance(buy, Mapping):
-            continue
-        buy_ts = parse_pos_epoch_s(buy.get("ts")) or 0.0
-        # Honor up to 60s exchange-ahead clock skew (matching _resolve_recent_bot_opposite_fill) instead of bypassing grace.
-        if buy_ts > 0.0 and buy_ts <= eff_now + 60.0:
-            age_min = max(0.0, (eff_now - buy_ts) / 60.0)
-            if age_min < grace_min:
-                metrics.update(bot_buy_age_min=round(age_min, 1), bot_entry_grace_min=grace_min)
-                if owner is not None:
-                    metrics["bot_buy_owner"] = owner
-                return (
-                    False,
-                    f"ai_stop_loss_bot_entry_grace({symbol}@{venue}: {owner or 'bot'} BUY {age_min:.1f}m ago < {grace_min:g}m)",
-                    metrics,
-                )
     vel = safe_float(vel_5m, default=None)
     margin = safe_pos_float(margin_pct, default=None)
     if vel is not None and margin is not None and vel <= -(margin / KINEMATIC_WINDOW_MIN):
@@ -956,6 +928,111 @@ def evaluate_ai_stop_loss_deferral(
             metrics,
         )
     return True, "", metrics
+
+
+def evaluate_ai_stop_loss_scope(
+    *,
+    price: float,
+    margin_pct: float,
+    lots: Sequence[Sequence[Any]],
+    loss_owners: frozenset,
+    intents_by_order_id: Mapping[str, Mapping[str, Any]],
+    position_stop: Optional[Mapping[str, Any]] = None,
+    spot_price: Optional[float] = None,
+    price_bars: Optional[Sequence[Any]] = None,
+    invalidation_close_min: Any = 0.0,
+    now_ts: Optional[float] = None,
+    symbol: str = "",
+    venue: str = "",
+) -> tuple[float, dict[str, Any]]:
+    """Pure: the quantity a by=AI stop-loss at ``price`` may close. Returns ``(qty, metrics)``.
+
+    A loss exit closes only open lots (``order_guard.open_lots``) of ``loss_owners`` that are not in profit at
+    ``price`` and whose stop, named before the fall, is confirmed. For a lot the AI bought that is the
+    ``invalidation_px`` of its BUY plan, judged from the fill (a plan frozen INVALIDATED counts). For a lot of
+    another owner in ``loss_owners`` it is the stop kept for the position (``position_stop``), judged from the
+    moment it was named. Confirmed is ``evaluate_trade_plan_path_status``: a closed bar of
+    ``invalidation_close_min`` beyond the level. Every other lot leaves only in profit, through the profit gate:
+    the AI cannot undo at a loss what a bot or the operator bought (owner's rule, 10 Dec 2026).
+    """
+    eff_now = resolve_now_ts(now_ts)
+    scope_qty = confirmed_qty = 0.0
+    for lot_qty, lot_px, owner, fill in lots:
+        if owner not in loss_owners or profit_diff_pct("SELL", price, lot_px) >= margin_pct:
+            continue
+        scope_qty += lot_qty
+        frozen = False
+        if owner == AI_OWNER:
+            intent = next(
+                (
+                    hit
+                    for raw_id in (extract_order_id(fill, default=""), extract_client_order_id(fill, default=""))
+                    if raw_id and isinstance(hit := intents_by_order_id.get(str(raw_id).lower()), dict)
+                ),
+                None,
+            )
+            if intent is None:
+                continue
+            inv_px, _ = extract_intent_trade_plan_levels(intent, side="BUY", ref_price=lot_px)
+            start_ts = extract_timestamp_s(fill, default=0.0) or 0.0
+            frozen = extract_frozen_trade_plan_status(intent) == "INVALIDATED"
+        else:
+            stop = position_stop if isinstance(position_stop, Mapping) else {}
+            inv_px = safe_pos_float(stop.get("invalidation_px"), default=None)
+            start_ts = safe_pos_float(stop.get("set_ts"), default=0.0) or 0.0
+        if inv_px is None:
+            continue
+        if frozen or evaluate_trade_plan_path_status(
+            "BUY",
+            spot_price,
+            inv_px,
+            None,
+            start_ts=start_ts,
+            end_ts=eff_now + 60.0,
+            price_bars=price_bars,
+            invalidation_close_min=invalidation_close_min,
+            symbol=symbol,
+            venue=venue,
+        ) == "INVALIDATED":
+            confirmed_qty += lot_qty
+    return confirmed_qty, {"stop_loss_scope_qty": round(scope_qty, 8), "stop_loss_confirmed_qty": round(confirmed_qty, 8)}
+
+
+def evaluate_ai_sell_lot_scope(
+    *,
+    symbol: str,
+    venue: str,
+    price: float,
+    effective_usd: float,
+    min_notional_usd: float,
+    in_profit_qty: float,
+    stop_loss_qty: float,
+    gate_pass_px: Optional[float] = None,
+) -> tuple[bool, float, str, dict[str, Any]]:
+    """Pure: cut a by=AI SELL to the lots it may close. Returns ``(allowed, effective_usd, reason, metrics)``.
+
+    ``in_profit_qty`` is what the profit gate lets the order close (the lots it is in profit against) and
+    ``stop_loss_qty`` what ``evaluate_ai_stop_loss_scope`` adds. Less than ``min_notional_usd`` in total refuses
+    the order and names the price at which a profit sale passes (``gate_pass_px``); a larger order is clamped.
+    """
+    usd = safe_nonneg_float(effective_usd, default=0.0) or 0.0
+    scope_usd = (max(0.0, in_profit_qty) + max(0.0, stop_loss_qty)) * price
+    metrics = {"in_profit_qty": round(in_profit_qty, 8), "stop_loss_qty": round(stop_loss_qty, 8)}
+    if scope_usd < max(safe_nonneg_float(min_notional_usd, default=0.0) or 0.0, 1e-9):
+        pass_px = safe_pos_float(gate_pass_px, default=None)
+        hint = f"; a profit sale passes at {_passing_line(pass_px, 'SELL')}" if pass_px is not None else ""
+        return (
+            False,
+            usd,
+            (
+                f"ai_sell_lot_scope({symbol}@{venue}: ${scope_usd:.0f} sellable, no lot in profit at this price and "
+                f"no lot of yours with a confirmed stop; bot and operator lots sell only in profit{hint})"
+            ),
+            metrics,
+        )
+    if usd > scope_usd:
+        return True, scope_usd, f"ai_sell_lot_scope_clamped({symbol}@{venue}: ${usd:.0f} -> ${scope_usd:.0f})", metrics
+    return True, usd, "", metrics
 
 
 def _passing_line(pass_px: float, side: str) -> str:

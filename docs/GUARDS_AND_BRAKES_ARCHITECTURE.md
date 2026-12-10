@@ -60,7 +60,7 @@ To ensure absolute transparency between microsecond execution and qualitative re
 * **LLM:** 🚫 **NO LLM** — Deterministic math, $0\text{ ms}$.
 * **Guards & Triggers:**
   1. `GO1` (`daily_limit_guard`): Rolling 24h trade count limit per symbol.
-  2. `G_PROF` (`order_guard.profit_guard`): Mathematical profit reference floor against historical buys (for SELL) and active-cycle sells (for BUY). In `dynamic` mode an order of a known quantity is paired with the open lots it would close, the dearest sales first for a `BUY`, and answers to the last one it reaches (`_aggregate_reference_prices`); with no quantity it answers to the strict extreme. The fills of isolated owners (`ISOLATED_FILL_OWNERS` in `providers/order_id_context.py`: `rtrade`) are no reference for the other callers, here and in the AI's per-symbol risk budget, stop-loss grace and flip cooldown (`is_isolated_owner_row`); such an owner still counts every fill in its own reference.
+  2. `G_PROF` (`order_guard.profit_guard`): Mathematical profit reference floor against historical buys (for SELL) and active-cycle sells (for BUY). In `dynamic` mode an order of a known quantity is paired with the open lots it would close, the dearest sales first for a `BUY`, and answers to the last one it reaches (`_aggregate_reference_prices`); with no quantity it answers to the strict extreme. In `lots` mode a `SELL` answers to the open buys it would close and is cut to those it is in profit against (`open_lots`, `lot_reference`; see "Who sells at a loss" below). The fills of isolated owners (`ISOLATED_FILL_OWNERS` in `providers/order_id_context.py`: `rtrade`) are no reference for the other callers, here and in the AI's per-symbol risk budget, lot book and flip cooldown (`is_isolated_owner_row`); such an owner still counts every fill in its own reference.
   3. `G_QLIMIT1` (`check_qlimit1_weight_limit`): 24h Gaussian persistence curve ($w(t) = \exp(-\frac{(t-\mu)^2}{2\sigma^2})$ over $0 \dots 1.4 \times T$) scaling allowed daily order volume. BUYs of self-capped bots (`QUANTITY_POLICY_EXEMPT_BUY_BOTS` in `providers/order_id_context.py`: `assetguardian` tiers, `vexecutor` deep bids, the one `rtrade` lot) may skip it; every other BUY keeps it.
   4. `G_QLIMIT2` (`check_qlimit2_order_guards`):
      - `ParabolicSurgeGuard`: Anti-FOMO 2h vertical surge/dump detector.
@@ -184,13 +184,23 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   `urgency="HIGH"` at the override confidence may cancel bot/operator `SELL` orders that lock the inventory it needs.
   A standalone `CANCEL` only removes `by=AI` orders. Every order removed this way is journaled on the intent
   (`replaced_orders`) with its price.
-- **Stop-loss deferral** (`evaluate_ai_stop_loss_deferral`): a by=AI stop-loss is rejected for the cycle
-  (a) during `autonomous_trading_stop_loss_bot_entry_grace_min` after a bot bought the symbol, because right after
-  a drawdown buy "structure broken" is always true and an immediate stop only sells the low, and (b) while the
-  producer's 5-minute velocity shows a fall of at least one profit margin per window. On 2021-2026 one-minute data
-  (BTC, ETH, SOL, TAO, ARB; `offline/research/v_patterns` on branch `claude/v-reversal-research`) selling into such
-  a fall and buying back 20 minutes later lost in every symbol, and acceleration or braking added nothing.
-  Missing kinematics never defer an exit.
+- **Who sells at a loss (lot ownership, 10 Dec 2026).** One rule for every seller: a sale closes only lots it is
+  in profit against. `order_guard.open_lots` keeps the lot book of a symbol (the buys of the profit window, each
+  with its owner; a sale closes the lots it cleared the margin against, cheapest first, then its owner's own
+  lots, then the rest) and `lot_reference` judges an order against the lots it would close: the `lots` profit
+  reference mode cuts a SELL to the quantity in profit (`ProfitRefVerdict.qty_cap`, applied by `Instrument.place`
+  through the late scale and by the AI gateway as a notional clamp). The exceptions are loss exits of a lot's own
+  buyer: VExecutor's exit, rtrade's time limit, and the by=AI stop-loss, which closes only open lots of
+  `autonomous_trading_stop_loss_owners` (the AI's own by default) whose stop is confirmed by a closed bar
+  (`evaluate_ai_stop_loss_scope`: the `invalidation_px` of the lot's BUY plan, or for another listed owner the
+  stop kept for the position). Everything else is refused with the price at which a profit sale passes
+  (`evaluate_ai_sell_lot_scope`). Before this rule the AI stop-loss lane closed any lot; since 6 Dec 95% of what
+  it sold at a loss had been bought by bots or the operator, within minutes of a local low.
+- **Stop-loss deferral** (`evaluate_ai_stop_loss_deferral`): a by=AI stop-loss is rejected for the cycle in the
+  first minutes after the US cash open and while the producer's 5-minute velocity shows a fall of at least one
+  profit margin per window. On 2021-2026 one-minute data (BTC, ETH, SOL, TAO, ARB; `offline/research/v_patterns`
+  on branch `claude/v-reversal-research`) selling into such a fall and buying back 20 minutes later lost in every
+  symbol, and acceleration or braking added nothing. Missing kinematics never defer an exit.
 - **Bot entries are controlled at entry:** every `assetguardian` drawdown-buy tier now passes the same guards as
   the first tier (profit gate, cascade/whale brake, LLM vetting above the high-stake threshold), instead of the
   deeper tiers bypassing them.

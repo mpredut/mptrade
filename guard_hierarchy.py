@@ -533,7 +533,7 @@ _REQUIRED_ORDER_GUARD_KEYS = frozenset(
     }
 )
 
-VALID_PROFIT_GUARD_MODES = frozenset({"strict", "average", "last", "hybrid", "dynamic", "off"})
+VALID_PROFIT_GUARD_MODES = frozenset({"strict", "average", "last", "hybrid", "dynamic", "lots", "off"})
 VALID_GUARD_MODES = frozenset({"off", "shadow", "enforce"})
 
 _GUARD_MODE_KEYS = (

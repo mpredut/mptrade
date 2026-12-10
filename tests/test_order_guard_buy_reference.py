@@ -816,6 +816,117 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_geopolitical_order_guards("BTCUSDC", "BUY", margins=dict(base_full, geopolitical_guard_mode="1"))
 
+    # TAOUSDC, 9-10 Dec 2026 (age in hours, side, price, quantity, client order id): the operator bought 19.5 TAO
+    # at about 154, tradeall added small lots at 147-148, and sales at 149 kept passing against the last cheap buy.
+    _TAO_FILLS = (
+        (30.0, "BUY", 154.1, 6.4977, "and_a22ac291a00041fbaad767fc25ff927d"),
+        (29.9, "BUY", 154.1, 6.5146, "and_eb55cdb8b3384ac5be44820d70a632dd"),
+        (29.8, "BUY", 153.9, 6.5019, "and_4de30f8374d04e58b4b51a336ca5e7b6"),
+        (25.0, "BUY", 147.9, 1.0753, "TA_OR_0001"),
+        (24.9, "SELL", 149.1, 4.6948, "AI_intent_1796843444_sell_taousdc"),
+        (24.0, "BUY", 147.0, 5.1106, "TA_OR_0002"),
+        (23.9, "BUY", 147.1, 2.5555, "TA_OR_0003"),
+        (23.8, "BUY", 147.3, 1.2725, "TA_OR_0004"),
+        (23.5, "SELL", 149.2, 7.5737, "AI_intent_1796848617_sell_taousdc"),
+        (23.4, "SELL", 149.2, 0.7305, "TA_OR_0005"),
+    )
+
+    def _tao_provider(self):
+        import time
+        now_ms = time.time() * 1000.0
+        rows = [
+            {"side": side, "price": px, "quantity": qty, "timestamp": now_ms - age_h * 3600e3, "clientOrderId": cid}
+            for age_h, side, px, qty, cid in self._TAO_FILLS
+        ]
+        return _OrdersProvider(orders_by_side={sd: [r for r in rows if r["side"] == sd] for sd in ("BUY", "SELL")})
+
+    def test_a_lots_sell_answers_to_the_buys_it_would_close_and_is_cut_to_those_in_profit(self):
+        provider = self._tao_provider()
+        buys, sells = provider.get_orders("TAOUSDC", "BUY", 0), provider.get_orders("TAOUSDC", "SELL", 0)
+        lots = order_guard.open_lots(buys, sells, "SELL", 1.15)
+        # Each sale closed the lots it had paid for, so the operator's dear lots are still open, cheapest first.
+        self.assertEqual(
+            [(round(qty, 4), px, owner) for qty, px, owner, _ in lots],
+            [(0.6344, 147.3, "tradeall"), (2.8824, 153.9, "manual"), (6.4977, 154.1, "manual"), (6.5146, 154.1, "manual")],
+        )
+        self.assertEqual(lots[0][3]["clientOrderId"], "TA_OR_0004")
+        ref = lambda px, qty: order_guard.lot_reference(lots, "SELL", px, 1.15, qty)
+        # No quantity, or one the cheap remnant covers: the cheap lot. More than it: capped at that remnant.
+        self.assertEqual([ref(149.1, None), ref(149.1, 0.5)], [(147.3, None), (147.3, None)])
+        ref_px, cap = ref(149.1, 11.2001)
+        self.assertEqual(ref_px, 147.3)
+        self.assertAlmostEqual(cap, 0.6344, places=4)
+        # Over every lot plus the margin nothing is capped, more than is open included; under the cheapest, refused.
+        self.assertEqual([ref(156.0, 3.0), ref(156.0, 30.0), ref(148.0, 0.5)], [(153.9, None), (154.1, None), (147.3, None)])
+        self.assertEqual(order_guard.lot_reference([], "SELL", 149.1, 1.15, 1.0), (None, None))
+
+        with patch.object(order_guard, "_MARGINS", _margins(tradeall_sell_reference="lots")):
+            judge = lambda px, qty: order_guard.evaluate_math_profit_reference(
+                provider, "TAOUSDC", "SELL", px, 1.15, module="tradeall", qty=qty
+            )
+            capped = judge(149.1, 11.2001)  # tradeall, 10 Dec 04:38: 11.2 TAO sold at 149.1 out of the 154 lots
+            self.assertTrue(capped.allowed)
+            self.assertAlmostEqual(capped.qty_cap, 0.6344, places=4)
+            self.assertIsNone(judge(149.1, None).qty_cap)
+            self.assertIsNone(judge(156.0, 30.0).qty_cap)
+            refused = judge(148.0, 0.5)
+            self.assertEqual((refused.allowed, refused.reason), (False, "profit_guard"))
+            self.assertAlmostEqual(order_guard.profit_gate_pass_price("SELL", 148.0, refused), 147.3 * 1.0115, places=6)
+            self.assertIsNone(order_guard.window_reference(provider, "TAOUSDC", "SELL", 3600.0, module="tradeall"))
+            # The composite verdict hands the cap on, and the placement cuts the order to it through the late scale.
+            self.assertAlmostEqual(
+                order_guard.evaluate_profit_guard(
+                    provider, "TAOUSDC", "SELL", 149.1, 1.15, qty=11.2001, module="tradeall", evaluate_intelligence=False
+                ).qty_cap,
+                0.6344,
+                places=4,
+            )
+            inst = Instrument(
+                name="TAOUSDC", provider="binance", symbol="TAOUSDC", base="TAO", quote="USDC", enabled=True,
+                api=SimpleNamespace(provider_by_name=lambda _n: provider),
+            )
+            ctx = SimpleNamespace(side_u="SELL", profit_margin=1.15, qty=11.2001, applied_scale=1.0, is_monitor_replace=False)
+            kwargs = {"qty": 11.2001, "module": "tradeall", "evaluate_intelligence": False}
+            ok, reason, scale = inst._evaluate_stage_profit_guard(ctx, 149.1, kwargs)
+            self.assertEqual((ok, reason), (True, None))
+            self.assertAlmostEqual(11.2001 * scale, 0.6344, places=4)
+            # An order a guard already halved is cut to the same quantity, not to half of it.
+            ctx.applied_scale = 0.5
+            self.assertAlmostEqual(11.2001 * inst._evaluate_stage_profit_guard(ctx, 149.1, kwargs)[2] / 0.5, 0.6344, places=4)
+            # A monitor replacement keeps its quantity, so it is refused rather than left over the cap.
+            ctx.is_monitor_replace = True
+            self.assertEqual(inst._evaluate_stage_profit_guard(ctx, 149.1, kwargs), (False, "profit_guard", None))
+            # A read error fails closed.
+            with patch.object(provider, "get_orders", side_effect=RuntimeError("down")):
+                self.assertEqual(judge(149.1, 1.0).reason, "history_unavailable")
+
+    def test_a_loss_sale_closes_its_owners_lots_before_anyone_elses(self):
+        row = lambda ts, px, qty, cid: {"price": px, "quantity": qty, "timestamp": ts * 1000.0, "clientOrderId": cid}
+        buys = [row(1.7e9, 147.0, 5.0, "TA_OR_0001"), row(1.7e9 + 60, 150.0, 5.0, "AI_intent_1_buy_taousdc")]
+        open_after = lambda sell_cid, **kw: [
+            (qty, px, owner)
+            for qty, px, owner, _ in order_guard.open_lots(
+                buys, [row(1.7e9 + 120, 146.0, 5.0, sell_cid)], "SELL", 1.15, **kw
+            )
+        ]
+        # The AI's stop-loss at 146 closes the lot the AI bought, not the cheaper bot lot it has no right to sell.
+        self.assertEqual(open_after("AI_intent_2_sell_taousdc"), [(5.0, 147.0, "tradeall")])
+        # With tradeall among the owners the AI may close, the cheapest of the two goes first.
+        self.assertEqual(
+            open_after("AI_intent_2_sell_taousdc", loss_owners=frozenset({"ai_executor", "tradeall"})),
+            [(5.0, 150.0, "ai_executor")],
+        )
+        # Another seller's loss sale (the operator's own, or one made before this rule) closes the cheapest lot.
+        self.assertEqual(open_after("and_0877f241ce014e25b389f7f878eb5e7b"), [(5.0, 150.0, "ai_executor")])
+        # In profit, a sale closes the lots it paid for whoever sells: at 149 the AI closes the bot's 147 lot.
+        in_profit = order_guard.open_lots(buys, [row(1.7e9 + 120, 149.0, 5.0, "AI_intent_2_sell_taousdc")], "SELL", 1.15)
+        self.assertEqual([(qty, px, owner) for qty, px, owner, _ in in_profit], [(5.0, 150.0, "ai_executor")])
+        # The BUY side mirrors it: a buy-back closes the dearest sales it is in profit against.
+        sells = [row(1.7e9, 100.0, 5.0, "TA_OR_0001"), row(1.7e9 + 60, 110.0, 5.0, "TA_OR_0002")]
+        bought_back = order_guard.open_lots(sells, [row(1.7e9 + 120, 105.0, 2.0, "TA_OR_0003")], "BUY", 1.15)
+        self.assertEqual([(qty, px) for qty, px, _, _ in bought_back], [(3.0, 110.0), (5.0, 100.0)])
+        self.assertEqual(order_guard.lot_reference(bought_back, "BUY", 98.0, 1.15, 4.0), (100.0, None))
+
     def test_repository_config_sets_tradeall_dynamic_buy_and_hybrid_sell_reference(self):
         """Verify live order_guard.conf: tradeall buys below the lowest recent sell (dynamic), sells on hybrid."""
         with patch.object(order_guard, "_MARGINS", None):

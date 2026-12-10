@@ -194,6 +194,8 @@ def _make_mock_inst(
         inst._provider.free_balance.return_value = free_balance
     if place_return is not None:
         inst.place.return_value = place_return
+    inst.profit_qty_cap.return_value = None  # the profit gate passes the whole quantity
+    inst.open_lots.return_value = []
     return inst
 
 
@@ -3372,12 +3374,10 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["min_target_rr"] == pytest.approx(1.0)
     assert cb_cfg["guard_override_min_confidence"] == pytest.approx(0.92)
     assert cb_cfg["risk_budget_nav_pct"] == pytest.approx(45.0)
-    assert cb_cfg["stop_loss_bot_entry_grace_min"] == pytest.approx(60.0)
-    # A deep-bid fill is held from the AI's stop-loss for as long as its exit runs; the rise entry has no exit.
-    assert cb_cfg["stop_loss_owner_entry_grace_min"] == {
-        "vexecutor": pytest.approx(float(root_cfg["vx_exit_validity_hours"]) * 60.0),
-        "vexecutor_rise": pytest.approx(1440.0),
-    }
+    # The AI stops at a loss only the lots it bought: no timer is left to hold it off another owner's lot.
+    from order_guard import ai_stop_loss_owners
+    assert ai_stop_loss_owners() == frozenset({"ai_executor"})
+    assert not any("entry_grace" in key for key in cb_cfg)
     assert not any("kinematic" in key or "accel" in key for key in cb_cfg)
 
     # 2. Pure unit tests on evaluate_ai_intent_circuit_breaker
@@ -5860,7 +5860,7 @@ def test_min_target_rr_guard_explicit_cancel_decision_horizon_and_prompt_parity(
     assert 'near-BBO maker `LIMIT` (`urgency:"HIGH"' not in comp_p
     # Two-lane policy: no fixed "$X-$Y dip size" rule; stop-losses are HIGH urgency and gate overrides need 0.92
     assert '`urgency:"NORMAL"`' not in full_p and '`urgency:"NORMAL"`' not in comp_p
-    assert 'SELL with `urgency:"HIGH"`' in full_p and "is a stop-loss: allowed at ordinary confidence" in full_p
+    assert 'SELL with `urgency:"HIGH"`' in full_p and "your SELL is cut to what qualifies" in full_p
     assert "bots' profit+trend gates apply to your orders, `conf>=0.92` lifts only the profit gate" in comp_p
 
 
@@ -7256,8 +7256,13 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
     gw.guard_override_min_confidence = 0.92
     inst = _make_mock_inst(price=50000.0, free_balance=5000.0, place_return={"orderId": "lane_ord", "status": "NEW"})
 
+    def _own_stopped_lot(_inst, _sym, _venue, _px, _spot, usd, gate_reason, *_rest):
+        # What a SELL here would close is a lot the AI bought whose stop is confirmed (the lot scope has its own test).
+        return True, usd, "", {}, gate_reason
+
     def _run(intent):
-        with patch.object(gw, "_dispatch_notify", return_value=True):
+        with patch.object(gw, "_dispatch_notify", return_value=True), \
+             patch.object(gw, "_resolve_ai_sell_lot_scope", side_effect=_own_stopped_lot):
             return gw.process_intent(intent, instruments_map={"BTC": inst})
 
     # Guarded lane refused by the profit gate, confidence below the override -> rejected, nothing placed
@@ -7339,7 +7344,7 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
         assert rec["status"] == "EXECUTED" and "size_guard_scaled" not in rec
         gw.guard_override_min_confidence = 0.92
 
-    # SELL below the profit gate is a stop-loss: it goes out at ordinary confidence and is never trend-gated
+    # A SELL below the profit gate of a lot the AI may stop is a stop-loss: ordinary confidence, never trend-gated
     inst.probe_entry_gates.return_value = "profit_guard"
     inst._provider.free_balance.return_value = 0.5
     rec = _run(_lane_intent("SELL", conf=0.88, px=50100.0))
@@ -7408,31 +7413,12 @@ def test_gateway_lowers_a_near_miss_resting_bid_onto_the_gate_line(temp_workspac
     inst.place.assert_not_called()
 
 
-def test_ai_stop_loss_deferral_pure_entry_grace_and_sharp_fall():
+def test_ai_stop_loss_deferral_pure_sharp_fall():
     from providers.ai_survival_guard import KINEMATIC_WINDOW_MIN, evaluate_ai_stop_loss_deferral
 
-    now = 1_796_430_000.0
-    base = dict(symbol="TAOUSDC", venue="binance", now_ts=now, margin_pct=1.15)
+    base = dict(symbol="TAOUSDC", venue="binance", margin_pct=1.15)
     # Nothing known: an exit is never deferred by a missing read
     assert evaluate_ai_stop_loss_deferral(**base) == (True, "", {})
-    # A position a bot bought two minutes ago is the bot's to manage for the grace period
-    ok, rsn, m = evaluate_ai_stop_loss_deferral(
-        recent_bot_buy={"ts": now - 120.0, "price": 140.35}, bot_entry_grace_min=60.0, **base
-    )
-    assert not ok and rsn == "ai_stop_loss_bot_entry_grace(TAOUSDC@binance: bot BUY 2.0m ago < 60m)"
-    assert m == {"bot_buy_age_min": 2.0, "bot_entry_grace_min": 60.0}
-    assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 3660.0}, bot_entry_grace_min=60.0, **base)[0]
-    assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 120.0}, bot_entry_grace_min=0.0, **base)[0]
-    # An owner with a longer grace: its BUY five hours ago still holds the stop-loss, another bot's does not
-    held = dict(owner_buys={"vexecutor": {"ts": now - 5 * 3600.0}}, owner_entry_grace_min={"vexecutor": 1440.0})
-    ok, rsn, m = evaluate_ai_stop_loss_deferral(recent_bot_buy=None, bot_entry_grace_min=60.0, **held, **base)
-    assert not ok and rsn == "ai_stop_loss_bot_entry_grace(TAOUSDC@binance: vexecutor BUY 300.0m ago < 1440m)"
-    assert m == {"bot_buy_age_min": 300.0, "bot_entry_grace_min": 1440.0, "bot_buy_owner": "vexecutor"}
-    assert evaluate_ai_stop_loss_deferral(recent_bot_buy={"ts": now - 5 * 3600.0}, bot_entry_grace_min=60.0, **base)[0]
-    assert evaluate_ai_stop_loss_deferral(
-        owner_buys={"vexecutor": {"ts": now - 25 * 3600.0}}, owner_entry_grace_min={"vexecutor": 1440.0}, **base
-    )[0]
-    assert evaluate_ai_stop_loss_deferral(owner_buys={"vexecutor": None}, owner_entry_grace_min={"vexecutor": 1440.0}, **base)[0]
     # Sharp fall: at least one profit margin per kinematic window (1.15% / 5 min = 0.23 %/min), whatever the acceleration
     assert KINEMATIC_WINDOW_MIN == 5.0
     ok, rsn, m = evaluate_ai_stop_loss_deferral(vel_5m=-2.03, **base)  # the TAO stop of 2026-12-05 01:09
@@ -7445,51 +7431,144 @@ def test_ai_stop_loss_deferral_pure_entry_grace_and_sharp_fall():
     assert evaluate_ai_stop_loss_deferral(vel_5m=-0.60, **{**base, "margin_pct": None})[0]
 
 
-def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_sharp_fall(temp_workspace):
+def _lot_fill(order_id, client_order_id, ts):
+    return {"orderId": order_id, "clientOrderId": client_order_id, "time": ts * 1000.0}
+
+
+def test_ai_stop_loss_scope_is_the_ais_own_lots_with_a_confirmed_stop():
+    """ARBUSDC, 9 Dec 2026: the AI sold at a loss, three minutes after the 24h low, lots tradeall and the operator
+    had bought. A loss exit now closes only a lot the AI bought, once the stop of its plan is confirmed."""
+    from providers.ai_survival_guard import evaluate_ai_sell_lot_scope, evaluate_ai_stop_loss_scope
+    from providers.intent_state import index_intents_by_order_id
+
+    now = 1_796_845_500.0
+    ai_buy = {
+        "intent_id": "intent_1_buy_arbusdc", "decision": "BUY", "symbol": "ARBUSDC", "venue": "binance",
+        "invalidation_px": 0.0975, "target_px": 0.108, "execution_payload": {"orderId": 501},
+    }
+    lots = [
+        [5000.0, 0.1005, "tradeall", _lot_fill("400", "TA_OR_abfb8031ae8c436d9259", now - 4200.0)],
+        [4000.0, 0.1010, "ai_executor", _lot_fill("501", "AI_intent_1_buy_arbusdc", now - 3600.0)],
+        [4400.0, 0.1025, "manual", _lot_fill("300", "and_0877f241ce014e25b389f7f878eb5e7b", now - 60000.0)],
+    ]
+    base = dict(
+        margin_pct=1.15, lots=lots, loss_owners=frozenset({"ai_executor"}),
+        intents_by_order_id=index_intents_by_order_id([ai_buy]), now_ts=now, symbol="ARBUSDC", venue="binance",
+    )
+    # No bar to judge by: the spot decides, as it does for a plan status. Only the AI's lot is ever in scope
+    qty, m = evaluate_ai_stop_loss_scope(price=0.0970, spot_price=0.0970, **base)
+    assert qty == 4000.0 and m == {"stop_loss_scope_qty": 4000.0, "stop_loss_confirmed_qty": 4000.0}
+    qty, m = evaluate_ai_stop_loss_scope(price=0.0988, spot_price=0.0988, **base)
+    assert qty == 0.0 and m["stop_loss_scope_qty"] == 4000.0
+    # With bars a tick under the stop is no confirmation (51 seconds under 0.0975 that evening); a 15m close is
+    wick = [[now - 900.0 + k * 60.0, px] for k, px in enumerate((0.0985, 0.0976, 0.0973, 0.0979, 0.0988))]
+    qty, _ = evaluate_ai_stop_loss_scope(price=0.0973, spot_price=0.0973, price_bars=wick, invalidation_close_min=15.0, **base)
+    assert qty == 0.0
+    closed = [[now - 1800.0, 0.0985], [now - 960.0, 0.0972], [now - 120.0, 0.0974]]
+    closed = [[t - (t % 900.0) + off, px] for (t, px), off in zip(closed, (60.0, 890.0, 60.0))]
+    qty, _ = evaluate_ai_stop_loss_scope(price=0.0974, spot_price=0.0974, price_bars=closed, invalidation_close_min=15.0, **base)
+    assert qty == 4000.0
+    # A plan already frozen INVALIDATED stays a confirmed stop after the price is back over it
+    frozen = index_intents_by_order_id([{**ai_buy, "resolved_plan_status": "INVALIDATED"}])
+    qty, _ = evaluate_ai_stop_loss_scope(price=0.0995, spot_price=0.0995, **{**base, "intents_by_order_id": frozen})
+    assert qty == 4000.0
+    # A lot the gate already lets go in profit is not a loss lot; an AI lot whose order has no plan has no stop
+    assert evaluate_ai_stop_loss_scope(price=0.1030, spot_price=0.0970, **base)[0] == 0.0
+    assert evaluate_ai_stop_loss_scope(price=0.0970, spot_price=0.0970, **{**base, "intents_by_order_id": {}})[0] == 0.0
+    # The owner's exception: another owner's lots in the list, their stop the one kept for the position
+    cross = {**base, "loss_owners": frozenset({"ai_executor", "tradeall"})}
+    assert evaluate_ai_stop_loss_scope(price=0.0970, spot_price=0.0970, **cross)[0] == 4000.0
+    kept = {"invalidation_px": 0.0975, "set_ts": now - 3000.0}
+    assert evaluate_ai_stop_loss_scope(price=0.0970, spot_price=0.0970, position_stop=kept, **cross)[0] == 9000.0
+
+    # The order is cut to the lots in profit plus the stopped own lots; with neither it is refused and told the line
+    ok, usd, rsn, m = evaluate_ai_sell_lot_scope(
+        symbol="ARBUSDC", venue="binance", price=0.0988, effective_usd=750.0, min_notional_usd=25.0,
+        in_profit_qty=0.0, stop_loss_qty=0.0, gate_pass_px=0.10166,
+    )
+    assert not ok and usd == 750.0 and m == {"in_profit_qty": 0.0, "stop_loss_qty": 0.0}
+    assert rsn == (
+        "ai_sell_lot_scope(ARBUSDC@binance: $0 sellable, no lot in profit at this price and no lot of yours with a "
+        "confirmed stop; bot and operator lots sell only in profit; a profit sale passes at >=0.10166)"
+    )
+    ok, usd, rsn, _ = evaluate_ai_sell_lot_scope(
+        symbol="ARBUSDC", venue="binance", price=0.0974, effective_usd=750.0, min_notional_usd=25.0,
+        in_profit_qty=0.0, stop_loss_qty=4000.0,
+    )
+    assert ok and usd == pytest.approx(389.6) and rsn == "ai_sell_lot_scope_clamped(ARBUSDC@binance: $750 -> $390)"
+    assert evaluate_ai_sell_lot_scope(
+        symbol="ARBUSDC", venue="binance", price=0.0974, effective_usd=300.0, min_notional_usd=25.0,
+        in_profit_qty=1000.0, stop_loss_qty=4000.0,
+    )[:3] == (True, 300.0, "")
+
+
+def test_gateway_ai_sell_closes_lots_in_profit_and_its_own_stopped_lots_only(temp_workspace):
     ws, _ = temp_workspace
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
     gw.guard_override_min_confidence = 0.92
-    gw.stop_loss_bot_entry_grace_min = 60.0
-    inst = _make_mock_inst(price=50000.0, free_balance=0.5, place_return={"orderId": "sl_ord", "status": "NEW"})
-    inst.probe_entry_gates.return_value = "profit_guard"  # a SELL below the profit gate rides the stop-loss lane
+    inst = _make_mock_inst(price=47500.0, free_balance=0.5, place_return={"orderId": "sl_ord", "status": "NEW"})
+    inst.probe_entry_gates.return_value = "profit_guard"  # nothing is in profit at the SELL price
+    inst.entry_gate_pass_price.return_value = 50575.0
+    ai_buy = {"intent_id": "ai_buy_1", "decision": "BUY", "symbol": "BTCUSDC", "venue": "binance",
+              "invalidation_px": 48000.0, "target_px": 54000.0, "execution_payload": {"orderId": "buy_ord"}}
+    bot_lot = [0.02, 50000.0, "tradeall", _lot_fill("b1", "TA_OR_abfb8031ae8c436d9259", time.time() - 4000.0)]
+    ai_lot = [0.01, 50000.0, "ai_executor", _lot_fill("buy_ord", "AI_ai_buy_1", time.time() - 3600.0)]
 
-    def _run(intent, *, bot_buy=None, kin=(None, None)):
+    def _run(intent, *, kin=(None, None)):
+        inst.place.reset_mock()
         with patch.object(gw, "_dispatch_notify", return_value=True), \
-             patch.object(gw, "_resolve_recent_bot_opposite_fill", return_value=bot_buy) as bot_fill, \
-             patch.object(gw, "_resolve_live_kinematics_5m", return_value=kin):
-            rec = gw.process_intent(intent, instruments_map={"BTC": inst})
-        return rec, bot_fill
+             patch.object(gw, "_resolve_live_kinematics_5m", return_value=kin), \
+             patch("orchestratorTrade.autonomous_intent_gateway.index_intents_by_order_id",
+                   return_value={"buy_ord": ai_buy}):
+            return gw.process_intent(intent, instruments_map={"BTC": inst})
 
-    rec, bot_fill = _run(_lane_intent("SELL", conf=0.93, px=50100.0))
-    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override"
-    assert bot_fill.call_args_list[0].args[-2] == pytest.approx(3600.0)  # the grace window, in seconds
-    assert bot_fill.call_args_list[0].args[-1] == ("BOT", "MANUAL")  # the owner's own buys get the same grace
-
-    # A bot bought the symbol two minutes ago: the stop-loss is deferred, nothing is sold
-    inst.place.reset_mock()
-    rec, _ = _run(
-        _lane_intent("SELL", conf=0.93, px=50090.0),
-        bot_buy={"ts": time.time() - 120.0, "price": 50500.0, "side": "BUY", "actor": "BOT"},
-    )
+    # Only a bot's lot is open: the AI may not sell it under its cost, at any confidence or urgency
+    inst.open_lots.return_value = [bot_lot]
+    rec = _run(_lane_intent("SELL", conf=0.95, px=47600.0, urgency="HIGH"))
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
-    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: bot BUY 2.")
+    assert rec["circuit_breaker_reason"].startswith("ai_sell_lot_scope(BTCUSDC@binance: $0 sellable")
+    assert rec["circuit_breaker_reason"].endswith("a profit sale passes at >=50575)")
     inst.place.assert_not_called()
 
-    # A sharp five-minute fall: deferred as well
-    rec, _ = _run(_lane_intent("SELL", conf=0.93, px=50080.0), kin=(-0.60, 0.20))
+    # Its own lot, the stop of its plan confirmed (spot 47,500 under 48,000): the stop-loss goes out for that lot only
+    inst.open_lots.return_value = [bot_lot, ai_lot]
+    rec = _run(_lane_intent("SELL", conf=0.86, px=47590.0))
+    assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "override"
+    assert rec["lot_scope_clamped"] == "ai_sell_lot_scope_clamped(BTCUSDC@binance: $1000 -> $476)"
+    assert inst.place.call_args.kwargs["qty"] == pytest.approx(0.01)
+    assert inst.open_lots.call_args.args[0] == "SELL"
+
+    # The same lot while its stop is not confirmed (spot back over 48,000): held
+    inst._provider.get_current_price.return_value = 48600.0
+    rec = _run(_lane_intent("SELL", conf=0.93, px=48580.0))
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "ai_sell_lot_scope(" in rec["circuit_breaker_reason"]
+    inst.place.assert_not_called()
+    inst._provider.get_current_price.return_value = 47500.0
+
+    # A confirmed stop still waits out a sharp five-minute fall
+    rec = _run(_lane_intent("SELL", conf=0.93, px=47580.0), kin=(-0.60, 0.20))
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "ai_stop_loss_sharp_fall(BTCUSDC@binance" in rec["circuit_breaker_reason"]
     inst.place.assert_not_called()
 
-    # A take-profit (guarded lane) is never deferred
+    # A take-profit: the gate passes it, but only against the lots in profit, and the order is cut to them
     inst.probe_entry_gates.return_value = None
-    rec, _ = _run(_lane_intent("SELL", conf=0.88, px=50070.0), kin=(-0.60, 0.20))
+    inst.profit_qty_cap.return_value = 0.004
+    inst.open_lots.return_value = [bot_lot]
+    rec = _run(_lane_intent("SELL", conf=0.88, px=50600.0), kin=(-0.60, 0.20))
     assert rec["status"] == "EXECUTED" and rec["guard_lane"] == "guarded"
-
-    # Without any patching: the venue's compact order rows carry no ids, so the bot fill must be recognised from
-    # the trade rows (regression: on Binance the grace saw nothing and a stop-loss went out 13 minutes after a bot buy)
+    assert inst.place.call_args.kwargs["qty"] == pytest.approx(0.004)
+    inst.profit_qty_cap.return_value = None
+    rec = _run(_lane_intent("SELL", conf=0.88, px=50610.0))
+    assert rec["status"] == "EXECUTED" and "lot_scope_clamped" not in rec
+    # Lots that cannot be read are no lots: nobody sells at a loss on a failed read
     inst.probe_entry_gates.return_value = "profit_guard"
+    inst.open_lots.side_effect = RuntimeError("history down")
+    rec = _run(_lane_intent("SELL", conf=0.93, px=47570.0))
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "ai_sell_lot_scope(" in rec["circuit_breaker_reason"]
+    inst.open_lots.side_effect = None
+
+    # The flip cooldown still reads the latest bot fill from the trade rows, which carry the ids the compact rows lack
     buy_ms = (time.time() - 780.0) * 1000.0
-    inst._provider.get_orders.return_value = [{"price": 50500.0, "qty": 0.01, "side": "BUY", "timestamp": buy_ms}]
     inst._provider.get_trade_orders.return_value = [
         {"orderId": "m1", "clientOrderId": "and_00c3114d84d3", "price": "50400", "qty": "0.01", "side": "BUY", "time": buy_ms - 60000.0},
         {"orderId": "b1", "clientOrderId": "AGB879913a9a87e7", "price": "50500", "qty": "0.01", "side": "BUY", "time": buy_ms},
@@ -7497,62 +7576,15 @@ def test_gateway_defers_ai_stop_loss_after_a_bot_buy_and_during_a_sharp_fall(tem
     found = gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 3600.0)
     assert found["actor"] == "BOT" and found["price"] == pytest.approx(50500.0)
     assert inst._provider.get_trade_orders.call_args.args == ("BUY", "BTCUSDC", 3600.0)
-    inst.place.reset_mock()
-    with patch.object(gw, "_dispatch_notify", return_value=True), \
-         patch.object(gw, "_resolve_live_kinematics_5m", return_value=(None, None)):
-        rec = gw.process_intent(_lane_intent("SELL", conf=0.93, px=50060.0), instruments_map={"BTC": inst})
-    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
-    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: bot BUY 13.")
-    inst.place.assert_not_called()
-    # Only the operator bought (no bot fill): the grace does not apply
+    # The operator's fill, an isolated owner's (rtrade) and no rows at all are no bot fill
     inst._provider.get_trade_orders.return_value = inst._provider.get_trade_orders.return_value[:1]
     assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 3600.0) is None
-    # Nor after the entry of an isolated owner (rtrade): its lot is its own to close, not a bot entry the AI waits on
     inst._provider.get_trade_orders.return_value = [
         {"orderId": "r1", "clientOrderId": "RT_rtrade-BTCUSDC_0_MXGJQ22M0V", "price": "50500", "qty": "0.01", "side": "BUY", "time": buy_ms},
     ]
     assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 3600.0) is None
-    # Compact rows alone identify nobody
     inst._provider.get_trade_orders.return_value = []
     assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 3600.0) is None
-
-    # A VExecutor fill five hours ago is held through its own 24h grace; another bot's fill of that age is not
-    gw.stop_loss_owner_entry_grace_min = {"vexecutor": 1440.0}
-    old_ms = (time.time() - 5 * 3600.0) * 1000.0
-
-    def _old_buy(cid):
-        return [{"orderId": "o1", "clientOrderId": cid, "price": "48000", "qty": "0.08", "side": "BUY", "time": old_ms}]
-
-    def _stop_loss(px):
-        inst.place.reset_mock()
-        with patch.object(gw, "_dispatch_notify", return_value=True), \
-             patch.object(gw, "_resolve_live_kinematics_5m", return_value=(None, None)):
-            return gw.process_intent(_lane_intent("SELL", conf=0.93, px=px), instruments_map={"BTC": inst})
-
-    inst._provider.get_trade_orders.return_value = _old_buy("VX_0123456789abcdef0123456789ab")
-    assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"vexecutor"}))
-    rec = _stop_loss(50050.0)
-    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
-    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: vexecutor BUY 300.")
-    assert rec["circuit_breaker_reason"].endswith("< 1440m)")
-    inst.place.assert_not_called()
-    inst._provider.get_trade_orders.return_value = _old_buy("TA_OR_abfb8031ae8c436d9259")
-    assert gw._resolve_recent_bot_opposite_fill(inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"vexecutor"})) is None
-    assert _stop_loss(50040.0)["status"] == "EXECUTED"
-    # Hyperliquid hashes clientOrderId to a 128-bit hex cloid; OrderLedger lookup still resolves the VExecutor owner
-    inst._provider.get_trade_orders.return_value = _old_buy("0xb9cce93f546accb0edbb63970e68f2fa")
-    with patch(
-        "orchestratorTrade.autonomous_intent_gateway.find_order_audit_record",
-        return_value={"order_id": "o1", "client_order_id": "VX_0123456789abcdef0123456789ab", "owner": "vexecutor"},
-    ) as mock_audit:
-        assert gw._resolve_recent_bot_opposite_fill(
-            inst, "SELL", time.time(), [], 86400.0, owners=frozenset({"vexecutor"}), cachedb_dir=gw.cache_dir
-        )
-        assert mock_audit.called
-        rec = _stop_loss(50035.0)
-    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
-    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_bot_entry_grace(BTCUSDC@binance: vexecutor BUY 300.")
-    inst._provider.get_trade_orders.return_value = []
 
     # The kinematics reader returns the producer's fresh 5m velocity and acceleration, and nothing when stale
     from cachetrend import CacheShortTrendManager
@@ -8137,6 +8169,7 @@ def test_p1_audit_regressions_budget_partial_fill_invalid_plan_gate_read_and_ret
         order_status=lambda _oid: None,
         orders=lambda _side, _win: [],
         probe_entry_gates=lambda *_a, **_kw: None,
+        profit_qty_cap=lambda *_a, **_kw: None,
         place=lambda **_kw: {"orderId": "sl_5", "status": "NEW"},
     )
     with patch.object(gw, "_dispatch_notify", return_value=True):

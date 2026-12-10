@@ -90,6 +90,7 @@ import llm_order_guard as _llm_order_guard
 from market_regime import MarketRegimeService, MarketRegimeDecision, MarketRegimeContext
 import providers.market_api as _market_api_mod
 import providers.order_id_context as _order_id_ctx
+from providers.ai_circuit_breaker import parse_stop_loss_owners
 from providers.ohlc_utils import ProviderError
 from providers.order_ohlc_utils import extract_remaining_qty
 from providers.strategy_executor import SubmissionRefused
@@ -623,6 +624,77 @@ def active_cycle_window_ref(opp_orders, same_orders=None, order_type="SELL", *, 
     return _aggregate_reference_prices(active_lots, active_opp, side, mode, order_qty)
 
 
+def ai_stop_loss_owners() -> frozenset:
+    """Owners whose lots a by=AI stop-loss may close (``autonomous_trading_stop_loss_owners`` in order_guard.conf)."""
+    return parse_stop_loss_owners(_load_margins())
+
+
+def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float, loss_owners=frozenset()) -> list:
+    """Opposite-side fills still open for an order of ``order_type``, as ``[qty, price, owner, fill]`` lots, the
+    most favourable first (for a SELL the cheapest buys).
+
+    Each same-side fill closed, in time order, the lots it cleared ``margin_pct`` against, most favourable first;
+    what it sold beyond them closed the lots its owner may close at a loss (its own, and those of ``loss_owners``
+    for the AI executor), then the rest. A lot therefore stays open until a sale has paid for it, whoever
+    bought last, and the reference of the next order is the lot that order would close. A remnant under 2% of
+    its lot is dust.
+    """
+    side = require_buy_sell_side(order_type, name="order_type")
+    events = []
+    for is_same, orders in ((0, opp_orders), (1, same_orders)):
+        for o in orders or ():
+            ts, qty, px = _order_ts_qty_price(o)
+            if ts > 0 and qty > 0 and px > 0:
+                events.append((ts, is_same, qty, px, o))
+    lots: list = []  # [remaining qty, price, owner, fill, initial qty]
+    for _, is_same, qty, px, fill in sorted(events, key=lambda ev: ev[:2]):
+        owner = _order_id_ctx.fill_owner(fill)
+        if not is_same:
+            lots.append([qty, px, owner, fill, qty])
+            continue
+        own = {owner, *loss_owners} if owner == _order_id_ctx.AI_OWNER else {owner}
+        lots.sort(
+            key=lambda lot: (
+                profit_diff_pct(side, px, lot[1]) < margin_pct,
+                lot[2] not in own,
+                lot[1] if side == "SELL" else -lot[1],
+            )
+        )
+        for lot in lots:
+            take = min(qty, lot[0])
+            lot[0] -= take
+            qty -= take
+            if qty <= 1e-12:
+                break
+        lots = [lot for lot in lots if lot[0] > lot[4] * 0.02 + 1e-12]
+    lots.sort(key=lambda lot: lot[1], reverse=side == "BUY")
+    return [lot[:4] for lot in lots]
+
+
+def lot_reference(lots, order_type: str, price: float, margin_pct: float, order_qty=None):
+    """``(reference price, quantity cap)`` of an order at ``price`` against ``lots`` (``open_lots``).
+
+    The order closes the most favourable lots first and answers to the last lot it reaches. When it asks for more
+    than the lots it clears ``margin_pct`` against, those lots are all it may close: the cap is their quantity and
+    the reference the last of them. With no quantity it answers to the most favourable lot, the sized order is
+    judged again; with more than is open, to every lot (what is older than the window has no reference).
+    ``(None, None)`` without lots.
+    """
+    if not lots:
+        return None, None
+    side = require_buy_sell_side(order_type, name="order_type")
+    cleared = sum(1 for lot in lots if profit_diff_pct(side, price, lot[1]) >= margin_pct)  # a prefix of the sorted lots
+    want = safe_pos_float(order_qty, default=None)
+    if cleared == 0 or want is None:
+        return lots[0][1], None
+    covered = 0.0
+    for lot in lots[:cleared]:
+        covered += lot[0]
+        if covered + 1e-12 >= want:
+            return lot[1], None
+    return lots[cleared - 1][1], (None if cleared == len(lots) else covered)
+
+
 def _reference_fills(provider, symbol: str, side: str, window_s: float, module: Optional[str] = None):
     """Fills a profit reference is built from: the venue history without the fills of isolated owners
     (``ISOLATED_FILL_OWNERS``), which only such an owner counts in its own reference. A read error propagates."""
@@ -720,7 +792,7 @@ def window_reference(
     eff_mode = get_profit_guard_mode_cfg(
         provider, side, module=module, reference_mode=reference_mode
     )
-    if eff_mode == "off":
+    if eff_mode in ("off", "lots"):  # "lots" is judged in evaluate_math_profit_reference, with the order quantity
         return None
     if eff_mode == "dynamic":
         return _nested_dynamic_window_ref(provider, symbol, side, window_s_f, module)
@@ -1332,6 +1404,7 @@ class ProfitRefVerdict:
     diff_pct: Optional[float] = None
     threshold_pct: Optional[float] = None
     reason: Optional[str] = None
+    qty_cap: Optional[float] = None  # "lots" mode: the quantity in profit, when the order asked for more
 
     @property
     def profit_depth(self) -> Optional[float]:
@@ -1352,6 +1425,7 @@ class ProfitGuardVerdict:
     suggested_scale: float = 1.0
     profit_depth: Optional[float] = None
     intel_reason: str = "ok"
+    qty_cap: Optional[float] = None  # ``ProfitRefVerdict.qty_cap``
 
 
 def evaluate_math_profit_reference(
@@ -1465,6 +1539,31 @@ def evaluate_math_profit_reference(
         print(f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
               f"recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}% >= {prof_pct}%. Permitted.")
         return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
+
+    if mode == "lots" and hasattr(provider, "get_orders"):
+        window_s = get_window_cfg(provider_name, symbol, side, module=module, reference_mode=mode)
+        loss_owners = ai_stop_loss_owners()
+        try:
+            fills = [_reference_fills(provider, symbol, fill_side, window_s, module) for fill_side in (opp_side, side)]
+            if fills[0] is None or fills[1] is None:
+                raise ProviderError(f"window_reference({symbol}): failed to read order history")
+            lots = open_lots(fills[0], fills[1], side, prof_pct, loss_owners)
+        except Exception as exc:
+            print(f"[GUARD] {side} {symbol} (mode=lots): order history unavailable ({exc}) -> BLOCKED")
+            return ProfitRefVerdict(False, reason="history_unavailable")
+        ref, qty_cap = lot_reference(lots, side, px_val, prof_pct, qty)
+        if ref is None:
+            print(f"[GUARD] {side} {symbol} (mode=lots): no open {opp_side.lower()} lot in the window; price {px_val} permitted")
+            return ProfitRefVerdict(True)
+        diff = profit_diff_pct(side, px_val, ref)
+        open_qty = sum(lot[0] for lot in lots)
+        print(f"[GUARD] {side} {symbol} (mode=lots): ref {ref} ({len(lots)} open lots, qty {open_qty:.8g}), "
+              f"price {px_val}, diff {diff:.2f}%, threshold {prof_pct}%"
+              + (f", in profit only qty {qty_cap:.8g}" if qty_cap is not None else ""))
+        if diff < prof_pct:
+            print(f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED.")
+            return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct, reason="profit_guard")
+        return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct, qty_cap=qty_cap)
 
     if (
         (reference_mode is not None or module is not None or mode in ("average", "last", "hybrid"))
@@ -1650,6 +1749,7 @@ def evaluate_profit_guard(
 
     # Stage 1: Deterministic Mathematical Reference Check (G_PROF)
     profit_depth: Optional[float] = None
+    qty_cap: Optional[float] = None
     if not GUARD_REGISTRY["G_PROF"].is_bypassed(bypassed):
         ref_verdict = resolve_math_profit_reference_verdict(
             provider,
@@ -1666,11 +1766,12 @@ def evaluate_profit_guard(
         if not ref_verdict.allowed:
             return ProfitGuardVerdict(False, reason="profit_guard", profit_depth=ref_verdict.profit_depth)
         profit_depth = ref_verdict.profit_depth
+        qty_cap = ref_verdict.qty_cap
 
     has_valid_qty = safe_pos_float(qty, 0.0) > 0.0
     has_valid_notional = safe_pos_float(notional_eur, 0.0) > 0.0
     if not _parse_bool_flag(evaluate_intelligence, True) or (not has_valid_qty and not has_valid_notional):
-        return ProfitGuardVerdict(True, profit_depth=profit_depth)
+        return ProfitGuardVerdict(True, profit_depth=profit_depth, qty_cap=qty_cap)
 
     # Stage 2: Intelligence, Macro & Sentiment Guards
     intel_ok, intel_reason, suggested_scale = check_intelligence_guards(
@@ -1700,7 +1801,7 @@ def evaluate_profit_guard(
         )
 
     return ProfitGuardVerdict(
-        True, suggested_scale=s_scale, profit_depth=profit_depth, intel_reason=intel_reason
+        True, suggested_scale=s_scale, profit_depth=profit_depth, intel_reason=intel_reason, qty_cap=qty_cap
     )
 
 

@@ -48,6 +48,7 @@ from botcore import (
     normalize_side,
     obj_attr,
     obj_attr_first,
+    opposite_side,
     resolve_patched_attr,
     safe_float,
     safe_nonneg_float,
@@ -58,6 +59,7 @@ from providers.execution_audit import ExecutionAudit
 from providers.order_ledger import OrderEventType, get_default_ledger_writer
 from providers.order_status_ssot import (
     STALE_ACCOUNT_CACHE_REASONS,
+    is_non_fill_order_status,
     parse_venue_status_reason,
     zero_fill_terminal_non_fill_status,
 )
@@ -1410,7 +1412,14 @@ class Instrument:
                 ctx.profit_margin,
                 **pg_kwargs,
             )
-            return verdict.allowed, (None if verdict.allowed else (verdict.reason or "profit_guard")), verdict.suggested_scale
+            scale = verdict.suggested_scale
+            if verdict.allowed and verdict.qty_cap is not None and ctx.qty > verdict.qty_cap:
+                # The order may close only the lots it is in profit against: it is cut to their quantity through
+                # the late scale. A monitor replacement keeps its quantity, so it is refused instead.
+                if ctx.is_monitor_replace:
+                    return False, "profit_guard", None
+                scale = min(scale, (safe_pos_float(ctx.applied_scale, default=None) or 1.0) * verdict.qty_cap / ctx.qty)
+            return verdict.allowed, (None if verdict.allowed else (verdict.reason or "profit_guard")), scale
         order_guard.clear_last_profit_guard_block_reason()
         if not order_guard.profit_guard(
             self._provider,
@@ -1734,6 +1743,44 @@ class Instrument:
             **self._build_profit_guard_kwargs(window_ref, regime_ctx, qty, None, None, None, include_qty=qty is not None),
         )
 
+    def open_lots(self, side: str, ai_order_ids=frozenset()) -> list:
+        """The opposite-side lots still open for an order of ``side`` (``order_guard.open_lots``), built from the
+        venue's fills of the profit window with their order ids, so a lot can be traced to the order that bought
+        it (read-only). A fill ``ai_order_ids`` names is the AI executor's also where the venue hides the client
+        id; the fills of isolated owners are left out, as in the profit reference. A read error propagates.
+        """
+        side_u = normalize_side(side)
+        window_s = order_guard.get_window_cfg(self._provider.name, self.symbol, side_u)
+        fills = []
+        for fill_side in (opposite_side(side_u), side_u):
+            fills.append(
+                [
+                    {**row, "owner": order_id_context.AI_OWNER}
+                    if order_id_context.resolve_order_actor(
+                        row, ai_order_ids, venue=self.provider_name, symbol=self.symbol
+                    ) == "AI"
+                    else row
+                    for row in self._provider.get_trade_orders(fill_side, self.symbol, window_s)
+                    if not is_non_fill_order_status(clean_upper_scalar(row.get("status")) or "")
+                    and not order_id_context.is_isolated_owner_row(row)
+                ]
+            )
+        return order_guard.open_lots(
+            fills[0], fills[1], side_u, order_guard.get_margin_cfg(self._provider.name), order_guard.ai_stop_loss_owners()
+        )
+
+    def profit_qty_cap(self, side: str, price: float, qty: float) -> Optional[float]:
+        """The quantity the profit gate lets an order of ``qty`` at ``price`` close when that is less than ``qty``
+        (the lots it is in profit against, ``order_guard.lot_reference``); None when the gate passes all of it,
+        refuses it or is off (read-only)."""
+        side_u, px = normalize_side(side), safe_pos_float(price, default=None)
+        if side_u not in ("BUY", "SELL") or px is None:
+            return None
+        if order_guard.get_profit_guard_mode_cfg(self._provider.name, side_u) == "off":
+            return None
+        verdict = self._entry_profit_verdict(side_u, px, order_guard.get_margin_cfg(self._provider.name), qty)
+        return verdict.qty_cap if verdict.allowed else None
+
     def profit_reference_px(self, side: str, price: float) -> Optional[float]:
         """The reference the profit gate judges an order of ``side`` at ``price`` against (read-only); None when
         the gate is off for that side or holds no reference."""
@@ -1751,7 +1798,8 @@ class Instrument:
 
         ``trend_deferred``: the highest resting bid the short-trend gate exempts, the venue profit margin under
         ``spot_price``, lowered to the line of the profit gate when that bid would still face it.
-        ``profit_guard``: that margin under the reference the profit gate judged the BUY against.
+        ``profit_guard``: that margin under the reference the profit gate judged the BUY against, or over the
+        one it judged the SELL against.
         ``profit_below_margin``: that margin over the reference the profit gate judged the SELL against.
         None for another side and reason, or when the reference is not known. Read-only.
         """
@@ -1761,7 +1809,7 @@ class Instrument:
             return None
         margin_pct = order_guard.get_margin_cfg(self._provider.name)
         if side_u == "SELL":
-            if gate_reason != "profit_below_margin":
+            if gate_reason not in ("profit_below_margin", "profit_guard"):
                 return None
             return order_guard.profit_gate_pass_price("SELL", px, self._entry_profit_verdict("SELL", px, margin_pct, qty))
         if gate_reason == "trend_deferred":

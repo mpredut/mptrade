@@ -325,7 +325,6 @@ def _format_crypto_supervisor_rules(
     *,
     override_conf: float,
     budget_nav_pct: float,
-    sl_grace_min: float,
     annual_low_pos52w_pct: float,
     xs_exception_sfx: str,
     compact: bool,
@@ -345,17 +344,11 @@ def _format_crypto_supervisor_rules(
         if budget_nav_pct > 0.0
         else "Keep a first tranche small, "
     )
-    grace_tail = (
-        f" Code defers a stop-loss for {sl_grace_min:g}m after a bot or operator BUY of that symbol and during a sharp "
-        "5m fall (selling into it loses on average): re-issue it next cycle if still valid."
-        if sl_grace_min > 0.0
-        else ""
-    )
     return _render_supervisor_rules(
         stop_close_min=stop_close_min,
         role=(
-            "Bots open positions and take profits behind profit and trend gates. You decide what they cannot: "
-            "loss exits, wrong orders, exceptional entries. Maximize risk-adjusted net NAV after fees."
+            "Bots and the operator buy dips and sell only in profit, lot by lot. You decide what they cannot: "
+            "exceptional entries, wrong orders, the stop of your own buys. Maximize risk-adjusted net NAV after fees."
         ),
         priorities_falling_sfx="",
         priorities_flow_lbl="flow",
@@ -369,11 +362,12 @@ def _format_crypto_supervisor_rules(
         exits_stop_intro="every position you open carries",
         stop_clause=_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE,
         exits_stop_verbs="never move the stop away or average down instead",
-        exits_stop_tail="; stop out bot and operator positions the same way. ",
+        exits_stop_tail="; bot and operator lots leave only in profit. ",
         exits_tp="trim into resistance, exhaustion or fading flow",
         exits_extra=(
-            f". A SELL below the profit gate is a stop-loss: allowed at ordinary confidence, "
-            f"also near the 52-week low{xs_exception_sfx}.{grace_tail}"
+            ". Code sells at a loss only lots you bought, once a closed bar confirms their stop; any other lot "
+            f"leaves in profit only and your SELL is cut to what qualifies{xs_exception_sfx}. "
+            "A stop-loss is deferred during a sharp 5m fall and right after the US cash open."
         ),
         orders_hdr="BOT & OPERATOR ORDERS (`by=BOT`/`by=MANUAL`)",
         orders_body=(
@@ -1067,7 +1061,6 @@ def build_supervisor_prompt(
     sc_cd_mode = gw_th["scorecard_cooldown_mode"]
     override_conf = gw_th["guard_override_min_confidence"]
     budget_nav_pct = gw_th["risk_budget_nav_pct"]
-    sl_grace_min = gw_th["stop_loss_bot_entry_grace_min"]
     stop_close_min = gw_th["plan_invalidation_close_min"]
     near_ttl_m, deep_cap_h = _default_crypto_ttl_params()
     crypto_exec_spec, crypto_compact_spec = _format_crypto_exec_clauses(
@@ -1147,7 +1140,6 @@ def build_supervisor_prompt(
             judgment_block = _format_crypto_supervisor_rules(
                 override_conf=override_conf,
                 budget_nav_pct=budget_nav_pct,
-                sl_grace_min=sl_grace_min,
                 annual_low_pos52w_pct=ann_pos52w,
                 xs_exception_sfx=xs_exception_sfx,
                 compact=False,
@@ -1228,7 +1220,6 @@ def build_supervisor_prompt(
                 _format_crypto_supervisor_rules(
                     override_conf=override_conf,
                     budget_nav_pct=budget_nav_pct,
-                    sl_grace_min=sl_grace_min,
                     annual_low_pos52w_pct=ann_pos52w,
                     xs_exception_sfx="",
                     compact=True,

@@ -1952,7 +1952,7 @@ def test_conditional_12m_ascii_charts_and_annual_low_anti_panic_prompt() -> None
     cold = build_supervisor_prompt(sensors, logs, spec=spec, compact_rules=False, delta_plan=p1)
     # Two-lane crypto policy: the 52-week low is no longer framed as support to hold through
     assert "when `Pos52w<=25%` (near 1y low), do NOT panic-sell" not in cold
-    assert "The 52-week low is not support" in cold and "allowed at ordinary confidence, also near the 52-week low" in cold
+    assert "The 52-week low is not support" in cold and "any other lot leaves in profit only" in cold
     assert "12-Month Annual Support Charts" in cold
     assert "=== BTCUSDC (1w," in cold
     assert audit_rendered_prompt_text(cold) == []

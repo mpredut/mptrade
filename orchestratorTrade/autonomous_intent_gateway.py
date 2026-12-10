@@ -95,7 +95,7 @@ from intelligence.sentiment.collectors.guard_probe_collector import (
 )
 import notify_engine.ntfyapi as _ntfyapi
 from external_order_guard import check_external_order_guards
-from order_guard import compute_symbol_risk_budget, get_margin_cfg
+from order_guard import ai_stop_loss_owners, compute_symbol_risk_budget, get_margin_cfg
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
 from providers.ai_circuit_breaker import (
     DEFAULT_ADVISORY_MODE,
@@ -110,7 +110,6 @@ from providers.ai_circuit_breaker import (
     DEFAULT_PLAN_INVALIDATION_CLOSE_MIN,
     DEFAULT_REPLACE_MIN_PRICE_DELTA_PCT,
     DEFAULT_RISK_BUDGET_NAV_PCT,
-    DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN,
     DEFAULT_STOP_LOSS_US_OPEN_GRACE_MIN,
     DEFAULT_SCORECARD_COOLDOWN_HOURS,
     DEFAULT_SCORECARD_MAX_LOSS_STREAK,
@@ -134,7 +133,9 @@ from providers.ai_survival_guard import (
     evaluate_ai_decision_scorecard,
     evaluate_ai_guard_lane,
     evaluate_ai_hold_bias_sell_guard,
+    evaluate_ai_sell_lot_scope,
     evaluate_ai_stop_loss_deferral,
+    evaluate_ai_stop_loss_scope,
     evaluate_ai_ping_pong_guard,
     evaluate_ai_target_ev_guard,
     evaluate_ai_tokenized_equity_sell_guard,
@@ -153,7 +154,6 @@ from providers.intent_reconciliation import (
     reconcile_intents_from_execution_audit,
 )
 from order_executor import build_ai_enforce_place_kwargs
-from providers.execution_audit import find_order_audit_record
 from providers.intent_execution import (
     cancel_existing_ai_open_orders,
     ensure_submit_account_cache_ready,
@@ -172,6 +172,7 @@ from providers.intent_state import (
     extract_hold_invalidation_levels,
     extract_intent_cancel_order_ids,
     extract_intent_side,
+    index_intents_by_order_id,
     parse_intent_gateway_config,
     parse_pos_epoch_s,
     resolve_hold_cancel_target,
@@ -188,16 +189,16 @@ from providers.intent_telemetry import (
     TERMINAL_TRADE_PLAN_STATUSES,
     evaluate_position_stop,
     extract_frozen_trade_plan_status,
+    resolve_symbol_price_bars,
 )
 from providers.order_id_context import (
+    AI_OWNER,
     ScopedOrderIdSet,
     evaluate_order_cancel_policy,
     extract_client_order_id,
     is_isolated_owner_row,
-    is_unresolved_order_owner,
     normalize_cancel_target_ids,
     resolve_order_actor,
-    resolve_order_owner,
 )
 from providers.order_ohlc_utils import extract_executed_qty, extract_remaining_qty
 from providers.order_status_ssot import is_non_fill_order_status
@@ -300,8 +301,6 @@ class AutonomousIntentGateway:
         self.max_flips_6h: int = cb_cfg["max_flips_6h"]
         self.guard_override_min_confidence: float = cb_cfg["guard_override_min_confidence"]
         self.risk_budget_nav_pct: float = cb_cfg["risk_budget_nav_pct"]
-        self.stop_loss_bot_entry_grace_min: float = cb_cfg["stop_loss_bot_entry_grace_min"]
-        self.stop_loss_owner_entry_grace_min: Dict[str, float] = cb_cfg["stop_loss_owner_entry_grace_min"]
         self.stop_loss_us_open_grace_min: float = cb_cfg["stop_loss_us_open_grace_min"]
         self.plan_invalidation_close_min: float = cb_cfg["plan_invalidation_close_min"]
         self.scorecard_window_trades: int = cb_cfg["scorecard_window_trades"]
@@ -764,6 +763,74 @@ class AutonomousIntentGateway:
             return "gate_unavailable"
         return verdict if isinstance(verdict, str) and verdict else None
 
+    def _resolve_ai_sell_lot_scope(
+        self,
+        inst: Any,
+        symbol: str,
+        venue: str,
+        price: float,
+        spot_px: float,
+        effective_usd: float,
+        gate_reason: Optional[str],
+        all_intents: List[Dict[str, Any]],
+        now_ts: float,
+    ) -> Tuple[bool, float, str, Dict[str, Any], Optional[str]]:
+        """Cut a by=AI SELL to the lots it may close: those it is in profit against (the profit gate's quantity
+        cap) plus those the AI may close at a loss (``evaluate_ai_stop_loss_scope``).
+
+        Returns the verdict of ``evaluate_ai_sell_lot_scope`` and the gate reason the lanes then see:
+        ``profit_guard`` (the stop-loss lane) when the order reaches into the loss lots, else None. Lots that
+        cannot be read count as none: nobody sells at a loss on a failed read.
+        """
+        qty = _notional_qty(effective_usd, price)
+        if qty is None:
+            return True, effective_usd, "", {}, gate_reason
+        in_profit_qty = 0.0
+        if gate_reason is None:
+            cap = inst.profit_qty_cap("SELL", price, qty)
+            if not isinstance(cap, float):  # The gate lets all of it through.
+                return True, effective_usd, "", {}, None
+            in_profit_qty = cap
+        loss_owners = ai_stop_loss_owners()
+        try:
+            lots = inst.open_lots("SELL", collect_known_ai_order_ids(all_intents, venue=venue, symbol=symbol))
+        except Exception as lots_err:
+            logger.warning("[LLM TRADER] Open lots unreadable on SELL %s: %s", inst.symbol, lots_err)
+            lots = []
+        stop_qty, scope_metrics = evaluate_ai_stop_loss_scope(
+            price=price,
+            margin_pct=get_margin_cfg(venue),
+            lots=lots,
+            loss_owners=loss_owners,
+            intents_by_order_id=index_intents_by_order_id(all_intents),
+            position_stop=(
+                AiPositionStopStateStore.read_dict(self.cache_dir).get(f"{venue}:{symbol}")
+                if loss_owners - {AI_OWNER}
+                else None
+            ),
+            spot_price=spot_px,
+            price_bars=resolve_symbol_price_bars(
+                self._load_price_bars_for_scorecard(all_intents, now_ts=now_ts), venue, symbol
+            ),
+            invalidation_close_min=self.plan_invalidation_close_min,
+            now_ts=now_ts,
+            symbol=symbol,
+            venue=venue,
+        )
+        ok, usd, reason, metrics = evaluate_ai_sell_lot_scope(
+            symbol=symbol,
+            venue=venue,
+            price=price,
+            effective_usd=effective_usd,
+            min_notional_usd=self.min_notional_usd,
+            in_profit_qty=in_profit_qty,
+            stop_loss_qty=stop_qty,
+            gate_pass_px=self._probe_ai_gate_pass_price(
+                inst, "SELL", price, spot_px, gate_reason or "profit_guard", effective_usd
+            ),
+        )
+        return ok, usd, reason, {**scope_metrics, **metrics}, ("profit_guard" if usd > in_profit_qty * price else None)
+
     def _resolve_symbol_risk_budget(
         self,
         inst: Any,
@@ -989,12 +1056,8 @@ class AutonomousIntentGateway:
         now_ts: float,
         all_intents: List[Dict[str, Any]],
         window_sec: float = 1800.0,
-        actors: Tuple[str, ...] = ("BOT",),
-        *,
-        owners: Optional[frozenset] = None,
-        cachedb_dir: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Return latest opposite-side fill by ``actors`` (and bot ``owners``, when given) in the last ``window_sec``.
+        """Return the latest opposite-side fill of a bot in the last ``window_sec``.
 
         Reads the local provider order cache (mock-safe).
         """
@@ -1032,7 +1095,7 @@ class AutonomousIntentGateway:
             if is_non_fill_order_status(ord_st) or is_isolated_owner_row(ord_item):
                 continue
             actor = resolve_order_actor(ord_item, known_ai_order_ids=known_ai_oids, venue=inst_venue, symbol=inst.symbol)
-            if actor not in actors:
+            if actor != "BOT":
                 continue
             ts_s = extract_timestamp_s(ord_item, default=0.0) or 0.0
             px_f = extract_order_price(ord_item, default=0.0) or 0.0
@@ -1040,22 +1103,6 @@ class AutonomousIntentGateway:
                 continue
             if latest is not None and ts_s <= latest["ts"]:
                 continue
-            if owners is not None:
-                raw_cid = extract_client_order_id(ord_item, default="") or ""
-                owner = resolve_order_owner(raw_cid)
-                if owner not in owners and is_unresolved_order_owner(owner):
-                    # Venues that hash client_order_id (Hyperliquid 128-bit cloid, Kraken userref) resolve owner via OrderLedger.
-                    rec = find_order_audit_record(
-                        order_id=extract_order_id(ord_item, default=""),
-                        client_order_id=raw_cid,
-                        symbol=inst.symbol,
-                        event_ts_s=ts_s,
-                        cachedb_dir=cachedb_dir,
-                    )
-                    if isinstance(rec, dict):
-                        owner = (clean_scalar_str(rec.get("owner")) or "").lower() or resolve_order_owner(rec.get("client_order_id"))
-                if owner not in owners:
-                    continue
             latest = {"ts": ts_s, "price": px_f, "side": opp, "actor": actor}
         return latest
 
@@ -1308,9 +1355,12 @@ class AutonomousIntentGateway:
         stop stays and follows the position through sales and smaller adds, a stop whose position is flat or
         was rebuilt by a BUY larger than what it held is dropped, and a position without one takes the
         ``invalidation_px`` its HOLD names in ``plan`` when that is a venue profit margin under the price. The map lives in ``ai_position_stop_state.json`` and ``summarize_position_stop_plans`` turns it
-        into the ``HELD`` plan lines of the next prompt. No order is placed or blocked here.
+        into the ``HELD`` plan lines of the next prompt. No order is placed or blocked here. Inside the two-lane
+        scope a stop is kept only where ``autonomous_trading_stop_loss_owners`` lets the AI close other owners'
+        lots at a loss: it is then the stop ``evaluate_ai_stop_loss_scope`` asks to be confirmed.
         """
         summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
+        own_lots_only = not ai_stop_loss_owners() - {AI_OWNER}
         named = extract_hold_invalidation_levels(plan)
         held: List[Tuple[str, str, str, Mapping[str, Any]]] = []
         for pos in summary.get("tradable_positions") or ():
@@ -1323,6 +1373,12 @@ class AutonomousIntentGateway:
 
         def _keep_first_named(stops: Dict[str, Any]) -> None:
             for key, venue, symbol, pos in held:
+                # Inside the two-lane scope the AI closes at a loss only the lots it may (its own carry a plan):
+                # a position that is not its to stop gets no stop.
+                if own_lots_only and self._is_guard_lane_scope(symbol, venue):
+                    if stops.pop(key, None) is not None:
+                        logger.info("[LLM TRADER] Position stop dropped: %s (not the AI's to stop)", key)
+                    continue
                 named_px = next(
                     (
                         px
@@ -1831,6 +1887,19 @@ class AutonomousIntentGateway:
             gate_reason = (
                 self._probe_ai_entry_gates(inst, decision, price, live_spot_px, effective_usd) if lanes_on else None
             )
+            if lanes_on and decision == "SELL" and gate_reason in (None, "profit_guard", "profit_below_margin"):
+                scope_ok, scope_usd, scope_reason, scope_metrics, gate_reason = self._resolve_ai_sell_lot_scope(
+                    inst, symbol, venue, price, live_spot_px, effective_usd, gate_reason, all_intents, now_ts
+                )
+                if not scope_ok:
+                    return _block(scope_reason, scope_metrics)
+                if scope_usd < effective_usd:
+                    logger.info(
+                        "[LLM TRADER] Clamped %s %s notional from $%.2f to $%.2f (%s).",
+                        decision, inst.symbol, effective_usd, scope_usd, scope_reason,
+                    )
+                    effective_usd = scope_usd
+                    intent["lot_scope_clamped"] = scope_reason
             lane_ok, lane_usd, lane_reason, lane_metrics = evaluate_ai_guard_lane(
                 decision=decision,
                 symbol=symbol,
@@ -1870,35 +1939,15 @@ class AutonomousIntentGateway:
                 effective_usd = lane_usd
                 intent["risk_budget_clamped"] = lane_reason
             if decision == "SELL" and lane_metrics.get("guard_lane") == "override":
-                grace_min = getattr(self, "stop_loss_bot_entry_grace_min", DEFAULT_STOP_LOSS_BOT_ENTRY_GRACE_MIN)
-                vel_5m = self._resolve_live_kinematics_5m(symbol, now_ts)[0]
                 try:
                     margin_pct = get_margin_cfg(venue)
                 except Exception:
                     margin_pct = None
-                owner_grace_min = getattr(self, "stop_loss_owner_entry_grace_min", {})
                 us_open_grace_min = getattr(self, "stop_loss_us_open_grace_min", DEFAULT_STOP_LOSS_US_OPEN_GRACE_MIN)
                 sl_ok, sl_reason, sl_metrics = evaluate_ai_stop_loss_deferral(
                     symbol=symbol,
                     venue=venue,
-                    now_ts=now_ts,
-                    recent_bot_buy=(
-                        self._resolve_recent_bot_opposite_fill(
-                            inst, decision, now_ts, all_intents, grace_min * 60.0, ("BOT", "MANUAL")
-                        )
-                        if grace_min > 0.0
-                        else None
-                    ),
-                    bot_entry_grace_min=grace_min,
-                    owner_buys={
-                        owner: self._resolve_recent_bot_opposite_fill(
-                            inst, decision, now_ts, all_intents, owner_min * 60.0,
-                            owners=frozenset({owner}), cachedb_dir=self.cache_dir,
-                        )
-                        for owner, owner_min in owner_grace_min.items()
-                    },
-                    owner_entry_grace_min=owner_grace_min,
-                    vel_5m=vel_5m,
+                    vel_5m=self._resolve_live_kinematics_5m(symbol, now_ts)[0],
                     margin_pct=margin_pct,
                     us_open_age_min=us_rth_open_age_min(now_ts) if us_open_grace_min > 0.0 else None,
                     us_open_grace_min=us_open_grace_min,

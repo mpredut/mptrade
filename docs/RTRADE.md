@@ -24,7 +24,7 @@ sizes neither its entry nor its exit (`QUANTITY_POLICY_EXEMPT_BUY_BOTS`); free c
 its fills are no profit reference for the other bots (`ISOLATED_FILL_OWNERS`): an rtrade exit is not a
 sale they must buy back under, an rtrade entry neither buys back their sales nor counts as their cost.
 The AI executor does not count them either: not in its per-symbol risk budget (fills and the resting
-entry), and an rtrade buy or sale starts neither its stop-loss grace nor its flip cooldown.
+entry), an rtrade lot is not in the lot book its sales are judged on, and an rtrade sale starts no flip cooldown.
 rtrade's own profit reference still reads every fill, so its entry waits until its bid is the margin
 under the fleet's last or average open sale. Binance fills carry the owner in the client order id; the
 daily order count (`GO1`) and the bots' 24h budget still count every fill (a finished round trip nets

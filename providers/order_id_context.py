@@ -116,6 +116,9 @@ QUANTITY_POLICY_EXEMPT_BUY_BOTS = frozenset({"assetguardian", "rtrade", "vexecut
 # Such an owner still sees every fill in its own profit reference.
 ISOLATED_FILL_OWNERS = frozenset({"rtrade"})
 
+# The owner name of the AI executor's orders (client order id prefix ``AI``).
+AI_OWNER = "ai_executor"
+
 BOT_PRIORITY_RANKS: dict[str, int] = {
     "rtrade": 10,
     "tradeall": 20,
@@ -214,9 +217,13 @@ def record_client_order_id(record: Any) -> Optional[str]:
 def is_isolated_owner_row(row: Any) -> bool:
     """True for a fill or an open order of an isolated owner (``ISOLATED_FILL_OWNERS``): by the ``owner`` a venue
     adds to its normalized fills, else by the owner its client order id names."""
-    if not isinstance(row, dict):
-        return False
-    return (row.get("owner") or resolve_order_owner(extract_client_order_id(row))) in ISOLATED_FILL_OWNERS
+    return isinstance(row, dict) and fill_owner(row) in ISOLATED_FILL_OWNERS
+
+
+def fill_owner(row: dict) -> str:
+    """Who placed a fill or an open order: the ``owner`` a venue or a caller put on the row, else the owner its
+    client order id names (``resolve_order_owner``)."""
+    return row.get("owner") or resolve_order_owner(extract_client_order_id(row))
 
 
 def resolve_order_owner(client_order_id: Optional[str]) -> str:

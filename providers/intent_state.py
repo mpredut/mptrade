@@ -136,6 +136,16 @@ def _intent_order_ids(item: dict[str, Any]) -> set[str]:
     return ids
 
 
+def index_intents_by_order_id(intents: Any) -> dict[str, dict[str, Any]]:
+    """``{order id or client order id, lower case: intent}`` over ``intents`` (the ids of ``collect_known_ai_order_ids``)."""
+    return {
+        str(tok).lower(): item
+        for item in (intents if isinstance(intents, list) else ())
+        if isinstance(item, dict)
+        for tok in _intent_order_ids(item)
+    }
+
+
 def collect_known_ai_order_ids(
     intents: Any,
     initial_ids: Optional[set[str]] = None,
@@ -1201,6 +1211,7 @@ __all__ = [
     "build_ai_enforce_place_kwargs_base",
     "collect_canceled_order_ids",
     "collect_known_ai_order_ids",
+    "index_intents_by_order_id",
     "decision_has_cancel_directive",
     "eval_doc_was_actionable",
     "extract_hold_invalidation_levels",

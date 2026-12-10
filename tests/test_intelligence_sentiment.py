@@ -10208,7 +10208,7 @@ def test_kinematic_velocity_acceleration_and_impulse_wakeup(tmp_path, monkeypatc
         1.0,
     )
     # Two-lane crypto policy (live order_guard.conf): supervisor rules replace the unconstrained-autonomy block
-    assert "ROLE: Bots open positions and take profits behind profit and trend gates." in prompt_txt
+    assert "ROLE: Bots and the operator buy dips and sell only in profit, lot by lot." in prompt_txt
     assert "being below cost is no reason to hold" in prompt_txt
     assert "Do not enter on 90s/5m kinematics" in prompt_txt
     assert "UNBIASED QUANTITATIVE FREEDOM" not in prompt_txt

@@ -199,11 +199,10 @@ def test_plan_line_wake_trigger_and_frozen_status_follow_the_closed_bar():
 def test_stop_rule_text_names_the_closing_bar_from_config():
     conf = parse_intent_circuit_breaker_config(load_key_value_conf(REPO_ROOT))
     assert conf["plan_invalidation_close_min"] == 15.0 and conf["stop_loss_us_open_grace_min"] == 15.0
-    assert "us_open" not in conf["stop_loss_owner_entry_grace_min"]
     assert parse_intent_circuit_breaker_config({})["plan_invalidation_close_min"] == 0.0
     assert parse_intent_circuit_breaker_config({})["stop_loss_us_open_grace_min"] == 0.0
 
-    crypto = dict(override_conf=0.92, budget_nav_pct=45.0, sl_grace_min=60.0, annual_low_pos52w_pct=20.0, xs_exception_sfx="")
+    crypto = dict(override_conf=0.92, budget_nav_pct=45.0, annual_low_pos52w_pct=20.0, xs_exception_sfx="")
     equity = dict(annual_low_pos52w_pct=20.0, annual_low_min_conf=0.92)
     for render, kw in ((_format_crypto_supervisor_rules, crypto), (_format_equity_supervisor_rules, equity)):
         assert "on a 15m close beyond it on volume, SELL with" in render(compact=False, stop_close_min=15.0, **kw)
@@ -225,7 +224,7 @@ def test_us_cash_open_age_and_pure_stop_loss_grace():
     assert us_rth_open_age_min(_et_ts(2026, 11, 26, 9, 35)) is None  # Thanksgiving
     assert us_rth_open_age_min(_et_ts(2026, 12, 7, 16, 0)) is None  # after the close
 
-    base = dict(symbol="TAOUSDC", venue="binance", now_ts=T_OPEN + 287.0, margin_pct=1.15)
+    base = dict(symbol="TAOUSDC", venue="binance", margin_pct=1.15)
     ok, rsn, m = evaluate_ai_stop_loss_deferral(us_open_age_min=4.78, us_open_grace_min=15.0, **base)
     assert not ok and rsn == "ai_stop_loss_us_open_grace(TAOUSDC@binance: US cash open 4.8m ago < 15m)"
     assert m == {"us_open_age_min": 4.8, "us_open_grace_min": 15.0}
@@ -244,10 +243,15 @@ def test_gateway_defers_ai_stop_loss_in_the_first_minutes_after_the_us_cash_open
     inst = _make_mock_inst(price=50000.0, free_balance=0.5, place_return={"orderId": "sl_ord", "status": "NEW"})
     inst.probe_entry_gates.return_value = "profit_guard"  # a SELL below the profit gate rides the stop-loss lane
 
+    def _own_stopped_lot(_inst, _sym, _venue, _px, _spot, usd, gate_reason, *_rest):
+        # The order closes a lot the AI bought whose stop is confirmed: the stop-loss lane, when the gate refused it.
+        return True, usd, "", {}, gate_reason
+
     def _run(intent, *, open_age):
         with patch.object(gw, "_dispatch_notify", return_value=True), \
              patch.object(gw, "_resolve_recent_bot_opposite_fill", return_value=None), \
              patch.object(gw, "_resolve_live_kinematics_5m", return_value=(None, None)), \
+             patch.object(gw, "_resolve_ai_sell_lot_scope", side_effect=_own_stopped_lot), \
              patch("orchestratorTrade.autonomous_intent_gateway.us_rth_open_age_min", return_value=open_age) as age_fn:
             return gw.process_intent(intent, instruments_map={"BTC": inst}), age_fn
 
@@ -503,13 +507,6 @@ def test_wave2_kraken_bucket_stale_bars_clock_skew_partial_notional_and_partial_
         price_bars=[_bar(-2 * 3600.0, 158.0, 159.0, 157.0)],
         invalidation_close_min=15.0,
     ) == "INVALIDATED"
-
-    # 3. [P1] Exchange-ahead clock skew (+0.5s) does NOT bypass stop-loss bot/vexecutor entry grace
-    ok_skew, rsn_skew, _ = evaluate_ai_stop_loss_deferral(
-        symbol="BTCUSDC", venue="binance", now_ts=1000.0,
-        recent_bot_buy={"ts": 1000.5, "price": 50000.0}, bot_entry_grace_min=60.0,
-    )
-    assert not ok_skew and "ai_stop_loss_bot_entry_grace" in rsn_skew
 
     # 4. [P1] open_order_partial_fill must NOT be shadowed by open_order_stale_or_far (lower priority)
     oids, flags, wake_rsn = _collect_open_order_attention(
