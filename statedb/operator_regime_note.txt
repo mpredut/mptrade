@@ -20,5 +20,5 @@ TTL: 5d
 [CRYPTO]
 Horizon: multi-day swing; actively deploy idle cash into constructive dips/setups.
 HYPEUSDC: hold multi-day through mild underwater pullbacks; exit at a loss only on a confirmed 4h/1d breakdown.
-In general spre dimineata BTC ar putea scadea, apoi sa creasca spre 7-9am (sau mai devreme) pana la 13:00; daca nu reusesti sa cumperi pe scadere, poate maibine mai asteapta puin dar nu prea mult
+ARB: vad ca are rezistenta undeva la 0.98 pe scadere.Poti cumpara si  Nu mai vinde in pierdere
 
