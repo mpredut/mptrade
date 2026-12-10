@@ -1575,6 +1575,11 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         self.assertAlmostEqual(
             bought.entry_gate_pass_price("SELL", 100.5, "profit_below_margin", spot_price=100.4), 100.0 * (1.0 + margin)
         )
+        # The reference itself, whether the gate passes the order or not; None when it compares none.
+        self.assertAlmostEqual(bought.profit_reference_px("SELL", 100.5), 100.0)
+        self.assertAlmostEqual(bought.profit_reference_px("SELL", 104.0), 100.0)
+        self.assertIsNone(self._inst(_FakeProvider(price=100.4)).profit_reference_px("SELL", 100.5))
+        self.assertIsNone(order_guard.profit_reference_price("SELL", 100.5, order_guard.ProfitRefVerdict(True)))
         # The pure rule behind it, symmetric for a SELL and silent for a verdict that carries no reference.
         refused = order_guard.ProfitRefVerdict(False, diff_pct=(46300.0 - 45950.0) / 46300.0 * 100.0, threshold_pct=1.15)
         self.assertAlmostEqual(order_guard.profit_gate_pass_price("BUY", 45950.0, refused), 46300.0 * (1.0 - 0.0115))

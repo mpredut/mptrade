@@ -133,6 +133,7 @@ from providers.ai_survival_guard import (
     evaluate_ai_annual_low_sell_guard,
     evaluate_ai_decision_scorecard,
     evaluate_ai_guard_lane,
+    evaluate_ai_hold_bias_sell_guard,
     evaluate_ai_stop_loss_deferral,
     evaluate_ai_ping_pong_guard,
     evaluate_ai_target_ev_guard,
@@ -275,6 +276,15 @@ class AutonomousIntentGateway:
         )
         self.buy_line_notional_usd: float = require_pos_float(
             conf.get("autonomous_trading_buy_line_notional_usd"), "autonomous_trading_buy_line_notional_usd"
+        )
+        self.hold_bias_symbols: frozenset = frozenset(
+            filter(None, (clean_symbol_key(sym) for sym in split_csv(conf["autonomous_trading_hold_bias_symbols"])))
+        )
+        self.hold_bias_profit_adr_mult: float = require_pos_float(
+            conf.get("autonomous_trading_hold_bias_profit_adr_mult"), "autonomous_trading_hold_bias_profit_adr_mult"
+        )
+        self.hold_bias_fall_adr_mult: float = require_pos_float(
+            conf.get("autonomous_trading_hold_bias_fall_adr_mult"), "autonomous_trading_hold_bias_fall_adr_mult"
         )
         cb_cfg = parse_intent_circuit_breaker_config(conf)
         self.market_min_confidence: float = cb_cfg["market_min_confidence"]
@@ -1132,19 +1142,15 @@ class AutonomousIntentGateway:
                     return cfg_px
         return None
 
-    def _resolve_symbol_52w_bounds_and_cost(
-        self, venue: str, symbol: str
-    ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
-        """Read cached 52-week bounds from ``long_horizon_collect.json`` and optional cycle cost basis."""
+    def _load_long_horizon_record(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """The symbol's record of ``long_horizon_collect.json`` (52-week bounds, daily range); None when absent."""
         if not self.cache_dir:
-            return None, None, None
+            return None
         lh_path = str(resolve_cachedb_filepath(os.path.join(self.cache_dir, CACHE_LONG_HORIZON_FILENAME)))
         if not cachedb_exists(lh_path, include_previous=True):
-            return None, None, None
+            return None
         lh_doc = read_json_dict(lh_path, default={}, recover_previous=True)
         items = lh_doc.get("items") if isinstance(lh_doc, dict) and isinstance(lh_doc.get("items"), dict) else {}
-        if not items:
-            return None, None, None
         sym_raw = str(symbol or "").strip()
         sym_u = sym_raw.upper()
         sym_ck = clean_symbol_key(sym_raw) or sym_u
@@ -1157,8 +1163,30 @@ class AutonomousIntentGateway:
                 if ku == sym_u or (clean_symbol_key(ku) or ku) == sym_ck:
                     rec = v
                     break
-        if not isinstance(rec, dict):
+        return rec if isinstance(rec, dict) else None
+
+    def _resolve_hold_bias_cost_px(
+        self, inst: Any, venue: str, symbol: str, price: float, now_ts: float
+    ) -> Optional[float]:
+        """The cost a hold-bias SELL is measured against: inside the two-lane scope the reference of the profit
+        gate (the cost the lanes judge by), elsewhere the position's cost basis. None when it cannot be read."""
+        try:
+            if self._is_guard_lane_scope(symbol, venue):
+                return inst.profit_reference_px("SELL", price)
+            return self._resolve_tokenized_equity_cost_basis(venue, symbol, now_ts=now_ts)
+        except Exception as cost_err:
+            logger.warning("[LLM TRADER] Hold-bias cost unavailable on %s: %s", symbol, cost_err)
+            return None
+
+    def _resolve_symbol_52w_bounds_and_cost(
+        self, venue: str, symbol: str
+    ) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+        """Read cached 52-week bounds from ``long_horizon_collect.json`` and optional cycle cost basis."""
+        rec = self._load_long_horizon_record(symbol)
+        if rec is None:
             return None, None, None
+        sym_raw = str(symbol or "").strip()
+        sym_u = sym_raw.upper()
         lo_52 = safe_pos_float(rec.get("low_52w"), default=None)
         hi_52 = safe_pos_float(rec.get("high_52w"), default=None)
         if lo_52 is None or hi_52 is None or hi_52 <= lo_52:
@@ -1767,6 +1795,21 @@ class AutonomousIntentGateway:
                 return _block(xs_reason, xs_metrics)
 
         live_spot_px = self._resolve_live_spot_px(inst, price, is_limit)
+
+        if decision == "SELL" and clean_symbol_key(symbol) in self.hold_bias_symbols:
+            lh_rec = self._load_long_horizon_record(symbol) or {}
+            hb_allowed, hb_reason, hb_metrics = evaluate_ai_hold_bias_sell_guard(
+                symbol=symbol,
+                venue=venue,
+                price=max(price, live_spot_px),  # What the sale would execute at, as the lanes judge it.
+                cost_px=self._resolve_hold_bias_cost_px(inst, venue, symbol, price, now_ts),
+                adr_pct=lh_rec.get("adr_7d_pct"),
+                recent_high_px=lh_rec.get("high_2d"),
+                profit_adr_mult=self.hold_bias_profit_adr_mult,
+                fall_adr_mult=self.hold_bias_fall_adr_mult,
+            )
+            if not hb_allowed:
+                return _block(hb_reason, hb_metrics)
 
         lanes_on = self._is_guard_lane_scope(symbol, venue)
         budget_on = self._is_risk_budget_enabled(decision, symbol, venue)

@@ -1734,6 +1734,15 @@ class Instrument:
             **self._build_profit_guard_kwargs(window_ref, regime_ctx, qty, None, None, None, include_qty=qty is not None),
         )
 
+    def profit_reference_px(self, side: str, price: float) -> Optional[float]:
+        """The reference the profit gate judges an order of ``side`` at ``price`` against (read-only); None when
+        the gate is off for that side or holds no reference."""
+        side_u, px = normalize_side(side), safe_pos_float(price, default=None)
+        if side_u not in ("BUY", "SELL") or px is None:
+            return None
+        margin_pct = order_guard.get_margin_cfg(self._provider.name)
+        return order_guard.profit_reference_price(side_u, px, self._entry_profit_verdict(side_u, px, margin_pct))
+
     def entry_gate_pass_price(
         self, side: str, price: float, gate_reason: Optional[str], *, spot_price: Optional[float] = None,
         qty: Optional[float] = None,

@@ -197,6 +197,23 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
 
 Equities and SELL-only tokenized xStocks keep their own policy. `0` in either key disables that part.
 
+### Hold Bias for `by=AI` Sales (owner, 10 Dec 2026)
+
+On the symbols of `autonomous_trading_hold_bias_symbols` (HYPE, SPCX) a `by=AI` `SELL` that is in profit must
+clear a floor that follows the symbol's own movement: `autonomous_trading_hold_bias_profit_adr_mult` (0.75) x
+`adr_7d_pct`, the mean daily range of the seven days before the current bar, which
+`long_horizon_evaluator.evaluate_symbol_long_horizon` publishes with `high_2d` in `long_horizon_collect.json`.
+`evaluate_ai_hold_bias_sell_guard` in [`ai_survival_guard.py`](file:///home/predut/mptrade/providers/ai_survival_guard.py)
+is pure; the gateway calls it before the lanes for every venue.
+
+- **Cost:** inside the two-lane scope the reference of the profit gate (`Instrument.profit_reference_px`), the
+  cost the lanes judge by; for a tokenized equity or a share the position's cost basis.
+- **A sale under the cost** is a loss exit and is not this rule's; there is no count of sales per day.
+- **Explosive fall:** the floor is lifted while the price is more than
+  `autonomous_trading_hold_bias_fall_adr_mult` (1.0) x `adr_7d_pct` under `high_2d`.
+- **Missing data:** an unknown cost or range lets the sale through, so an exit is never trapped.
+- The refusal names the price at which the sale passes, rounded up, as the lanes do. Bots keep their own exits.
+
 ---
 
 ## 4. The Unified Brake System (`BrakeAction`)

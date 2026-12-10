@@ -1532,21 +1532,29 @@ def check_math_profit_reference(
 _ORIG_CHECK_MATH_PROFIT_REFERENCE = check_math_profit_reference
 
 
-def profit_gate_pass_price(order_type: str, price: float, verdict: ProfitRefVerdict) -> Optional[float]:
-    """Pure: the price at which an order the profit reference refused would have passed it, or None.
+def profit_reference_price(order_type: str, price: float, verdict: ProfitRefVerdict) -> Optional[float]:
+    """Pure: the reference the profit gate judged ``price`` against, or None when the verdict compared none.
 
     ``verdict.diff_pct`` is the signed favourable distance of ``price`` to the reference, in percent of the
-    reference, so the reference and the price ``threshold_pct`` beyond it follow from the verdict alone.
+    reference, so the reference follows from the verdict alone.
     """
     side = normalize_side(order_type)
     px = safe_pos_float(price, default=None)
     diff = safe_float(verdict.diff_pct, default=None)
-    thr = safe_pos_float(verdict.threshold_pct, default=None)
-    if verdict.allowed or side not in ("BUY", "SELL") or px is None or diff is None or thr is None:
+    if side not in ("BUY", "SELL") or px is None or diff is None:
         return None
-    sign = 1.0 if side == "BUY" else -1.0
-    to_ref = 1.0 - sign * diff / 100.0
-    return px / to_ref * (1.0 - sign * thr / 100.0) if to_ref > 0.0 else None
+    to_ref = 1.0 - (1.0 if side == "BUY" else -1.0) * diff / 100.0
+    return px / to_ref if to_ref > 0.0 else None
+
+
+def profit_gate_pass_price(order_type: str, price: float, verdict: ProfitRefVerdict) -> Optional[float]:
+    """Pure: the price at which an order the profit reference refused would have passed it, or None: the
+    reference of ``profit_reference_price`` and ``threshold_pct`` beyond it."""
+    ref = profit_reference_price(order_type, price, verdict)
+    thr = safe_pos_float(verdict.threshold_pct, default=None)
+    if verdict.allowed or ref is None or thr is None:
+        return None
+    return ref * (1.0 - (1.0 if normalize_side(order_type) == "BUY" else -1.0) * thr / 100.0)
 
 
 def resolve_math_profit_reference_verdict(

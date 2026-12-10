@@ -7195,6 +7195,59 @@ def _lane_intent(side, *, conf, px, usd=1000.0, **extra):
     }
 
 
+def test_hold_bias_asks_a_profit_sale_for_a_share_of_the_daily_range_and_leaves_loss_exits_alone(temp_workspace):
+    from providers.ai_survival_guard import evaluate_ai_hold_bias_sell_guard
+
+    base = dict(
+        symbol="HYPEUSDC", venue="hyperliquid", cost_px=60.0, adr_pct=11.0, recent_high_px=66.0,
+        profit_adr_mult=0.75, fall_adr_mult=1.0,
+    )
+    # Floor 0.75 x 11% = 8.25% over the cost of 60, so the sale passes from 64.95
+    ok, rsn, metrics = evaluate_ai_hold_bias_sell_guard(price=62.0, **base)
+    assert not ok
+    assert rsn.startswith("ai_hold_bias_sell(HYPEUSDC@hyperliquid: +3.33% over the cost 60 is under 0.75 x ADR7 11.00% = 8.25%; ")
+    assert "passes at >=64.95" in rsn
+    assert metrics == {"hold_bias_cost_px": 60.0, "hold_bias_profit_pct": 3.333, "hold_bias_floor_pct": 8.25}
+    assert evaluate_ai_hold_bias_sell_guard(price=65.0, **base)[0]  # Over the floor
+    assert not evaluate_ai_hold_bias_sell_guard(price=60.0, **base)[0]  # At the cost: still a profit sale under it
+    assert evaluate_ai_hold_bias_sell_guard(price=59.9, **base)[0]  # Under the cost: a loss exit, not this rule's
+    # Explosive fall: more than one daily range under the high of today and yesterday lifts the floor
+    ok, _, metrics = evaluate_ai_hold_bias_sell_guard(price=62.0, **{**base, "recent_high_px": 70.0})
+    assert ok and metrics["hold_bias_explosive_fall"] is True
+    # An unknown cost or range never traps the exit
+    assert evaluate_ai_hold_bias_sell_guard(price=62.0, **{**base, "cost_px": None}) == (True, "", {})
+    assert evaluate_ai_hold_bias_sell_guard(price=62.0, **{**base, "adr_pct": None}) == (True, "", {})
+
+    # The gateway applies it to the symbols of order_guard.conf, before the lanes, with the cost the lanes judge by
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    assert gw.hold_bias_symbols == {"HYPEUSDC", "SPCXXUSD", "SPCXUSEQ"}
+    assert (gw.hold_bias_profit_adr_mult, gw.hold_bias_fall_adr_mult) == (0.75, 1.0)
+    gw.guard_override_min_confidence = 0.92
+    gw.hold_bias_symbols = frozenset({"BTCUSDC"})
+    inst = _make_mock_inst(price=50000.0, free_balance=5000.0, place_return={"orderId": "hold_ord", "status": "NEW"})
+    inst.probe_entry_gates.return_value = None
+    inst.profit_reference_px.return_value = 49000.0
+
+    def _run(intent):
+        inst.place.reset_mock()
+        with patch.object(gw, "_dispatch_notify", return_value=True), \
+             patch.object(gw, "_load_long_horizon_record", return_value={"adr_7d_pct": 4.0, "high_2d": 50400.0}):
+            return gw.process_intent(intent, instruments_map={"BTC": inst})
+
+    # +2.24% over the cost against a floor of 3%: refused although the profit gate itself would pass it
+    rec = _run(_lane_intent("SELL", conf=0.88, px=50100.0))
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].startswith("ai_hold_bias_sell(BTCUSDC@binance: +2.24% over the cost 49000 is under 0.75 x ADR7")
+    inst.place.assert_not_called()
+    assert inst.profit_reference_px.call_args.args == ("SELL", 50100.0)
+    # Over the floor it goes on to the lanes and is placed
+    assert _run(_lane_intent("SELL", conf=0.88, px=50600.0))["status"] == "EXECUTED"
+    # Another symbol is not held back
+    gw.hold_bias_symbols = frozenset({"HYPEUSDC"})
+    assert _run(_lane_intent("SELL", conf=0.88, px=50100.0))["status"] == "EXECUTED"
+
+
 def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_sure(temp_workspace):
     ws, _ = temp_workspace
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")

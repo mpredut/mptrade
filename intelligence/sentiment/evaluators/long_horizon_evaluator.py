@@ -367,6 +367,13 @@ def evaluate_symbol_long_horizon(
     low_hor = min(b[3] for b in window_bars)
     high_hor = max(b[2] for b in window_bars)
 
+    # The symbol's own recent movement, for rules that scale with it: the mean daily range of the seven
+    # days before the current bar (ADR7) and the high of the current and the previous bar.
+    range_bars = [b for b in all_bars[-8:-1] if b[3] > 0.0]
+    adr_7d_pct = (
+        round(sum(b[2] / b[3] - 1.0 for b in range_bars) / len(range_bars) * 100.0, 3) if len(range_bars) == 7 else None
+    )
+
     closes = [b[4] for b in all_bars]
     ma50 = round(sum(closes[-50:]) / 50.0, 6) if len(closes) >= 50 else None
     ma200 = round(sum(closes[-200:]) / 200.0, 6) if len(closes) >= 200 else None
@@ -401,6 +408,8 @@ def evaluate_symbol_long_horizon(
         "high_52w": round(high_52w, 6),
         "pos_52w_pct": _range_pos(cur_px, low_52w, high_52w),
         "dd_52w_high_pct": _pct_chg(cur_px, high_52w),
+        "adr_7d_pct": adr_7d_pct,
+        "high_2d": round(max(b[2] for b in all_bars[-2:]), 6),
         "low_horizon": round(low_hor, 6),
         "high_horizon": round(high_hor, 6),
         "pos_horizon_pct": _range_pos(cur_px, low_hor, high_hor),

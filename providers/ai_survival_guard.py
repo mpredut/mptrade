@@ -958,6 +958,58 @@ def evaluate_ai_stop_loss_deferral(
     return True, "", metrics
 
 
+def _passing_line(pass_px: float, side: str) -> str:
+    """``pass_px`` at six significant digits as the line a refusal names, rounded to the side that still
+    passes: a BUY down (``<=``), a SELL up (``>=``)."""
+    step = 10.0 ** (math.floor(math.log10(pass_px)) - 5)
+    return f"<={math.floor(pass_px / step) * step:.6g}" if side == "BUY" else f">={math.ceil(pass_px / step) * step:.6g}"
+
+
+def evaluate_ai_hold_bias_sell_guard(
+    *,
+    symbol: str,
+    venue: str,
+    price: float,
+    cost_px: Optional[float],
+    adr_pct: Optional[float],
+    recent_high_px: Optional[float],
+    profit_adr_mult: float,
+    fall_adr_mult: float,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Pure hold bias for a by=AI SELL of a symbol the owner wants held. Returns ``(allowed, reason, metrics)``.
+
+    A sale in profit must clear a floor that follows the symbol's own movement: ``profit_adr_mult`` x its mean
+    daily range (``adr_pct``) over the cost. A sale under the cost is a loss exit and is not this rule's. The
+    floor is lifted in an explosive fall, the price more than ``fall_adr_mult`` x ``adr_pct`` under
+    ``recent_high_px``. An unknown cost or range allows the sale: an exit is never trapped on missing data.
+    """
+    px = safe_pos_float(price, default=None)
+    cost = safe_pos_float(cost_px, default=None)
+    adr = safe_pos_float(adr_pct, default=None)
+    if px is None or cost is None or adr is None:
+        return True, "", {}
+    profit_pct = (px - cost) / cost * 100.0
+    floor_pct = profit_adr_mult * adr
+    metrics: dict[str, Any] = {
+        "hold_bias_cost_px": round(cost, 6),
+        "hold_bias_profit_pct": round(profit_pct, 3),
+        "hold_bias_floor_pct": round(floor_pct, 3),
+    }
+    if profit_pct < 0.0 or profit_pct >= floor_pct:
+        return True, "", metrics
+    high = safe_pos_float(recent_high_px, default=None)
+    if high is not None and px <= high * (1.0 - fall_adr_mult * adr / 100.0):
+        metrics["hold_bias_explosive_fall"] = True
+        return True, "", metrics
+    return (
+        False,
+        f"ai_hold_bias_sell({symbol}@{venue}: {fmt_signed(profit_pct, 2)}% over the cost {cost:g} is under "
+        f"{profit_adr_mult:g} x ADR7 {adr:.2f}% = {floor_pct:.2f}%; passes at "
+        f"{_passing_line(cost * (1.0 + floor_pct / 100.0), 'SELL')})",
+        metrics,
+    )
+
+
 # Gate refusals the override confidence never lifts: the short-trend gate and malformed orders hold on both
 # lanes, and a SELL at or over its profit reference but under the margin is a thin profit, not a stop-loss.
 NON_OVERRIDABLE_GATE_REASONS: frozenset[str] = frozenset({"trend_deferred", "invalid_order", "profit_below_margin"})
@@ -1051,10 +1103,8 @@ def evaluate_ai_guard_lane(
     pass_hint = ""
     if pass_px is not None:
         metrics["gate_pass_px"] = pass_px
-        step = 10.0 ** (math.floor(math.log10(pass_px)) - 5)  # Six significant digits, rounded to the passing side.
         who = "a resting bid passes" if refusal == "trend_deferred" else "passes"
-        line = f"<={math.floor(pass_px / step) * step:.6g}" if side == "BUY" else f">={math.ceil(pass_px / step) * step:.6g}"
-        pass_hint = f"; {who} at {line}"
+        pass_hint = f"; {who} at {_passing_line(pass_px, side)}"
     if thr > 0.0:
         conf = safe_nonneg_float(confidence, default=0.0) or 0.0
         if refusal is not None:

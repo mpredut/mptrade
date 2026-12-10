@@ -109,6 +109,23 @@ def test_long_horizon_configurable_months_zigzag_live_recalc_and_chart_zoom() ->
     assert "=== BTCUSDC (1w," in chart_6m
 
 
+def test_long_horizon_publishes_the_mean_daily_range_and_the_two_day_high() -> None:
+    """ADR7 is the mean (high - low) / low of the seven days before the current bar; `high_2d` the high of the
+    current and the previous bar. Fewer than seven earlier days leave the range unknown."""
+    start_dt = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    ranges_pct = [1.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 3.0]
+    bars = [
+        [(start_dt + timedelta(days=i)).timestamp() * 1000.0, 100.0, 100.0 * (1.0 + r / 100.0), 100.0, 100.0, 1000.0]
+        for i, r in enumerate(ranges_pct)
+    ]
+    now_ts = (start_dt + timedelta(days=9, hours=12)).timestamp()
+    ev = evaluate_symbol_long_horizon("HYPEUSDC", bars, months=12, now_ts=now_ts, source="hyperliquid:HYPE")
+    assert ev["adr_7d_pct"] == 8.0  # The mean of 2, 4, ... 14: the current bar and the two oldest stay out.
+    assert ev["high_2d"] == 114.0  # Yesterday's high (114) over today's (103).
+    short = evaluate_symbol_long_horizon("HYPEUSDC", bars[-5:], months=12, now_ts=now_ts, source="hyperliquid:HYPE")
+    assert short["adr_7d_pct"] is None and short["high_2d"] == 114.0
+
+
 def test_operator_regime_note_ttl_expiry_zero_tokens_and_delta_gate_wake(tmp_path: Path) -> None:
     """Verify commented/empty/expired operator note adds 0 tokens, active note renders & wakes Delta-Gate, and WARM_DELTA G3 works."""
     t0 = datetime(2026, 11, 26, 12, 0, 0, tzinfo=ZoneInfo("Europe/Bucharest")).timestamp()
