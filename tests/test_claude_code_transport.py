@@ -700,6 +700,8 @@ def test_zero_conflict_primary_model_rotation_stickiness_and_failover(dual_trans
     monkeypatch.setenv("LLM_PRIMARY_ROTATION_MODELS", "claude_code:opus,gemini-4-neon-high")
     monkeypatch.setenv("LLM_PRIMARY_ROTATION_BLOCK_HOURS", "12")
     monkeypatch.setenv("LLM_PRIMARY_ROTATION_STICKY_ACTIVE_TRADE", "true")
+    # This test exercises the sibling-failover mechanism; fill behavior has its own dedicated test.
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_FILL_MODEL", "")
     monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
     monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_SHARETRADE_EXECUTOR", raising=False)
 
@@ -861,6 +863,96 @@ def test_zero_conflict_primary_model_rotation_stickiness_and_failover(dual_trans
     s_b0 = SimpleNamespace(**{**s_b1_free.__dict__, "evaluated_at_ts": t_block0})
     rec.synthesize_and_diagnose(s_b0, logs, topic_key="auto_cryptotrade_executor", ui_turn_pending=True)
     assert captured[-1][1] in (None, "gemini-4-neon-medium", "gemini-4-neon-high")
+
+
+def test_rotation_fill_model_takes_dead_primary_blocks(dual_transport_env, monkeypatch):
+    """qwen fill takes the unavailable primary's 12h block; the healthy primary keeps its own blocks.
+
+    Both primaries down -> fill serves 24/7; fill also down -> sibling failover; all down -> None.
+    Zero-conflict stickiness is preserved for primary owners and extended to a fill model that
+    opened an AI trade.
+    """
+    from intelligence.sentiment.llm_quota_router import resolve_primary_rotation_model
+
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "")
+    monkeypatch.setenv("CLAUDE_CODE_PRIMARY_TOPICS", "all")
+    monkeypatch.setenv("CLAUDE_CODE_MODELS", "opus,sonnet")
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_MODELS", "claude_code:opus,gemini-4-neon-medium")
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_BLOCK_HOURS", "12")
+    monkeypatch.setenv("LLM_PRIMARY_ROTATION_FILL_MODEL", "qwen_cli:qwen4-max")
+    monkeypatch.delenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", raising=False)
+
+    t_block0 = 40000.0 * 43200.0 + 600.0  # even block -> claude_code:opus scheduled
+    t_block1 = 40001.0 * 43200.0 + 600.0  # odd block  -> gemini-4-neon-medium scheduled
+    future = time.time() + 86400.0
+
+    def _snap(*, neon=0.80, claude_dead=False, qwen_dead=False):
+        rt_ex = {}
+        if claude_dead:
+            rt_ex["claude_code:opus"] = future
+        if qwen_dead:
+            rt_ex["qwen_cli:qwen4-max"] = future
+        return {
+            "available_credits": 0.0,
+            "buckets": {"gemini-4-neon-medium": neon},
+            "runtime_exhausted": rt_ex,
+            "external_transport_health": {},
+            "transport_quotas": {},
+        }
+
+    kw = dict(
+        rotation_models="claude_code:opus,gemini-4-neon-medium",
+        block_hours=12.0,
+        sticky_active_trade=False,
+    )
+
+    # neon dead: its block goes to the qwen fill; claude keeps its own block (interleaved 12h).
+    s = _snap(neon=0.0)
+    m0, r0 = resolve_primary_rotation_model(s, now_ts=t_block0, **kw)
+    m1, r1 = resolve_primary_rotation_model(s, now_ts=t_block1, **kw)
+    assert m0 == "claude_code:opus" and "rotation_block" in r0
+    assert m1 == "qwen_cli:qwen4-max"
+    assert r1 == "rotation_fill(gemini-4-neon-medium->qwen_cli:qwen4-max)"
+
+    # Extreme escalation on a fill block stays on the fill model (qwen has no extreme variant).
+    m, r = resolve_primary_rotation_model(s, now_ts=t_block1, escalate_extreme=True, **kw)
+    assert m == "qwen_cli:qwen4-max" and "+extreme" not in r
+
+    # Both primaries dead -> qwen 24/7 (every block).
+    s_both = _snap(neon=0.0, claude_dead=True)
+    for t in (t_block0, t_block1):
+        m, r = resolve_primary_rotation_model(s_both, now_ts=t, **kw)
+        assert m == "qwen_cli:qwen4-max" and "rotation_fill" in r
+
+    # qwen also down -> sibling primary failover (claude serves both blocks).
+    s_noq = _snap(neon=0.0, qwen_dead=True)
+    m, r = resolve_primary_rotation_model(s_noq, now_ts=t_block1, **kw)
+    assert m == "claude_code:opus" and "rotation_failover" in r
+
+    # All three down -> rotation reports all unhealthy (caller falls through to the per-call chain).
+    s_all = _snap(neon=0.0, claude_dead=True, qwen_dead=True)
+    m, r = resolve_primary_rotation_model(s_all, now_ts=t_block1, **kw)
+    assert m is None and r == "rotation_all_slots_unhealthy"
+
+    # Fill disabled -> legacy sibling failover.
+    m, r = resolve_primary_rotation_model(s, now_ts=t_block1, fill_model="", **kw)
+    assert m == "claude_code:opus" and "rotation_failover" in r
+
+    # Zero-conflict: a healthy primary owning an AI trade keeps the block even when the scheduled
+    # dead slot would otherwise go to the qwen fill.
+    ps_ai = {"open_limit_orders": [{"actor": "AI", "symbol": "ARBUSDC", "side": "BUY"}]}
+    sticky_kw = dict(rotation_models="claude_code:opus,gemini-4-neon-medium", block_hours=12.0, sticky_active_trade=True)
+    m, r = resolve_primary_rotation_model(
+        s, now_ts=t_block1, prev_model_used="claude_code:opus", portfolio_summary=ps_ai, **sticky_kw
+    )
+    assert m == "claude_code:opus" and "rotation_sticky" in r
+
+    # A qwen fill that opened an AI trade stays sticky while healthy (owner keeps managing its trade).
+    m, r = resolve_primary_rotation_model(
+        _snap(neon=0.80), now_ts=t_block0, prev_model_used="qwen_cli:qwen4-max", portfolio_summary=ps_ai, **sticky_kw
+    )
+    assert m == "qwen_cli:qwen4-max"
+    assert r == "rotation_sticky(qwen_cli:qwen4-max;open_ai_order)"
 
 
 def test_three_tier_effort_scaling_and_daily_repair_rotation(dual_transport_env, tmp_path, monkeypatch):

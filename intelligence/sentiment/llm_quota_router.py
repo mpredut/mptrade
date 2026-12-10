@@ -1186,6 +1186,19 @@ def resolve_primary_rotation_config(
     return tuple(slots), eff_hours, eff_sticky
 
 
+def resolve_primary_rotation_fill_model(*, fill_model: Optional[str] = None) -> str:
+    """Resolve the rotation fill model (``LLM_PRIMARY_ROTATION_FILL_MODEL``); ``""`` disables filling.
+
+    The fill model takes the time block of an unavailable primary slot so the healthy primary keeps
+    only its own blocks; when both primaries are down the fill serves 24/7.
+    """
+    raw = fill_model if fill_model is not None else optional_env("LLM_PRIMARY_ROTATION_FILL_MODEL", "")
+    cleaned = clean_scalar_str(raw) or ""
+    if not cleaned or is_degraded_trading_model(cleaned):
+        return ""
+    return cleaned
+
+
 def has_active_ai_trade_ownership(
     portfolio_summary: Optional[Mapping[str, Any]],
 ) -> tuple[bool, str]:
@@ -1298,6 +1311,7 @@ def resolve_primary_rotation_model(
     escalate_high_effort: bool = False,
     escalate_extreme: bool = False,
     low_warn_fraction: Optional[float] = None,
+    fill_model: Optional[str] = None,
 ) -> tuple[Optional[str], str]:
     """Select active primary model across time-block rotation slots with zero-conflict trade stickiness.
 
@@ -1305,8 +1319,11 @@ def resolve_primary_rotation_model(
     - Rotates across configured slots every ``block_hours`` for 24/7 scopes (or ``max(block_hours, 24h)``
       for single-session ``equities`` so US RTH alternates cleanly across trading days without mid-session flips).
     - When ``sticky_active_trade=True`` and an AI open limit order or active AI trade plan exists, holds the
-      owning slot sticky across block boundaries so two models never manage the same position concurrently.
-    - Automatically fails over to the next healthy sibling primary slot on outage/low quota.
+      owning slot (or fill model) sticky across block boundaries so two models never manage the same position
+      concurrently.
+    - When the scheduled slot is unavailable, the configured fill model takes that block (the healthy primary
+      keeps its own blocks; both primaries down -> fill serves 24/7); if the fill is also down, fails over to
+      the next healthy sibling primary slot.
     - Escalates ``escalate_high_effort`` (e.g. ``gemini-4-neon-medium`` -> ``-high``) and ``escalate_extreme``
       within the active slot's own family/transport (e.g. ``claude-fable-5-2`` during a Claude Code block,
       ``gemini-4-neon-xhigh`` during a Gemini Neon block).
@@ -1318,6 +1335,7 @@ def resolve_primary_rotation_model(
     )
     if len(slots) < 2:
         return None, ""
+    eff_fill = resolve_primary_rotation_fill_model(fill_model=fill_model)
     eff_now = safe_pos_float(now_ts, default=None) or time.time()
     scope_l = (clean_scalar_str(asset_scope) or "").lower()
     eff_block_hours = max(eff_hours, 24.0) if scope_l == "equities" else eff_hours
@@ -1328,6 +1346,9 @@ def resolve_primary_rotation_model(
     reason = f"rotation_block_{eff_block_hours:g}h({scheduled_slot})"
     if eff_sticky and prev_model_used:
         prev_slot = _match_rotation_slot(prev_model_used, slots)
+        if prev_slot is None and eff_fill:
+            # A fill model that opened an AI trade owns it too: keep it sticky while healthy.
+            prev_slot = _match_rotation_slot(prev_model_used, (eff_fill,))
         if prev_slot and prev_slot != scheduled_slot:
             has_active, active_reason = has_active_ai_trade_ownership(portfolio_summary)
             if has_active and _is_rotation_slot_healthy(
@@ -1339,21 +1360,31 @@ def resolve_primary_rotation_model(
     if not _is_rotation_slot_healthy(
         chosen_slot, quota_snapshot, now_ts=eff_now, low_warn_fraction=low_warn_fraction
     ):
-        fallback_slot = next(
-            (
-                cand
-                for cand in slots
-                if cand != chosen_slot
-                and _is_rotation_slot_healthy(
-                    cand, quota_snapshot, now_ts=eff_now, low_warn_fraction=low_warn_fraction
-                )
-            ),
-            None,
-        )
-        if not fallback_slot:
-            return None, "rotation_all_slots_unhealthy"
-        reason = f"rotation_failover({chosen_slot}->{fallback_slot})"
-        chosen_slot = fallback_slot
+        if (
+            eff_fill
+            and eff_fill.lower() != chosen_slot.lower()
+            and _is_rotation_slot_healthy(
+                eff_fill, quota_snapshot, now_ts=eff_now, low_warn_fraction=low_warn_fraction
+            )
+        ):
+            reason = f"rotation_fill({chosen_slot}->{eff_fill})"
+            chosen_slot = eff_fill
+        else:
+            fallback_slot = next(
+                (
+                    cand
+                    for cand in slots
+                    if cand != chosen_slot
+                    and _is_rotation_slot_healthy(
+                        cand, quota_snapshot, now_ts=eff_now, low_warn_fraction=low_warn_fraction
+                    )
+                ),
+                None,
+            )
+            if not fallback_slot:
+                return None, "rotation_all_slots_unhealthy"
+            reason = f"rotation_failover({chosen_slot}->{fallback_slot})"
+            chosen_slot = fallback_slot
 
     t_name, _, is_ext = parse_model_transport(chosen_slot)
     if escalate_extreme:
