@@ -142,8 +142,12 @@ class BuyReferenceSwitchTest(unittest.TestCase):
                 history.return_value = [{"price": 216.28}]
                 self.assertFalse(order_guard.profit_guard(
                     provider, "TAOUSDC", "BUY", 293.0, 1.15, window_ref=216.28))
-            # SELL below historical buy reference is still blocked
-            self.assertFalse(order_guard.profit_guard(provider, "TAOUSDC", "SELL", 270.0, 1.15, window_ref=276.0))
+            # SELL is judged lot by lot on the venue: under an open buy plus the margin it is still blocked
+            self.assertEqual(order_guard.get_profit_guard_mode_cfg(provider.name, "SELL"), "lots")
+            bought = lambda _sym, side, _win: [{"price": 276.0, "qty": 1.0, "timestamp": 1.7e12}] if side == "BUY" else []
+            with patch.object(provider, "get_orders", side_effect=bought):
+                self.assertFalse(order_guard.profit_guard(provider, "TAOUSDC", "SELL", 270.0, 1.15))
+                self.assertTrue(order_guard.profit_guard(provider, "TAOUSDC", "SELL", 290.0, 1.15))
 
     def test_instrument_pipeline_respects_buy_reference_switch(self):
         p = DummySpotExecutionProvider("binance", free_bal=10000.0, requires_permit=True)
@@ -927,13 +931,16 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         self.assertEqual([(qty, px) for qty, px, _, _ in bought_back], [(3.0, 110.0), (5.0, 100.0)])
         self.assertEqual(order_guard.lot_reference(bought_back, "BUY", 98.0, 1.15, 4.0), (100.0, None))
 
-    def test_repository_config_sets_tradeall_dynamic_buy_and_hybrid_sell_reference(self):
-        """Verify live order_guard.conf: tradeall buys below the lowest recent sell (dynamic), sells on hybrid."""
+    def test_repository_config_sets_tradeall_dynamic_buy_and_lots_sell_reference(self):
+        """Verify live order_guard.conf: tradeall buys below the lowest recent sell (dynamic), sells lot by lot."""
         with patch.object(order_guard, "_MARGINS", None):
             self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "BUY", module="tradeall"), "dynamic")
-            self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "SELL", module="tradeall"), "hybrid")
+            self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "SELL", module="tradeall"), "lots")
             self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "BUY", module="monitortrades"), "dynamic")
-            self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "SELL", module="monitortrades"), "hybrid")
+            self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "SELL", module="monitortrades"), "lots")
+            self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "SELL", module="assetguardian"), "lots")
+            self.assertEqual(order_guard.get_profit_guard_mode_cfg("hyperliquid", "SELL"), "lots")
+            self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "SELL", module="rtrade"), "last")
 
     def test_resolve_caller_module_preserves_lineage_across_outbox_and_repricer(self):
         """Ensure outbox retries (TA_OR) and monitororder repricing (MO_TA_) retain module identity."""

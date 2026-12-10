@@ -1213,13 +1213,14 @@ class AutonomousIntentGateway:
         return rec if isinstance(rec, dict) else None
 
     def _resolve_hold_bias_cost_px(
-        self, inst: Any, venue: str, symbol: str, price: float, now_ts: float
+        self, inst: Any, venue: str, symbol: str, price: float, now_ts: float, notional_usd: Optional[float] = None
     ) -> Optional[float]:
         """The cost a hold-bias SELL is measured against: inside the two-lane scope the reference of the profit
-        gate (the cost the lanes judge by), elsewhere the position's cost basis. None when it cannot be read."""
+        gate for an order of ``notional_usd`` (the dearest lot it would close), elsewhere the position's cost
+        basis. None when it cannot be read."""
         try:
             if self._is_guard_lane_scope(symbol, venue):
-                return inst.profit_reference_px("SELL", price)
+                return inst.profit_reference_px("SELL", price, qty=_notional_qty(notional_usd, price))
             return self._resolve_tokenized_equity_cost_basis(venue, symbol, now_ts=now_ts)
         except Exception as cost_err:
             logger.warning("[LLM TRADER] Hold-bias cost unavailable on %s: %s", symbol, cost_err)
@@ -1858,7 +1859,7 @@ class AutonomousIntentGateway:
                 symbol=symbol,
                 venue=venue,
                 price=max(price, live_spot_px),  # What the sale would execute at, as the lanes judge it.
-                cost_px=self._resolve_hold_bias_cost_px(inst, venue, symbol, price, now_ts),
+                cost_px=self._resolve_hold_bias_cost_px(inst, venue, symbol, price, now_ts, effective_usd),
                 adr_pct=lh_rec.get("adr_7d_pct"),
                 recent_high_px=lh_rec.get("high_2d"),
                 profit_adr_mult=self.hold_bias_profit_adr_mult,

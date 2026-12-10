@@ -1076,7 +1076,7 @@ def test_post_5b4_adversarial_audit_fixes_and_final_live_producers(monkeypatch, 
     for mod_name in ("ai_executor", "trailing_stop", "venue_fee_maintenance"):
         for side_s in ("BUY", "SELL"):
             assert og.get_profit_guard_mode_cfg("binance", side_s, module=mod_name) in {
-                "strict", "dynamic", "hybrid", "last", "average", "off"
+                "strict", "dynamic", "hybrid", "last", "average", "lots", "off"
             }
 
     # 2. order_retry: awaiting_cancel status_error cleared on open release, mark_claimed_submission_absent

@@ -7243,6 +7243,7 @@ def test_hold_bias_asks_a_profit_sale_for_a_share_of_the_daily_range_and_leaves_
     assert rec["circuit_breaker_reason"].startswith("ai_hold_bias_sell(BTCUSDC@binance: +2.24% over the cost 49000 is under 0.75 x ADR7")
     inst.place.assert_not_called()
     assert inst.profit_reference_px.call_args.args == ("SELL", 50100.0)
+    assert inst.profit_reference_px.call_args.kwargs["qty"] == pytest.approx(1000.0 / 50100.0)  # the order's own lots
     # Over the floor it goes on to the lanes and is placed
     assert _run(_lane_intent("SELL", conf=0.88, px=50600.0))["status"] == "EXECUTED"
     # Another symbol is not held back

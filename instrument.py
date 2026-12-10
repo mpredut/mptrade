@@ -1781,14 +1781,15 @@ class Instrument:
         verdict = self._entry_profit_verdict(side_u, px, order_guard.get_margin_cfg(self._provider.name), qty)
         return verdict.qty_cap if verdict.allowed else None
 
-    def profit_reference_px(self, side: str, price: float) -> Optional[float]:
-        """The reference the profit gate judges an order of ``side`` at ``price`` against (read-only); None when
-        the gate is off for that side or holds no reference."""
+    def profit_reference_px(self, side: str, price: float, qty: Optional[float] = None) -> Optional[float]:
+        """The reference the profit gate judges an order of ``side`` at ``price`` against (read-only), for ``qty``
+        when given: the dearest lot such an order would close. None when the gate is off for that side or holds
+        no reference."""
         side_u, px = normalize_side(side), safe_pos_float(price, default=None)
         if side_u not in ("BUY", "SELL") or px is None:
             return None
         margin_pct = order_guard.get_margin_cfg(self._provider.name)
-        return order_guard.profit_reference_price(side_u, px, self._entry_profit_verdict(side_u, px, margin_pct))
+        return order_guard.profit_reference_price(side_u, px, self._entry_profit_verdict(side_u, px, margin_pct, qty))
 
     def entry_gate_pass_price(
         self, side: str, price: float, gate_reason: Optional[str], *, spot_price: Optional[float] = None,
