@@ -102,6 +102,7 @@ CLAUDE_CODE_QUOTA_EXHAUSTED_TOKENS: tuple[str, ...] = (
     "weekly limit",
     "session limit",
     "out of extra usage",
+    "usage_limit_reached",
 )
 CLAUDE_CODE_TRANSIENT_FAILURE_TOKENS: tuple[str, ...] = (
     "rate limit",

@@ -331,20 +331,18 @@ def test_qwen_weekly_quota_exhaustion_skips_subprocess_with_parsed_reset(qwen_pr
         )[1],
     )
 
-    # Cycle 1: qwen fails with weekly credit exhaustion -> records quota_exhausted + 4d 22h cooldown & alerts once.
+    # Cycle 1: qwen fails with weekly credit exhaustion -> model-scoped skip until the parsed reset & one alert.
     out1 = client.query_text("crypto prompt 1", topic_key="auto_cryptotrade_executor")
     assert out1 == '{"ok": "agy"}'
     assert len(qwen_runs) == 1
-    health = _read_health()
-    assert health["qwen_cli"]["reason"] == "quota_exhausted"
-    assert health["qwen_cli"]["reset_eta"] == "4d 22h"
-    assert health["qwen_cli"]["cooldown_until_ts"] - health["qwen_cli"]["failed_ts"] == pytest.approx(expected_sec, abs=5.0)
     full_state = read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})
-    assert full_state["transport_quotas"]["qwen_cli"]["remaining_fraction"] == 0.0
-    assert full_state["transport_quotas"]["qwen_cli"]["reset_eta"] == "4d 22h"
+    exp_ts = full_state["runtime_exhausted"]["qwen_cli:qwen4-max"]
+    assert exp_ts == pytest.approx(time.time() + expected_sec, abs=5.0)
+    assert "qwen_cli" not in (full_state.get("external_transport_health") or {})
+    assert "qwen_cli" not in (full_state.get("transport_quotas") or {})
     assert len(qwen_primary_env.alerts) == 1
-    assert "Quota Exhausted" in qwen_primary_env.alerts[0][0]
-    assert "4d 22h" in qwen_primary_env.alerts[0][0]
+    assert "Model Quota Exhausted" in qwen_primary_env.alerts[0][0]
+    assert "4d 22h" in qwen_primary_env.alerts[0][1]
 
     # Cycle 2: skips qwen subprocess immediately (zero delay!) and routes straight to fallback.
     out2 = client.query_text("crypto prompt 2", topic_key="auto_cryptotrade_executor")
@@ -353,11 +351,11 @@ def test_qwen_weekly_quota_exhaustion_skips_subprocess_with_parsed_reset(qwen_pr
     assert LlmClient.external_transport_failure_active("qwen_cli") is True
     assert resolve_topic_primary_route("auto_cryptotrade_executor").transport == "agy"
 
-    # Recovery clears both external_transport_health and runtime_error transport_quotas entry.
-    assert LlmClient.record_external_transport_success("qwen_cli") is True
-    after_state = read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})
-    assert "external_transport_health" not in after_state
-    assert "qwen_cli" not in (after_state.get("transport_quotas") or {})
+    # Model-scoped exhaustion survives a transport success (siblings may serve while one model is
+    # exhausted); the single-model qwen transport stays gated until the parsed reset horizon.
+    assert LlmClient.record_external_transport_success("qwen_cli") is False  # no transport-wide cooldown to clear
+    assert LlmClient.external_transport_failure_active("qwen_cli") is True
+    assert LlmClient.external_transport_failure_active("qwen_cli", now_ts=exp_ts + 60.0) is False
 
 
 def test_agy_probe_reads_iso_expiry_and_monitor_audits_before_probing(qwen_primary_env, tmp_path, monkeypatch):
@@ -503,11 +501,9 @@ def test_failure_classification_numeric_boundaries_and_full_detail_reset_parsing
     long_err = f"{long_prefix} You've used up your weekly credits. Your credits are expected to reset in 4 days and 21 hours."
     now = time.time()
     assert LlmClient.record_external_transport_failure("qwen_cli", "qwen4-max", long_err, now_ts=now) is True
-    entry = _read_health()["qwen_cli"]
-    assert entry["reason"] == "quota_exhausted"
-    assert entry["reset_eta"] == "4d 21h"
-    assert entry["cooldown_until_ts"] == pytest.approx(now + (4 * 86400 + 21 * 3600))
-    assert len(entry["detail"]) == 200
+    full_state = read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})
+    assert full_state["runtime_exhausted"]["qwen_cli:qwen4-max"] == pytest.approx(now + (4 * 86400 + 21 * 3600))
+    assert LlmClient.external_transport_failure_active("qwen_cli", now_ts=now + 60.0) is True
 
 
 def test_openai_compat_filter_models_drops_degraded_and_claude_probe_zero_without_reset(tmp_path):

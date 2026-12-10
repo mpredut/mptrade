@@ -199,16 +199,37 @@ def is_degraded_trading_model(model_name: Any) -> bool:
     )
 
 
+def _snapshot_model_exhausted(
+    model_id: str,
+    quota_snapshot: Optional[Mapping[str, Any]],
+    now_ts: float,
+) -> bool:
+    """Return True when ``model_id`` (canonical prefixed form) has an active runtime_exhausted entry."""
+    rt_ex = (
+        quota_snapshot.get("runtime_exhausted")
+        if isinstance(quota_snapshot, Mapping) and isinstance(quota_snapshot.get("runtime_exhausted"), Mapping)
+        else {}
+    )
+    return _is_model_runtime_exhausted(rt_ex, model_id, now_ts)
+
+
 def _first_eligible_transport_model(
     models: Iterable[str],
     format_fn: Any,
     *,
     allow_degraded: bool = False,
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
+    now_ts: Optional[float] = None,
 ) -> str:
     allow_deg = _parse_bool_flag(allow_degraded, False)
+    eff_now = safe_pos_float(now_ts, default=None) or time.time()
     for slug in models:
-        if slug and (allow_deg or not is_degraded_trading_model(slug)):
-            return str(format_fn(slug) or "")
+        if not slug or (not allow_deg and is_degraded_trading_model(slug)):
+            continue
+        formatted = str(format_fn(slug) or "")
+        if formatted and _snapshot_model_exhausted(formatted, quota_snapshot, eff_now):
+            continue
+        return formatted
     return ""
 
 
@@ -230,13 +251,20 @@ def _is_external_transport_ready(
         cfg = transport_cls.resolve_explicit_config() if explicit_slug else transport_cls.resolve_config()
     if cfg is None:
         return False, ""
+    eff_snap = (
+        quota_snapshot
+        if isinstance(quota_snapshot, Mapping)
+        else LlmQuotaRouterMixin._load_current_quota_snapshot()
+    )
     if explicit_slug:
         formatted = str(transport_cls.format_model_id(explicit_slug) or "")
-        ready, model_id = bool(formatted), formatted
+        ready = bool(formatted) and not _snapshot_model_exhausted(formatted, eff_snap, time.time())
+        model_id = formatted if ready else ""
     else:
         models = getattr(cfg, "models", ()) or ()
         model_id = _first_eligible_transport_model(
-            models, transport_cls.format_model_id, allow_degraded=allow_degraded
+            models, transport_cls.format_model_id, allow_degraded=allow_degraded,
+            quota_snapshot=eff_snap,
         )
         ready = bool(model_id)
     if ready and LlmQuotaRouterMixin.external_transport_failure_active(
@@ -267,8 +295,14 @@ def _resolve_transport_model(
         transport_cls.name, quota_snapshot=quota_snapshot
     ):
         return ""
+    eff_snap = (
+        quota_snapshot
+        if isinstance(quota_snapshot, Mapping)
+        else LlmQuotaRouterMixin._load_current_quota_snapshot()
+    )
     return _first_eligible_transport_model(
-        models, transport_cls.format_model_id, allow_degraded=allow_degraded
+        models, transport_cls.format_model_id, allow_degraded=allow_degraded,
+        quota_snapshot=eff_snap,
     )
 
 
@@ -318,8 +352,9 @@ def resolve_transport_extreme_model(
     transport_name: str,
     *,
     allow_degraded: bool = False,
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> str:
-    """Return formatted extreme-stakes model ID for ``transport_name`` when configured and non-degraded."""
+    """Return formatted extreme-stakes model ID for ``transport_name`` when configured, non-degraded, and not quota-exhausted."""
     ext_cls = _resolve_transport_cls(transport_name)
     if ext_cls is None:
         return ""
@@ -327,6 +362,13 @@ def resolve_transport_extreme_model(
     if not model_id:
         return ""
     if not _parse_bool_flag(allow_degraded, False) and is_degraded_trading_model(model_id):
+        return ""
+    snap = (
+        quota_snapshot
+        if isinstance(quota_snapshot, Mapping)
+        else LlmQuotaRouterMixin._load_current_quota_snapshot()
+    )
+    if _snapshot_model_exhausted(model_id, snap, time.time()):
         return ""
     return model_id
 
@@ -510,7 +552,8 @@ def resolve_topic_execution_route(
             if cfg is None or resolved not in (getattr(cfg, "primary_topics", ()) or ()):
                 continue
             if not _first_eligible_transport_model(
-                getattr(cfg, "models", ()) or (), ext_cls.format_model_id, allow_degraded=allow_degraded
+                getattr(cfg, "models", ()) or (), ext_cls.format_model_id, allow_degraded=allow_degraded,
+                quota_snapshot=quota_snapshot,
             ):
                 continue
             if LlmQuotaRouterMixin.external_transport_failure_active(
@@ -1281,7 +1324,7 @@ def resolve_primary_rotation_model(
     t_name, _, is_ext = parse_model_transport(chosen_slot)
     if escalate_extreme:
         if is_ext:
-            if ext_extreme := resolve_transport_extreme_model(t_name):
+            if ext_extreme := resolve_transport_extreme_model(t_name, quota_snapshot=quota_snapshot):
                 return ext_extreme, f"{reason}+extreme"
         else:
             high_anchor = (
@@ -1731,10 +1774,14 @@ class LlmQuotaRouterMixin:
                 tier_id = str(prev.get("tier_id") or "").strip()
             runtime_exhausted: Dict[str, float] = {}
             prev_exhausted = prev.get("runtime_exhausted")
-            if same_oauth_account and isinstance(prev_exhausted, dict) and available_credits <= 0.0:
+            if isinstance(prev_exhausted, dict):
+                keep_agy_exhausted = same_oauth_account and available_credits <= 0.0
                 for m_name, exp_val in prev_exhausted.items():
                     exp_ts = _normalize_expiry_ts(exp_val) or 0.0
-                    if exp_ts > now:
+                    if exp_ts <= now:
+                        continue
+                    # External-model exhaustion is independent of the agy OAuth account and credits.
+                    if parse_model_transport(str(m_name))[2] or keep_agy_exhausted:
                         runtime_exhausted[str(m_name)] = exp_ts
 
             runtime_unrecognized: Dict[str, float] = {}
@@ -2180,6 +2227,8 @@ class LlmQuotaRouterMixin:
 
         Transient failures (429/timeout) are recorded for observability but never gate routing, so a
         last-resort external fallback can still rescue a cycle after a brief rate-limit blip.
+        Model-scoped runtime quota exhaustion gates the transport only when every configured model
+        is exhausted; a single exhausted model (e.g. an extreme variant) leaves siblings serving.
         """
         t_name = transport_name.strip().lower() if isinstance(transport_name, str) else ""
         if t_name not in EXTERNAL_TRANSPORT_BY_NAME:
@@ -2199,6 +2248,14 @@ class LlmQuotaRouterMixin:
                 ex_until = _normalize_expiry_ts(q_info.get("exhausted_until_ts")) or 0.0
                 if ex_until > now:
                     return True
+        transport_cls = EXTERNAL_TRANSPORT_BY_NAME[t_name]
+        cfg = transport_cls.resolve_config()
+        models = tuple(getattr(cfg, "models", ()) or ()) if cfg is not None else ()
+        rt_ex = cand.get("runtime_exhausted") if isinstance(cand.get("runtime_exhausted"), Mapping) else {}
+        if models and all(
+            _is_model_runtime_exhausted(rt_ex, transport_cls.format_model_id(m), now) for m in models
+        ):
+            return True
         return False
 
     @classmethod
@@ -2213,11 +2270,13 @@ class LlmQuotaRouterMixin:
         """Persist an external transport failure cooldown and alert the operator on auth/model/quota failures.
 
         Auth and model-unavailable failures cool down for ``LLM_TRANSPORT_FAILURE_COOLDOWN_SEC``;
-        quota-exhausted failures honor the reset duration parsed from the API error (falling back to
-        ``LLM_TRANSPORT_FAILURE_COOLDOWN_SEC`` when no reset hint is present) and mirror status into
-        ``transport_quotas``; transient/unclassified failures cool down for 1/10 of that value (min 60s).
-        While a routing-gating cooldown is active the transport reports ``transport_ready=False``, so
-        primary routing skips it without subprocess delay and agy low-quota alert suppression is lifted.
+        quota-exhausted failures on a known model are model-scoped: only that model is skipped (via
+        ``runtime_exhausted``) until the reset horizon parsed from the API error (falling back to
+        ``LLM_TRANSPORT_FAILURE_COOLDOWN_SEC`` when no reset hint is present), so sibling models on the
+        same subscription keep serving; transient/unclassified failures cool down for 1/10 of that
+        value (min 60s). While a routing-gating cooldown is active the transport reports
+        ``transport_ready=False``, so primary routing skips it without subprocess delay and agy
+        low-quota alert suppression is lifted.
         """
         t_name = transport_name.strip().lower() if isinstance(transport_name, str) else ""
         transport_cls = EXTERNAL_TRANSPORT_BY_NAME.get(t_name)
@@ -2244,6 +2303,35 @@ class LlmQuotaRouterMixin:
         send_alert = False
         alert_cooldown = resolve_quota_alert_cooldown_sec()
         reset_eta = format_duration_human(eff_ttl)
+        if reason == "quota_exhausted" and cleaned_model:
+            canonical_model = transport_cls.format_model_id(cleaned_model)
+            with cls._quota_state_rmw_lock(state_path, _save_json_state):
+                data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
+                if not isinstance(data, dict):
+                    data = {}
+                rt_ex = (
+                    dict(data.get("runtime_exhausted"))
+                    if isinstance(data.get("runtime_exhausted"), dict)
+                    else {}
+                )
+                prev_exp = _normalize_expiry_ts(rt_ex.get(canonical_model)) or 0.0
+                already_exhausted = prev_exp > now
+                rt_ex[canonical_model] = now + eff_ttl
+                data["runtime_exhausted"] = rt_ex
+                data.setdefault("checked_ts", now)
+                cls._cache_and_save_quota_state_locked(state_path, data, _save_json_state)
+            logger.warning(
+                "External LLM model '%s' quota exhausted on '%s'; skipping model for %s; sibling models continue.",
+                canonical_model, t_name, reset_eta,
+            )
+            if not already_exhausted:
+                title = f"\u26a0\ufe0f AI LLM {t_name} Model Quota Exhausted ({cleaned_model})"
+                msg = (
+                    f"Model '{canonical_model}' hit its own subscription limit ({clean_detail or 'no detail'}). "
+                    f"Routing skips only this model for ~{reset_eta}; sibling models on '{t_name}' keep serving."
+                )
+                cls._send_llm_routing_ntfy(title, msg, topic_env_key="NTFY_TOPIC_ERROR")
+            return True
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
             data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
             if not isinstance(data, dict):

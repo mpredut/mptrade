@@ -379,7 +379,11 @@ def test_topic_override_external_transport_always_falls_back_on_exhaustion(dual_
     assert calls2["agy"] == ["gemini-4-neon-medium"]
 
     # Reverse direction: override pinned to claude_code when claude_code fails falls back to healthy qwen_cli before AGY.
-    LlmClient.record_external_transport_success("qwen_cli")
+    # Model-scoped quota exhaustion survives a transport success (siblings may serve while one model
+    # is exhausted); recovery happens at the reset horizon, so expire the qwen entry explicitly here.
+    LlmClient.record_external_transport_failure(
+        "qwen_cli", "qwen4-max", "usage limit reached. Resets in 60 seconds.", now_ts=time.time() - 120.0
+    )
     LlmClient.record_external_transport_success("claude_code")
     monkeypatch.setenv("LLM_TOPIC_MODEL_AUTO_CRYPTOTRADE_EXECUTOR", "claude_code:sonnet")
     client3, calls3, _ = _wire_client(monkeypatch, qwen="ok", claude="fail", agy="ok")
@@ -1187,3 +1191,209 @@ def test_long_running_30m_timeout_policy_across_topics_xhigh_and_transports(dual
         effective_model_used="gemini-4-neon-xhigh",
     )
     assert compact_timeouts == [240.0]
+
+
+def test_fable_limit_error_extraction_and_classification():
+    """Claude CLI error results carry the human message in ``result`` and the code in ``api_error`` (no ``error`` field)."""
+    payload = {
+        "type": "result",
+        "is_error": True,
+        "subtype": "success",
+        "api_error": "usage_limit_reached",
+        "api_error_status": 429,
+        "result": (
+            "You've hit your Fable limit · resets Dec 12, 5pm (Europe/Bucharest). "
+            "Switch to another model, or manage usage credits at https://claude.ai/settings/usage, to continue."
+        ),
+    }
+    text, detail = extract_claude_code_text(json.dumps(payload))
+    assert text is None
+    assert detail.startswith("usage_limit_reached: You've hit your Fable limit")
+    assert classify_claude_code_failure(detail) == "quota_exhausted"
+
+    # Explicit error.message wins over result; the api_error code stays prefixed for classification.
+    _, detail2 = extract_claude_code_text(json.dumps({
+        "type": "result", "is_error": True,
+        "error": {"message": "Please run /login"}, "result": "ignored", "api_error": "usage_limit_reached",
+    }))
+    assert detail2 == "usage_limit_reached: Please run /login"
+
+    # Legacy subtype fallback stays intact when no message is present anywhere.
+    _, detail3 = extract_claude_code_text(json.dumps({
+        "type": "result", "is_error": True, "subtype": "error_during_execution",
+    }))
+    assert detail3 == "error_during_execution"
+
+
+def test_calendar_reset_hint_parsing():
+    import datetime as dt
+
+    from intelligence.sentiment.llm_transport_base import (
+        MAX_QUOTA_RESET_COOLDOWN_SEC,
+        parse_quota_reset_cooldown_sec,
+    )
+
+    now = dt.datetime(2026, 12, 10, 19, 0, tzinfo=dt.timezone.utc).timestamp()
+    detail = (
+        "usage_limit_reached: You've hit your Fable limit · resets Dec 12, 5pm (Europe/Bucharest). "
+        "Switch to another model."
+    )
+    # Dec 12 17:00 Europe/Bucharest == 15:00 UTC -> 44h remaining.
+    assert parse_quota_reset_cooldown_sec(detail, now_ts=now) == pytest.approx(44 * 3600.0, abs=2.0)
+
+    # Year rollover when the calendar date has already passed this year.
+    now_eoy = dt.datetime(2026, 12, 30, 10, 0, tzinfo=dt.timezone.utc).timestamp()
+    expected = dt.datetime(2027, 1, 2, 7, 0, tzinfo=dt.timezone.utc).timestamp() - now_eoy
+    assert parse_quota_reset_cooldown_sec("resets Jan 2, 9am (Europe/Bucharest)", now_ts=now_eoy) == pytest.approx(expected, abs=2.0)
+
+    # Unknown timezone falls back to host-local interpretation; still a bounded positive horizon.
+    local = parse_quota_reset_cooldown_sec("resets Dec 12, 5pm (Not/AZone)", now_ts=now)
+    assert local is not None and 0.0 < local <= MAX_QUOTA_RESET_COOLDOWN_SEC
+
+    # Horizons beyond the max clamp; garbage month yields None.
+    far_now = dt.datetime(2026, 12, 1, 0, 0, tzinfo=dt.timezone.utc).timestamp()
+    assert parse_quota_reset_cooldown_sec("resets Dec 12, 5pm (Europe/Bucharest)", now_ts=far_now) == MAX_QUOTA_RESET_COOLDOWN_SEC
+    assert parse_quota_reset_cooldown_sec("resets Foober 32, 99pm", now_ts=now) is None
+
+
+def test_model_scoped_fable_exhaustion_skips_extreme_only(dual_transport_env, monkeypatch):
+    """An exhausted extreme variant is skipped model-scoped: opus keeps serving, rotation stays on the base slot."""
+    from cachepaths import LLM_QUOTA_STATUS_FILENAME, cache_path
+    from intelligence.sentiment.llm_quota_router import (
+        resolve_primary_rotation_model,
+        resolve_transport_extreme_model,
+    )
+    from state_io import read_json_dict
+
+    monkeypatch.setenv("CLAUDE_CODE_MODELS", "opus,sonnet")
+    monkeypatch.setenv("CLAUDE_CODE_EXTREME_MODEL", "claude-fable-5-2")
+    monkeypatch.setenv("CLAUDE_CODE_PRIMARY_TOPICS", "all")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "")
+
+    now = time.time()
+    detail = "usage_limit_reached: You've hit your Fable limit. Resets in 44 hours."
+    assert LlmClient.record_external_transport_failure("claude_code", "claude-fable-5-2", detail, now_ts=now) is True
+    disk = read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})
+    assert disk["runtime_exhausted"]["claude_code:claude-fable-5-2"] == pytest.approx(now + 44 * 3600.0, abs=2.0)
+    # Model-scoped exhaustion must NOT write transport-wide gating state.
+    assert "claude_code" not in (disk.get("external_transport_health") or {})
+    assert "claude_code" not in (disk.get("transport_quotas") or {})
+
+    # Siblings keep serving: transport not gated, opus remains primary/fallback, extreme variant skipped.
+    assert LlmClient.external_transport_failure_active("claude_code", now_ts=now + 60.0) is False
+    assert resolve_claude_code_fallback_model() == "claude_code:opus"
+    assert resolve_transport_extreme_model("claude_code") == ""
+
+    # Rotation extreme escalation stays on the base slot instead of retrying the dead variant.
+    snap = read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})
+    rot_now = (int(now // 43200) // 2) * 2 * 43200 + 3600.0  # even 12h block -> scheduled slot claude_code:opus
+    rot_kw = dict(
+        rotation_models="claude_code:opus,gemini-4-neon-medium",
+        block_hours=12.0,
+        sticky_active_trade=False,
+        now_ts=rot_now,
+        escalate_extreme=True,
+    )
+    model, reason = resolve_primary_rotation_model(snap, **rot_kw)
+    assert model == "claude_code:opus" and "+extreme" not in reason
+
+    # Control: with a clean snapshot the same rotation escalates to the extreme variant.
+    clean_snap = {"available_credits": 0.0, "buckets": {}, "transport_quotas": {}}
+    model2, reason2 = resolve_primary_rotation_model(clean_snap, **rot_kw)
+    assert model2 == "claude_code:claude-fable-5-2" and reason2.endswith("+extreme")
+
+    # One alert per exhaustion event; repeat failures while exhausted do not spam.
+    assert len(dual_transport_env.alerts) == 1
+    title, msg = dual_transport_env.alerts[0]
+    assert "Model Quota Exhausted" in title and "claude-fable-5-2" in title
+    assert "keep serving" in msg
+    LlmClient.record_external_transport_failure("claude_code", "claude-fable-5-2", detail, now_ts=now + 60.0)
+    assert len(dual_transport_env.alerts) == 1
+
+
+def test_model_exhaustion_expires_after_reset(dual_transport_env, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_EXTREME_MODEL", "claude-fable-5-2")
+    from intelligence.sentiment.llm_quota_router import resolve_transport_extreme_model
+
+    LlmClient.record_external_transport_failure(
+        "claude_code", "claude-fable-5-2", "usage_limit_reached: Resets in 90 seconds.",
+        now_ts=time.time() - 200.0,
+    )
+    assert resolve_transport_extreme_model("claude_code") == "claude_code:claude-fable-5-2"
+
+
+def test_all_models_exhausted_gates_transport_and_steps_to_qwen(dual_transport_env, monkeypatch):
+    from intelligence.sentiment.llm_quota_router import resolve_secondary_external_fallback
+
+    monkeypatch.setenv("CLAUDE_CODE_MODELS", "opus,sonnet")
+    monkeypatch.setenv("QWEN_CLI_PRIMARY_TOPICS", "all")
+    now = time.time()
+    for slug in ("opus", "sonnet"):
+        assert LlmClient.record_external_transport_failure(
+            "claude_code", slug, "usage limit reached. Resets in 4 hours.", now_ts=now
+        ) is True
+    assert LlmClient.external_transport_failure_active("claude_code", now_ts=now + 60.0) is True
+    assert resolve_claude_code_fallback_model() == ""
+    assert resolve_secondary_external_fallback("claude_code") == ("qwen_cli", "qwen_cli:qwen4-max")
+    assert LlmClient.external_transport_failure_active("qwen_cli", now_ts=now + 60.0) is False
+
+
+def test_quota_refresh_preserves_external_model_exhaustion_after_agy_topup(dual_transport_env, tmp_path, monkeypatch):
+    """External-model exhaustion is independent of the agy OAuth account: an agy credit top-up must not clear it."""
+    import orchestratorOS.lib.watchdog_common as wc_mod
+    from intelligence.sentiment.llm_quota_router import resolve_transport_extreme_model
+
+    q_dir = tmp_path / "q_topup"
+    q_dir.mkdir(parents=True, exist_ok=True)
+    tok_file = q_dir / "antigravity-oauth-token"
+    q_state_file = q_dir / "llm_quota_status.json"
+    monkeypatch.setattr(LlmQuotaRouterMixin, "_get_quota_state_path", staticmethod(lambda: str(q_state_file)))
+    monkeypatch.setattr("intelligence.sentiment.llm_quota_router.resolve_bot_cli_base", lambda: str(q_dir))
+    monkeypatch.setattr(wc_mod, "send_ntfy", lambda title, msg, **kw: True)
+    LlmClient._QUOTA_MEM_CACHE = {}
+
+    monkeypatch.setenv("CLAUDE_CODE_EXTREME_MODEL", "claude-fable-5-2")
+    LlmClient.record_external_transport_failure(
+        "claude_code", "claude-fable-5-2", "usage_limit_reached: Resets in 44 hours."
+    )
+    paid_model = os.environ["LLM_DEFAULT_MODEL"].strip()
+    LlmClient._record_model_quota_exhausted(paid_model, ttl_sec=600.0)
+
+    mock_state = {"credits": 0.0}
+
+    def _mock_post(url, *args, **kwargs):
+        if "loadCodeAssist" in url:
+            return {
+                "currentTier": {"id": "g1-pro-tier"},
+                "paidTier": {
+                    "id": "g1-pro-tier",
+                    "availableCredits": [{"remainingCredits": mock_state["credits"]}],
+                },
+            }
+        return {
+            "buckets": [
+                {"modelId": paid_model, "remainingFraction": 1.0 if mock_state["credits"] > 0 else 0.0},
+            ]
+        }
+
+    monkeypatch.setattr("intelligence.sentiment.llm_quota_router.fetch_json_post", _mock_post)
+    tok_file.write_text(
+        json.dumps({
+            "id_token_email": "bot@example.com",
+            "token": {"access_token": "ya29.tok", "refresh_token": "1//rt", "expires_in": 3599},
+        }),
+        encoding="utf-8",
+    )
+
+    snap1 = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
+    assert snap1 is not None
+    assert "claude_code:claude-fable-5-2" in snap1["runtime_exhausted"]
+    assert paid_model in snap1["runtime_exhausted"]
+
+    # agy credits top up -> agy exhaustion clears, external model exhaustion survives.
+    mock_state["credits"] = 50.0
+    snap2 = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
+    assert snap2 is not None
+    assert "claude_code:claude-fable-5-2" in snap2["runtime_exhausted"]
+    assert paid_model not in snap2["runtime_exhausted"]
+    assert resolve_transport_extreme_model("claude_code") == ""

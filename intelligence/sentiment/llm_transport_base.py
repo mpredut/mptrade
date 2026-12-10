@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import dataclasses
+import datetime
 import logging
 import os
 import re
@@ -19,6 +20,7 @@ import subprocess
 import tempfile
 import time
 from typing import Any, Callable, Iterable, Optional
+from zoneinfo import ZoneInfo
 
 from botcore import (
     _parse_bool_flag,
@@ -65,6 +67,16 @@ _DURATION_TOKEN_RE = re.compile(
 _RESET_ISO_RE = re.compile(
     r"\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\b"
 )
+# Calendar-style reset hints, e.g. Claude's "resets Dec 12, 5pm (Europe/Bucharest)".
+_RESET_CALENDAR_RE = re.compile(
+    r"reset(?:s)?\s+([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s+"
+    r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?",
+    re.IGNORECASE,
+)
+_MONTH_NUMBERS: dict[str, int] = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
 _UNIT_SECONDS: dict[str, float] = {
     "d": 86400.0,
     "day": 86400.0,
@@ -157,12 +169,40 @@ def classify_transport_failure(
     return ""
 
 
+def _parse_calendar_reset_sec(txt: str, now_ts: float) -> Optional[float]:
+    """Parse a calendar reset hint (``resets Dec 12, 5pm (Europe/Bucharest)``) into remaining seconds."""
+    m_cal = _RESET_CALENDAR_RE.search(txt)
+    if m_cal is None:
+        return None
+    mon_s, day_s, hour_s, min_s, ampm, tz_s = m_cal.groups()
+    month = _MONTH_NUMBERS.get(mon_s[:3].lower())
+    if month is None:
+        return None
+    hour = (safe_nonneg_int(hour_s, 0) % 12) + (12 if ampm.lower() == "pm" else 0)
+    tz = None
+    if tz_s:
+        try:
+            tz = ZoneInfo(tz_s.strip())
+        except Exception:
+            tz = None
+    now_dt = datetime.datetime.fromtimestamp(now_ts, tz=tz)
+    try:
+        target = datetime.datetime(
+            now_dt.year, month, safe_nonneg_int(day_s, 0), hour, safe_nonneg_int(min_s or "0", 0), tzinfo=tz
+        )
+        if target.timestamp() <= now_ts:
+            target = target.replace(year=now_dt.year + 1)
+    except ValueError:
+        return None
+    return target.timestamp() - now_ts
+
+
 def parse_quota_reset_cooldown_sec(
     detail: Any,
     *,
     now_ts: Optional[float] = None,
 ) -> Optional[float]:
-    """Parse a quota reset duration or ISO timestamp from an API error message.
+    """Parse a quota reset duration, ISO timestamp, or calendar hint from an API error message.
 
     Returns remaining seconds clamped to ``[MIN_QUOTA_RESET_COOLDOWN_SEC, MAX_QUOTA_RESET_COOLDOWN_SEC]``,
     or ``None`` when no reset hint is present.
@@ -188,6 +228,9 @@ def parse_quota_reset_cooldown_sec(
         if reset_epoch is not None and reset_epoch > eff_now:
             delta = reset_epoch - eff_now
             return max(MIN_QUOTA_RESET_COOLDOWN_SEC, min(MAX_QUOTA_RESET_COOLDOWN_SEC, delta))
+    cal_sec = _parse_calendar_reset_sec(txt, eff_now)
+    if cal_sec is not None:
+        return max(MIN_QUOTA_RESET_COOLDOWN_SEC, min(MAX_QUOTA_RESET_COOLDOWN_SEC, cal_sec))
     return None
 
 
@@ -338,6 +381,13 @@ def extract_cli_result_event(obj: dict[str, Any], *, error_label: str) -> tuple[
             if isinstance(err_obj, dict)
             else clean_scalar_str(err_obj)
         )
+        # Claude Code reports error results with the human message in ``result`` and the
+        # machine code in ``api_error`` (no ``error`` field); keep both for classification.
+        if not err_msg:
+            err_msg = clean_scalar_str(obj.get("result"))
+        api_err = clean_scalar_str(obj.get("api_error"))
+        if api_err and api_err not in (err_msg or ""):
+            err_msg = f"{api_err}: {err_msg}" if err_msg else api_err
         return None, (err_msg or clean_scalar_str(obj.get("subtype")) or error_label)
     res_txt = strip_think_blocks(obj.get("result")) if isinstance(obj.get("result"), str) else ""
     return (res_txt or None), None
