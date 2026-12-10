@@ -413,10 +413,10 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         self.assertEqual(order_guard._load_margins()["dynamic_window_ai_bias_mode"], "enforce")
 
     def test_sell_orders_never_use_short_dynamic_window(self):
-        # On SELL with static mode ('strict'), get_window_cfg returns full venue window (e.g. 336h kraken)
+        # On SELL with a static mode, get_window_cfg returns the full venue window (336h; 4320h on Kraken)
         with patch.object(order_guard, "_symbol_trend", return_value="bull"):
-            kraken_sell_win = order_guard.get_window_cfg("kraken", "HYPEUSD", "SELL")
-            self.assertEqual(kraken_sell_win, 336.0 * 3600.0)
+            self.assertEqual(order_guard.get_window_cfg("binance", "TAOUSDC", "SELL"), 336.0 * 3600.0)
+            self.assertEqual(order_guard.get_window_cfg("kraken", "HYPEUSD", "SELL"), 4320.0 * 3600.0)
 
         # On SELL, profit guard NEVER allows selling below buy price + margin
         provider = _Provider("binance")
@@ -487,7 +487,7 @@ class BuyReferenceSwitchTest(unittest.TestCase):
                 ],
             },
         )
-        ref = order_guard.window_reference(provider, "HYPEUSD", "SELL", 14 * 86400)
+        ref = order_guard.window_reference(provider, "HYPEUSD", "SELL", 14 * 86400, reference_mode="strict")
         self.assertEqual(ref, 90.0)
         with patch.object(order_guard, "_MARGINS", _margins()):
             # Selling at 100.0 (+11.1% above active 90.0 BUY) is permitted
@@ -941,6 +941,11 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "SELL", module="assetguardian"), "lots")
             self.assertEqual(order_guard.get_profit_guard_mode_cfg("hyperliquid", "SELL"), "lots")
             self.assertEqual(order_guard.get_profit_guard_mode_cfg("binance", "SELL", module="rtrade"), "last")
+            # Kraken: the operator's tokenized shares, remembered for 180 days instead of 14
+            self.assertEqual(order_guard.get_profit_guard_mode_cfg("kraken", "SELL"), "lots")
+            self.assertEqual(order_guard.get_profit_guard_mode_cfg("kraken", "BUY"), "strict")
+            self.assertEqual(order_guard.get_window_cfg("kraken", "SPCXxUSD", "SELL"), 4320 * 3600.0)
+            self.assertEqual(order_guard.get_window_cfg("binance", "TAOUSDC", "SELL"), 336 * 3600.0)
 
     def test_resolve_caller_module_preserves_lineage_across_outbox_and_repricer(self):
         """Ensure outbox retries (TA_OR) and monitororder repricing (MO_TA_) retain module identity."""

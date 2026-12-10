@@ -95,7 +95,7 @@ from intelligence.sentiment.collectors.guard_probe_collector import (
 )
 import notify_engine.ntfyapi as _ntfyapi
 from external_order_guard import check_external_order_guards
-from order_guard import ai_stop_loss_owners, compute_symbol_risk_budget, get_margin_cfg
+from order_guard import ai_stop_loss_owners, compute_symbol_risk_budget, get_margin_cfg, get_profit_guard_mode_cfg
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
 from providers.ai_circuit_breaker import (
     DEFAULT_ADVISORY_MODE,
@@ -532,11 +532,21 @@ class AutonomousIntentGateway:
                 return vel, acc
         return None, None
 
+    def _ai_obeys_gates(self) -> bool:
+        """False only in the legacy bypass-all mode (``autonomous_trading_guard_override_min_confidence = 0``)."""
+        return getattr(self, "guard_override_min_confidence", DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE) > 0.0
+
     def _is_guard_lane_scope(self, symbol: str, venue: str) -> bool:
         """Two-lane AI policy scope: crypto pairs only (equities and SELL-only tokenized xStocks keep their own policy)."""
+        return bool(self._ai_obeys_gates() and self._is_crypto_pair(symbol, venue))
+
+    def _is_sell_lot_scope(self, symbol: str, venue: str) -> bool:
+        """Where a by=AI SELL may close only lots in profit and the AI's own stopped lots: the two-lane scope and
+        every venue whose SELL profit reference is lot by lot (``<venue>_sell_reference = lots``), a tokenized
+        share the operator bought on Kraken included."""
         return bool(
-            getattr(self, "guard_override_min_confidence", DEFAULT_GUARD_OVERRIDE_MIN_CONFIDENCE) > 0.0
-            and self._is_crypto_pair(symbol, venue)
+            self._is_guard_lane_scope(symbol, venue)
+            or (self._ai_obeys_gates() and get_profit_guard_mode_cfg(venue, "SELL") == "lots")
         )
 
     def _is_risk_budget_enabled(self, decision: str, symbol: str, venue: str) -> bool:
@@ -1356,9 +1366,10 @@ class AutonomousIntentGateway:
         stop stays and follows the position through sales and smaller adds, a stop whose position is flat or
         was rebuilt by a BUY larger than what it held is dropped, and a position without one takes the
         ``invalidation_px`` its HOLD names in ``plan`` when that is a venue profit margin under the price. The map lives in ``ai_position_stop_state.json`` and ``summarize_position_stop_plans`` turns it
-        into the ``HELD`` plan lines of the next prompt. No order is placed or blocked here. Inside the two-lane
-        scope a stop is kept only where ``autonomous_trading_stop_loss_owners`` lets the AI close other owners'
-        lots at a loss: it is then the stop ``evaluate_ai_stop_loss_scope`` asks to be confirmed.
+        into the ``HELD`` plan lines of the next prompt. No order is placed or blocked here. Where the lot rule
+        applies (``_is_sell_lot_scope``) a stop is kept only if ``autonomous_trading_stop_loss_owners`` lets the
+        AI close other owners' lots at a loss: it is then the stop ``evaluate_ai_stop_loss_scope`` asks to be
+        confirmed.
         """
         summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
         own_lots_only = not ai_stop_loss_owners() - {AI_OWNER}
@@ -1374,9 +1385,9 @@ class AutonomousIntentGateway:
 
         def _keep_first_named(stops: Dict[str, Any]) -> None:
             for key, venue, symbol, pos in held:
-                # Inside the two-lane scope the AI closes at a loss only the lots it may (its own carry a plan):
+                # Where the lot rule applies the AI closes at a loss only the lots it may (its own carry a plan):
                 # a position that is not its to stop gets no stop.
-                if own_lots_only and self._is_guard_lane_scope(symbol, venue):
+                if own_lots_only and self._is_sell_lot_scope(symbol, venue):
                     if stops.pop(key, None) is not None:
                         logger.info("[LLM TRADER] Position stop dropped: %s (not the AI's to stop)", key)
                     continue
@@ -1884,11 +1895,14 @@ class AutonomousIntentGateway:
                 )
                 effective_usd = scaled_usd
                 intent["size_guard_scaled"] = size_reason
-        if lanes_on or budget_on:
+        lots_on = decision == "SELL" and self._is_sell_lot_scope(symbol, venue)
+        if lanes_on or lots_on or budget_on:
             gate_reason = (
-                self._probe_ai_entry_gates(inst, decision, price, live_spot_px, effective_usd) if lanes_on else None
+                self._probe_ai_entry_gates(inst, decision, price, live_spot_px, effective_usd)
+                if lanes_on or lots_on
+                else None
             )
-            if lanes_on and decision == "SELL" and gate_reason in (None, "profit_guard", "profit_below_margin"):
+            if lots_on and gate_reason in (None, "profit_guard", "profit_below_margin"):
                 scope_ok, scope_usd, scope_reason, scope_metrics, gate_reason = self._resolve_ai_sell_lot_scope(
                     inst, symbol, venue, price, live_spot_px, effective_usd, gate_reason, all_intents, now_ts
                 )

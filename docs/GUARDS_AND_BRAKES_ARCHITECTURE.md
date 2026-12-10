@@ -194,7 +194,9 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   `autonomous_trading_stop_loss_owners` (the AI's own by default) whose stop is confirmed by a closed bar
   (`evaluate_ai_stop_loss_scope`: the `invalidation_px` of the lot's BUY plan, or for another listed owner the
   stop kept for the position). Everything else is refused with the price at which a profit sale passes
-  (`evaluate_ai_sell_lot_scope`). Before this rule the AI stop-loss lane closed any lot; since 6 Dec 95% of what
+  (`evaluate_ai_sell_lot_scope`). The rule holds wherever the SELL reference is `lots`
+  (`_is_sell_lot_scope`): Binance, Hyperliquid, and Kraken, whose tokenized shares can only be sold through the
+  API and are therefore all lots the operator bought (`kraken_window_h` remembers them for 180 days). Before this rule the AI stop-loss lane closed any lot; since 6 Dec 95% of what
   it sold at a loss had been bought by bots or the operator, within minutes of a local low.
 - **Stop-loss deferral** (`evaluate_ai_stop_loss_deferral`): a by=AI stop-loss is rejected for the cycle in the
   first minutes after the US cash open and while the producer's 5-minute velocity shows a fall of at least one

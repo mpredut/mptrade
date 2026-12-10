@@ -7359,6 +7359,63 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "gate_unavailable" in rec["circuit_breaker_reason"]
 
 
+def test_ai_sell_lot_scope_covers_a_venue_judged_lot_by_lot_outside_the_two_lanes(temp_workspace):
+    """SPCXxUSD on Kraken can only be sold through the API, so every lot there is one the operator bought. With
+    kraken_sell_reference = lots a by=AI SELL of it is a profit sale or nothing, and no stop is kept for it."""
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    assert not gw._is_sell_lot_scope("SPCXxUSD", "kraken")  # legacy bypass-all: the AI obeys no gate
+    gw.guard_override_min_confidence = 0.92
+    assert gw._is_sell_lot_scope("SPCXxUSD", "kraken") and not gw._is_guard_lane_scope("SPCXxUSD", "kraken")
+    assert gw._is_sell_lot_scope("BTCUSDC", "binance") and not gw._is_sell_lot_scope("SPCX_US_EQ", "t212")
+
+    inst = _make_mock_inst(
+        "SPCXxUSD", base="SPCXx", quote="USD", venue="kraken", price=133.0, free_balance=3.0,
+        place_return={"orderId": "OX1", "status": "NEW"},
+    )
+    inst.open_orders.return_value = []
+    inst.probe_entry_gates.return_value = "profit_guard"  # 133 is under the lot bought at 134.84
+    inst.entry_gate_pass_price.return_value = 136.3947
+    inst.open_lots.return_value = [[2.992, 134.844, "unspecified", {"orderId": "TSR6LOW-BZ47F-UY2BA", "timestamp": 1.7955e12}]]
+
+    def _sell(px, **extra):
+        inst.place.reset_mock()
+        with patch.object(gw, "_dispatch_notify", return_value=True):
+            return gw.submit(
+                {"decision": "SELL", "symbol": "SPCXxUSD", "venue": "kraken", "order_type": "LIMIT", "limit_price": px,
+                 "confidence": 0.95, "suggested_notional_usd": 300.0, **extra},
+                source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"SPCXxUSD": inst},
+            )
+
+    # Under the operator's cost: refused at any confidence and urgency, and told where a profit sale passes
+    rec = _sell(133.0, urgency="HIGH")
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].startswith("ai_sell_lot_scope(SPCXxUSD@kraken: $0 sellable")
+    assert rec["circuit_breaker_reason"].endswith("a profit sale passes at >=136.395)")
+    inst.place.assert_not_called()
+    assert inst.probe_entry_gates.call_args.args[0] == "SELL"
+    # In profit the gate passes it; an order larger than the lots in profit is cut to them
+    inst._provider.get_current_price.return_value = 139.0
+    inst.probe_entry_gates.return_value = None
+    rec = _sell(139.6)
+    assert rec["status"] == "EXECUTED" and "guard_lane" not in rec and "lot_scope_clamped" not in rec
+    inst.profit_qty_cap.return_value = 1.0
+    rec = _sell(139.7)
+    assert rec["status"] == "EXECUTED" and inst.place.call_args.kwargs["qty"] == pytest.approx(1.0)
+    assert rec["lot_scope_clamped"] == "ai_sell_lot_scope_clamped(SPCXxUSD@kraken: $300 -> $140)"
+
+    # No stop is kept for a position the AI cannot close at a loss; a kept one is dropped
+    from state_stores.ai_position_stop_state import AiPositionStopStateStore
+    AiPositionStopStateStore.update_locked(
+        gw.cache_dir, lambda stops: stops.update({"kraken:SPCXxUSD": {"invalidation_px": 127.4, "set_ts": 1.0}})
+    )
+    held = {"tradable_positions": [{"venue": "kraken", "symbol": "SPCXxUSD", "price": 139.0, "value_usd": 416.0,
+                                    "free_base": 2.992, "last_buy_ts_ms": 1795530909957}]}
+    plan = {"decisions": [{"decision": "HOLD", "symbol": "SPCXxUSD", "venue": "kraken", "invalidation_px": 127.4}]}
+    assert gw.record_position_stops(plan, held) == {}
+    assert AiPositionStopStateStore.read_dict(gw.cache_dir) == {}
+
+
 def test_gateway_lowers_a_near_miss_resting_bid_onto_the_gate_line(temp_workspace):
     ws, _ = temp_workspace
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
