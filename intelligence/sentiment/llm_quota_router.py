@@ -113,7 +113,10 @@ EXTERNAL_TRANSPORT_BY_NAME: dict[str, type[LlmTransportBase]] = {
 # (tried before burning AGY quota), and last-resort resilience order after AGY failure.
 PRIMARY_EXTERNAL_FALLBACK_ORDER: dict[str, tuple[str, ...]] = {
     "qwen_cli": ("claude_code",),
-    "claude_code": ("qwen_cli",),
+    # After the cross-account qwen rescue, revisit claude_code for its next untried configured
+    # model (e.g. sonnet after opus) so a sibling fallback never burns the same subscription
+    # window before the separate qwen account gets a chance.
+    "claude_code": ("qwen_cli", "claude_code"),
     "openai_compat": ("qwen_cli", "claude_code"),
 }
 RESILIENCE_FALLBACK_ORDER: tuple[str, ...] = ("openai_compat", "qwen_cli", "claude_code")
@@ -373,6 +376,48 @@ def resolve_transport_extreme_model(
     return model_id
 
 
+def resolve_secondary_external_fallback_chain(
+    failed_transport: str,
+    *,
+    tried_models: Iterable[str] = (),
+    allow_degraded: bool = False,
+    quota_snapshot: Optional[Mapping[str, Any]] = None,
+) -> list[tuple[str, str]]:
+    """Return ordered ``(transport_name, formatted_model_id)`` secondary fallback candidates.
+
+    Walks ``PRIMARY_EXTERNAL_FALLBACK_ORDER`` for the failed transport, picking the first eligible
+    configured model per entry that is healthy and not already in ``tried_models``. A transport may
+    appear twice (e.g. claude_code after qwen) so its next untried sibling model is offered later in
+    the chain, keeping cross-account rescue ahead of same-subscription sibling fallback.
+    """
+    key = failed_transport.strip().lower() if isinstance(failed_transport, str) else ""
+    tried = {str(m).strip().lower() for m in tried_models if str(m).strip()}
+    allow_deg = _parse_bool_flag(allow_degraded, False)
+    out: list[tuple[str, str]] = []
+    for cand_name in PRIMARY_EXTERNAL_FALLBACK_ORDER.get(key, ()):
+        ext_cls = EXTERNAL_TRANSPORT_BY_NAME.get(cand_name)
+        if ext_cls is None:
+            continue
+        cfg = ext_cls.resolve_config()
+        if cfg is None:
+            continue
+        for slug in (getattr(cfg, "models", ()) or ()):
+            if not slug or (not allow_deg and is_degraded_trading_model(slug)):
+                continue
+            model_id = str(ext_cls.format_model_id(slug) or "")
+            if not model_id or model_id.lower() in tried:
+                continue
+            ready, _ = _is_external_transport_ready(
+                ext_cls, explicit_slug=slug, allow_degraded=allow_degraded, quota_snapshot=quota_snapshot
+            )
+            if not ready:
+                continue
+            out.append((ext_cls.name, model_id))
+            tried.add(model_id.lower())
+            break
+    return out
+
+
 def resolve_secondary_external_fallback(
     failed_transport: str,
     *,
@@ -380,21 +425,10 @@ def resolve_secondary_external_fallback(
     quota_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> tuple[str, str]:
     """Return ``(transport_name, formatted_model_id)`` for the first healthy secondary external fallback."""
-    key = failed_transport.strip().lower() if isinstance(failed_transport, str) else ""
-    for cand_name in PRIMARY_EXTERNAL_FALLBACK_ORDER.get(key, ()):
-        ext_cls = EXTERNAL_TRANSPORT_BY_NAME.get(cand_name)
-        if ext_cls is None:
-            continue
-        model_id = _resolve_transport_model(
-            ext_cls,
-            ext_cls.resolve_config(),
-            allow_degraded=allow_degraded,
-            check_health=True,
-            quota_snapshot=quota_snapshot,
-        )
-        if model_id:
-            return ext_cls.name, model_id
-    return "", ""
+    chain = resolve_secondary_external_fallback_chain(
+        failed_transport, allow_degraded=allow_degraded, quota_snapshot=quota_snapshot
+    )
+    return chain[0] if chain else ("", "")
 
 
 def resolve_qwen_cli_primary_model(

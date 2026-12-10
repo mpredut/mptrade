@@ -1,6 +1,7 @@
 """Unified multi-transport LLM client (Qwen CLI, Claude Code, Antigravity CLI, OpenAI-compat REST)."""
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import logging
 import os
@@ -51,7 +52,7 @@ from intelligence.sentiment.llm_quota_router import (
     canonical_rest_model,
     is_degraded_trading_model,
     resolve_configured_openai_compat_model,
-    resolve_secondary_external_fallback,
+    resolve_secondary_external_fallback_chain,
     resolve_topic_execution_route,
     resolve_transport_extreme_model,
     derive_xhigh_model_from_high,
@@ -1261,6 +1262,11 @@ class LlmClient(LlmQuotaRouterMixin):
         cfg = transport_cls.filter_models(cfg, explicit_slug=exp_slug, is_degraded=is_degraded_trading_model)
         if cfg is None:
             return None
+        if exp_slug and transport_cls.restrict_explicit_to_single_model:
+            # An explicitly requested model is attempted alone; sibling and cross-transport fallback
+            # ordering is owned by the router chain (resolve_secondary_external_fallback_chain), so a
+            # same-subscription sibling never burns quota before the cross-account rescue gets a turn.
+            cfg = dataclasses.replace(cfg, models=(exp_slug,))
 
         ro_tools = bool(allow_readonly_tools and transport_cls.supports_readonly_tools)
         exec_cwd = (
@@ -1724,9 +1730,11 @@ class LlmClient(LlmQuotaRouterMixin):
             return ""
 
         tried_external: set[str] = set()
+        tried_ext_models: set[str] = set()
         ext_transport, ext_slug, is_explicit_ext = parse_model_transport(selected_model)
         if is_explicit_ext:
             tried_external.add(ext_transport)
+            tried_ext_models.add(selected_model.strip().lower())
             direct_out: Optional[str] = None
             if can_run_external.get(ext_transport, False):
                 direct_out = self._query_external_transport_topic(
@@ -1748,18 +1756,16 @@ class LlmClient(LlmQuotaRouterMixin):
             if not allow_cli_fallback:
                 return _finalize(None)
             fallback_state["used"] = True
-            sec_transport, sec_model = (
-                ("", "")
+            sec_chain = (
+                []
                 if include_repo_rules
-                else resolve_secondary_external_fallback(ext_transport)
+                else resolve_secondary_external_fallback_chain(ext_transport, tried_models=tried_ext_models)
             )
-            if (
-                sec_transport
-                and sec_model
-                and sec_transport not in tried_external
-                and can_run_external.get(sec_transport, False)
-            ):
+            for sec_transport, sec_model in sec_chain:
+                if not can_run_external.get(sec_transport, False):
+                    continue
                 tried_external.add(sec_transport)
+                tried_ext_models.add(sec_model.strip().lower())
                 sec_cls = EXTERNAL_TRANSPORT_BY_NAME.get(sec_transport)
                 _, sec_slug = sec_cls.strip_prefix(sec_model) if sec_cls is not None else (False, "")
                 if sec_out := self._query_external_transport_topic(

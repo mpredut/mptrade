@@ -390,7 +390,7 @@ def test_topic_override_external_transport_always_falls_back_on_exhaustion(dual_
     out3 = client3.query_text("crypto prompt claude override fails", topic_key="auto_cryptotrade_executor")
     assert out3 == '{"ok":"qwen"}'
     assert client3.last_model_used == "qwen_cli:qwen4-max"
-    assert len(calls3["claude"]) == 2  # sonnet + opus in dual_transport_env
+    assert len(calls3["claude"]) == 1  # only the override model (sonnet); auth failure gates the transport
     assert len(calls3["qwen"]) == 1
     assert calls3["agy"] == []
 
@@ -665,7 +665,9 @@ def test_claude_code_primary_opus_regular_fable_extreme_and_fallback_chain(dual_
     rec.synthesize_and_diagnose(sensors, logs, topic_key="auto_sharetrade_executor", escalate_high_effort=False, extreme_escalation=True)
     assert captured[-1] == ("auto_sharetrade_executor", "claude_code:claude-fable-5-2", True, True)
 
-    # 4. End-to-end extreme failure cascade: claude-fable-5-2 -> opus -> sonnet -> qwen_cli -> agy (gemini-4-neon-xhigh)
+    # 4. End-to-end extreme failure cascade: fable alone -> qwen_cli -> agy (gemini-4-neon-xhigh).
+    #    The explicit extreme model is attempted alone; a claude auth failure gates the whole
+    #    transport, so no same-subscription sibling is retried before the cross-account qwen rescue.
     client, calls, _ = _wire_client(monkeypatch, qwen="fail", claude="fail", agy="ok")
     out = client.query_text(
         "extreme catalyst prompt",
@@ -678,7 +680,7 @@ def test_claude_code_primary_opus_regular_fable_extreme_and_fallback_chain(dual_
     )
     assert out == '{"ok":"agy"}'
     claude_models = [argv[argv.index("--model") + 1] for argv in calls["claude"]]
-    assert claude_models == ["claude-fable-5-2", "opus", "sonnet"]
+    assert claude_models == ["claude-fable-5-2"]
     assert len(calls["qwen"]) == 1
     assert calls["agy"] == ["gemini-4-neon-xhigh"]
 
@@ -1336,6 +1338,56 @@ def test_all_models_exhausted_gates_transport_and_steps_to_qwen(dual_transport_e
     assert resolve_claude_code_fallback_model() == ""
     assert resolve_secondary_external_fallback("claude_code") == ("qwen_cli", "qwen_cli:qwen4-max")
     assert LlmClient.external_transport_failure_active("qwen_cli", now_ts=now + 60.0) is False
+
+
+def test_qwen_rescue_precedes_same_subscription_sonnet(dual_transport_env, monkeypatch):
+    """opus quota failure -> cross-account qwen rescue BEFORE the same-subscription sonnet sibling."""
+    monkeypatch.setenv("CLAUDE_CODE_MODELS", "opus,sonnet")
+    calls = {"claude": [], "qwen": []}
+    behavior = {"qwen": "ok"}
+
+    def _fake_run(argv, **kw):
+        prog = os.path.basename(str(argv[0]))
+        model = argv[argv.index("--model") + 1] if "--model" in argv else ""
+        if prog == "claude":
+            calls["claude"].append(model)
+            if model == "opus":
+                return subprocess.CompletedProcess(argv, 0, json.dumps({
+                    "type": "result", "is_error": True,
+                    "error": {"message": "usage limit reached. Resets in 4 hours."},
+                }), "")
+            return subprocess.CompletedProcess(argv, 0, json.dumps({
+                "type": "result", "is_error": False, "result": '{"ok":"claude-sonnet"}',
+            }), "")
+        if prog == "qwen":
+            calls["qwen"].append(model)
+            if behavior["qwen"] != "ok":
+                return subprocess.CompletedProcess(argv, 0, json.dumps([
+                    {"type": "result", "is_error": True, "error": {"message": "session_changed"}},
+                ]), "")
+            return subprocess.CompletedProcess(argv, 0, json.dumps([
+                {"type": "result", "is_error": False, "result": '{"ok":"qwen"}'},
+            ]), "")
+        raise AssertionError(f"Unexpected subprocess command: {argv}")
+
+    monkeypatch.setattr(gc_mod.subprocess, "run", _fake_run)
+    client = LlmClient(cli_path="/bin/sh", model="gemini-4-neon-medium", fallback_models=("gemini-4-neon-medium",))
+    client._explicit_model = False
+
+    # opus hits its quota -> qwen (separate account) rescues before sonnet is ever tried.
+    out = client.query_text("p1", model="claude_code:opus", topic_key="auto_cryptotrade_executor", allow_cli_fallback=True)
+    assert out == '{"ok":"qwen"}'
+    assert calls["claude"] == ["opus"]
+    assert len(calls["qwen"]) == 1
+
+    # qwen also down -> the chain revisits claude_code for its next untried model (sonnet).
+    behavior["qwen"] = "fail"
+    calls["claude"].clear()
+    calls["qwen"].clear()
+    out2 = client.query_text("p2", model="claude_code:opus", topic_key="auto_cryptotrade_executor", allow_cli_fallback=True)
+    assert out2 == '{"ok":"claude-sonnet"}'
+    assert calls["claude"] == ["opus", "sonnet"]
+    assert len(calls["qwen"]) == 1
 
 
 def test_quota_refresh_preserves_external_model_exhaustion_after_agy_topup(dual_transport_env, tmp_path, monkeypatch):

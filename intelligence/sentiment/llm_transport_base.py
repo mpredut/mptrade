@@ -257,6 +257,11 @@ class LlmTransportBase(ABC):
     prefix: str = ""
     is_external: bool = True
     supports_readonly_tools: bool = False
+    # When True, an explicitly requested model is attempted alone and sibling fallback is deferred
+    # to the router's cross-transport chain (so a same-subscription sibling never burns quota before
+    # the cross-account rescue). Transports whose configured models are same-account effort variants
+    # (e.g. qwen) keep intra-transport sibling fallback and leave this False.
+    restrict_explicit_to_single_model: bool = False
     auth_failure_tokens: tuple[str, ...] = ()
     model_unavailable_tokens: tuple[str, ...] = ()
     quota_exhausted_tokens: tuple[str, ...] = ()

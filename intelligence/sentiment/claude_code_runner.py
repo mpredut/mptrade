@@ -163,6 +163,7 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
     prefix: str = CLAUDE_CODE_MODEL_PREFIX
     is_external: bool = True
     supports_readonly_tools: bool = True
+    restrict_explicit_to_single_model: bool = True
     env_prefix: str = "CLAUDE_CODE"
     transport_label: str = "Claude Code"
     auth_failure_tokens: tuple[str, ...] = CLAUDE_CODE_AUTH_FAILURE_TOKENS
