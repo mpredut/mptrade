@@ -1878,7 +1878,12 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
     assert agy_topics.get_topic_slow_rotation_count("auto_sharetrade_executor", registry_path=reg_path) == 2
     q_after_fb = json.loads((tmp_path / "llm_quota_status.json").read_text(encoding="utf-8"))
     assert "gemini-4-neon-high" in (q_after_fb.get("latency_demoted_models") or {})
-    assert any("gemini-4-neon-high -> gemini-4-neon-medium" in t for t, _, _ in sent_alerts)
+    # The latency step-down demotes the fixture primary to the live configured default medium; derive the
+    # fallback name from config so the assertion survives the self-heal's model-family rotation.
+    from botcore import load_key_value_conf
+    _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _fb_med = load_key_value_conf(_repo_root, root_dir=_repo_root).get("llm_default_model")
+    assert any(f"gemini-4-neon-high -> {_fb_med}" in t for t, _, _ in sent_alerts)
 
     # Also verify all-candidates hard timeout on fresh thread (cid=None) increments slow rotation counter
     (tmp_path / "llm_topic_threads.json").write_text(

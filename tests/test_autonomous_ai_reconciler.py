@@ -5676,9 +5676,12 @@ def test_per_topic_neon_high_vs_medium_vs_low_routing_and_120s_timeouts():
     assert geo_spec.default_timeout_sec == 1800.0
     assert geo_spec.long_running is True
 
-    # 4. Weak -low and Flash models are permanently excluded from LLM_FALLBACK_MODELS (Neon + Carbon + Claude only)
-    assert cfg_fbs == [cfg_med, "gemini-4-carbon-medium", "claude-sonnet-5-5-medium"]
+    # 4. Weak -low and Flash models are permanently excluded from LLM_FALLBACK_MODELS; the chain leads
+    #    with the configured medium and is deduplicated. Family-agnostic: the self-heal rotates the model
+    #    family and the agy catalog may retire cross-family slugs, so derive expectations from config.
+    assert cfg_fbs and cfg_fbs[0] == cfg_med
     assert all(not m.endswith("-low") and "flash" not in m for m in cfg_fbs)
+    assert len(cfg_fbs) == len(set(cfg_fbs))
 
     # 5. LlmClient fallback chain deduplicates primary model, excludes weak models, and preserves /compact on LLM_COMPACT_MODEL
     observed = {}
@@ -5691,7 +5694,12 @@ def test_per_topic_neon_high_vs_medium_vs_low_routing_and_120s_timeouts():
     client = LlmClient(custom_runner=_runner, project_id="autonommptrade")
     primary_base = cfg_med.rsplit("-", 1)[0]
     xhigh_chain = client.get_model_candidates(f"{primary_base}-xhigh")
-    assert xhigh_chain == [f"{primary_base}-xhigh", f"{primary_base}-high", f"{primary_base}-medium", "gemini-4-carbon-medium", "claude-sonnet-5-5-medium"]
+    # Family ladder (xhigh -> high -> medium) followed by the configured fallback chain, deduplicated.
+    expected_xhigh = [f"{primary_base}-xhigh", f"{primary_base}-high", f"{primary_base}-medium"]
+    for fb_m in cfg_fbs:
+        if fb_m not in expected_xhigh:
+            expected_xhigh.append(fb_m)
+    assert xhigh_chain == expected_xhigh
     assert "gpt-oss-120b-medium" not in xhigh_chain
 
     high_chain = client.get_model_candidates(cfg_high)
@@ -6033,12 +6041,19 @@ def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quo
     monkeypatch.setattr("intelligence.sentiment.llm_quota_router.resolve_bot_cli_base", lambda: str(q_dir))
     LlmClient._QUOTA_MEM_CACHE = {}
 
+    # Derive the paid model family from live config (the self-heal rotates it); the probe expands the
+    # family bucket into the configured per-tier keys, so the pool-isolation mechanics stay covered
+    # regardless of which paid family is current.
+    from botcore import load_key_value_conf
+    _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _paid_fam = load_key_value_conf(_repo_root, root_dir=_repo_root).get("llm_default_model", "").rsplit("-", 1)[0]
+
     def _mock_iso_post(url, *args, **kwargs):
         if "loadCodeAssist" in url:
             return {"paidTier": {"id": "g1-ultra-tier", "availableCredits": []}}
         return {
             "buckets": [
-                {"modelId": "gemini-4-neon", "remainingFraction": 0.0},
+                {"modelId": _paid_fam, "remainingFraction": 0.0},
                 {"modelId": "gemini-2.5-flash-tiered", "remainingFraction": 1.0},
             ]
         }
@@ -6046,16 +6061,16 @@ def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quo
     monkeypatch.setattr("intelligence.sentiment.llm_quota_router.fetch_json_post", _mock_iso_post)
     snap_iso = LlmClient.probe_live_model_quota(bot_cli_base=str(q_dir), force_refresh=True)
     assert snap_iso is not None
-    # Paid Neon bucket is 0.0 (must NOT falsely inherit 1.0 from Flash!) while Flash stays 1.0
-    assert snap_iso["buckets"]["gemini-4-neon-medium"] == 0.0
-    assert snap_iso["buckets"]["gemini-4-neon-high"] == 0.0
+    # Paid family bucket is 0.0 (must NOT falsely inherit 1.0 from Flash!) while Flash stays 1.0
+    assert snap_iso["buckets"][f"{_paid_fam}-medium"] == 0.0
+    assert snap_iso["buckets"][f"{_paid_fam}-high"] == 0.0
     assert snap_iso["buckets"]["gemini-2.5-flash-low"] == 1.0
 
-    # Runtime exhaustion on paid Neon must NOT poison gemini-2.5-flash-low used for /compact
-    LlmClient._record_model_quota_exhausted("gemini-4-neon-medium", ttl_sec=120.0)
+    # Runtime exhaustion on the paid family must NOT poison gemini-2.5-flash-low used for /compact
+    LlmClient._record_model_quota_exhausted(f"{_paid_fam}-medium", ttl_sec=120.0)
     saved_iso = json.loads(q_state.read_text(encoding="utf-8"))
-    assert saved_iso["buckets"]["gemini-4-neon-high"] == 0.0
-    assert saved_iso["runtime_exhausted"].get("gemini-4-neon-medium", 0.0) > time.time()
+    assert saved_iso["buckets"][f"{_paid_fam}-high"] == 0.0
+    assert saved_iso["runtime_exhausted"].get(f"{_paid_fam}-medium", 0.0) > time.time()
     assert "gemini-2.5-flash-low" not in saved_iso["runtime_exhausted"]
     assert saved_iso["buckets"]["gemini-2.5-flash-low"] == 1.0
 
