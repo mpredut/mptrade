@@ -363,3 +363,39 @@ flowchart TD
 4. **Capped Disaster Buffer & Monotonic Floor:** `sl_disaster_buffer_max_pct = 0.15` (15% decimal) caps disaster buffer expansion under extreme volatility spikes. Once armed, the disaster floor operates monotonically and never loosens upward in loss.
 5. **SSOT Volatility Normalization:** `intelligence.internal.state.volatility` standardizes ratio vs percentage conversions across all exit engines, preventing scaling mismatches.
 
+---
+
+## 9. Supervisor Prompt Sanity Invariants (Anti-Phantom NAV Conservation)
+
+[`intelligence/sentiment/evaluators/prompt_invariants_evaluator.py`](file:///home/predut/mptrade/intelligence/sentiment/evaluators/prompt_invariants_evaluator.py) is a pure, zero-I/O validator run before every supervisor LLM call (and in CI via `verify_tools/audit_prompt_invariants.py`). It is **observational**: it logs `[PROMPT_INVARIANT_VIOLATION]` and never blocks or alters an order. One of its cross-cycle checks is `TEMPORAL_NAV_JUMP_CONSERVATION`, an **anti-phantom** guard on the portfolio NAV reported in the prompt.
+
+### What the check protects against
+
+Between two consecutive snapshots the reported NAV must be explainable by mark-to-market on held positions plus confirmed external cashflow:
+
+```
+residual = (cur_nav - prev_nav - confirmed_cashflow_usd) - MTM_held
+MTM_held = sum(0.5 * (prev_qty + cur_qty) * (cur_px - prev_px))   # over tracked positions
+flag if abs(residual) > tol
+```
+
+A large residual with **no** trading activity and **no** external deposit/withdrawal means the prompt is reporting a NAV that does not reconcile to cash + positions — a phantom balance / computation bug. This is the signal we must keep.
+
+### Why manual exchange-app trades produced false positives (owner, 11 Dec 2026)
+
+The operator also places orders manually from the Binance Android app (ledger `owner=manual`, `ORPHAN_ADOPTED`, client ids `and_*`). Those fills move real cash, but the **base leg reconciles outside the AI lot book**, so the prompt's tracked `tradable_positions` can lag the cash leg. Around such a fill the reported NAV can shift by up to the **fill notional** (e.g. a manual HYPE sell of ~$1,023 on 10 Dec produced `residual=+$1,022.98`), even though the unified `nav_history_state.json` series stayed smooth. The previous tolerance bump on `fill_occurred` was a fixed `max($10, 0.5% * prev_nav)` (~$73 at $14.7k NAV) — far below a large manual trade — so genuine trading was repeatedly flagged as phantom (cosmetic `[ERROR]` log noise, 8 hits on 11 Dec, 3 on 9-10 Dec).
+
+### The fix: notional-scaled slack around a real fill (detection preserved)
+
+- [`providers/intent_telemetry.py`](file:///home/predut/mptrade/providers/intent_telemetry.py) `extract_latest_execution_event` (SSOT parser over `recent_orders` + `last_cycle_execution_status`) now returns `(latest_ts, latest_fill_notional_usd)`, the `qty * price` of the confirmed fill leg that set `latest_ts`. `extract_latest_execution_event_ts` is a thin timestamp-only wrapper, so the delta-gate wakeup path is unchanged.
+- The temporal anchor carries `latest_fill_notional_usd`; the conservation tolerance becomes:
+
+```
+tol = max($25, 1.5% * prev_nav)
+    + (max($10, 0.5% * prev_nav, cur_fill_notional) if a new fill occurred else 0)
+```
+
+**Rationale:** a confirmed fill in the interval is a *real* balance movement, so a NAV shift up to its notional is explained trading, not a phantom. The slack is widened **only** when `cur.latest_fill_ts > prev.latest_fill_ts` (a new fill landed between the snapshots) and only up to that fill's notional. Intervals with **no** new fill keep the strict tolerance, and a jump that **exceeds** the fill notional still flags — so the genuine anti-phantom detection is preserved, not removed. We deliberately did **not** delete or blanket-disable the check: silencing it outright would hide real phantom NAV bugs ("nu mai sare in ochi"). The notional proxy is the single latest fill (cycles are ~6 min, manual trades occasional); summing every in-interval fill would over-widen and weaken detection, so it is intentionally bounded.
+
+**Test:** `tests/test_prompt_invariants.py::test_nav_jump_conservation_explains_real_fill_notional` — a $1,000 NAV jump with a confirmed MANUAL fill of $1,000 notional passes; the identical jump with no new fill is still flagged `TEMPORAL_NAV_JUMP_CONSERVATION`.
+

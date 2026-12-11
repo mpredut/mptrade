@@ -936,19 +936,22 @@ def normalize_recent_order_entry_key(
     return normalize_venue_name(raw_ven, default=""), bare_sym
 
 
-def extract_latest_execution_event_ts(
+def extract_latest_execution_event(
     portfolio_summary: Any,
     *,
     include_rejections: bool = False,
     max_ts: Optional[float] = None,
-) -> float:
-    """Single SSOT execution-event timestamp parser across ``recent_orders`` and ``last_cycle_execution_status``.
+) -> tuple[float, float]:
+    """Single SSOT execution-event parser across ``recent_orders`` and ``last_cycle_execution_status``.
+
+    Returns ``(latest_ts, latest_fill_notional_usd)``; the notional is ``qty * price`` of the fill leg
+    that produced ``latest_ts`` (0.0 when that leg carries no qty/price).
 
     - ``include_rejections=False`` (default, e.g. NAV audit): confirmed fills only (``FILLED``, ``PARTIALLY_FILLED``).
     - ``include_rejections=True`` (e.g. delta-gate wakeup): also includes ``REJECTED`` / ``FAILED`` execution events.
     """
     if not isinstance(portfolio_summary, Mapping):
-        return 0.0
+        return 0.0, 0.0
 
     def _bounded(raw_v: Any) -> float:
         ts_v = normalize_epoch_sec(raw_v, default=0.0, allow_iso=True) or 0.0
@@ -956,23 +959,29 @@ def extract_latest_execution_event_ts(
             return 0.0
         return ts_v
 
+    def _notional(leg: Mapping[str, Any]) -> float:
+        qty = safe_pos_float(leg.get("qty"), default=None)
+        px = safe_pos_float(leg.get("price"), default=None)
+        return qty * px if qty is not None and px is not None else 0.0
+
     latest = 0.0
+    latest_notional = 0.0
     recent_orders = portfolio_summary.get("recent_orders")
     if isinstance(recent_orders, Mapping):
         for oinfo in recent_orders.values():
             if not isinstance(oinfo, Mapping):
                 continue
-            for cand in (
-                oinfo.get("ts_ms"),
-                oinfo.get("ts"),
-                (oinfo.get("last_buy") or {}).get("ts_ms") if isinstance(oinfo.get("last_buy"), Mapping) else None,
-                (oinfo.get("last_buy") or {}).get("ts") if isinstance(oinfo.get("last_buy"), Mapping) else None,
-                (oinfo.get("last_sell") or {}).get("ts_ms") if isinstance(oinfo.get("last_sell"), Mapping) else None,
-                (oinfo.get("last_sell") or {}).get("ts") if isinstance(oinfo.get("last_sell"), Mapping) else None,
-            ):
-                ts_v = _bounded(cand)
-                if ts_v > latest:
-                    latest = ts_v
+            for cand in (oinfo.get("ts_ms"), oinfo.get("ts")):
+                if (ts_v := _bounded(cand)) > latest:
+                    latest, latest_notional = ts_v, 0.0
+            for leg_key in ("last_buy", "last_sell"):
+                leg = oinfo.get(leg_key)
+                if not isinstance(leg, Mapping):
+                    continue
+                leg_notional = _notional(leg)
+                for cand in (leg.get("ts_ms"), leg.get("ts")):
+                    if (ts_v := _bounded(cand)) > latest:
+                        latest, latest_notional = ts_v, leg_notional
 
     allowed_statuses = WAKEUP_EXEC_EVENT_STATUSES if include_rejections else CONFIRMED_FILL_EXEC_STATUSES
     raw_lces = portfolio_summary.get("last_cycle_execution_status")
@@ -987,14 +996,27 @@ def extract_latest_execution_event_ts(
         st_u = str(item.get("status") or item.get("venue_status") or "").strip().upper()
         if st_u not in allowed_statuses:
             continue
+        item_notional = _notional(item)
         for tk in EXEC_EVENT_TS_KEYS:
             if item.get(tk) is not None:
                 ts_v = _bounded(item.get(tk))
                 if ts_v > 0.0:
                     if ts_v > latest:
-                        latest = ts_v
+                        latest, latest_notional = ts_v, item_notional
                     break
-    return latest
+    return latest, latest_notional
+
+
+def extract_latest_execution_event_ts(
+    portfolio_summary: Any,
+    *,
+    include_rejections: bool = False,
+    max_ts: Optional[float] = None,
+) -> float:
+    """Timestamp-only wrapper over :func:`extract_latest_execution_event` (see it for semantics)."""
+    return extract_latest_execution_event(
+        portfolio_summary, include_rejections=include_rejections, max_ts=max_ts
+    )[0]
 
 
 def evaluate_trade_plan_status(
@@ -1663,6 +1685,7 @@ __all__ = [
     "evaluate_trade_plan_path_status",
     "evaluate_trade_plan_status",
     "extract_frozen_trade_plan_status",
+    "extract_latest_execution_event",
     "extract_latest_execution_event_ts",
     "match_open_order_resting_plan",
     "normalize_recent_order_entry_key",

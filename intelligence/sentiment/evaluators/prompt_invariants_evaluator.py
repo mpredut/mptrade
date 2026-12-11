@@ -37,7 +37,7 @@ from providers.ai_survival_guard import (
     match_filled_intent_rows_lifo_in_window,
 )
 from providers.intent_state import extract_intent_side
-from providers.intent_telemetry import extract_latest_execution_event_ts
+from providers.intent_telemetry import extract_latest_execution_event
 from providers.order_id_context import OrderKey, make_order_key
 from providers.venue_metadata import ProviderVenueMetadataMixin
 
@@ -1448,7 +1448,9 @@ def extract_temporal_invariant_anchor(snapshot: Any) -> dict[str, Any]:
                 entry["peak_px"] = pk_v
             positions[f"{ven}:{sym}"] = entry
 
-    latest_fill_ts = extract_latest_execution_event_ts(ps, include_rejections=False, max_ts=ts_s if ts_s > 0.0 else None)
+    latest_fill_ts, latest_fill_notional = extract_latest_execution_event(
+        ps, include_rejections=False, max_ts=ts_s if ts_s > 0.0 else None
+    )
 
     out: dict[str, Any] = {
         "ts": round(ts_s, 3),
@@ -1456,6 +1458,8 @@ def extract_temporal_invariant_anchor(snapshot: Any) -> dict[str, Any]:
         "positions": positions,
         "latest_fill_ts": round(latest_fill_ts, 3),
     }
+    if latest_fill_notional > 0.0:
+        out["latest_fill_notional_usd"] = round(latest_fill_notional, 2)
     if nav_usd is not None:
         out["nav_usd"] = round(nav_usd, 2)
     if free_cash_usd is not None:
@@ -1545,8 +1549,13 @@ def audit_consecutive_snapshot_invariants(
         prev_ft = safe_nonneg_float(prev_a.get("latest_fill_ts"), default=0.0) or 0.0
         cur_ft = safe_nonneg_float(cur_a.get("latest_fill_ts"), default=0.0) or 0.0
         fill_occurred = cur_ft > prev_ft + 1.0
+        # A real fill (notably an operator's manual exchange-app order) converts cash<->base outside the
+        # AI lot book, so the prompt position view can lag the cash leg and shift NAV by up to the fill
+        # notional. Widen the slack to that notional so genuine trading is not flagged as a phantom jump;
+        # intervals with no new fill keep the strict tolerance, so unexplained jumps still surface.
+        cur_fill_notional = safe_nonneg_float(cur_a.get("latest_fill_notional_usd"), default=0.0) or 0.0
         tol = max(nav_jump_tol_usd, prev_nav * nav_jump_tol_frac) + (
-            max(10.0, prev_nav * 0.005) if fill_occurred else 0.0
+            max(10.0, prev_nav * 0.005, cur_fill_notional) if fill_occurred else 0.0
         )
         if abs(residual) > tol:
             violations.append(

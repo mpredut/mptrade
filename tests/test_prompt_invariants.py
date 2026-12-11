@@ -2768,6 +2768,69 @@ def test_temporal_peak_px_monotonicity_and_nav_jump_conservation() -> None:
     assert {"TEMPORAL_PEAK_PX_MONOTONICITY", "TEMPORAL_NAV_JUMP_CONSERVATION"}.issubset(bad_codes)
 
 
+def test_nav_jump_conservation_explains_real_fill_notional() -> None:
+    """A confirmed fill (e.g. the operator's manual exchange-app order) explains a NAV jump up to its
+    notional, so real trading is not flagged as phantom; an identical jump with no new fill still is."""
+    t1 = 1_700_000_000.0
+    base_ps = {
+        "portfolio_risk_engine": {
+            "unified_nav_usd": 15000.0,
+            "global_free_cash_usd": 14000.0,
+            "locked_quote_usd": 0.0,
+        },
+        "tradable_positions": [
+            {
+                "venue": "hyperliquid",
+                "symbol": "HYPEUSDC",
+                "free_base": 16.0,
+                "locked_base_qty": 0.0,
+                "price": 62.5,
+                "active_avg_buy_px": 62.0,
+                "trailing_peak": 62.88,
+            },
+        ],
+        "recent_orders": {
+            "HYPEUSDC": {
+                "last_buy": {"ts_ms": int((t1 - 3600) * 1000), "qty": 16.0, "price": 62.5, "actor": "BOT"},
+            },
+        },
+    }
+    snap_t1 = {"evaluated_at_ts": t1, "asset_scope": "crypto", "portfolio_summary": base_ps}
+    anchor_t1 = extract_temporal_invariant_anchor(snap_t1)
+    assert anchor_t1["latest_fill_notional_usd"] == 1000.0
+
+    t2 = t1 + 360.0
+    jumped_risk = {
+        **base_ps["portfolio_risk_engine"],
+        "unified_nav_usd": 16000.0,
+        "global_free_cash_usd": 15000.0,
+    }
+    # Manual app SELL confirmed between cycles: +$1,000 cash lands and NAV jumps $1,000 while the
+    # tracked view position is unchanged (the manual base leg reconciles outside the AI lot book).
+    snap_manual = {
+        "evaluated_at_ts": t2,
+        "asset_scope": "crypto",
+        "portfolio_summary": {
+            **base_ps,
+            "portfolio_risk_engine": jumped_risk,
+            "last_cycle_execution_status": [
+                {"status": "FILLED", "side": "SELL", "qty": 16.0, "price": 62.5,
+                 "ts_ms": int((t2 - 60) * 1000), "actor": "MANUAL"},
+            ],
+        },
+    }
+    assert audit_consecutive_snapshot_invariants(anchor_t1, snap_manual) == []
+
+    # Same $1,000 jump with no new fill -> genuinely unexplained phantom, still flagged.
+    snap_phantom = {
+        "evaluated_at_ts": t2,
+        "asset_scope": "crypto",
+        "portfolio_summary": {**base_ps, "portfolio_risk_engine": jumped_risk},
+    }
+    phantom_codes = {v.code for v in audit_consecutive_snapshot_invariants(anchor_t1, snap_phantom)}
+    assert "TEMPORAL_NAV_JUMP_CONSERVATION" in phantom_codes
+
+
 def test_wave5_risk_engine_lifo_max_buy_and_alloc_invariants() -> None:
     """Validate subcycle_lifo_pnl conservation, max_buy caps, SELL-only enforcement, alloc math, and Risk Engine bounds."""
     clean_prompt = (
