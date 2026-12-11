@@ -1081,12 +1081,20 @@ def derive_runtime_portfolio_view(
         if isinstance(cash_val, dict):
             cv_norm, cq_u = normalize_venue_name(cash_val.get("venue")), str(cash_val.get("asset") or "").strip().upper()
             va_c = (cv_norm, cq_u)
-            if va_c in shared_obs_by_va and (c_rec_free := balance_records_by_va.get(va_c)) is not None:
-                cash_val["free"] = round(c_rec_free.runtime_free, 2)
-            if (lq_val := locked_quote_by_vq.get(va_c, 0.0)) > 0.0:
-                cash_val["locked_quote_usd"] = round(lq_val, 2)
-                c_rec = balance_records_by_va.get(va_c) or BalanceSnapshotRecord(free_raw=0.0, total_locked=lq_val)
-                if pers_cash_fields := c_rec.to_persisted_cash_fields(
+            c_rec = balance_records_by_va.get(va_c)
+            if va_c in shared_obs_by_va and c_rec is not None:
+                cash_val["free"] = round(c_rec.runtime_free, 2)
+            lq_val = locked_quote_by_vq.get(va_c, 0.0)
+            # Venue-reflected locks also cover orders on instruments outside the tradable registry (e.g. manual
+            # buys on an unregistered coin); locked_quote_by_vq alone misses them, so free cash would drop while
+            # locked stays flat and Unified NAV would jump falsely. max() keeps runtime_free + locked conserved.
+            full_lq = lq_val
+            if c_rec is not None and c_rec.reflected_locked is not None:
+                full_lq = max(lq_val, c_rec.reflected_locked + c_rec.synthetic_deduct)
+            if full_lq > 1e-6:
+                cash_val["locked_quote_usd"] = round(full_lq, 2)
+                c_rec_persist = c_rec or BalanceSnapshotRecord(free_raw=0.0, total_locked=lq_val)
+                if pers_cash_fields := c_rec_persist.to_persisted_cash_fields(
                     decimals=2,
                     quote_locked=lq_val,
                     pre_quote_locked=pre_bal_locked_quote_by_vq.get(va_c, 0.0),

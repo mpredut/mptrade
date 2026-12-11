@@ -162,7 +162,7 @@ from providers.ai_survival_guard import (
     evaluate_ai_calibration_feedback,
     evaluate_ai_decision_scorecard,
 )
-from providers.nav_history_store import load_and_evaluate_nav_drawdown
+from providers.nav_history_store import load_and_evaluate_nav_drawdown, load_live_nav_point
 from providers.intent_telemetry import (
     build_last_cycle_execution_status,
     summarize_active_ai_trade_plans,
@@ -1933,6 +1933,11 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                     ob_stale_sec=ob_stale_sec_ssot,
                     tradable_positions=snapshot.portfolio_summary.get("tradable_positions"),
                 )
+            if workspace_dir:
+                # Canonical whole-account NAV (balance-cache SSOT, same source as nav_history) so the prompt's
+                # Unified NAV counts manual holdings / fee reserves on instruments outside the tradable registry.
+                if bal_nav_pt := load_live_nav_point(workspace_dir, now_ts=now_ts, scope=scope):
+                    snapshot.portfolio_summary["balance_account_nav"] = bal_nav_pt
             if risk_eng := compute_enterprise_portfolio_risk_metrics(
                 snapshot.portfolio_summary, snapshot.prices_and_trends, snapshot.microstructure
             ):
@@ -1941,7 +1946,12 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                         live_nav_pt: Optional[Dict[str, Any]] = None
                         if (live_nav_u := safe_pos_float(risk_eng.get("unified_nav_usd"), default=None)) is not None:
                             live_venues = dict(risk_eng.get("venue_nav_breakdown_usd") or {})
-                            if str(scope or "all").strip().lower() not in ("equities", "equity"):
+                            # When the risk engine adopted the whole-account balance NAV it already values fee
+                            # reserves (e.g. BNB); adding them again would double-count. Only augment the
+                            # instrument-only view (partial/stale balance cache fell back to the runtime NAV).
+                            bal_nav_pt = snapshot.portfolio_summary.get("balance_account_nav") or {}
+                            full_nav_used = bool(bal_nav_pt) and risk_eng.get("unified_nav_usd") == bal_nav_pt.get("nav_usd")
+                            if str(scope or "all").strip().lower() not in ("equities", "equity") and not full_nav_used:
                                 t_pos_list = snapshot.portfolio_summary.get("tradable_positions") or ()
                                 for fee_venue, ps_key, asset_k, _, _ in _VENUE_FEE_RESERVE_SPECS:
                                     res_u = safe_pos_float(snapshot.portfolio_summary.get(ps_key), default=None)

@@ -6880,7 +6880,8 @@ def test_cycle13_reprice_balance_no_double_subtract_equity_ob_depth_sre_bypass_a
         now_ts=now_s,
     )
     assert vcash_r["binance:USDC"]["free"] == pytest.approx(5143.79, abs=0.02)
-    assert vcash_r["binance:USDC"]["locked_quote_usd"] == pytest.approx(1004.63, abs=0.02)
+    # Venue-reflected lock (1004.66) is authoritative over the open-orders notional (1004.63, 0.03 rounding).
+    assert vcash_r["binance:USDC"]["locked_quote_usd"] == pytest.approx(1004.66, abs=0.02)
     assert tpos_r[0]["free_quote"] == pytest.approx(5143.79, abs=0.02)
 
     # C13.1b: Genuine brand-new order (+$500) placed after bal_ts STILL deducts exact incremental +$500!
@@ -7509,8 +7510,79 @@ def test_free_balance_ssot_refactor_atomic_locked_xstock_reconcile_and_t212_repr
         now_ts=now_s,
     )
     assert vcash_live["binance:USDC"]["free"] == pytest.approx(5143.79, abs=0.02)
-    assert vcash_live["binance:USDC"]["locked_quote_usd"] == pytest.approx(1004.63, abs=0.02)
+    # Venue-reflected lock (1004.66) is authoritative over the open-orders notional (1004.63, 0.03 rounding):
+    # runtime_free(5143.79) + locked must equal free_raw + venue_reflected_locked = 6148.45 exactly.
+    assert vcash_live["binance:USDC"]["locked_quote_usd"] == pytest.approx(1004.66, abs=0.02)
     assert tpos_live[0]["free_quote"] == pytest.approx(5143.79, abs=0.02)
+
+
+def test_unregistered_manual_order_lock_conserved_in_runtime_cash(tmp_path):
+    """A manual BUY on a coin outside the tradable registry locks venue quote cash that locked_quote_by_vq
+    (open-orders notional) cannot see. The runtime cash view must report the venue-reflected lock so
+    free + locked stays conserved and Unified NAV does not jump falsely (TEMPORAL_NAV_JUMP_CONSERVATION)."""
+    from types import SimpleNamespace
+    from intelligence.sentiment.collectors.portfolio_collector import TradablePositionsAndOrdersCollector
+
+    now_s = 1_795_605_000.0
+    # Venue holds 1000 free USDC + 500 locked in a manual DOGE BUY (DOGE is not a registered instrument),
+    # so the tradable BTCUSDC open-orders list is empty and locked_quote_by_vq would report zero.
+    live_prov = SimpleNamespace(
+        free_and_locked_balance=lambda a: (1000.0, 500.0) if a == "USDC" else (0.0, 0.0),
+        free_balance=lambda a: 1000.0 if a == "USDC" else 0.0,
+    )
+    live_inst = SimpleNamespace(
+        symbol="BTCUSDC", provider_name="binance", base="BTC", quote="USDC",
+        _provider=live_prov, params={}, open_orders=lambda: [],
+    )
+    cdb = tmp_path / "unreg_cdb"
+    (cdb / "state").mkdir(parents=True)
+    _, _, vcash, _ = TradablePositionsAndOrdersCollector(start_sync=False).collect(
+        str(cdb),
+        inst_map={"BTCUSDC": live_inst},
+        prices_and_trends={"BTCUSDC": {"price": 50000.0}},
+        allow_network=True,
+        persist=False,
+        now_ts=now_s,
+    )
+    cash = vcash["binance:USDC"]
+    assert cash["free"] == pytest.approx(1000.0, abs=0.02)
+    assert cash["locked_quote_usd"] == pytest.approx(500.0, abs=0.02)
+    # Conservation: runtime_free + locked == free_raw + venue_reflected_locked = 1500.
+    assert cash["free"] + cash["locked_quote_usd"] == pytest.approx(1500.0, abs=0.02)
+
+
+def test_risk_engine_unified_nav_adopts_whole_account_balance_nav():
+    """Unified NAV must count manual holdings on unregistered instruments via the balance-cache SSOT point
+    (the fill side of the manual-trade artifact), and reject a partial/stale balance cache that would
+    understate the tradable view. NAV conservation (nav == invested + free + locked) must hold."""
+    from intelligence.sentiment.evaluators.tca_risk_evaluator import compute_enterprise_portfolio_risk_metrics
+
+    ps = {
+        "tradable_positions": [
+            {"venue": "binance", "symbol": "BTCUSDC", "free_base": 0.1, "price": 50000.0, "value_usd": 5000.0},
+        ],
+        "venue_quote_cash": {"binance:USDC": {"venue": "binance", "asset": "USDC", "free": 5000.0}},
+    }
+    pt = {"BTCUSDC": {"price": 50000.0}}
+    # Instrument-only view: BTC 5000 + free 5000 = 10000; a manual HYPE holding on Binance is invisible.
+    base = compute_enterprise_portfolio_risk_metrics(ps, pt, {})
+    assert base["unified_nav_usd"] == pytest.approx(10000.0, abs=0.5)
+
+    # Whole-account point adds the manual HYPE holding (16.2 * ~61 = 984): invested 5984, nav 10984.
+    ps_full = dict(ps)
+    ps_full["balance_account_nav"] = {"nav_usd": 10984.0, "invested_usd": 5984.0, "venues_usd": {"binance": 10984.0}}
+    full = compute_enterprise_portfolio_risk_metrics(ps_full, pt, {})
+    assert full["unified_nav_usd"] == pytest.approx(10984.0, abs=0.5)
+    assert full["invested_exposure_usd"] == pytest.approx(5984.0, abs=0.5)
+    assert full["unified_nav_usd"] == pytest.approx(
+        full["invested_exposure_usd"] + full["global_free_cash_usd"] + full["locked_quote_usd"], abs=0.5
+    )
+
+    # Partial/stale balance cache (only BNB 108) must be rejected, not collapse NAV below the tradable view.
+    ps_partial = dict(ps)
+    ps_partial["balance_account_nav"] = {"nav_usd": 108.0, "invested_usd": 108.0, "venues_usd": {"binance": 108.0}}
+    partial = compute_enterprise_portfolio_risk_metrics(ps_partial, pt, {})
+    assert partial["unified_nav_usd"] == pytest.approx(10000.0, abs=0.5)
 
 
 def test_post_7fc3348e_edge_case_hardening(tmp_path):

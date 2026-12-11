@@ -493,6 +493,20 @@ class EnterprisePortfolioRiskEvaluator(TcaRiskEvaluatorBase):
         total_quote_reserve_usd = safe_nonneg_float(nav.get("total_quote_reserve_usd"), default=0.0) or 0.0
         unified_nav = safe_nonneg_float(nav.get("portfolio_total_usd"), default=0.0) or 0.0
 
+        # Unified NAV must reflect the whole venue account (balance-cache SSOT, the same source nav_history
+        # records), not just the tradable registry: manual holdings and fee reserves on unregistered
+        # instruments are real capital. Cash stays on the runtime view so the rendered per-venue cash sums
+        # match global_free_cash_usd / locked_quote_usd exactly; beta/VaR below stay on the tradable universe.
+        bal_nav = portfolio_summary.get("balance_account_nav") if isinstance(portfolio_summary.get("balance_account_nav"), dict) else {}
+        bal_nav_u = safe_nonneg_float(bal_nav.get("nav_usd"), default=0.0)
+        # The whole account is a superset of the tradable registry, so its NAV can only add capital. Require
+        # bal_nav >= the instrument view to reject a partial/stale balance cache instead of understating NAV.
+        if bal_nav_u > 0.0 and bal_nav_u >= unified_nav:
+            unified_nav = bal_nav_u
+            invested_usd = safe_nonneg_float(bal_nav.get("invested_usd"), default=0.0)
+            if isinstance(bal_nav.get("venues_usd"), dict) and bal_nav["venues_usd"]:
+                venue_nav = bal_nav["venues_usd"]
+
         pos_exposures: List[Tuple[str, bool, float, float, float, float, bool]] = []
         mb_snap = portfolio_summary.get("macro_benchmarks") if isinstance(portfolio_summary.get("macro_benchmarks"), dict) else {}
         mb_items = mb_snap.get("items") if isinstance(mb_snap.get("items"), dict) else mb_snap
