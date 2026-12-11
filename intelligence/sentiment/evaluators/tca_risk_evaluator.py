@@ -494,23 +494,28 @@ class EnterprisePortfolioRiskEvaluator(TcaRiskEvaluatorBase):
         unified_nav = safe_nonneg_float(nav.get("portfolio_total_usd"), default=0.0) or 0.0
 
         # Count manual holdings on instruments outside the tradable registry: the balance-cache SSOT values every
-        # venue asset, so add the per-venue position value the instrument view misses. Cash stays on the runtime
-        # leg (which the prompt renders), keeping NAV == invested + free + locked and the per-venue sums exact;
-        # beta/VaR below stay on the tradable universe. The per-venue clamp >= 0 rejects a partial/stale cache.
+        # venue asset. Add only the unregistered holdings' value per venue, so the tradable leg stays on the runtime
+        # prices the prompt renders and the temporal anchor marks (no cp-vs-runtime price noise), and cash stays
+        # runtime too: NAV == invested + free + locked and per-venue sums hold by construction. Additive-only, so a
+        # partial/stale cache can undercount but never collapse NAV. beta/VaR below stay on the tradable universe.
         bal_nav = portfolio_summary.get("balance_account_nav") if isinstance(portfolio_summary.get("balance_account_nav"), dict) else {}
-        bal_pos = bal_nav.get("venue_pos_usd") if isinstance(bal_nav.get("venue_pos_usd"), dict) else {}
+        unreg_pos = bal_nav.get("unregistered_positions") if isinstance(bal_nav.get("unregistered_positions"), list) else []
+        unreg_by_venue: Dict[str, float] = {}
+        for u_pos in unreg_pos:
+            if not isinstance(u_pos, dict):
+                continue
+            v_u = normalize_venue_name(u_pos.get("venue"))
+            val_u = safe_nonneg_float(u_pos.get("value_usd"), default=0.0) or 0.0
+            if v_u and val_u > 0.01:
+                unreg_by_venue[v_u] = unreg_by_venue.get(v_u, 0.0) + val_u
         unregistered_holdings_usd = 0.0
-        if bal_pos:
-            inst_pos = nav.get("venue_pos_usd") if isinstance(nav.get("venue_pos_usd"), dict) else {}
-            for v_k, bp_v in bal_pos.items():
-                delta = safe_nonneg_float(bp_v, default=0.0) - safe_nonneg_float(inst_pos.get(v_k), default=0.0)
-                if delta > 0.01:
-                    venue_nav[v_k] = round(safe_nonneg_float(venue_nav.get(v_k), default=0.0) + delta, 2)
-                    unregistered_holdings_usd += delta
-            if unregistered_holdings_usd > 0.01:
-                unregistered_holdings_usd = round(unregistered_holdings_usd, 2)
-                invested_usd = round(invested_usd + unregistered_holdings_usd, 2)
-                unified_nav = round(unified_nav + unregistered_holdings_usd, 2)
+        for v_k, val_u in unreg_by_venue.items():
+            venue_nav[v_k] = round(safe_nonneg_float(venue_nav.get(v_k), default=0.0) + val_u, 2)
+            unregistered_holdings_usd += val_u
+        if unregistered_holdings_usd > 0.01:
+            unregistered_holdings_usd = round(unregistered_holdings_usd, 2)
+            invested_usd = round(invested_usd + unregistered_holdings_usd, 2)
+            unified_nav = round(unified_nav + unregistered_holdings_usd, 2)
 
         pos_exposures: List[Tuple[str, bool, float, float, float, float, bool]] = []
         mb_snap = portfolio_summary.get("macro_benchmarks") if isinstance(portfolio_summary.get("macro_benchmarks"), dict) else {}

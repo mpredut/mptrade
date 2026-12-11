@@ -7557,9 +7557,9 @@ def test_unregistered_manual_order_lock_conserved_in_runtime_cash(tmp_path):
 
 
 def test_risk_engine_unified_nav_adopts_whole_account_balance_nav():
-    """Unified NAV must count manual holdings on unregistered instruments via the balance-cache SSOT point
-    (the fill side of the manual-trade artifact), and reject a partial/stale balance cache that would
-    understate the tradable view. NAV conservation (nav == invested + free + locked) must hold."""
+    """Unified NAV must count manual holdings on unregistered instruments via the balance-cache SSOT
+    unregistered_positions value (the fill side of the manual-trade artifact). Additive-only: a partial/stale
+    cache can undercount but never collapse NAV. Conservation (nav == invested + free + locked) must hold."""
     from intelligence.sentiment.evaluators.tca_risk_evaluator import compute_enterprise_portfolio_risk_metrics
 
     ps = {
@@ -7573,10 +7573,12 @@ def test_risk_engine_unified_nav_adopts_whole_account_balance_nav():
     base = compute_enterprise_portfolio_risk_metrics(ps, pt, {})
     assert base["unified_nav_usd"] == pytest.approx(10000.0, abs=0.5)
 
-    # Whole-account venue positions add the manual HYPE holding (16.2 * ~61 = 984) on top of tradable BTC 5000:
-    # binance venue_pos 5984 -> delta 984 folded into invested/nav/venues, cash stays on the runtime leg.
+    # The unregistered manual HYPE holding (16.2 * ~61 = 984) is added on top of tradable BTC 5000 + cash 5000;
+    # the tradable leg stays on runtime prices, cash stays runtime, so conservation holds exactly.
     ps_full = dict(ps)
-    ps_full["balance_account_nav"] = {"venue_pos_usd": {"binance": 5984.0}}
+    ps_full["balance_account_nav"] = {"unregistered_positions": [
+        {"venue": "binance", "symbol": "HYPEUSD", "qty": 16.2, "value_usd": 984.0},
+    ]}
     full = compute_enterprise_portfolio_risk_metrics(ps_full, pt, {})
     assert full["unified_nav_usd"] == pytest.approx(10984.0, abs=0.5)
     assert full["invested_exposure_usd"] == pytest.approx(5984.0, abs=0.5)
@@ -7586,12 +7588,12 @@ def test_risk_engine_unified_nav_adopts_whole_account_balance_nav():
         full["invested_exposure_usd"] + full["global_free_cash_usd"] + full["locked_quote_usd"], abs=0.5
     )
 
-    # Partial/stale balance cache (binance positions 108 < tradable 5000) must be clamped away, not understate NAV.
-    ps_partial = dict(ps)
-    ps_partial["balance_account_nav"] = {"venue_pos_usd": {"binance": 108.0}}
-    partial = compute_enterprise_portfolio_risk_metrics(ps_partial, pt, {})
-    assert partial["unified_nav_usd"] == pytest.approx(10000.0, abs=0.5)
-    assert "unregistered_holdings_usd" not in partial
+    # No unregistered holdings (empty/stale cache) -> instrument-only NAV unchanged, never collapsed.
+    ps_none = dict(ps)
+    ps_none["balance_account_nav"] = {"unregistered_positions": []}
+    none = compute_enterprise_portfolio_risk_metrics(ps_none, pt, {})
+    assert none["unified_nav_usd"] == pytest.approx(10000.0, abs=0.5)
+    assert "unregistered_holdings_usd" not in none
 
 
 def test_temporal_anchor_explains_unregistered_holding_mtm():
