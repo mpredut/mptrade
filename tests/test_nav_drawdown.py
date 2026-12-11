@@ -534,6 +534,51 @@ def test_macro_snapshot_nav_dd_includes_live_bnb_reserve_parity(tmp_path):
     assert risk_eng["daily_nav_drawdown_pct"] == pytest.approx(0.0, abs=0.02)
 
 
+def test_macro_snapshot_whole_account_nav_reconciles_binance_live_equity_parity(tmp_path):
+    """When the whole-account balance NAV is adopted (manual holdings on unregistered instruments), the prompt's
+    Binance live_reconciled headline must equal the risk engine venues(binance) so Section1.VenueReconciled holds."""
+    from intelligence.macro_sentiment_ssot import TelemetrySensorSnapshot
+    from intelligence.sentiment.collectors.macro_telemetry_collector import MarketAndPortfolioSnapshotOrchestrator
+    from providers.portfolio_state_store import resolve_venue_balance_cache_path
+    from cachepaths import CACHE_CURRENT_PRICE_FILENAME, resolve_cachedb_filepath
+    from state_io import atomic_write_json
+
+    now_s = datetime(2026, 11, 25, 18, 0, 0, tzinfo=timezone.utc).timestamp()
+    cdir = tmp_path / "cachedb"
+    ts_ms = int(now_s * 1000)
+    atomic_write_json(
+        resolve_venue_balance_cache_path(str(cdir), "binance"),
+        {"venue": "binance", "items": {
+            "BTC": {"free": "0.1", "locked": "0.0"},
+            "USDC": {"free": "5000.0", "locked": "0.0"},
+            "HYPE": {"free": "16.2", "locked": "0.0"},  # manual holding, not a registered instrument
+        }},
+    )
+    atomic_write_json(
+        str(resolve_cachedb_filepath(str(cdir / CACHE_CURRENT_PRICE_FILENAME))),
+        {"items": {"BTCUSDC": [[ts_ms, 50000.0]], "HYPEUSDC": [[ts_ms, 61.0]]}},
+    )
+    snap = TelemetrySensorSnapshot(
+        portfolio_summary={
+            "tradable_positions": [
+                {"venue": "binance", "symbol": "BTCUSDC", "free_base": 0.1, "price": 50000.0, "value_usd": 5000.0},
+            ],
+            "venue_quote_cash": {"binance:USDC": {"venue": "binance", "asset": "USDC", "free": 5000.0}},
+        },
+        prices_and_trends={"BTCUSDC": {"price": 50000.0, "vol_1h_pct": 1.0}},
+    )
+    MarketAndPortfolioSnapshotOrchestrator._apply_macro_scope_and_risk_overlays(
+        snap, scope="crypto", now_ts=now_s, inst_by_sym={}, t212_cycles=None, workspace_dir=str(tmp_path),
+    )
+    ps = snap.portfolio_summary
+    risk_eng = ps["portfolio_risk_engine"]
+    whole_nav = 5000.0 + 5000.0 + round(16.2 * 61.0, 2)  # BTC + USDC + unregistered manual HYPE
+    assert risk_eng["unified_nav_usd"] == pytest.approx(whole_nav, abs=0.5)
+    # Section1.VenueReconciled parity: live_reconciled headline == venues(binance).
+    assert ps["live_binance_equity_usdc"] == pytest.approx(risk_eng["venue_nav_breakdown_usd"]["binance"], abs=0.10)
+    assert ps["total_value_usdc"] == pytest.approx(risk_eng["venue_nav_breakdown_usd"]["binance"], abs=0.10)
+
+
 def test_nav_drawdown_large_deposit_with_dip_preserves_index_and_guard():
     """Large confirmed deposit + market dip must use start-of-period base so index never collapses to 0."""
     day0 = datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc).timestamp()

@@ -1988,6 +1988,14 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                             risk_eng["daily_nav_return_pct"] = nav_dd["daily_nav_return_pct"]
                     except Exception:
                         pass
+                # When the whole-account balance NAV was adopted, reconcile the prompt's Binance equity headline
+                # to the same venue breakdown so "Total Binance live_reconciled" == venues(binance) (Section1 parity).
+                bal_nav_pt = snapshot.portfolio_summary.get("balance_account_nav") or {}
+                if bal_nav_pt and risk_eng.get("unified_nav_usd") == bal_nav_pt.get("nav_usd"):
+                    vn_bd = risk_eng.get("venue_nav_breakdown_usd") or {}
+                    if isinstance(vn_bd, dict) and safe_pos_float(vn_bd.get("binance"), default=None) is not None:
+                        snapshot.portfolio_summary["live_binance_equity_usdc"] = vn_bd["binance"]
+                        snapshot.portfolio_summary["total_value_usdc"] = vn_bd["binance"]
                 snapshot.portfolio_summary["portfolio_risk_engine"] = risk_eng
 
     @staticmethod

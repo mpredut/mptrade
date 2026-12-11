@@ -2955,7 +2955,10 @@ def _format_portfolio_section(
             tv_extras.append(f"snapshot_age={ps['total_value_usdc_age_min']}m")
         if (live_bn := safe_float(ps.get("live_binance_equity_usdc"), None)) is not None and live_bn > 0.0:
             bnb_res = safe_pos_float(ps.get("binance_bnb_fee_reserve_usdc"), default=None)
-            bnb_sfx = f" [excl. ~${bnb_res:,.2f} BNB fee reserve]" if bnb_res is not None else ""
+            # The reserve is excluded only from the instrument-only reconciled view; the whole-account balance
+            # NAV already includes it (live_reconciled == Total Binance), so the "excl." note would be wrong then.
+            tv_u = safe_float(ps.get("total_value_usdc"), 0.0) or 0.0
+            bnb_sfx = f" [excl. ~${bnb_res:,.2f} BNB fee reserve]" if (bnb_res is not None and live_bn < tv_u) else ""
             tv_extras.append(f"live_reconciled=${live_bn:,.2f} USDC{bnb_sfx}")
         tv_sfx = f" ({', '.join(tv_extras)})" if tv_extras else ""
         lines.append(f"  * Total Binance Portfolio Value: ${safe_float(ps.get('total_value_usdc'), 0.0):,.2f} USDC{tv_sfx}")
