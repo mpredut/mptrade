@@ -2000,6 +2000,10 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                     if isinstance(vn_bd, dict) and safe_pos_float(vn_bd.get("binance"), default=None) is not None:
                         snapshot.portfolio_summary["live_binance_equity_usdc"] = vn_bd["binance"]
                         snapshot.portfolio_summary["total_value_usdc"] = vn_bd["binance"]
+                    # Expose the unregistered holdings (qty+px) so the temporal anchor explains their MTM generally.
+                    unreg_pos = (snapshot.portfolio_summary.get("balance_account_nav") or {}).get("unregistered_positions")
+                    if isinstance(unreg_pos, list) and unreg_pos:
+                        snapshot.portfolio_summary["unregistered_positions"] = unreg_pos
                 snapshot.portfolio_summary["portfolio_risk_engine"] = risk_eng
 
     @staticmethod

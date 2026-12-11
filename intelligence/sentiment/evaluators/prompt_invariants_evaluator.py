@@ -1448,6 +1448,26 @@ def extract_temporal_invariant_anchor(snapshot: Any) -> dict[str, Any]:
                 entry["peak_px"] = pk_v
             positions[f"{ven}:{sym}"] = entry
 
+    # Unregistered/manual holdings (balance-cache SSOT) carry qty+px but no lot avg_cost/peak_px. Include them so
+    # the NAV-jump conservation check explains their mark-to-market for ANY coin without per-instrument config;
+    # the peak-monotonicity check naturally skips them (no avg_cost/peak_px).
+    unreg = ps.get("unregistered_positions")
+    if isinstance(unreg, Sequence) and not isinstance(unreg, (str, bytes)):
+        for pos in unreg:
+            if not isinstance(pos, Mapping):
+                continue
+            ven = normalize_venue_name(pos.get("venue")) or str(pos.get("venue") or "").strip().lower()
+            sym = str(pos.get("symbol") or "").strip().upper()
+            if not (ven and sym):
+                continue
+            key = f"{ven}:{sym}"
+            if key in positions:
+                continue
+            entry_u: dict[str, float] = {"qty": round(safe_nonneg_float(pos.get("qty"), default=0.0) or 0.0, 8)}
+            if (px_u := safe_pos_float(pos.get("px"), default=None)) is not None:
+                entry_u["px"] = px_u
+            positions[key] = entry_u
+
     latest_fill_ts, latest_fill_notional = extract_latest_execution_event(
         ps, include_rejections=False, max_ts=ts_s if ts_s > 0.0 else None
     )

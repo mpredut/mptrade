@@ -7594,6 +7594,39 @@ def test_risk_engine_unified_nav_adopts_whole_account_balance_nav():
     assert "unregistered_holdings_usd" not in partial
 
 
+def test_temporal_anchor_explains_unregistered_holding_mtm():
+    """A manual holding on an unregistered instrument (e.g. HYPE on Binance) must have its mark-to-market explained
+    by the temporal NAV-jump conservation check, for any coin, without per-instrument registration."""
+    from intelligence.sentiment.evaluators.prompt_invariants_evaluator import (
+        extract_temporal_invariant_anchor,
+        audit_consecutive_snapshot_invariants,
+    )
+
+    def snap(hype_px, nav, ts, with_unreg=True):
+        ps = {
+            "tradable_positions": [
+                {"venue": "binance", "symbol": "BTCUSDC", "free_base": 0.1, "price": 50000.0},
+            ],
+            "portfolio_risk_engine": {"unified_nav_usd": nav, "global_free_cash_usd": 5000.0, "locked_quote_usd": 0.0},
+        }
+        if with_unreg:
+            ps["unregistered_positions"] = [{"venue": "binance", "symbol": "HYPEUSDC", "qty": 41.244, "px": hype_px}]
+        return {"ts": ts, "asset_scope": "crypto", "portfolio_summary": ps}
+
+    # HYPE +10% (60 -> 66) on 41.244 units = +247.46 USD NAV, BTC flat. 6-min gap.
+    prev_a = extract_temporal_invariant_anchor(snap(60.0, 12474.64, 1000.0))
+    cur_a = extract_temporal_invariant_anchor(snap(66.0, 12722.10, 1360.0))
+    assert "binance:HYPEUSDC" in cur_a["positions"]
+    viols = audit_consecutive_snapshot_invariants(prev_a, cur_a)
+    assert not any(v.code == "TEMPORAL_NAV_JUMP_CONSERVATION" for v in viols)
+
+    # Control: without the unregistered holding in the anchor the same NAV move is unexplained -> flagged.
+    prev_c = extract_temporal_invariant_anchor(snap(60.0, 12474.64, 1000.0, with_unreg=False))
+    cur_c = extract_temporal_invariant_anchor(snap(66.0, 12722.10, 1360.0, with_unreg=False))
+    viols_c = audit_consecutive_snapshot_invariants(prev_c, cur_c)
+    assert any(v.code == "TEMPORAL_NAV_JUMP_CONSERVATION" for v in viols_c)
+
+
 def test_post_7fc3348e_edge_case_hardening(tmp_path):
     """Regression coverage for the 4 post-7fc3348e audit edge cases:
     1. classify_order_evidence_state: partial fill on OPEN stays PARTIAL (Kraken/HL),

@@ -636,7 +636,8 @@ def compute_venue_nav_breakdown(
 
     venue_pos_usd: dict[str, float] = {}
     grouped_positions_out: list[tuple[str, dict, float]] = []
-    for (v_name, _), grp_list in grouped_pos.items():
+    unregistered_positions_out: list[dict[str, Any]] = []
+    for (v_name, base_k), grp_list in grouped_pos.items():
         free_val_u = 0.0
         locked_by_sym: dict[str, float] = {}
         for idx_g, gp in enumerate(grp_list):
@@ -702,6 +703,19 @@ def compute_venue_nav_breakdown(
         val_u = free_val_u + sum(locked_by_sym.values())
         venue_pos_usd[v_name] = venue_pos_usd.get(v_name, 0.0) + val_u
         grouped_positions_out.append((v_name, grp_list[0], val_u))
+        # Disk-only holdings (no runtime tradable position) are manual/unregistered capital. Expose qty+px so the
+        # temporal anchor can explain their mark-to-market generally, for any coin, without per-instrument config.
+        if (v_name, base_k) not in live_pos_keys:
+            qty_u = sum(
+                (safe_nonneg_float(gp.get("free_base"), 0.0) or 0.0)
+                + (safe_nonneg_float(gp.get("locked_base_qty"), 0.0) or 0.0)
+                for gp in grp_list
+            )
+            sym_u0 = canonical_display_symbol(str(grp_list[0].get("symbol") or ""), venue=v_name) or str(grp_list[0].get("symbol") or "").strip().upper()
+            unreg_entry: dict[str, Any] = {"venue": v_name, "symbol": sym_u0, "qty": round(qty_u, 8), "value_usd": round(val_u, 2)}
+            if qty_u > 1e-12 and val_u > 0.0:
+                unreg_entry["px"] = round(val_u / qty_u, 8)
+            unregistered_positions_out.append(unreg_entry)
 
     def _parse_cash_entry(c_key: str, c: object) -> tuple[str, str, float, float] | None:
         k_parts = str(c_key or "").split(":", 1)
@@ -792,6 +806,7 @@ def compute_venue_nav_breakdown(
         "venues_usd": venues_usd,
         "venue_breakdown": venue_breakdown,
         "grouped_positions": grouped_positions_out,
+        "unregistered_positions": unregistered_positions_out,
         "venue_pos_usd": venue_pos_usd,
         "venue_free_cash_usd": venue_free_cash_usd,
         "venue_locked_quote_usd": venue_locked_quote_usd,

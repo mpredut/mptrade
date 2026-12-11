@@ -146,6 +146,7 @@ def load_whole_account_nav_point(
         "locked_quote_usd": round(safe_nonneg_float(nav.get("locked_quote_usd"), default=0.0), 2),
         "venues_usd": _normalize_venues_map(nav.get("venues_usd")),
         "venue_pos_usd": _normalize_venues_map(nav.get("venue_pos_usd")),
+        "unregistered_positions": nav.get("unregistered_positions") if isinstance(nav.get("unregistered_positions"), list) else [],
     }
 
 
