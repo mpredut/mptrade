@@ -1,6 +1,6 @@
 [
   {
-    "ts": "2026-12-11T01:06:21+00:00",
+    "ts": "2026-12-11T03:46:44+00:00",
     "full_key": "BINANCE_BTC.mt.gain",
     "section": "BINANCE_BTC",
     "key": "mt.gain",
@@ -11,6 +11,6 @@
       "half1": 79.29,
       "half2": 105.3
     },
-    "dev_commit": "b8d3f5cf"
+    "dev_commit": "d3b963d5"
   }
 ]
