@@ -493,19 +493,24 @@ class EnterprisePortfolioRiskEvaluator(TcaRiskEvaluatorBase):
         total_quote_reserve_usd = safe_nonneg_float(nav.get("total_quote_reserve_usd"), default=0.0) or 0.0
         unified_nav = safe_nonneg_float(nav.get("portfolio_total_usd"), default=0.0) or 0.0
 
-        # Unified NAV must reflect the whole venue account (balance-cache SSOT, the same source nav_history
-        # records), not just the tradable registry: manual holdings and fee reserves on unregistered
-        # instruments are real capital. Cash stays on the runtime view so the rendered per-venue cash sums
-        # match global_free_cash_usd / locked_quote_usd exactly; beta/VaR below stay on the tradable universe.
+        # Count manual holdings on instruments outside the tradable registry: the balance-cache SSOT values every
+        # venue asset, so add the per-venue position value the instrument view misses. Cash stays on the runtime
+        # leg (which the prompt renders), keeping NAV == invested + free + locked and the per-venue sums exact;
+        # beta/VaR below stay on the tradable universe. The per-venue clamp >= 0 rejects a partial/stale cache.
         bal_nav = portfolio_summary.get("balance_account_nav") if isinstance(portfolio_summary.get("balance_account_nav"), dict) else {}
-        bal_nav_u = safe_nonneg_float(bal_nav.get("nav_usd"), default=0.0)
-        # The whole account is a superset of the tradable registry, so its NAV can only add capital. Require
-        # bal_nav >= the instrument view to reject a partial/stale balance cache instead of understating NAV.
-        if bal_nav_u > 0.0 and bal_nav_u >= unified_nav:
-            unified_nav = bal_nav_u
-            invested_usd = safe_nonneg_float(bal_nav.get("invested_usd"), default=0.0)
-            if isinstance(bal_nav.get("venues_usd"), dict) and bal_nav["venues_usd"]:
-                venue_nav = bal_nav["venues_usd"]
+        bal_pos = bal_nav.get("venue_pos_usd") if isinstance(bal_nav.get("venue_pos_usd"), dict) else {}
+        unregistered_holdings_usd = 0.0
+        if bal_pos:
+            inst_pos = nav.get("venue_pos_usd") if isinstance(nav.get("venue_pos_usd"), dict) else {}
+            for v_k, bp_v in bal_pos.items():
+                delta = safe_nonneg_float(bp_v, default=0.0) - safe_nonneg_float(inst_pos.get(v_k), default=0.0)
+                if delta > 0.01:
+                    venue_nav[v_k] = round(safe_nonneg_float(venue_nav.get(v_k), default=0.0) + delta, 2)
+                    unregistered_holdings_usd += delta
+            if unregistered_holdings_usd > 0.01:
+                unregistered_holdings_usd = round(unregistered_holdings_usd, 2)
+                invested_usd = round(invested_usd + unregistered_holdings_usd, 2)
+                unified_nav = round(unified_nav + unregistered_holdings_usd, 2)
 
         pos_exposures: List[Tuple[str, bool, float, float, float, float, bool]] = []
         mb_snap = portfolio_summary.get("macro_benchmarks") if isinstance(portfolio_summary.get("macro_benchmarks"), dict) else {}
@@ -697,6 +702,8 @@ class EnterprisePortfolioRiskEvaluator(TcaRiskEvaluatorBase):
             "intraday_var_95_usd": var_95_usd,
             "intraday_var_95_pct": var_95_pct,
         }
+        if unregistered_holdings_usd > 0.01:
+            out_risk["unregistered_holdings_usd"] = unregistered_holdings_usd
         if abs(lifo_pnl_total) >= 0.01:
             out_risk["subcycle_lifo_realized_pnl_usd"] = round(lifo_pnl_total, 2)
         return out_risk

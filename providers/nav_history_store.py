@@ -10,7 +10,7 @@ import math
 import os
 from typing import Any, Mapping, Optional
 
-from botcore import first_epoch_sec, resolve_now_ts, safe_pos_float
+from botcore import first_epoch_sec, resolve_now_ts, safe_nonneg_float, safe_pos_float
 from cachepaths import (
     CACHE_CURRENT_PRICE_FILENAME,
     canonical_base_asset,
@@ -26,11 +26,13 @@ from .nav_drawdown import (
     DEFAULT_NAV_SAMPLE_INTERVAL_SEC,
     _normalize_nav_point,
     _normalize_nav_scope,
+    _normalize_venues_map,
     append_nav_history_point,
     build_nav_history_point,
     evaluate_nav_drawdown_metrics,
 )
 from .portfolio_state_store import load_venue_balance_caches, load_venue_balances_state_dict
+from .portfolio_valuation import compute_venue_nav_breakdown
 from .venue_fee_maintenance import read_persisted_venue_fee_schedule
 
 
@@ -108,6 +110,43 @@ def load_live_nav_point(
     return build_nav_history_point(
         vb_map, venue_balance_caches=bc_map, live_prices=cp_map, now_ts=eff_now, scope=_normalize_nav_scope(scope),
     )
+
+
+def load_whole_account_nav_point(
+    workspace_dir: str,
+    *,
+    positions: Any = None,
+    quote_cash: Any = None,
+    now_ts: Optional[float] = None,
+    scope: str = "all",
+) -> Optional[dict[str, Any]]:
+    """Whole-account NAV merging the runtime tradable view (``positions``/``quote_cash``) with the balance-cache
+    SSOT, so manual holdings on unregistered instruments are counted while cash stays on the runtime leg the
+    prompt renders. NAV == invested + free + locked by construction (single ``compute_venue_nav_breakdown`` call),
+    unlike ``load_live_nav_point`` whose disk-only cash can diverge from the runtime view in pre-balance windows."""
+    eff_now = resolve_now_ts(now_ts)
+    bc_map, vb_map, cp_map = _load_workspace_balances_and_prices(workspace_dir, now_ts=eff_now)
+    nav = compute_venue_nav_breakdown(
+        positions=positions,
+        quote_cash=quote_cash,
+        venue_balance_caches=bc_map,
+        venue_balances_state=vb_map,
+        live_prices=cp_map,
+        scope=_normalize_nav_scope(scope),
+        now_ts=eff_now,
+    )
+    total = safe_pos_float(nav.get("portfolio_total_usd"), default=None)
+    if total is None:
+        return None
+    return {
+        "ts": round(eff_now, 3),
+        "nav_usd": round(total, 2),
+        "invested_usd": round(safe_nonneg_float(nav.get("invested_usd"), default=0.0), 2),
+        "free_cash_usd": round(safe_nonneg_float(nav.get("free_cash_usd"), default=0.0), 2),
+        "locked_quote_usd": round(safe_nonneg_float(nav.get("locked_quote_usd"), default=0.0), 2),
+        "venues_usd": _normalize_venues_map(nav.get("venues_usd")),
+        "venue_pos_usd": _normalize_venues_map(nav.get("venue_pos_usd")),
+    }
 
 
 def record_nav_history_snapshot(

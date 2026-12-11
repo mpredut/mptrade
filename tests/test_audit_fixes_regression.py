@@ -7573,21 +7573,25 @@ def test_risk_engine_unified_nav_adopts_whole_account_balance_nav():
     base = compute_enterprise_portfolio_risk_metrics(ps, pt, {})
     assert base["unified_nav_usd"] == pytest.approx(10000.0, abs=0.5)
 
-    # Whole-account point adds the manual HYPE holding (16.2 * ~61 = 984): invested 5984, nav 10984.
+    # Whole-account venue positions add the manual HYPE holding (16.2 * ~61 = 984) on top of tradable BTC 5000:
+    # binance venue_pos 5984 -> delta 984 folded into invested/nav/venues, cash stays on the runtime leg.
     ps_full = dict(ps)
-    ps_full["balance_account_nav"] = {"nav_usd": 10984.0, "invested_usd": 5984.0, "venues_usd": {"binance": 10984.0}}
+    ps_full["balance_account_nav"] = {"venue_pos_usd": {"binance": 5984.0}}
     full = compute_enterprise_portfolio_risk_metrics(ps_full, pt, {})
     assert full["unified_nav_usd"] == pytest.approx(10984.0, abs=0.5)
     assert full["invested_exposure_usd"] == pytest.approx(5984.0, abs=0.5)
+    assert full["unregistered_holdings_usd"] == pytest.approx(984.0, abs=0.5)
+    assert full["venue_nav_breakdown_usd"]["binance"] == pytest.approx(10984.0, abs=0.5)
     assert full["unified_nav_usd"] == pytest.approx(
         full["invested_exposure_usd"] + full["global_free_cash_usd"] + full["locked_quote_usd"], abs=0.5
     )
 
-    # Partial/stale balance cache (only BNB 108) must be rejected, not collapse NAV below the tradable view.
+    # Partial/stale balance cache (binance positions 108 < tradable 5000) must be clamped away, not understate NAV.
     ps_partial = dict(ps)
-    ps_partial["balance_account_nav"] = {"nav_usd": 108.0, "invested_usd": 108.0, "venues_usd": {"binance": 108.0}}
+    ps_partial["balance_account_nav"] = {"venue_pos_usd": {"binance": 108.0}}
     partial = compute_enterprise_portfolio_risk_metrics(ps_partial, pt, {})
     assert partial["unified_nav_usd"] == pytest.approx(10000.0, abs=0.5)
+    assert "unregistered_holdings_usd" not in partial
 
 
 def test_post_7fc3348e_edge_case_hardening(tmp_path):
