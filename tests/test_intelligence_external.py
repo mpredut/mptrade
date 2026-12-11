@@ -1759,6 +1759,58 @@ def test_bybitliquidationcollector_hardening_marketbreadthcollector_parse_ticker
     g_dec = comp.evaluate_guards("BTC/USDC", "BUY", 85000.0, qty=True, notional_eur="bad")
     assert g_dec.allowed is True
 
+def test_orderbook_wall_guard_buy_aggregated_bucket_dominance():
+    """GI_OBOOK BUY: venue-aggregated buckets (HL nSigFigs) need ask-wall dominance, not size alone.
+
+    Regression for 2026-12-11 HYPE/HL: a 0.1$ bucket summing ~200 small orders ($1.9M) is normal
+    depth, not a whale, and must not block BUY; a dominant ask wall (even split into small orders)
+    still vetoes. Fine single-tick books keep the size-only BUY veto.
+    """
+    guard = OrderbookWallGuard(whale_wall_usd_limit=1_000_000.0, min_buy_imbalance=0.25, max_sell_imbalance=0.75)
+
+    def snap(*, ask_usd, bid_usd, bucket_step, imb=0.5):
+        return OrderbookSnapshot(
+            symbol="HYPEUSDC", mid_price=58.9, bid_depth_usd=5_000_000.0, ask_depth_usd=5_000_000.0,
+            imbalance_ratio=imb, largest_bid_wall_usd=bid_usd, largest_bid_wall_price=57.8,
+            largest_ask_wall_usd=ask_usd, largest_ask_wall_price=59.3, ts=1_796_990_000.0,
+            ask_wall_bucket_step=bucket_step,
+        )
+
+    # 1. Aggregated normal depth: ask $2.17M (bucket 0.1) vs bigger bid $2.78M -> ask_imb 0.44 -> ALLOW.
+    dec = guard.check("HYPEUSDC", "BUY", snapshot=snap(ask_usd=2_170_000.0, bid_usd=2_780_000.0, bucket_step=0.1))
+    assert dec.allowed is True
+    assert "aggregated_depth_clear" in dec.reason
+
+    # 2. Aggregated dominant ask wall $5M vs bid $1M -> ask_imb 0.83 > 0.75 -> DEFER (whale, even if split).
+    dec = guard.check("HYPEUSDC", "BUY", snapshot=snap(ask_usd=5_000_000.0, bid_usd=1_000_000.0, bucket_step=0.1))
+    assert dec.allowed is False and dec.brake_action == BrakeAction.DEFER_WAIT
+    assert "whale_sell_wall_blocking" in dec.reason
+
+    # 3. Aggregated ask wall with no bid wall -> ask_imb 1.0 -> DEFER.
+    dec = guard.check("HYPEUSDC", "BUY", snapshot=snap(ask_usd=2_000_000.0, bid_usd=0.0, bucket_step=0.1))
+    assert dec.allowed is False and "whale_sell_wall_blocking" in dec.reason
+
+    # 4. Aggregated ask wall exactly at the dominance bound (ask==bid -> 0.5) -> ALLOW.
+    dec = guard.check("HYPEUSDC", "BUY", snapshot=snap(ask_usd=2_000_000.0, bid_usd=2_000_000.0, bucket_step=0.1))
+    assert dec.allowed is True
+
+    # 5. Fine single-tick book (bucket_step 0): $2.5M ask wall vs small bid -> size-only DEFER (unchanged).
+    dec = guard.check("HYPEUSDC", "BUY", snapshot=snap(ask_usd=2_500_000.0, bid_usd=200_000.0, bucket_step=0.0))
+    assert dec.allowed is False and "whale_sell_wall_blocking" in dec.reason
+
+    # 6. Aggregated ask wall below the size limit -> ALLOW regardless of dominance.
+    dec = guard.check("HYPEUSDC", "BUY", snapshot=snap(ask_usd=900_000.0, bid_usd=100_000.0, bucket_step=0.1))
+    assert dec.allowed is True
+
+    # 7. Heavy ask imbalance still defers BUY before the wall test (unchanged).
+    dec = guard.check("HYPEUSDC", "BUY", snapshot=snap(ask_usd=2_000_000.0, bid_usd=2_000_000.0, bucket_step=0.1, imb=0.1))
+    assert dec.allowed is False and "orderbook_heavily_ask_dominated" in dec.reason
+
+    # 8. SELL side unchanged: aggregated dominant bid wall still defers SELL.
+    dec = guard.check("HYPEUSDC", "SELL", snapshot=snap(ask_usd=1_000_000.0, bid_usd=5_000_000.0, bucket_step=0.1))
+    assert dec.allowed is False and "whale_buy_wall_supporting" in dec.reason
+
+
 def test_external_guards_with_none_side_iter31_s2():
     """[ITER31 #2] External guards with None side."""
     # 2. External guards with None side

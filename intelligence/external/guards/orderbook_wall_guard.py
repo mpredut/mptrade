@@ -3,12 +3,16 @@
 Prevents buying directly into massive whale sell walls (resistance) or selling directly
 into massive whale buy walls (support).
 
-A buy wall vetoes a SELL only when it is whale-sized (``whale_wall_usd_limit``) AND dominates
-the largest ask wall of the same snapshot by the same odds as the depth imbalance bound
-(``wall_imbalance`` vs ``max_sell_imbalance``). Comparing both walls of one snapshot keeps the
-test scale-free: venue-aggregated price buckets (e.g. Hyperliquid ``nSigFigs`` zones) inflate
-both sides alike and no longer veto a SELL on size alone. The BUY side stays size-only by
-owner decision (buy protection must not loosen).
+A wall vetoes only when it is whale-sized (``whale_wall_usd_limit``) AND dominates the opposing
+wall of the same snapshot by the depth imbalance bound (``max_sell_imbalance``): a bid wall
+vetoes a SELL when ``bid_wall / (bid_wall + ask_wall)`` exceeds it, an ask wall vetoes a BUY
+when ``ask_wall / (bid_wall + ask_wall)`` exceeds it. Comparing both walls of one snapshot keeps
+the test scale-free: venue-aggregated price buckets (e.g. Hyperliquid ``nSigFigs`` zones) inflate
+both sides alike, so smooth normal depth no longer vetoes on size alone. A genuine whale wall --
+even one hidden across many small orders stacked at one price -- still inflates its own bucket
+over the opposing one and vetoes. On fine single-tick books (``ask_wall_bucket_step == 0``:
+Binance/Kraken and Hyperliquid top-of-book) the BUY ask-wall veto stays size-only, so a large
+resting order directly overhead still blocks an immediate buy (buy protection must not loosen).
 """
 
 from __future__ import annotations
@@ -86,6 +90,9 @@ class OrderbookWallGuard(OrderGuardEvaluatorBase):
         bid_wall_px = safe_nonneg_float(
             obj_attr_first(snapshot, "largest_bid_wall_price", "bid_wall_px"), default=0.0
         )
+        ask_wall_bucket_step = safe_nonneg_float(
+            obj_attr_first(snapshot, "ask_wall_bucket_step"), default=0.0
+        )
 
         # 1. Evaluate BUY side against ask walls and heavy ask imbalance
         if side_norm == "BUY":
@@ -96,6 +103,24 @@ class OrderbookWallGuard(OrderGuardEvaluatorBase):
                     imbalance=imb,
                 )
             if ask_wall_usd >= self.whale_wall_usd_limit:
+                # A coarse venue-aggregated bucket (Hyperliquid nSigFigs zone, bucket_step > 0) sums many
+                # orders, so its absolute size is normal depth, not a whale: require the ask wall to dominate
+                # the bid wall of the same snapshot (scale-free, symmetric to the SELL bid-wall test). A whale
+                # hidden across small orders stacked at one price still inflates the ask bucket over the bid
+                # bucket and vetoes. Fine single-tick books (bucket_step == 0) keep the size-only veto.
+                if ask_wall_bucket_step > 0.0:
+                    wall_total_usd = bid_wall_usd + ask_wall_usd
+                    ask_wall_imb = ask_wall_usd / wall_total_usd if wall_total_usd > 0.0 else 0.5
+                    if ask_wall_imb <= self.max_sell_imbalance:
+                        return GuardDecision.allow(
+                            guard_name="OrderbookWallGuard",
+                            reason=(
+                                f"orderbook_aggregated_depth_clear (ask_wall=${ask_wall_usd:,.0f} "
+                                f"bucket={ask_wall_bucket_step:g}, ask_wall_imbalance={ask_wall_imb:.2f} "
+                                f"<= {self.max_sell_imbalance:.2f})"
+                            ),
+                            imbalance=imb,
+                        )
                 return GuardDecision.defer(
                     guard_name="OrderbookWallGuard",
                     reason=f"whale_sell_wall_blocking (${ask_wall_usd:,.0f} @ {ask_wall_px:.2f})",
