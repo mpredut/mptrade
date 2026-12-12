@@ -634,6 +634,7 @@ def test_the_resting_bid_rule_is_the_one_the_instrument_probe_uses():
 def test_only_opted_in_instruments_are_traded():
     assert vx._instruments() == {
         "BTCUSDC": {"FALL": (5000.0, 3.0)},
+        "TAOUSDC": {"FALL": (2500.0, 5.0), "RISE": (500.0, 7.0)},
         "HYPEUSDC": {"FALL": (2500.0, 4.5), "RISE": (500.0, 6.0)},
         "ARBUSDC": {"RISE": (500.0, 6.0)},
     }
