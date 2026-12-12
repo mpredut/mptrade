@@ -103,6 +103,14 @@ for _name, _value in (
 
 _CACHE_META_SCHEMA_VERSION = _cache_integrity.CACHE_META_SCHEMA_VERSION
 
+
+def _compact_items_preview(items: Any) -> str:
+    """Bound raw item dumps in Info logs: full text for <=2 items, else endpoints + count."""
+    if isinstance(items, (list, tuple)) and len(items) > 2:
+        return f"[{items[0]}, ..., {items[-1]}] ({len(items)} items)"
+    return str(items)
+
+
 _ORIG_BASE_ATTRS = {
     "time": time,
     "atomic_write_json": atomic_write_json,
@@ -686,9 +694,7 @@ class CacheManagerInterface(ABC):
             self.save_state_to_file_if_enabled()
 
     def _log_missing_and_seed_remote(self) -> None:
-        print(
-            f"[{self.cls_name}][Info] File is missing, may be is it first time run. Creating it ...."
-        )
+        print(f"[{self.cls_name}][Info] File missing (first run?); creating it.")
         self._seed_remote_and_persist_if_writable()
 
     def load_state(self):
@@ -957,7 +963,7 @@ class CacheManagerInterface(ABC):
 
     def _log_cache_saved_ok(self) -> bool:
         if self._should_emit_throttled_info_log():
-            print(f"[{self.cls_name}][info] Save cache to file {self.filename}")
+            print(f"[{self.cls_name}][Info] Save cache to file {self.filename}")
         return True
 
     def _log_tagged_false(self, tag: str, detail: str) -> bool:
@@ -1550,7 +1556,7 @@ class CacheManagerInterface(ABC):
         )
         emit_info = self._should_emit_throttled_info_log(symbol)
         if emit_info:
-            print(f"[{self.cls_name}][Info] {symbol}:  new_items {new_items}")
+            print(f"[{self.cls_name}][Info] {symbol}: new_items {_compact_items_preview(new_items)}")
 
         kept_count: Optional[int] = None
         added_count = 0
@@ -1577,9 +1583,7 @@ class CacheManagerInterface(ABC):
                 self._advance_symbol_fetchtime_locked(symbol, current_time)
 
         if emit_info and kept_count is not None:
-            print(
-                f"[{self.cls_name}][Info] {symbol}:  out of {count_new_items} keeping only {kept_count}"
-            )
+            print(f"[{self.cls_name}][Info] {symbol}: kept {kept_count}/{count_new_items} items")
         if not added_count:
             return
         if emit_info:
@@ -1610,7 +1614,7 @@ class CacheManagerInterface(ABC):
         if not new_items:
             if self._should_emit_empty_remote_log(symbol):
                 print(
-                    f"[{self.cls_name}][Info] {symbol}:  No remote items starting with {timestampToTime(startTime)} "
+                    f"[{self.cls_name}][Info] {symbol}: No remote items starting with {timestampToTime(startTime)} "
                 )
         else:
             self._persist_items(symbol, new_items)
@@ -1638,7 +1642,7 @@ class CacheManagerInterface(ABC):
         return True
 
     def on_items_update(self, symbol, items):
-        print(f"[{self.cls_name}][Info] {symbol}: WS Items updated to {items}")
+        print(f"[{self.cls_name}][Info] {symbol}: WS Items updated to {_compact_items_preview(items)}")
         self._ensure_fetchtimes_initialized(sync_rest_cursor=True)
         self._persist_items(symbol, items)
 
