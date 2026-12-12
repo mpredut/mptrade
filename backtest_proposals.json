@@ -1,6 +1,6 @@
 [
   {
-    "ts": "2026-12-11T13:07:11+00:00",
+    "ts": "2026-12-12T01:06:21+00:00",
     "full_key": "BINANCE_TAO.mt.lost",
     "section": "BINANCE_TAO",
     "key": "mt.lost",
@@ -9,8 +9,8 @@
     "winner_value": 6.5,
     "margin_vs_current": {
       "half1": 539.3,
-      "half2": 150.02
+      "half2": 10.0
     },
-    "dev_commit": "45112a30"
+    "dev_commit": "b2768782"
   }
 ]
