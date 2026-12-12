@@ -2266,4 +2266,62 @@ def test_pass24_trendstate_clock_rollback_and_coordinator_wait_and_idle_hb(monke
     assert hb_calls[0][1] is True
 
 
+# ===========================================================================
+# Eval-trace log compaction (TREND_EVAL_DEBUG)
+# ===========================================================================
+
+def test_eval_debug_gates_per_tick_trace(capsys, monkeypatch):
+    state = MagicMock()
+    state.is_trend_up.return_value = 0
+    state.is_trend_down.return_value = 0
+    monkeypatch.setattr(ta, "_EVAL_DEBUG", False)
+    ta.logic("BIG", False, "BTCUSDT", 0.0, 0.0, state, 100.0)
+    assert "LOGIC gradient" not in capsys.readouterr().out
+    monkeypatch.setattr(ta, "_EVAL_DEBUG", True)
+    ta.logic("BIG", False, "BTCUSDT", 0.0, 0.0, state, 100.0)
+    assert "LOGIC gradient" in capsys.readouterr().out
+
+
+def test_pricewindow_eval_trace_toggle(capsys, monkeypatch):
+    pw = _window([100.0 + i for i in range(30)], sample_rate=1.0)
+    monkeypatch.setattr(pw_mod, "_EVAL_TRACE_ENABLED", False)
+    pw.get_short_trend()
+    assert "slope_full=" not in capsys.readouterr().out
+    monkeypatch.setattr(pw_mod, "_EVAL_TRACE_ENABLED", True)
+    pw.get_short_trend()
+    assert "slope_full=" in capsys.readouterr().out
+    pw_mod.WindowAnalyzer(pw).check_price_change(0.01)
+    assert "price_diff_minmax" in capsys.readouterr().out
+
+
+def test_resolved_trend_line_throttled_to_change_and_beat(capsys, monkeypatch):
+    regime = SimpleNamespace(resolved_trend="flat")
+    analyzer = MagicMock()
+    analyzer.check_price_change.return_value = (0, 0)
+    pw = MagicMock()
+    pw.get_short_trend.return_value = (0, 0.0, 0.0, 0.0)
+    pw.get_noise_epsilon.return_value = 0.0
+    pw.prices = []
+    pw.window_seconds = 222.0
+    pw.sample_rate_sec = 1.0
+    state = MagicMock()
+    state.is_trend_up.return_value = 0
+    state.is_trend_down.return_value = 0
+    monkeypatch.setattr(ta, "_REGIME_LOG_MEMO", {})
+    monkeypatch.setattr(ta, "_EVAL_DEBUG", False)
+    monkeypatch.setattr(ta.cm, "get_current_price_manager", MagicMock(side_effect=RuntimeError("no manager in test")))
+
+    def _evaluate():
+        ta.handle_symbol("BTCUSDT", 100.0, pw, pw, analyzer, analyzer, state, state, regime_ctx=regime)
+        return capsys.readouterr().out
+
+    assert "resolved trend: flat" in _evaluate()
+    assert "resolved trend" not in _evaluate()
+    regime.resolved_trend = "up"
+    assert "resolved trend: up" in _evaluate()
+    assert "resolved trend" not in _evaluate()
+    ta._REGIME_LOG_MEMO["BTCUSDT"] = ("up", time.time() - ta._REGIME_LOG_INTERVAL_SEC - 1.0)
+    assert "resolved trend: up" in _evaluate()
+
+
 

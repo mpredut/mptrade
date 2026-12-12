@@ -48,6 +48,18 @@ from cachepaths import canonical_base_asset, canonical_symbol_key
 from instrument_registry import load_registry
 
 
+_EVAL_TRACE_ENABLED = False
+
+
+def set_eval_trace(enabled: bool) -> None:
+    """Toggle per-tick evaluation trace prints (slope_full, price_diff/minmax).
+
+    Off by default; the trading entry point enables it from TREND_EVAL_DEBUG.
+    """
+    global _EVAL_TRACE_ENABLED
+    _EVAL_TRACE_ENABLED = bool(enabled)
+
+
 def _filter_isolated_price_points_once(
     pts: list,
     *,
@@ -1268,7 +1280,7 @@ class PriceWindow:
                     power=eff_power,
                 )
 
-        if getattr(builtins.print, "__name__", "") != "_dummy_print":
+        if _EVAL_TRACE_ENABLED and getattr(builtins.print, "__name__", "") != "_dummy_print":
             rate_val = safe_pos_float(self.sample_rate_sec, default=1.0) or 1.0
             print(
                 f"[{self.symbol}] slope_full={slope_full:.4f} "
@@ -1460,7 +1472,7 @@ class WindowAnalyzer:
             abs(price_diff_newest) >= threshold
             or ((threshold <= 0 or price_diff_newest >= threshold * 0.98) and are_close(price_diff_newest, threshold))
         ):
-            if getattr(builtins.print, "__name__", "") != "_dummy_print":
+            if _EVAL_TRACE_ENABLED and getattr(builtins.print, "__name__", "") != "_dummy_print":
                 _, min_index = w.get_min_and_index()
                 _, max_index = w.get_max_and_index()
                 print(f'price_diff_minmax_versus_newest(slope)={price_diff_newest}(threshold={threshold}) '

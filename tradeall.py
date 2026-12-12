@@ -47,6 +47,7 @@ from pricewindow import (  # noqa: F401 (re-export: test compat)
     WINDOW_SECONDS_BIG,
     WINDOW_SECONDS_SMALL,
     WindowAnalyzer,
+    set_eval_trace,
 )
 
 # July 23: load tunable parameters from the versioned, secret-free
@@ -66,6 +67,12 @@ load_dotenv()
 TIME_SLEEP_GET_PRICE = PRICE_STREAM_POLL_INTERVAL_SEC  # Nominal price-collection sleep interval in seconds.
 MIN_EVAL_INTERVAL_SEC = required_float_env("TRADEALL_MIN_EVAL_INTERVAL_SEC")
 MAX_EVAL_INTERVAL_SEC = 30.0
+_EVAL_DEBUG = required_bool_env("TREND_EVAL_DEBUG")
+set_eval_trace(_EVAL_DEBUG)
+# technical_repair_ssot reads "[TRADEALL] <sym> resolved trend:" as a liveness/recovery
+# marker, so the regime line keeps a periodic beat even when the trend is unchanged.
+_REGIME_LOG_INTERVAL_SEC = MAX_EVAL_INTERVAL_SEC * 2.0
+_REGIME_LOG_MEMO: dict[str, tuple[object, float]] = {}
 ORDER_EXPIRY_HOURS = required_float_env("TRADEALL_ORDER_EXPIRY_HOURS")
 EXP_TIME_BUY_ORDER = ORDER_EXPIRY_HOURS * 3600  # Configurable order expiration horizon.
 EXP_TIME_SELL_ORDER = EXP_TIME_BUY_ORDER
@@ -848,7 +855,8 @@ def logic(win, enable, symbol, gradient, slope, trend_state, current_price, regi
         return _fire_trend_order(enable, symbol, trend_state, direction, action,
                                  current_price, reason, regime_ctx=regime_ctx)
 
-    print(f"LOGIC gradient={gradient}, slope={slope}")
+    if _EVAL_DEBUG:
+        print(f"LOGIC gradient={gradient}, slope={slope}")
 
     # Check for trend confirmation or initiation
     if (gradient > 0 and slope < 0) or (gradient < 0 and slope > 0):
@@ -901,7 +909,8 @@ def handle_symbol(symbol, current_price, price_window, price_window_big,
         pass
 
     slope, pos = analyzer.check_price_change(PRICE_CHANGE_THRESHOLD_EUR)
-    print(f"small slope {slope}")
+    if _EVAL_DEBUG:
+        print(f"small slope {slope}")
     gradient, gradient_coff, slope_full, gradient_recent = price_window.get_short_trend()
 
     if slope * gradient < 0:
@@ -913,7 +922,12 @@ def handle_symbol(symbol, current_price, price_window, price_window_big,
         except Exception as e:
             print(f"[TRADEALL] Error resolving regime context for {symbol}: {e}")
     if regime_ctx is not None:
-        print(f"[TRADEALL] {symbol} resolved trend: {getattr(regime_ctx, 'resolved_trend', None)}")
+        resolved_trend = getattr(regime_ctx, "resolved_trend", None)
+        prev_log = _REGIME_LOG_MEMO.get(symbol)
+        now_ts = time.time()
+        if prev_log is None or prev_log[0] != resolved_trend or now_ts - prev_log[1] >= _REGIME_LOG_INTERVAL_SEC:
+            print(f"[TRADEALL] {symbol} resolved trend: {resolved_trend}")
+            _REGIME_LOG_MEMO[symbol] = (resolved_trend, now_ts)
 
     # SMALL ONE!!
     small_placed = logic_small("SMALL", True, symbol, gradient, slope, trend_state, current_price,
@@ -1281,7 +1295,8 @@ class TrendCoordinator:
             now = time.time()
             due = [s for s in self.symbols if self._is_due(s, now)]
             if due:
-                print("----------------------------------")
+                if _EVAL_DEBUG:
+                    print("----------------------------------")
                 for symbol in due:
                     if self._stop.is_set():
                         break
