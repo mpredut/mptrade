@@ -1,6 +1,6 @@
 [
   {
-    "ts": "2026-12-13T01:06:02+00:00",
+    "ts": "2026-12-13T03:45:02+00:00",
     "full_key": "BINANCE_BTC.mt.gain",
     "section": "BINANCE_BTC",
     "key": "mt.gain",
@@ -9,7 +9,7 @@
     "winner_value": 5.0,
     "margin_vs_current": {
       "half1": 79.29,
-      "half2": 91.89
+      "half2": 105.3
     },
     "dev_commit": "3646b1ac"
   }
