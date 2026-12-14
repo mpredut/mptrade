@@ -85,13 +85,17 @@ def vol_mult_vectorized(t, c):
     return vol
 
 
-def dips(c, n):
-    """Episode falls of >=3% in 60m whose bottom retraces >=50% within 4h: (bottom_i, fall_pct)."""
+def dips(c, n, min_fall=1.5):
+    """Episode falls of >=min_fall% in 60m whose bottom retraces >=50% within 4h: (bottom_i, fall_pct).
+
+    1.5%: the recent ordinary V-bottoms (11-14 Dec) are only ~-1.5..-2% point-to-point in 60m
+    (peak-to-trough -2.8/-3.3% in under an hour), so 2-3% detectors miss them entirely.
+    """
     out = []
     prev = -(10**9)
     mv = np.zeros(n)
     mv[60:] = (c[60:] / c[:-60] - 1.0) * 100.0
-    for i in np.flatnonzero(mv <= -3.0):
+    for i in np.flatnonzero(mv <= -min_fall):
         if i - prev <= DAY:
             prev = i
             continue
@@ -125,10 +129,10 @@ def simulate(t, c, vol, rmax, policy, dip_list):
         else:
             if rmax[i] > camp["peak"]:
                 camp["peak"] = rmax[i]
-            if mode == "expiry" and i - camp["anch"] > t_min:
+            if mode in ("expiry", "both") and i - camp["anch"] > t_min:
                 camp["peak"] = rmax[i]
                 camp["anch"] = i
-            elif mode == "decay" and rmax[i] < camp["peak"] * (1.0 - z_pct / 100.0):
+            if mode in ("decay", "both") and rmax[i] < camp["peak"] * (1.0 - z_pct / 100.0):
                 camp["peak"] = rmax[i]
                 camp["anch"] = i
         if camp is None:
@@ -171,6 +175,7 @@ def simulate(t, c, vol, rmax, policy, dip_list):
         "buys": len(buys), "spent": spent, "realized": realized, "stuck_n": len(stuck),
         "stuck_unreal": sum(c * u / 100.0 for _, c, u in stuck), "worst_mae": worst_mae,
         "max_deployed": max_deployed, "dips_caught": caught, "dips": len(dip_list), "known": known,
+        "buys_list": buys,
     }
 
 
@@ -181,6 +186,7 @@ def main():
     for z in (5, 10, 15, 20):
         policies.append((f"P3_{z}pct", ("decay", 0, z, 0.0)))
     policies.append(("P2_72h_b", ("expiry", 72 * 60, 0, 1.0)))
+    policies.append(("shipped", ("both", 48 * 60, 10, 0.0)))
     rows = []
     for path, label in zip(sys.argv[1::2], sys.argv[2::2]):
         t, c, h, lo = load(path)
@@ -189,15 +195,33 @@ def main():
         vol = vol_mult_vectorized(t, c)
         dl = dips(c, n)
         print(f"== {label}: {n} minutes, {len(dl)} dip episodes", flush=True)
+        results = {}
         for name, pol in policies:
             r = simulate(t, c, vol, rmax, pol, dl)
-            rows.append({"symbol": label, "policy": name, **r})
+            results[name] = r
+            rows.append({"symbol": label, "policy": name, **{k: v for k, v in r.items() if k != "buys_list"}})
             print(
                 f"{name:9s} buys {r['buys']:3d} spent {r['spent']:8.0f} real {r['realized']:7.1f} "
                 f"stuck {r['stuck_n']:2d}/{r['stuck_unreal']:7.1f} mae {r['worst_mae']:6.1f} "
                 f"maxdep {r['max_deployed']:7.0f} dips {r['dips_caught']:2d}/{r['dips']:2d} known {r['known']}",
                 flush=True,
             )
+        cut = pd.Timestamp("2026-12-10 00:00", tz="Europe/Bucharest").timestamp()
+        for b, fall in dl:
+            if t[b] < cut:
+                continue
+            parts = [f"dip {pd.Timestamp(t[b], unit='s', tz='Europe/Bucharest'):%m-%d %H:%M} fall {fall:.1f}%"]
+            for name in ("P0", "P1", "shipped"):
+                hits = [e for e in results[name]["buys_list"] if b - 15 <= e[0] <= b + 45]
+                if hits:
+                    e = hits[0]
+                    parts.append(
+                        f"{name}: BUY tier {e[1]:g} @{e[2]:.4g} "
+                        f"{pd.Timestamp(t[e[0]], unit='s', tz='Europe/Bucharest'):%m-%d %H:%M}"
+                    )
+                else:
+                    parts.append(f"{name}: -")
+            print("   " + " | ".join(parts), flush=True)
     out = os.path.join(os.path.dirname(__file__), "results")
     os.makedirs(out, exist_ok=True)
     pd.DataFrame(rows).to_csv(os.path.join(out, "campaign_anchor_replay.csv"), index=False)
