@@ -19,10 +19,10 @@ PROBE_KINDS = ("constant", "module", "mock")
 _MODULE_NAME_SUFFIXES = ("_mod", "_module")
 
 FROZEN_PROBES: dict[str, dict[str, int]] = {
-    "binance_api/bapi_client.py": {"constant": 3},
+    "binance_api/bapi_client.py": {"constant": 1},
     "cacheInterface.py": {"module": 6},
     "cacheprice.py": {"constant": 2, "module": 3},
-    "core/heartbeat_runtime.py": {"constant": 1, "module": 1},
+    "core/heartbeat_runtime.py": {"module": 1},
     "core/time_market.py": {"constant": 1},
     "hyperliquid/shadow_longterm.py": {"module": 1},
     "instrument.py": {"mock": 2},
@@ -36,10 +36,8 @@ FROZEN_PROBES: dict[str, dict[str, int]] = {
     "kraken/kraken_client.py": {"constant": 1},
     "notify_engine/ntfyapi.py": {"module": 2},
     "orchestratorOS/admin/agy_store_fix.py": {"constant": 1},
-    "order_lifecycle.py": {"module": 2},
-    "providers/binance_provider.py": {"constant": 2, "module": 5},
+    "providers/binance_provider.py": {"constant": 2, "module": 2},
     "providers/kraken_provider.py": {"constant": 1},
-    "providers/order_ohlc_utils.py": {"module": 1},
     "providers/ssot_bridge.py": {"module": 3},
     "strategies/state_store.py": {"constant": 1},
 }

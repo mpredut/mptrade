@@ -276,10 +276,10 @@ def _install_post_only_limit_maker(cl):
     def _order_limit_maker(timeInForce=Client.TIME_IN_FORCE_GTC, **params):
         post_only = _parse_bool_flag(params.pop("post_only", True), True)
         if post_only and not params.get("icebergQty"):
-            params["type"] = getattr(cl, "ORDER_TYPE_LIMIT_MAKER", "LIMIT_MAKER")
+            params["type"] = Client.ORDER_TYPE_LIMIT_MAKER
             params.pop("timeInForce", None)
         else:
-            params.update({"type": getattr(cl, "ORDER_TYPE_LIMIT", "LIMIT"), "timeInForce": timeInForce})
+            params.update({"type": Client.ORDER_TYPE_LIMIT, "timeInForce": timeInForce})
         return create_fn(**params)
 
     cl.order_limit = _order_limit_maker

@@ -76,6 +76,9 @@ class FakeBapi:
         self.calls.append((symbol, order_id))
         return self.cancel_result
 
+    def get_last_cancel_error(self):
+        return None  # As binance_api.bapi: no exception was raised by the last cancel.
+
 
 class BinanceExecutorContractTest(unittest.TestCase):
     def setUp(self):

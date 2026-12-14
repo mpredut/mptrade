@@ -605,7 +605,7 @@ def stop_monitoring_thread(
     thread = getattr(instance, "_thread", None)
     if thread and thread is not threading.current_thread():
         thread.join(timeout=safe_nonneg_float(timeout, default=5.0))
-    eff_label = label or getattr(instance, "_MONITOR_LABEL", None) or type(instance).__name__
+    eff_label = label or instance._MONITOR_LABEL or type(instance).__name__
     print(f"[{eff_label}] Monitoring stopped")
 
 

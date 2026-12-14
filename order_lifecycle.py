@@ -672,15 +672,10 @@ def complete_accepted_claim(
     order_id = extract_order_id(order)
     claim_dict = claim if isinstance(claim, dict) else {}
     client_order_id = rc.record_client_order_id(claim_dict)
-    owner = ""
-    infer_fn = getattr(order_retry_module, "infer_concrete_record_owner", None) or getattr(
-        order_retry_module, "infer_record_owner", None
-    )
-    if callable(infer_fn):
-        try:
-            owner = str(infer_fn(claim_dict) or "").strip()
-        except Exception:
-            owner = ""
+    try:
+        owner = str(order_retry_module.infer_concrete_record_owner(claim_dict) or "").strip()
+    except Exception:
+        owner = ""
     owner_tag, _ = alert.format_owner_tags(owner)
     owner_part = f"owner={owner_tag.strip(' []')} " if owner_tag else ""
     qty = claim_dict.get("qty")

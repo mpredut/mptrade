@@ -765,7 +765,7 @@ def filter_and_normalize_open_orders(
         ):
             resolved_owner = (
                 (clean_scalar_str(rc_mod.resolve_order_owner(cid)) or "").lower()
-                if cid and callable(getattr(rc_mod, "resolve_order_owner", None))
+                if cid
                 else ""
             )
             can_infer_from_map = (

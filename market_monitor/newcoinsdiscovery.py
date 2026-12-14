@@ -628,6 +628,7 @@ class NewCoinsMonitor:
                 sleep_monitoring_interval(self, itv_f)
         start_monitoring_daemon_thread(self, run, "NewCoinsMonitor")
 
+    _MONITOR_LABEL = "NewCoinsMonitor"
     stop_monitoring = stop_monitoring_thread
 
     def get_report(self) -> str:

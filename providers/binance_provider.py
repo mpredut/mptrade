@@ -604,7 +604,7 @@ class BinanceProvider(MarketDataProvider):
         eff_now = safe_pos_float(now_ts, default=None) or time.time()
         try:
             bapi_mod = _get_bapi()
-            client = getattr(bapi_mod, "client", None)
+            client = bapi_mod.client
         except Exception as exc:  # noqa: BLE001
             if type(exc).__name__ in ("CredentialConfigurationError", "CredentialProfileMissingError"):
                 return self._auth_health_result(
@@ -692,7 +692,7 @@ class BinanceProvider(MarketDataProvider):
         ws_key_ok: Optional[bool] = None
         try:
             creds_mod = importlib.import_module("credentials")
-            ws_api_key = clean_scalar_str(getattr(creds_mod, "api_key_ws", "")) or ""
+            ws_api_key = clean_scalar_str(creds_mod.api_key_ws) or ""
             if ws_api_key:
                 http_mod = importlib.import_module("core.http")
                 signing_key = http_mod._load_ed25519_signing_key()
@@ -1053,8 +1053,7 @@ class BinanceProvider(MarketDataProvider):
             raise ProviderError(f"cancel_order({order_id}): {e}") from e
         if res:
             return res
-        last_err_fn = getattr(bapi_mod, "get_last_cancel_error", None)
-        last_err = last_err_fn() if callable(last_err_fn) else None
+        last_err = bapi_mod.get_last_cancel_error()
         if last_err is not None:
             if is_order_already_terminal_cancel_error(last_err):
                 return {"remainingQty": 0.0}
