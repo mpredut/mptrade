@@ -410,6 +410,13 @@ def test_2b_2_t212_ron_fx_fee_converted_to_usd_and_mixed_taxes_supported() -> No
     norm = normalize_broker_history_items([{"order": raw_order, "fill": raw_fill}])
     row = norm["SPCX_US_EQ"][0]
     assert row["fee"] == pytest.approx(expected_usd_fee, abs=1e-5)
+
+    # A fill without fxRate converts its wallet-currency fee at the rate its own netValue implies.
+    no_rate_fill = {**raw_fill, "walletImpact": {k: v for k, v in raw_fill["walletImpact"].items() if k != "fxRate"}}
+    agg_nr = aggregate_broker_history_fills([(raw_order, no_rate_fill)])
+    assert agg_nr["fee"] == pytest.approx(2.21 * (2.28 * 131.4 / 1471.66) + 0.05, rel=1e-6)
+    assert agg_nr["fee"] == pytest.approx(expected_usd_fee, rel=0.01)
+    assert agg_nr["_feeCurrencies"] == ["USD"]
     assert row["feeAsset"] == "USD"
 
     tp = T212Provider(client=SimpleNamespace(get_order_status=lambda _oid: agg), live_enabled=True)

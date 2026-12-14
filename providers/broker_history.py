@@ -115,6 +115,10 @@ def aggregate_broker_history_fills(matches: list[tuple[dict, Optional[dict]]]) -
         wallet = fill.get("walletImpact")
         wallet_cur = clean_upper_scalar(wallet.get("currency")) if isinstance(wallet, dict) else None
         fx_rate = safe_pos_float(wallet.get("fxRate"), default=None) if isinstance(wallet, dict) else None
+        if fx_rate is None and wallet_cur and wallet_cur != inst_currency and qty * price > 0.0:
+            # No fxRate on the fill: the rate its own netValue implies (within the 0.15% conversion fee).
+            net_value = abs(safe_float(wallet.get("netValue"), default=0.0))
+            fx_rate = qty * price / net_value if net_value > 0.0 else None
         taxes = wallet.get("taxes") if isinstance(wallet, dict) else []
         for tax in taxes or []:
             if not isinstance(tax, dict):
