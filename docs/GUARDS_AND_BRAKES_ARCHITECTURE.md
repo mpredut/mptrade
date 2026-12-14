@@ -154,9 +154,16 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   confidence with the price at which it passes (5 of the AI's last 75 `SELL` evaluations on 9 Dec 2026, at +0.2% to
   +1.1%). A refused order below the override confidence is rejected with `ai_guard_lane(...)`. Malformed
   orders (`invalid_order`) and `trend_deferred` are non-overridable on both sides. A failed gate read
-  (`gate_unavailable`) fails closed on `BUY` at any confidence (so a probe error can never bypass `GT_S`), while on
-  `SELL` it proceeds with lane `gate_read_failure`: an exit is not trapped and is not mislabelled as a stop-loss
-  override.
+  (`gate_unavailable`) fails closed on `BUY` at any confidence (so a probe error can never bypass `GT_S`). On
+  `SELL`, where the lot rule applies (`_is_sell_lot_scope`), it is **lot-scoped fail-closed** too (14 Dec 2026,
+  lot-rule audit #1, operator profit-only rule): the gateway routes `gate_unavailable` through
+  `_resolve_ai_sell_lot_scope` with `in_profit_qty = 0` (the profit gate is unreadable), so only the AI's own
+  confirmed-stop lots may sell and operator/bot/xStock lots are held — a broken history read never lets an
+  unjudged loss sale through. The own stop-loss is not trapped: it comes from the separately-read lot book, and an
+  unreadable stop-scope counts as no stoppable lot (fail-closed). Before this, `gate_unavailable` skipped the lot
+  scope and the SELL passed at full size on lane `gate_read_failure`, so a transient read error could realize a
+  loss on operator buy&hold lots or Kraken xStocks. The pure `evaluate_ai_guard_lane` verdict still labels a SELL
+  `gate_unavailable` as `gate_read_failure` (not a stop-loss override) for any non-lot-scope path.
 - **The short-trend gate is never overridable:** a `trend_deferred` verdict rejects the `BUY` at any confidence
   (`NON_OVERRIDABLE_GATE_REASONS`). On the AI's orders of 2 Nov - 4 Dec 2026 this turned the worst case of the
   lanes (the model declaring the override confidence whenever a gate refuses) from a loss into a small gain.

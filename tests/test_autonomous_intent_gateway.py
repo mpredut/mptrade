@@ -7359,6 +7359,63 @@ def test_gateway_ai_orders_pass_trend_gate_always_and_profit_gate_unless_very_su
     assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and "gate_unavailable" in rec["circuit_breaker_reason"]
 
 
+def test_ai_sell_gate_unavailable_is_lot_scoped_fail_closed(temp_workspace):
+    """Option A (#1): a gate probe read error (gate_unavailable) on a by=AI SELL is lot-scoped, not fail-open.
+
+    With the profit gate unreadable in_profit_qty=0, so only the AI's own confirmed-stop lots may sell;
+    operator/bot lots and Kraken xStocks are held (no unjudged loss sale). The own stop is not trapped.
+    """
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+
+    inst = _make_mock_inst("BTCUSDC", price=50000.0, free_balance=5000.0,
+                           place_return={"orderId": "GU1", "status": "NEW"})
+    inst.probe_entry_gates.side_effect = RuntimeError("order history unavailable")
+    inst.open_orders.return_value = []
+    inst.open_lots.return_value = [[0.01, 49000.0, "ai_executor", {"orderId": "AI_GU1", "timestamp": 1.797e12}]]
+
+    def _sell(usd=300.0, px=50100.0):
+        inst.place.reset_mock()
+        with patch.object(gw, "_dispatch_notify", return_value=True):
+            return gw.submit(
+                {"decision": "SELL", "symbol": "BTCUSDC", "venue": "binance", "order_type": "LIMIT",
+                 "limit_price": px, "confidence": 0.93, "suggested_notional_usd": usd},
+                source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"BTCUSDC": inst},
+            )
+
+    # No own confirmed stop -> nothing sellable -> refused (operator/bot lots held), not executed unjudged.
+    with patch("orchestratorTrade.autonomous_intent_gateway.evaluate_ai_stop_loss_scope", return_value=(0.0, {})):
+        rec = _sell()
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].startswith("ai_sell_lot_scope(BTCUSDC@binance: $0 sellable")
+    inst.place.assert_not_called()
+
+    # An own confirmed-stop lot still sells (stop-loss not trapped on a broken gate read), clamped to that qty.
+    with patch("orchestratorTrade.autonomous_intent_gateway.evaluate_ai_stop_loss_scope", return_value=(0.004, {})):
+        rec = _sell()
+    assert rec["status"] == "EXECUTED"
+    assert rec["guard_lane"] == "override" and rec["guard_gate_reason"] == "profit_guard"
+    assert inst.place.call_args.kwargs["qty"] == pytest.approx(0.004)
+    assert rec["lot_scope_clamped"].startswith("ai_sell_lot_scope_clamped(BTCUSDC@binance: $300 -> $200")
+
+    # Kraken xStocks (strict profit-only, lanes off): a gate read error holds the operator lot, never loss-sells it.
+    xs = _make_mock_inst("SPCXxUSD", base="SPCXx", quote="USD", venue="kraken", price=133.0,
+                         free_balance=3.0, place_return={"orderId": "OX1", "status": "NEW"})
+    xs.probe_entry_gates.side_effect = RuntimeError("history down")
+    xs.open_orders.return_value = []
+    xs.open_lots.return_value = [[2.992, 134.844, "unspecified", {"orderId": "TSR1", "timestamp": 1.7955e12}]]
+    with patch.object(gw, "_dispatch_notify", return_value=True):
+        rec = gw.submit(
+            {"decision": "SELL", "symbol": "SPCXxUSD", "venue": "kraken", "order_type": "LIMIT",
+             "limit_price": 133.0, "confidence": 0.95, "suggested_notional_usd": 300.0, "urgency": "HIGH"},
+            source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"SPCXxUSD": xs},
+        )
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].startswith("ai_sell_lot_scope(SPCXxUSD@kraken: $0 sellable")
+    xs.place.assert_not_called()
+
+
 def test_ai_sell_lot_scope_covers_a_venue_judged_lot_by_lot_outside_the_two_lanes(temp_workspace):
     """SPCXxUSD on Kraken can only be sold through the API, so every lot there is one the operator bought. With
     kraken_sell_reference = lots a by=AI SELL of it is a profit sale or nothing, and no stop is kept for it."""
@@ -7993,7 +8050,7 @@ def test_p1_audit_regressions_budget_partial_fill_invalid_plan_gate_read_and_ret
     1. replace_open_orders=True + cancel_order_ids credits only the explicitly targeted orders that get canceled.
     2. Risk budget uses remaining qty for partially filled resting/replaced BUY orders and fails closed on open_orders() errors.
     3. BUY intents with geometrically invalid target_px or invalidation_px are rejected (incl. override lane), not stripped.
-    4. G_PROF history read failures propagate as gate_unavailable through real Instrument.probe_entry_gates (fail-closed BUY at conf=0.93).
+    4. G_PROF history read failures propagate as gate_unavailable through real Instrument.probe_entry_gates (fail-closed BUY at conf=0.93; SELL is lot-scoped fail-closed too - a broken read never sells a loss lot unjudged).
     5. Targeted cancel with a missing ID keeps unrelated retry records and enforces target ID + actor + side per record.
     """
     import order_guard
@@ -8189,13 +8246,16 @@ def test_p1_audit_regressions_budget_partial_fill_invalid_plan_gate_read_and_ret
             assert "gate_unavailable" in rec4_buy["circuit_breaker_reason"]
             mock_place.assert_not_called()
 
+            # Option A (fail-closed): gate_unavailable now enters the lot scope with in_profit_qty=0; the
+            # broken history yields no readable lot and no own confirmed stop, so the SELL is refused, not
+            # executed unjudged. The AI's own stopped lots still sell (covered separately).
             rec4_sell = gw.process_intent(
                 _lane_intent("SELL", conf=0.93, px=50100.0, usd=300.0),
                 instruments_map={"BTCUSDC": real_inst},
             )
-            assert rec4_sell["status"] == "EXECUTED"
-            assert rec4_sell["guard_lane"] == "gate_read_failure"
-            mock_place.assert_called_once()
+            assert rec4_sell["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+            assert rec4_sell["circuit_breaker_reason"].startswith("ai_sell_lot_scope(BTCUSDC@binance: $0 sellable")
+            mock_place.assert_not_called()
 
     # --- 5. Targeted cancel with missing ID preserves unrelated retry records and enforces side/actor per record ---
     q_path = str(tmp_path / "order_retry_p1.jsonl")

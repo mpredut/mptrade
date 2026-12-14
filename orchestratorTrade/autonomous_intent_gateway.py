@@ -807,26 +807,32 @@ class AutonomousIntentGateway:
         except Exception as lots_err:
             logger.warning("[LLM TRADER] Open lots unreadable on SELL %s: %s", inst.symbol, lots_err)
             lots = []
-        stop_qty, scope_metrics = evaluate_ai_stop_loss_scope(
-            price=price,
-            margin_pct=get_margin_cfg(venue),
-            lots=lots,
-            loss_owners=loss_owners,
-            intents_by_order_id=index_intents_by_order_id(all_intents),
-            position_stop=(
-                AiPositionStopStateStore.read_dict(self.cache_dir).get(f"{venue}:{symbol}")
-                if loss_owners - {AI_OWNER}
-                else None
-            ),
-            spot_price=spot_px,
-            price_bars=resolve_symbol_price_bars(
-                self._load_price_bars_for_scorecard(all_intents, now_ts=now_ts), venue, symbol
-            ),
-            invalidation_close_min=self.plan_invalidation_close_min,
-            now_ts=now_ts,
-            symbol=symbol,
-            venue=venue,
-        )
+        try:
+            stop_qty, scope_metrics = evaluate_ai_stop_loss_scope(
+                price=price,
+                margin_pct=get_margin_cfg(venue),
+                lots=lots,
+                loss_owners=loss_owners,
+                intents_by_order_id=index_intents_by_order_id(all_intents),
+                position_stop=(
+                    AiPositionStopStateStore.read_dict(self.cache_dir).get(f"{venue}:{symbol}")
+                    if loss_owners - {AI_OWNER}
+                    else None
+                ),
+                spot_price=spot_px,
+                price_bars=resolve_symbol_price_bars(
+                    self._load_price_bars_for_scorecard(all_intents, now_ts=now_ts), venue, symbol
+                ),
+                invalidation_close_min=self.plan_invalidation_close_min,
+                now_ts=now_ts,
+                symbol=symbol,
+                venue=venue,
+            )
+        except Exception as stop_err:
+            # A failed stop-scope read counts as no stoppable lot: with the profit gate also unreadable
+            # (gate_unavailable) this fails closed, so a broken history never sells a loss lot unjudged.
+            logger.warning("[LLM TRADER] Stop-loss scope unreadable on SELL %s: %s", inst.symbol, stop_err)
+            stop_qty, scope_metrics = 0.0, {}
         ok, usd, reason, metrics = evaluate_ai_sell_lot_scope(
             symbol=symbol,
             venue=venue,
@@ -1902,7 +1908,10 @@ class AutonomousIntentGateway:
                 if lanes_on or lots_on
                 else None
             )
-            if lots_on and gate_reason in (None, "profit_guard", "profit_below_margin"):
+            # gate_unavailable (the gate probe raised on a history/read error) is scoped too: with the profit
+            # gate unreadable, in_profit_qty stays 0, so only the AI's own confirmed-stop lots may sell and
+            # operator/bot/xStock lots are held. A failed read never lets an unjudged loss sale through.
+            if lots_on and gate_reason in (None, "profit_guard", "profit_below_margin", "gate_unavailable"):
                 scope_ok, scope_usd, scope_reason, scope_metrics, gate_reason = self._resolve_ai_sell_lot_scope(
                     inst, symbol, venue, price, live_spot_px, effective_usd, gate_reason, all_intents, now_ts
                 )
