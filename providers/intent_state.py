@@ -693,23 +693,6 @@ def _raw_decision_side(item: Mapping[str, Any]) -> str:
     return normalize_side(raw_val) or str(raw_val).strip().upper() or "HOLD"
 
 
-def extract_hold_invalidation_levels(plan: Any) -> dict[tuple[str, str], float]:
-    """Map ``(venue, symbol)`` to the stop (``invalidation_px``) each HOLD decision of an LLM plan names.
-
-    ``normalize_trading_decisions`` validates plan levels against a BUY/SELL side and drops them on a HOLD;
-    the stop a HOLD names for a held position is read here, from the raw plan.
-    """
-    levels: dict[tuple[str, str], float] = {}
-    for item in _raw_trading_decisions(plan):
-        if not isinstance(item, dict) or _raw_decision_side(item) != "HOLD":
-            continue
-        inv_px = extract_raw_intent_trade_plan_levels(item)[0]
-        sym = _clean_intent_symbol(item.get("symbol"))
-        if sym and isinstance(inv_px, float) and inv_px > 0.0:
-            levels.setdefault((normalize_venue_name(item.get("venue")) or "", sym), inv_px)
-    return levels
-
-
 def normalize_trading_decisions(plan: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract and deduplicate single or multi-coin trading decisions from Gemini's JSON plan."""
     candidates: list[dict[str, Any]] = []
@@ -1214,7 +1197,6 @@ __all__ = [
     "index_intents_by_order_id",
     "decision_has_cancel_directive",
     "eval_doc_was_actionable",
-    "extract_hold_invalidation_levels",
     "extract_intent_cancel_order_ids",
     "extract_intent_horizon_hours",
     "extract_intent_limit_price",

@@ -17,7 +17,6 @@ from botcore import (
     normalize_epoch_sec,
     resolve_now_ts,
     safe_float,
-    safe_nonneg_int,
     safe_pos_float,
 )
 from cachepaths import (
@@ -1247,130 +1246,6 @@ def _is_exitable_position(pos: Mapping[str, Any]) -> bool:
     return held_usd >= 5.0
 
 
-def evaluate_position_stop(
-    position: Any,
-    *,
-    prior_stop: Any = None,
-    named_px: Any = None,
-    margin_pct: Any = None,
-    now_ts: Optional[float] = None,
-) -> Optional[dict[str, Any]]:
-    """The stop a held position carries now (``invalidation_px``, ``set_ts``, ``buy_ts_ms``, ``held_qty``), or None.
-
-    A position the AI did not open has no trade plan, so its stop used to be chosen again every cycle and
-    could follow the price down to the bid (ARBUSDC, 8 Dec 2026: 0.1035, 0.0995, 0.1028, 0.1026, then sold at
-    the 24h low). The first ``invalidation_px`` a HOLD names for the position (``named_px``) is kept instead,
-    and later names are ignored, until the position is flat or rebuilt: a BUY that adds more than the position
-    held, so the new lots outweigh the old ones. A smaller add keeps the stop and the record only follows the
-    position (``buy_ts_ms``, ``held_qty``): on 9 Dec 2026 a 73 USD tradeall add to a 985 USD ARB position had
-    let the stop be named again 90 minutes after the first. A row without a last BUY time or a quantity (a
-    failed read) is no evidence of a BUY. A name counts only when it is at least ``margin_pct`` (the venue
-    profit margin) under the price: closer is noise, above the price it is a typo.
-    """
-    if not isinstance(position, Mapping) or not _is_exitable_position(position):
-        return None
-    buy_ts_ms = safe_nonneg_int(position.get("last_buy_ts_ms"), default=0)
-    held_qty = round(
-        (safe_pos_float(position.get("free_base"), default=0.0) or 0.0)
-        + (safe_pos_float(position.get("locked_base_qty"), default=0.0) or 0.0),
-        8,
-    )
-    if isinstance(prior_stop, Mapping) and safe_pos_float(prior_stop.get("invalidation_px"), default=None) is not None:
-        prior_buy_ts_ms = safe_nonneg_int(prior_stop.get("buy_ts_ms"), default=0)
-        prior_qty = safe_pos_float(prior_stop.get("held_qty"), default=None)
-        bought = buy_ts_ms not in (0, prior_buy_ts_ms)
-        # Rebuilt: the lots bought since outweigh what the stop last saw (a record without a quantity predates the rule).
-        if not (bought and (prior_qty is None or held_qty - prior_qty > prior_qty)):
-            return {**prior_stop, "buy_ts_ms": buy_ts_ms or prior_buy_ts_ms, "held_qty": held_qty or prior_qty}
-    px = safe_pos_float(position.get("price"), default=None)
-    named = safe_pos_float(named_px, default=None)
-    margin = safe_pos_float(margin_pct, default=None)
-    if px is None or named is None or margin is None or named > px * (1.0 - margin / 100.0):
-        return None
-    return {
-        "invalidation_px": named,
-        "set_ts": round(resolve_now_ts(now_ts), 3),
-        "buy_ts_ms": buy_ts_ms,
-        "held_qty": held_qty,
-    }
-
-
-def summarize_position_stop_plans(
-    position_stops: Any,
-    scope: str,
-    now_ts: float,
-    *,
-    tradable_positions: Optional[Sequence[Any]] = None,
-    active_plans: Optional[Sequence[Any]] = None,
-    price_bars_by_symbol: Optional[Mapping[str, Sequence[Any]]] = None,
-    invalidation_close_min: Any = 0.0,
-) -> list[dict[str, Any]]:
-    """Plan records (``order_state`` HELD) for the stops kept on held positions that have no filled AI BUY plan.
-
-    ``position_stops`` is the ``{"<venue>:<symbol>": stop}`` map of ``evaluate_position_stop``. A stop is judged
-    like a filled plan's invalidation, from the moment it was named: with ``invalidation_close_min`` set only a
-    closed bar of that length beyond it flags the record INVALIDATED. A stop whose position is flat or was
-    rebuilt by a larger BUY is skipped. The records join ``active_ai_trade_plans``, so the prompt line, the delta-gate wake
-    on a first INVALIDATED and the long-horizon chart read them as they read a plan.
-    """
-    if not isinstance(position_stops, Mapping) or not position_stops:
-        return []
-    eff_now = resolve_now_ts(now_ts)
-    close_min = safe_pos_float(invalidation_close_min, default=None)
-    records: list[dict[str, Any]] = []
-    for pos in tradable_positions or ():
-        if not isinstance(pos, Mapping):
-            continue
-        venue = normalize_venue_name(clean_scalar_str(pos.get("venue")) or "")
-        sym = clean_scalar_str(pos.get("symbol")) or ""
-        stop = evaluate_position_stop(pos, prior_stop=position_stops.get(f"{venue}:{sym}"))
-        if stop is None or not matches_asset_scope(sym, venue, scope):
-            continue
-        if any(
-            isinstance(pl, Mapping)
-            and pl.get("side") == "BUY"
-            and pl.get("order_state") == "FILLED"
-            and symbols_match_intent_scope_and_quote(pl.get("symbol"), sym, venue_a=pl.get("venue"), venue_b=venue)
-            for pl in active_plans or ()
-        ):
-            continue
-        inv_px = stop["invalidation_px"]
-        set_ts = safe_pos_float(stop.get("set_ts"), default=0.0) or 0.0
-        spot_px = safe_pos_float(pos.get("price"), default=None)
-        ident = resolve_symbol_identity(sym)
-        rec: dict[str, Any] = {
-            "venue": venue,
-            "symbol": ident.display_symbol if (ident.is_tokenized_equity and ident.display_symbol) else sym,
-            "side": "BUY",
-            "order_state": "HELD",
-            "status": evaluate_trade_plan_path_status(
-                "BUY",
-                spot_px,
-                inv_px,
-                None,
-                start_ts=set_ts,
-                end_ts=eff_now + 60.0,
-                price_bars=resolve_symbol_price_bars(price_bars_by_symbol, venue, sym),
-                invalidation_close_min=invalidation_close_min,
-                symbol=sym,
-                venue=venue,
-            ),
-            "dist_anchor": "spot",
-            "invalidation_px": round(inv_px, 6),
-        }
-        if close_min is not None:
-            rec["invalidation_close_min"] = close_min
-        if (entry_px := safe_pos_float(pos.get("last_buy_px"), default=None)) is not None:
-            rec["entry_px"] = round(entry_px, 6)
-        if spot_px is not None:
-            rec["spot_px"] = round(spot_px, 6)
-            rec["invalidation_dist_pct"] = round(((inv_px - spot_px) / spot_px) * 100.0, 2)
-        if 0.0 < set_ts <= eff_now:
-            rec["age_h"] = round((eff_now - set_ts) / 3600.0, 1)
-        records.append(rec)
-    return records
-
-
 def summarize_active_ai_trade_plans(
     intents_data: list[dict[str, Any]],
     scope: str,
@@ -1681,7 +1556,6 @@ __all__ = [
     "_resolve_intent_execution_details",
     "build_last_cycle_execution_status",
     "compute_order_plan_rr",
-    "evaluate_position_stop",
     "evaluate_trade_plan_path_status",
     "evaluate_trade_plan_status",
     "extract_frozen_trade_plan_status",
@@ -1691,6 +1565,5 @@ __all__ = [
     "normalize_recent_order_entry_key",
     "resolve_symbol_price_bars",
     "summarize_active_ai_trade_plans",
-    "summarize_position_stop_plans",
     "summarize_recent_ai_intents",
 ]

@@ -78,14 +78,6 @@ def normalize_advisory_mode(raw: Any, default: str = DEFAULT_ADVISORY_MODE) -> s
     return default if default in _VALID_ADVISORY_MODES else DEFAULT_ADVISORY_MODE
 
 
-def parse_stop_loss_owners(conf: dict[str, Any]) -> frozenset:
-    """Owners whose lots a by=AI stop-loss may close at a loss (``autonomous_trading_stop_loss_owners``, a comma
-    list of owner names, the AI executor's own among them). The key is required."""
-    return frozenset(
-        tok for tok in (part.strip().lower() for part in str(conf["autonomous_trading_stop_loss_owners"]).split(",")) if tok
-    )
-
-
 def parse_intent_circuit_breaker_config(conf: dict[str, str]) -> dict[str, Any]:
     """Parse optional asymmetric ``by=AI`` circuit-breaker and survival guard parameters from ``order_guard.conf``."""
     cfg = conf if isinstance(conf, dict) else {}

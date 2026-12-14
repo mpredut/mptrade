@@ -3032,14 +3032,7 @@ def _format_portfolio_section(
         )
     unlinked_plans = [pl for idx, pl in enumerate(active_plans) if idx not in linked_plan_indices]
     if unlinked_plans:
-        # A HELD record is the stop kept on a position that has no plan (see summarize_position_stop_plans).
-        held_lbl = (
-            "; `HELD` = position without a plan of yours, with the first `invalidation_px` your HOLD named for it "
-            "(kept until a BUY larger than the position)"
-            if any(str(pl.get("order_state") or "").strip().upper() == "HELD" for pl in unlinked_plans)
-            else ""
-        )
-        lines.append(f"  * Active AI Trade Plans (Persistent Exit/Invalidation Memory{held_lbl}):")
+        lines.append("  * Active AI Trade Plans (Persistent Exit/Invalidation Memory):")
         for pl in unlinked_plans:
             p_parts: List[str] = []
             ord_st = str(pl.get("order_state") or "FILLED")

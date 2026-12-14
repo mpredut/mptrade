@@ -55,9 +55,6 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |                 Age | Dist | Fill1h | Plan (Tgt/Inv + RR@limit=...x [ACTIVE]) |      |
 |                 Note (BEHIND_ASK_WALL(wall=px/usd), [ob_stale])                      |
 |      - Unlinked Active AI Trade Plans below (`RR@spot=...x` FILLED / `RR@limit=...x` RESTING). |
-|      - `HELD` plan line: a held position without a filled AI BUY plan (bot or        |
-|        operator lots) and the first stop a HOLD named for it, kept until a BUY       |
-|        larger than the position; same closed-bar status and wake as a plan.          |
 |  1D. Execution Feedback, Scorecard, Calibration & Fills                              |
 |      - Last Cycle Execution Status [G0]; Recent Autonomous Intents (clean key=val)   |
 |        [G1: omitted unchanged on warm turns, age-only drift never wakes the block]   |

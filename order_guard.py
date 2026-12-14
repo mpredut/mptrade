@@ -90,7 +90,6 @@ import llm_order_guard as _llm_order_guard
 from market_regime import MarketRegimeService, MarketRegimeDecision, MarketRegimeContext
 import providers.market_api as _market_api_mod
 import providers.order_id_context as _order_id_ctx
-from providers.ai_circuit_breaker import parse_stop_loss_owners
 from providers.ohlc_utils import ProviderError
 from providers.order_ohlc_utils import extract_remaining_qty
 from providers.strategy_executor import SubmissionRefused
@@ -624,20 +623,14 @@ def active_cycle_window_ref(opp_orders, same_orders=None, order_type="SELL", *, 
     return _aggregate_reference_prices(active_lots, active_opp, side, mode, order_qty)
 
 
-def ai_stop_loss_owners() -> frozenset:
-    """Owners whose lots a by=AI stop-loss may close (``autonomous_trading_stop_loss_owners`` in order_guard.conf)."""
-    return parse_stop_loss_owners(_load_margins())
-
-
-def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float, loss_owners=frozenset()) -> list:
+def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float) -> list:
     """Opposite-side fills still open for an order of ``order_type``, as ``[qty, price, owner, fill]`` lots, the
     most favourable first (for a SELL the cheapest buys).
 
     Each same-side fill closed, in time order, the lots it cleared ``margin_pct`` against, most favourable first;
-    what it sold beyond them closed the lots its owner may close at a loss (its own, and those of ``loss_owners``
-    for the AI executor), then the rest. A lot therefore stays open until a sale has paid for it, whoever
-    bought last, and the reference of the next order is the lot that order would close. A remnant under 2% of
-    its lot is dust.
+    what it sold beyond them closed its owner's own lots (a loss exit belongs to the lot's buyer), then the rest.
+    A lot therefore stays open until a sale has paid for it, whoever bought last, and the reference of the next
+    order is the lot that order would close. A remnant under 2% of its lot is dust.
     """
     side = require_buy_sell_side(order_type, name="order_type")
     events = []
@@ -652,11 +645,10 @@ def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float, loss_
         if not is_same:
             lots.append([qty, px, owner, fill, qty])
             continue
-        own = {owner, *loss_owners} if owner == _order_id_ctx.AI_OWNER else {owner}
         lots.sort(
             key=lambda lot: (
                 profit_diff_pct(side, px, lot[1]) < margin_pct,
-                lot[2] not in own,
+                lot[2] != owner,
                 lot[1] if side == "SELL" else -lot[1],
             )
         )
@@ -1542,12 +1534,11 @@ def evaluate_math_profit_reference(
 
     if mode == "lots" and hasattr(provider, "get_orders"):
         window_s = get_window_cfg(provider_name, symbol, side, module=module, reference_mode=mode)
-        loss_owners = ai_stop_loss_owners()
         try:
             fills = [_reference_fills(provider, symbol, fill_side, window_s, module) for fill_side in (opp_side, side)]
             if fills[0] is None or fills[1] is None:
                 raise ProviderError(f"window_reference({symbol}): failed to read order history")
-            lots = open_lots(fills[0], fills[1], side, prof_pct, loss_owners)
+            lots = open_lots(fills[0], fills[1], side, prof_pct)
         except Exception as exc:
             print(f"[GUARD] {side} {symbol} (mode=lots): order history unavailable ({exc}) -> BLOCKED")
             return ProfitRefVerdict(False, reason="history_unavailable")

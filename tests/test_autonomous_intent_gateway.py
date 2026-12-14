@@ -3374,10 +3374,8 @@ def test_proposal4c_asymmetric_ai_circuit_breaker_and_replace_churn_cap(tmp_path
     assert cb_cfg["min_target_rr"] == pytest.approx(1.0)
     assert cb_cfg["guard_override_min_confidence"] == pytest.approx(0.92)
     assert cb_cfg["risk_budget_nav_pct"] == pytest.approx(45.0)
-    # The AI stops at a loss only the lots it bought: no timer is left to hold it off another owner's lot.
-    from order_guard import ai_stop_loss_owners
-    assert ai_stop_loss_owners() == frozenset({"ai_executor"})
-    assert not any("entry_grace" in key for key in cb_cfg)
+    # The AI stops at a loss only the lots it bought: no timer and no list is left for another owner's lot.
+    assert not any("entry_grace" in key or "stop_loss_owners" in key for key in cb_cfg)
     assert not any("kinematic" in key or "accel" in key for key in cb_cfg)
 
     # 2. Pure unit tests on evaluate_ai_intent_circuit_breaker
@@ -7461,17 +7459,6 @@ def test_ai_sell_lot_scope_covers_a_venue_judged_lot_by_lot_outside_the_two_lane
     assert rec["status"] == "EXECUTED" and inst.place.call_args.kwargs["qty"] == pytest.approx(1.0)
     assert rec["lot_scope_clamped"] == "ai_sell_lot_scope_clamped(SPCXxUSD@kraken: $300 -> $140)"
 
-    # No stop is kept for a position the AI cannot close at a loss; a kept one is dropped
-    from state_stores.ai_position_stop_state import AiPositionStopStateStore
-    AiPositionStopStateStore.update_locked(
-        gw.cache_dir, lambda stops: stops.update({"kraken:SPCXxUSD": {"invalidation_px": 127.4, "set_ts": 1.0}})
-    )
-    held = {"tradable_positions": [{"venue": "kraken", "symbol": "SPCXxUSD", "price": 139.0, "value_usd": 416.0,
-                                    "free_base": 2.992, "last_buy_ts_ms": 1795530909957}]}
-    plan = {"decisions": [{"decision": "HOLD", "symbol": "SPCXxUSD", "venue": "kraken", "invalidation_px": 127.4}]}
-    assert gw.record_position_stops(plan, held) == {}
-    assert AiPositionStopStateStore.read_dict(gw.cache_dir) == {}
-
 
 def test_ai_stop_loss_on_a_lot_scoped_share_waits_out_the_us_cash_open(temp_workspace):
     """Trading 212 is judged lot by lot outside the two lanes: a by=AI SELL that reaches into the AI's own loss
@@ -7598,7 +7585,7 @@ def test_ai_stop_loss_scope_is_the_ais_own_lots_with_a_confirmed_stop():
         [4400.0, 0.1025, "manual", _lot_fill("300", "and_0877f241ce014e25b389f7f878eb5e7b", now - 60000.0)],
     ]
     base = dict(
-        margin_pct=1.15, lots=lots, loss_owners=frozenset({"ai_executor"}),
+        margin_pct=1.15, lots=lots,
         intents_by_order_id=index_intents_by_order_id([ai_buy]), now_ts=now, symbol="ARBUSDC", venue="binance",
     )
     # No bar to judge by: the spot decides, as it does for a plan status. Only the AI's lot is ever in scope
@@ -7621,11 +7608,11 @@ def test_ai_stop_loss_scope_is_the_ais_own_lots_with_a_confirmed_stop():
     # A lot the gate already lets go in profit is not a loss lot; an AI lot whose order has no plan has no stop
     assert evaluate_ai_stop_loss_scope(price=0.1030, spot_price=0.0970, **base)[0] == 0.0
     assert evaluate_ai_stop_loss_scope(price=0.0970, spot_price=0.0970, **{**base, "intents_by_order_id": {}})[0] == 0.0
-    # The owner's exception: another owner's lots in the list, their stop the one kept for the position
-    cross = {**base, "loss_owners": frozenset({"ai_executor", "tradeall"})}
-    assert evaluate_ai_stop_loss_scope(price=0.0970, spot_price=0.0970, **cross)[0] == 4000.0
-    kept = {"invalidation_px": 0.0975, "set_ts": now - 3000.0}
-    assert evaluate_ai_stop_loss_scope(price=0.0970, spot_price=0.0970, position_stop=kept, **cross)[0] == 9000.0
+    # Nobody else's lot is ever in scope: with the AI's lot gone, the bot's and the operator's count for nothing
+    others = [lot for lot in lots if lot[2] != "ai_executor"]
+    assert evaluate_ai_stop_loss_scope(price=0.0970, spot_price=0.0970, **{**base, "lots": others}) == (
+        0.0, {"stop_loss_scope_qty": 0.0, "stop_loss_confirmed_qty": 0.0}
+    )
 
     # The order is cut to the lots in profit plus the stopped own lots; with neither it is refused and told the line
     ok, usd, rsn, m = evaluate_ai_sell_lot_scope(

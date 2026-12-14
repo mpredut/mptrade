@@ -908,19 +908,12 @@ class BuyReferenceSwitchTest(unittest.TestCase):
     def test_a_loss_sale_closes_its_owners_lots_before_anyone_elses(self):
         row = lambda ts, px, qty, cid: {"price": px, "quantity": qty, "timestamp": ts * 1000.0, "clientOrderId": cid}
         buys = [row(1.7e9, 147.0, 5.0, "TA_OR_0001"), row(1.7e9 + 60, 150.0, 5.0, "AI_intent_1_buy_taousdc")]
-        open_after = lambda sell_cid, **kw: [
+        open_after = lambda sell_cid: [
             (qty, px, owner)
-            for qty, px, owner, _ in order_guard.open_lots(
-                buys, [row(1.7e9 + 120, 146.0, 5.0, sell_cid)], "SELL", 1.15, **kw
-            )
+            for qty, px, owner, _ in order_guard.open_lots(buys, [row(1.7e9 + 120, 146.0, 5.0, sell_cid)], "SELL", 1.15)
         ]
         # The AI's stop-loss at 146 closes the lot the AI bought, not the cheaper bot lot it has no right to sell.
         self.assertEqual(open_after("AI_intent_2_sell_taousdc"), [(5.0, 147.0, "tradeall")])
-        # With tradeall among the owners the AI may close, the cheapest of the two goes first.
-        self.assertEqual(
-            open_after("AI_intent_2_sell_taousdc", loss_owners=frozenset({"ai_executor", "tradeall"})),
-            [(5.0, 150.0, "ai_executor")],
-        )
         # Another seller's loss sale (the operator's own, or one made before this rule) closes the cheapest lot.
         self.assertEqual(open_after("and_0877f241ce014e25b389f7f878eb5e7b"), [(5.0, 150.0, "ai_executor")])
         # In profit, a sale closes the lots it paid for whoever sells: at 149 the AI closes the bot's 147 lot.

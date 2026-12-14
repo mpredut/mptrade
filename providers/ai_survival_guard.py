@@ -935,9 +935,7 @@ def evaluate_ai_stop_loss_scope(
     price: float,
     margin_pct: float,
     lots: Sequence[Sequence[Any]],
-    loss_owners: frozenset,
     intents_by_order_id: Mapping[str, Mapping[str, Any]],
-    position_stop: Optional[Mapping[str, Any]] = None,
     spot_price: Optional[float] = None,
     price_bars: Optional[Sequence[Any]] = None,
     invalidation_close_min: Any = 0.0,
@@ -947,47 +945,37 @@ def evaluate_ai_stop_loss_scope(
 ) -> tuple[float, dict[str, Any]]:
     """Pure: the quantity a by=AI stop-loss at ``price`` may close. Returns ``(qty, metrics)``.
 
-    A loss exit closes only open lots (``order_guard.open_lots``) of ``loss_owners`` that are not in profit at
-    ``price`` and whose stop, named before the fall, is confirmed. For a lot the AI bought that is the
-    ``invalidation_px`` of its BUY plan, judged from the fill (a plan frozen INVALIDATED counts). For a lot of
-    another owner in ``loss_owners`` it is the stop kept for the position (``position_stop``), judged from the
-    moment it was named. Confirmed is ``evaluate_trade_plan_path_status``: a closed bar of
-    ``invalidation_close_min`` beyond the level. Every other lot leaves only in profit, through the profit gate:
+    A loss exit closes only open lots (``order_guard.open_lots``) the AI bought that are not in profit at
+    ``price`` and whose stop, named before the fall, is confirmed: the ``invalidation_px`` of the lot's BUY plan,
+    judged from the fill by ``evaluate_trade_plan_path_status`` (a closed bar of ``invalidation_close_min`` beyond
+    the level; a plan frozen INVALIDATED counts). Every other lot leaves only in profit, through the profit gate:
     the AI cannot undo at a loss what a bot or the operator bought (owner's rule, 10 Dec 2026).
     """
     eff_now = resolve_now_ts(now_ts)
     scope_qty = confirmed_qty = 0.0
     for lot_qty, lot_px, owner, fill in lots:
-        if owner not in loss_owners or profit_diff_pct("SELL", price, lot_px) >= margin_pct:
+        if owner != AI_OWNER or profit_diff_pct("SELL", price, lot_px) >= margin_pct:
             continue
         scope_qty += lot_qty
-        frozen = False
-        if owner == AI_OWNER:
-            intent = next(
-                (
-                    hit
-                    for raw_id in (extract_order_id(fill, default=""), extract_client_order_id(fill, default=""))
-                    if raw_id and isinstance(hit := intents_by_order_id.get(str(raw_id).lower()), dict)
-                ),
-                None,
-            )
-            if intent is None:
-                continue
-            inv_px, _ = extract_intent_trade_plan_levels(intent, side="BUY", ref_price=lot_px)
-            start_ts = extract_timestamp_s(fill, default=0.0) or 0.0
-            frozen = extract_frozen_trade_plan_status(intent) == "INVALIDATED"
-        else:
-            stop = position_stop if isinstance(position_stop, Mapping) else {}
-            inv_px = safe_pos_float(stop.get("invalidation_px"), default=None)
-            start_ts = safe_pos_float(stop.get("set_ts"), default=0.0) or 0.0
+        intent = next(
+            (
+                hit
+                for raw_id in (extract_order_id(fill, default=""), extract_client_order_id(fill, default=""))
+                if raw_id and isinstance(hit := intents_by_order_id.get(str(raw_id).lower()), dict)
+            ),
+            None,
+        )
+        if intent is None:
+            continue
+        inv_px, _ = extract_intent_trade_plan_levels(intent, side="BUY", ref_price=lot_px)
         if inv_px is None:
             continue
-        if frozen or evaluate_trade_plan_path_status(
+        if extract_frozen_trade_plan_status(intent) == "INVALIDATED" or evaluate_trade_plan_path_status(
             "BUY",
             spot_price,
             inv_px,
             None,
-            start_ts=start_ts,
+            start_ts=extract_timestamp_s(fill, default=0.0) or 0.0,
             end_ts=eff_now + 60.0,
             price_bars=price_bars,
             invalidation_close_min=invalidation_close_min,

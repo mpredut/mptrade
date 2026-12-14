@@ -95,7 +95,7 @@ from intelligence.sentiment.collectors.guard_probe_collector import (
 )
 import notify_engine.ntfyapi as _ntfyapi
 from external_order_guard import check_external_order_guards
-from order_guard import ai_stop_loss_owners, compute_symbol_risk_budget, get_margin_cfg, get_profit_guard_mode_cfg
+from order_guard import compute_symbol_risk_budget, get_margin_cfg, get_profit_guard_mode_cfg
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
 from providers.ai_circuit_breaker import (
     DEFAULT_ADVISORY_MODE,
@@ -169,14 +169,12 @@ from providers.intent_state import (
     _intent_order_ids,
     append_intent_history,
     collect_known_ai_order_ids,
-    extract_hold_invalidation_levels,
     extract_intent_cancel_order_ids,
     extract_intent_side,
     index_intents_by_order_id,
     parse_intent_gateway_config,
     parse_pos_epoch_s,
     resolve_hold_cancel_target,
-    symbols_match_intent_scope_and_quote,
     validate_and_build_intent_dict,
 )
 from providers.intent_state_store import (
@@ -187,12 +185,10 @@ from providers.intent_state_store import (
 )
 from providers.intent_telemetry import (
     TERMINAL_TRADE_PLAN_STATUSES,
-    evaluate_position_stop,
     extract_frozen_trade_plan_status,
     resolve_symbol_price_bars,
 )
 from providers.order_id_context import (
-    AI_OWNER,
     ScopedOrderIdSet,
     evaluate_order_cancel_policy,
     extract_client_order_id,
@@ -209,7 +205,6 @@ from providers.portfolio_state_store import (
 from providers.quantity import clamp_notional_to_wallet_balance, resolve_assets
 from providers.venue_fee_maintenance import build_persisted_venue_fee_resolver, read_persisted_venue_fee_spec
 from state_io import cachedb_exists, read_json_dict
-from state_stores.ai_position_stop_state import AiPositionStopStateStore
 from state_stores.manual_buy_alert_state import ManualBuyAlertStateStore
 
 # Symmetric guard bypass set for autonomous AI orders across both BUY and SELL:
@@ -786,7 +781,7 @@ class AutonomousIntentGateway:
         now_ts: float,
     ) -> Tuple[bool, float, str, Dict[str, Any], Optional[str]]:
         """Cut a by=AI SELL to the lots it may close: those it is in profit against (the profit gate's quantity
-        cap) plus those the AI may close at a loss (``evaluate_ai_stop_loss_scope``).
+        cap) plus the lots it bought itself whose stop is confirmed (``evaluate_ai_stop_loss_scope``).
 
         Returns the verdict of ``evaluate_ai_sell_lot_scope`` and the gate reason the lanes then see:
         ``profit_guard`` (the stop-loss lane) when the order reaches into the loss lots, else None. Lots that
@@ -801,7 +796,6 @@ class AutonomousIntentGateway:
             if not isinstance(cap, float):  # The gate lets all of it through.
                 return True, effective_usd, "", {}, None
             in_profit_qty = cap
-        loss_owners = ai_stop_loss_owners()
         try:
             lots = inst.open_lots("SELL", collect_known_ai_order_ids(all_intents, venue=venue, symbol=symbol))
         except Exception as lots_err:
@@ -812,13 +806,7 @@ class AutonomousIntentGateway:
                 price=price,
                 margin_pct=get_margin_cfg(venue),
                 lots=lots,
-                loss_owners=loss_owners,
                 intents_by_order_id=index_intents_by_order_id(all_intents),
-                position_stop=(
-                    AiPositionStopStateStore.read_dict(self.cache_dir).get(f"{venue}:{symbol}")
-                    if loss_owners - {AI_OWNER}
-                    else None
-                ),
                 spot_price=spot_px,
                 price_bars=resolve_symbol_price_bars(
                     self._load_price_bars_for_scorecard(all_intents, now_ts=now_ts), venue, symbol
@@ -1362,68 +1350,6 @@ class AutonomousIntentGateway:
         if under_sale:
             ManualBuyAlertStateStore.update_locked(self.cache_dir, _email_due_alerts)
         return titles
-
-    def record_position_stops(
-        self, plan: Any, portfolio_summary: Any, *, now_ts: Optional[float] = None
-    ) -> Dict[str, Any]:
-        """Keep the first stop a HOLD names for each held position until a larger BUY rebuilds it; returns the stop map.
-
-        ``evaluate_position_stop`` decides per position row of the snapshot the LLM turn was built from: a kept
-        stop stays and follows the position through sales and smaller adds, a stop whose position is flat or
-        was rebuilt by a BUY larger than what it held is dropped, and a position without one takes the
-        ``invalidation_px`` its HOLD names in ``plan`` when that is a venue profit margin under the price. The map lives in ``ai_position_stop_state.json`` and ``summarize_position_stop_plans`` turns it
-        into the ``HELD`` plan lines of the next prompt. No order is placed or blocked here. Where the lot rule
-        applies (``_is_sell_lot_scope``) a stop is kept only if ``autonomous_trading_stop_loss_owners`` lets the
-        AI close other owners' lots at a loss: it is then the stop ``evaluate_ai_stop_loss_scope`` asks to be
-        confirmed.
-        """
-        summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
-        own_lots_only = not ai_stop_loss_owners() - {AI_OWNER}
-        named = extract_hold_invalidation_levels(plan)
-        held: List[Tuple[str, str, str, Mapping[str, Any]]] = []
-        for pos in summary.get("tradable_positions") or ():
-            if not isinstance(pos, Mapping):
-                continue
-            venue = normalize_venue_name(clean_scalar_str(pos.get("venue")) or "")
-            symbol = clean_scalar_str(pos.get("symbol")) or ""
-            if venue and symbol:
-                held.append((f"{venue}:{symbol}", venue, symbol, pos))
-
-        def _keep_first_named(stops: Dict[str, Any]) -> None:
-            for key, venue, symbol, pos in held:
-                # Where the lot rule applies the AI closes at a loss only the lots it may (its own carry a plan):
-                # a position that is not its to stop gets no stop.
-                if own_lots_only and self._is_sell_lot_scope(symbol, venue):
-                    if stops.pop(key, None) is not None:
-                        logger.info("[LLM TRADER] Position stop dropped: %s (not the AI's to stop)", key)
-                    continue
-                named_px = next(
-                    (
-                        px
-                        for (n_venue, n_symbol), px in named.items()
-                        if symbols_match_intent_scope_and_quote(n_symbol, symbol, venue_a=n_venue, venue_b=venue)
-                    ),
-                    None,
-                )
-                prior = stops.get(key)
-                stop = evaluate_position_stop(
-                    pos, prior_stop=prior, named_px=named_px, margin_pct=get_margin_cfg(venue), now_ts=now_ts
-                )
-                if stop is None:
-                    if stops.pop(key, None) is not None:
-                        logger.info("[LLM TRADER] Position stop dropped: %s (flat or rebuilt by a larger BUY)", key)
-                    continue
-                stops[key] = stop
-                if not isinstance(prior, Mapping) or prior.get("set_ts") != stop["set_ts"]:
-                    logger.info("[LLM TRADER] Position stop kept: %s invalidation=%s", key, stop["invalidation_px"])
-                elif prior.get("buy_ts_ms") != stop["buy_ts_ms"]:
-                    logger.info(
-                        "[LLM TRADER] Position stop held through a smaller BUY: %s invalidation=%s",
-                        key,
-                        stop["invalidation_px"],
-                    )
-
-        return AiPositionStopStateStore.update_locked(self.cache_dir, _keep_first_named) if held else {}
 
     @staticmethod
     def _rollback_canceled_orders(

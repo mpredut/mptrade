@@ -52,7 +52,6 @@ from providers.venue_fee_maintenance import (
     build_persisted_venue_fee_resolver,
     read_persisted_venue_fee_schedule,
 )
-from state_stores.ai_position_stop_state import AiPositionStopStateStore
 from state_stores.cache_T_trend import CacheTTrendStore
 from intelligence.internal.state import survival as _surv_mod
 from intelligence.macro.calendar_ssot import resolve_macro_economic_calendar
@@ -166,7 +165,6 @@ from providers.nav_history_store import load_and_evaluate_nav_drawdown, load_who
 from providers.intent_telemetry import (
     build_last_cycle_execution_status,
     summarize_active_ai_trade_plans,
-    summarize_position_stop_plans,
     summarize_recent_ai_intents,
 )
 from providers.intent_state import (
@@ -1862,22 +1860,6 @@ class MarketAndPortfolioSnapshotOrchestrator(MacroTelemetryCollectorBase):
                     persist_plans_fn(newly_resolved_plans, now_ts=now_ts)
             except Exception:
                 pass
-        # Held positions without a filled AI BUY plan show the first stop a HOLD named for them (HELD plan lines).
-        if cache_dir and (
-            stop_plans := summarize_position_stop_plans(
-                AiPositionStopStateStore.read_dict(cache_dir),
-                scope,
-                now_ts,
-                tradable_positions=snapshot.portfolio_summary.get("tradable_positions"),
-                active_plans=snapshot.portfolio_summary.get("active_ai_trade_plans"),
-                price_bars_by_symbol=price_bars_by_symbol,
-                invalidation_close_min=plan_close_min,
-            )
-        ):
-            snapshot.portfolio_summary["active_ai_trade_plans"] = [
-                *(snapshot.portfolio_summary.get("active_ai_trade_plans") or ()),
-                *stop_plans,
-            ]
 
     @staticmethod
     def _apply_macro_scope_and_risk_overlays(

@@ -4,7 +4,7 @@ Question: how many real SELL fills does the short 14d window let through unjudge
 in profit against recent lots only) that a longer window would gate because an OLD loss lot is still open?
 ``order_guard.open_lots`` builds the lot book from the fills inside the window; ``lot_reference`` answers
 "what is older than the window has no reference". This replays every real SELL in front of the real lots-mode
-reference under several windows and counts the verdict changes. Strict profit-only (loss_owners empty): the
+reference under several windows and counts the verdict changes. Strict profit-only: the
 deterministic bot/operator rule, nobody sells at a loss. Directional comparison of windows, not a forecast.
 
 Data: cachedb/account/cache_order_filled_<venue>.json of --root (the DEV copy of PROD).
@@ -32,7 +32,7 @@ def verdict_at(fills, i, margin, window_h):
     lo = T - window_h * 3600.0 * 1000.0
     opp = [f for f in fills[:i] if f["side"] == "BUY" and lo <= f["timestamp"] < T]
     same = [f for f in fills[:i] if f["side"] == "SELL" and lo <= f["timestamp"] < T]
-    lots = order_guard.open_lots(opp, same, "SELL", margin, loss_owners=frozenset())
+    lots = order_guard.open_lots(opp, same, "SELL", margin)
     if not lots:
         return "no_lots", Q, None
     ref, cap = order_guard.lot_reference(lots, "SELL", P, margin, Q)
@@ -80,7 +80,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default=os.getcwd())
     args = ap.parse_args()
-    print("== #3 SELL lot-window backtest (strict profit-only, loss_owners empty); real fills, lots-mode reference")
+    print("== #3 SELL lot-window backtest (strict profit-only); real fills, lots-mode reference")
     print("   windows: 14d=336h (current Binance/HL), 180d=4320h (Kraken), 730d=17520h (fill retention)")
     tot = {w: {"n": 0, "gated_usd": 0.0, "loss_prevented": 0.0} for w in WINDOWS_H[1:]}
     for venue, symbol in SYMBOLS:

@@ -30,7 +30,7 @@ def allowed_qty(cf, T, P, Q, margin, window_h):
     lo = T - window_h * 3600.0 * 1000.0
     opp = [f for f in cf if f["side"] == "BUY" and lo <= f["timestamp"] < T]
     same = [f for f in cf if f["side"] == "SELL" and lo <= f["timestamp"] < T]
-    lots = order_guard.open_lots(opp, same, "SELL", margin, loss_owners=frozenset())
+    lots = order_guard.open_lots(opp, same, "SELL", margin)
     if not lots:
         return Q
     ref, cap = order_guard.lot_reference(lots, "SELL", P, margin, Q)
@@ -60,7 +60,7 @@ def counterfactual(root, venue, symbol, window_h):
     open_qty = buy_qty - sold_qty
     final_lots = order_guard.open_lots(
         [f for f in cf if f["side"] == "BUY"], [f for f in cf if f["side"] == "SELL"],
-        "SELL", margin, loss_owners=frozenset(),
+        "SELL", margin,
     )
     open_cost = sum(lot[0] * lot[1] for lot in final_lots)
     realized = proceeds - (buy_cost - open_cost)
