@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from binance_api import trailing_stop as b_ts
+import trailing_stop as b_ts
 import botcore
 from intelligence.sentiment.evaluators.tca_risk_evaluator import resolve_venue_fee_and_limits
 from providers.execution_audit import ExecutionAudit

@@ -162,11 +162,51 @@ def _fleet_role_instruments(root: Path) -> dict[str, list[tuple[str, str, str, s
     return role_map
 
 
+_TRAILING_VENUE_FLAG_RE = re.compile(r"(?:^|\s)--venue(?:=|\s+)([^\s]+)")
+_ROOT_TRAILING_CMD_RE = re.compile(r"(?:^|[\s/])trailing_stop\.py(?:\s|$)")
+
+
+def _trailing_command_covers_venue(command: str, venue: str, legacy_process: str) -> bool:
+    if legacy_process in command:
+        return True
+    if not _ROOT_TRAILING_CMD_RE.search(command):
+        return False
+    # Ignore legacy per-venue paths for a different venue (e.g. binance_api/trailing_stop.py).
+    for token in command.split():
+        if token.endswith("/trailing_stop.py"):
+            return token.endswith(legacy_process)
+    match = _TRAILING_VENUE_FLAG_RE.search(command)
+    if not match:
+        return True
+    raw_venues = [v.strip().lower() for v in match.group(1).split(",") if v.strip()]
+    if "all" in raw_venues:
+        return True
+    norm_target = normalize_venue_name(venue) or venue.lower()
+    return any((normalize_venue_name(v) or v) == norm_target for v in raw_venues)
+
+
+def _running_trailing(venue: str, legacy_process: str, commands: list[str] | None) -> bool | None:
+    if commands is None:
+        return None
+    return any(_trailing_command_covers_venue(cmd, venue, legacy_process) for cmd in commands)
+
+
+def _resolve_trailing_manifest_pattern(venue: str, legacy_process: str, patterns: set[str]) -> tuple[str, bool]:
+    if legacy_process in patterns:
+        return legacy_process, True
+    venue_pat = f"trailing_stop.py --venue {venue}"
+    if venue_pat in patterns:
+        return venue_pat, True
+    if "trailing_stop.py" in patterns or "trailing_stop.py --venue all" in patterns:
+        return "trailing_stop.py", True
+    return "trailing_stop.py", False
+
+
 def _record(
     *, owner_id: str, venue: str, account_ref: str, symbol: str,
     role: str, coordination: str, pattern: str | None, enabled: bool,
     source: str, commands: list[str] | None, base: str = "", quote: str = "",
-    configured: bool | None = None,
+    configured: bool | None = None, running_override: bool | None = None,
 ) -> Owner:
     resolved_base, resolved_quote = resolve_assets(
         symbol, base=base or None, quote=quote or None)
@@ -189,7 +229,7 @@ def _record(
         process_pattern=pattern,
         configured=pattern is not None if configured is None else configured,
         live_enabled=enabled,
-        running=_running(pattern, commands),
+        running=_running(pattern, commands) if running_override is None else running_override,
         source=source,
     )
 
@@ -375,7 +415,8 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
     for venue, symbol, base, quote in trailing_entries:
         caps = venue_capabilities(venue)
         rel_dir = caps.code_dir or venue
-        process = f"{rel_dir}/trailing_stop.py"
+        legacy_process = f"{rel_dir}/trailing_stop.py"
+        process, configured = _resolve_trailing_manifest_pattern(venue, legacy_process, patterns)
         owner_id = f"{venue}-trailing"
         env = venue_envs.get(venue, {})
         t_conf_name = caps.trailing_config_filename or "trailing_stop.conf"
@@ -408,10 +449,11 @@ def build_inventory(root: Path = ROOT, commands: list[str] | None = None) -> lis
             role="protective",
             coordination=caps.trailing_coordination,
             pattern=process,
-            configured=process in patterns,
+            configured=configured,
             enabled=enabled,
             source=f"{rel_dir}/{t_conf_name}" if t_conf_path.exists() else process,
             commands=commands,
+            running_override=_running_trailing(venue, legacy_process, commands),
         ))
 
     return sorted(owners, key=lambda item: (

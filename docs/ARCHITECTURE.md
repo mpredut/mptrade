@@ -139,38 +139,40 @@ For 2-3 HYPE trading processes on Kraken (the same `HYPEUSD` symbol) on ONE acco
   the same symbol); mitigated by the weight cap, the cooldown and the exchange's own rejection.
   Extra, only if needed: a balance reservation layer in the shared cache.
 
-## Trailing stop (a shared core plus per-provider adapters)
-A CRASH breaker on the manual holdings (NOT alpha): a WIDE threshold (Binance 20-22%, Kraken 15%)
-fires only on a sustained collapse. Refactor, June 2026: the logic was duplicated almost
-line-for-line across the two `trailing_stop.py` files, so it moved into
-`trailing_core.TrailingCore` (written once).
-- **`trailing_core.py`** is the state machine (provider-agnostic): warmup -> track the peak ->
-  sell at -trail% -> re-buy on a bounce from the low. **`binance_api/trailing_stop.py`** and
-  **`kraken/trailing_stop.py`** are thin ADAPTERS (the `TrailingStop`/`KrakenTrailing` classes),
-  carrying only their API plus log/notify. They stay **2 files = 2 processes** with separate
-  configs and states (deduplication is not the same as a single file).
-- **The adapter contract** (duck-typed): `assets()→(key,asset,pair,trail)`, `begin_tick()→bool`,
-  `free_qty(asset)`, `price(pair)`, `trend(pair)`, `execute_sell(...)→bool`, `execute_rebuy(...)→bool`,
-  plus `log_*` (venue-specific wording). A new provider only implements these methods; the decision
-  logic is never rewritten.
+## Trailing stop (unified multi-venue module over a shared core)
+A CRASH breaker on the manual holdings (NOT alpha): a WIDE threshold (Binance 20-22%, Kraken 15-25%, Hyperliquid 24%)
+fires only on a sustained collapse. The shared state machine lives in `trailing_core.py`, and the
+three venue adapters (`TrailingStop`, `KrakenTrailing`, `HyperliquidTrailing`) are consolidated
+into the single root module `trailing_stop.py`.
+- **`trailing_core.py`** is the venue-agnostic core: `TrailingCore` (warmup -> track the peak ->
+  sell at -trail% -> re-buy on a bounce from the low), `TrailingAdapterBase`,
+  `StrategyExecutorTrailingAdapter`, and `MultiVenueTrailingRunner`.
+- **`trailing_stop.py`** hosts the three concrete venue adapters registered in `VENUE_ADAPTER_REGISTRY`
+  and runs either all venues in one daemon (`--venue all`, the default in `procs.conf`, heartbeat
+  `trailing_stop`) or any selected subset (`--venue binance|kraken|hyperliquid`), with isolated
+  per-venue config (`*/trailing_stop.conf`) and state files (`statedb/bots/trailing_state_<venue>.json`).
+- **The adapter contract** (duck-typed): `assets()->(key,asset,pair,trail)`, `begin_tick()->bool`,
+  `free_qty(asset)`, `price(pair)`, `trend(pair)`, `execute_sell(...)`, `execute_rebuy(...)`,
+  plus `log_*` (venue-specific wording). A new provider only implements a leaf subclass and registry
+  entry; the decision logic is never rewritten.
 - **The state machine** (`_process`, per asset per tick): (1) **warmup** if `min_profit_pct>0` (it does
-  not arm until `price≥entry·(1+min%)`, which avoids selling at a loss after a dip right after you
+  not arm until `price>=entry*(1+min%)`, which avoids selling at a loss after a dip right after you
   bought); (2) a pending **re-buy** (a `+bounce%` recovery from the low, skipped if the trend is
   clearly down); (3) below notional -> skip; (4) `price>peak` -> raise the peak;
-  (5) `price≤peak·(1−trail%)` -> sell `free·sell_fraction`, re-arm the peak and arm the `rebuy`.
+  (5) `price<=peak*(1-trail%)` -> sell `free*sell_fraction`, re-arm the peak and arm the `rebuy`.
 - **Persisted state** (the schema is unchanged by the refactor): `{"<key>": {"peak", "rebuy":{qty,sell_price,low}?, "warmup_at"?}}`.
   Per-venue trailing state is stored symmetrically at `statedb/bots/trailing_state_<venue>.json` (Binance keyed by symbol; Kraken and Hyperliquid keyed by base asset via the shared `StrategyExecutorTrailingAdapter`).
   It survives a restart (the peak is not reset).
 - **`item_isolation`** (the error model, a genuine difference): Binance `True` = a try per coin plus
-  always saving; Kraken `False` = one try for the whole tick, with no save on error.
-- **Config**: `*/trailing_stop.conf` — `(KRAKEN_)TRAILING_ENABLED` means LIVE (dry run by default), `_REBUY_*`,
-  `_MIN_PROFIT_PCT`; the thresholds and `CHECK_SECONDS` are in the code (Binance 60s, Kraken 120s).
-  **Notification**: Kraken calls `notify()` (ntfy plus email, `source=kraken-trail`) on sell and rebuy;
-  **Binance does NOT notify** (only the `trail_b.log` log, which is block-buffered, so confirm through
-  the state file or `--status`).
-- **Tests** (they guarantee the refactor's equivalence): `tests/test_trailing_stop.py`,
-  `tests/test_trailing_kraken.py`. CLI: `--once`, `--status`. Launched from `restart_bots.sh`,
-  supervised by `healthcheck.sh --supervise` (see [OPERATIONS.md](OPERATIONS.md)).
+  always saving; Kraken/Hyperliquid `False` = one try for the whole tick, with no save on error.
+- **Config**: `*/trailing_stop.conf` -- `(KRAKEN_|HL_)TRAILING_ENABLED` means LIVE (dry run by default), `_REBUY_*`,
+  `_MIN_PROFIT_PCT`; per-instrument membership and thresholds live in `instruments.conf` (`role.trailing=yes`).
+  **Notification**: Kraken and Hyperliquid call `notify()` (ntfy plus email, `source=<venue>-trail`) on fills;
+  Binance logs only (confirm through the state file or `python3 trailing_stop.py --status`).
+- **Tests**: `tests/test_trailing_stop.py`, `tests/test_trailing_kraken.py`, `tests/test_trailing_hyperliquid.py`.
+  CLI: `--venue all|binance|kraken|hyperliquid`, `--once`, `--status` (read-only, no live keys required).
+  Launched from `procs.conf` (`trailing_stop.py --venue all`) and supervised by `healthcheck.sh --supervise`
+  (see [OPERATIONS.md](OPERATIONS.md)).
 
 ## Market Intelligence Architecture
 The `intelligence/` framework provides a four-pillar decision and capital protection layer:

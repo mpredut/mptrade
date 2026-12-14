@@ -93,6 +93,7 @@ py-modules = [
     "state_io",
     "tradeall",
     "trailing_core",
+    "trailing_stop",
 ]
 
 [tool.setuptools.packages.find]

@@ -16,8 +16,10 @@ import pytest
 from botcore import parse_dotenv
 from cacheaccount import CacheTradeManager
 from cachepaths import cache_path
-import kraken.trailing_stop as ts_mod
-from kraken.trailing_stop import KrakenTrailing
+import trailing_stop as ts_root_mod
+from trailing_stop import KrakenTrailing
+
+ts_mod = ts_root_mod.get_venue_config("kraken")
 import order_guard
 from providers.base import MarketDataProvider
 from providers.hyperliquid_provider import HyperliquidProvider
@@ -979,13 +981,13 @@ def test_trailing_core_should_sell_krakentrailing__trend_value_previous_recovery
         encoding="utf-8",
     )
     monkeypatch.setattr(ts_mod, "CACHE_TREND", str(trend_file))
-    kt_inst = object.__new__(ts_mod.KrakenTrailing)
+    kt_inst = object.__new__(KrakenTrailing)
     assert kt_inst.trend("HYPE/USD") == pytest.approx(0.42)
 
 def test_kraken_trailing_stop_krakentrailing_reconcile_pending_execute_rebuy_nan_bool_safety_iter52_s3(tmp_path):
     """[ITER52 #3] kraken/trailing_stop: KrakenTrailing.reconcile_pending & execute_rebuy NaN/bool safety."""
     # 3. kraken/trailing_stop: KrakenTrailing.reconcile_pending & execute_rebuy NaN/bool safety
-    kt = ts_mod.KrakenTrailing(
+    kt = KrakenTrailing(
         client=SimpleNamespace(),
         log=lambda _m: None,
         enabled=False,
@@ -1862,8 +1864,8 @@ def test_subiect2_kraken_bots_retired_and_trade_cache_ssot_cost_basis(tmp_path, 
     assert "kraken_xstock_watch.py" not in active_patterns
     assert "Kraken-HYPE" not in active_labels
     assert "xStock-watch" not in active_labels
-    assert "kraken/trailing_stop.py" in active_patterns
-    assert "Kraken-trailing" in active_labels
+    assert "trailing_stop.py" in active_patterns
+    assert "trailing_stop" in active_labels
 
     # Ownership inventory confirms kraken-spot-dca is retired (configured=False, live_enabled=False) with zero conflicts/kraken overlaps
     owners = oi.build_inventory(Path(repo_root), commands=[])

@@ -7,9 +7,8 @@ see [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md).
 - **The Binance fleet** (8 processes): `cacheManager`, `assetguardian`, `priceAnalysis`,
   `tradeall`, `monitortrades`, `rtrade`, `market_alerts`, `order_executor_worker`. Started
   and supervised by `trade_engine/orchestrator.py`, under **systemd `binance`**.
-- **Bots running outside the fleet**: `kraken_bot`,
-  `kraken_xstock_watch`, `t212_bot`, `kraken/trailing_stop` and
-  `binance_api/trailing_stop`. They are started from the `bot` roles in `procs.conf` and
+- **Bots running outside the fleet**: `hl_bot`, `t212_bot`, and the unified
+  multi-venue `trailing_stop.py --venue all` (Binance, Kraken, Hyperliquid). They are started from the `bot` roles in `procs.conf` and
   supervised by `healthcheck.sh --supervise` (cron */5).
 - **Hyperliquid**: `dn_bot`/watch are stopped and commented out in the manifest. `hl_bot`
   is configured in `procs.conf` to run HYPE spot with REAL gates active.

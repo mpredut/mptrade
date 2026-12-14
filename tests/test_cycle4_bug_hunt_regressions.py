@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_cycle4_kraken_trailing_submits_marketable_limits_with_post_only_false():
-    from kraken import trailing_stop as kts
+    import trailing_stop as kts
 
     captured = {}
 

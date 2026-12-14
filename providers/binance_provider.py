@@ -155,6 +155,11 @@ class BinanceProvider(MarketDataProvider):
         self._live_enabled = live_enabled
         self._symbol_rules_cache: dict[str, BinanceOrderRules] = {}
 
+    @classmethod
+    def trailing_api(cls):
+        """Return the lazy Binance API module for the unified trailing-stop adapter."""
+        return _get_bapi()
+
     def _cache_symbol_rules(self, symbol: str, rules: BinanceOrderRules) -> None:
         if (sym_u := clean_upper_scalar(symbol)) is not None:
             cache = getattr(self, "_symbol_rules_cache", None)

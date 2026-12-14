@@ -36,8 +36,8 @@ A multi-pillar execution defense layer evaluated before sending BUY orders to ex
 last `MT_GUARD_WINDOW_DAYS` (default **12**) days (`min(sell)` for a BUY, `max(buy)` for a SELL). It
 used to be 14 — an old sell blocked re-entry after a crash (the TAO incident, June 2026); reduced to 12.
 
-## Trailing — crash breaker plus re-buy
-`binance_api/trailing_stop.py`, `kraken/trailing_stop.py`, and `hyperliquid/trailing_stop.py` (configured in `*/trailing_stop.conf`):
+## Trailing -- crash breaker plus re-buy
+Unified `trailing_stop.py` (`--venue all|binance|kraken|hyperliquid`, configured per venue in `*/trailing_stop.conf`):
 - **Breaker:** sells the FREE balance if the price falls from its peak (BTC ~-22% / -20% / Kraken -15%),
   with `force=True`; it does NOT touch positions locked in TP orders. Recommended UNCONDITIONALLY on
   trend (so protection is never blocked by a misread trend).

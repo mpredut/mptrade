@@ -209,14 +209,15 @@ def test_trailing_once_commands_share_daemon_lock(monkeypatch):
     args_status = trailing_core.parse_trailing_cli_args("desc", "test_trailing_lock")
     assert args_status.status is True
     assert acquired_locks == ["test_trailing_lock"]
-    for relative, lock_name in (
-        ("binance_api/trailing_stop.py", "binance_trailing"),
-        ("kraken/trailing_stop.py", "kraken_trailing"),
-        ("hyperliquid/trailing_stop.py", "hyperliquid_trailing"),
-    ):
-        text = (root / relative).read_text(encoding="utf-8")
-        assert "parse_trailing_cli_args(" in text
-        assert f'"{lock_name}"' in text
+    import trailing_stop as ts_mod
+
+    ts_text = (root / "trailing_stop.py").read_text(encoding="utf-8")
+    assert 'single_instance("trailing_stop")' in ts_text
+    assert 'single_instance(f"{venue}_trailing")' in ts_text
+    ts_locks: list[str] = []
+    monkeypatch.setattr(ts_mod, "single_instance", lambda name: ts_locks.append(name))
+    assert ts_mod.main(["--venue", "all", "--status"]) == 0
+    assert ts_locks == []
 
 
 def test_xstock_once_shares_lock_but_isolated_trial_does_not():

@@ -421,16 +421,33 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
         for split_cfg in sorted(vdir.glob("config.*.env*")):
             violations.append(f"{caps.code_dir}/{split_cfg.name}: legacy split venue config must not exist")
         if rel_paths is None:
-            for cfg_name in (caps.bot_config_filename, caps.trailing_config_filename):
-                if not cfg_name:
-                    continue
-                cfg_path = vdir / cfg_name
-                mod_path = vdir / f"{Path(cfg_name).stem}.py"
+            if caps.bot_config_filename:
+                cfg_path = vdir / caps.bot_config_filename
+                mod_path = vdir / f"{Path(caps.bot_config_filename).stem}.py"
                 if not cfg_path.is_file():
-                    violations.append(f"{caps.code_dir}/{cfg_name}: missing 1:1 venue config for {venue}")
+                    violations.append(
+                        f"{caps.code_dir}/{caps.bot_config_filename}: missing 1:1 venue config for {venue}"
+                    )
                 elif not mod_path.is_file():
                     violations.append(
-                        f"{caps.code_dir}/{cfg_name}: missing matching 1:1 module {caps.code_dir}/{mod_path.name}"
+                        f"{caps.code_dir}/{caps.bot_config_filename}: missing matching 1:1 module "
+                        f"{caps.code_dir}/{mod_path.name}"
+                    )
+            if caps.trailing_config_filename:
+                cfg_path = vdir / caps.trailing_config_filename
+                root_mod_path = root / f"{Path(caps.trailing_config_filename).stem}.py"
+                dup_mod_path = vdir / f"{Path(caps.trailing_config_filename).stem}.py"
+                if not cfg_path.is_file():
+                    violations.append(
+                        f"{caps.code_dir}/{caps.trailing_config_filename}: missing trailing config for {venue}"
+                    )
+                elif not root_mod_path.is_file():
+                    violations.append(
+                        f"{caps.code_dir}/{caps.trailing_config_filename}: missing unified module {root_mod_path.name}"
+                    )
+                if dup_mod_path.exists():
+                    violations.append(
+                        f"{caps.code_dir}/{dup_mod_path.name}: legacy per-venue trailing module must stay unified in {root_mod_path.name}"
                     )
 
     return violations

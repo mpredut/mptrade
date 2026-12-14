@@ -15,11 +15,12 @@ from botcore import ClosedPriceSeries
 from intelligence.sentiment.collectors.portfolio_collector import VenueTrailingMapsCollector
 from providers.strategy_executor import OrderReconciliationCapabilities, OrderStatus, PairPrecision
 from tests.conftest import TrailingTestBase, load_venue_modules
-from trailing_core import StrategyExecutorTrailingAdapter
+import trailing_stop as ts_root_mod
+from trailing_core import MultiVenueTrailingRunner, StrategyExecutorTrailingAdapter
 from verify_tools import ownership_inventory as oi
 
-hl_ts_mod = load_venue_modules("hyperliquid", "trailing_stop")
-HyperliquidTrailing = hl_ts_mod.HyperliquidTrailing
+hl_ts_mod = ts_root_mod.get_venue_config("hyperliquid")
+HyperliquidTrailing = ts_root_mod.HyperliquidTrailing
 
 
 class FakeHLProvider:
@@ -401,3 +402,85 @@ def test_dynamic_trailing_venue_derivation_across_intents_telemetry_and_ownershi
     assert hl_tr.configured is True
     assert hl_tr.live_enabled is True
     assert hl_tr.running is True
+
+    # 4. Unified root trailing_stop.py in procs.conf covers hyperliquid with --venue all and scopes --venue <other>
+    (tmp_path / "procs.conf").write_text(
+        "trailing_stop.py|$ROOT|python3 trailing_stop.py --venue all|trailing_stop|cachedb/trailing_stop.heartbeat|900|bot\n",
+        encoding="utf-8",
+    )
+    owners_all = oi.build_inventory(tmp_path, commands=["python3 trailing_stop.py --venue all"])
+    hl_all = next(o for o in owners_all if o.owner_id == "hyperliquid-trailing")
+    assert hl_all.process_pattern == "trailing_stop.py"
+    assert hl_all.configured is True
+    assert hl_all.running is True
+
+    owners_bin_only = oi.build_inventory(tmp_path, commands=["python3 trailing_stop.py --venue binance"])
+    hl_bin_only = next(o for o in owners_bin_only if o.owner_id == "hyperliquid-trailing")
+    assert hl_bin_only.configured is True
+    assert hl_bin_only.running is False
+
+
+def test_unified_trailing_stop_cli_registry_status_and_multi_venue_runner(tmp_path: Path, capsys):
+    """Unified trailing_stop.py resolves venues declaratively, runs read-only --status, and isolates venue failures."""
+    assert ts_root_mod.resolve_selected_venues("all") == ["binance", "kraken", "hyperliquid"]
+    assert ts_root_mod.resolve_selected_venues("binance,hyperliquid") == ["binance", "hyperliquid"]
+    assert ts_root_mod.resolve_selected_venues("KRAKEN") == ["kraken"]
+    with pytest.raises(ValueError, match="Unknown trailing-stop venue"):
+        ts_root_mod.resolve_selected_venues("unknown_venue")
+
+    # --status works completely offline without constructing live exchange clients or acquiring locks
+    rc = ts_root_mod.main(["--venue", "all", "--status"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "=== Binance ===" in out
+    assert "=== Kraken ===" in out
+    assert "=== Hyperliquid ===" in out
+
+    # MultiVenueTrailingRunner isolates an exception in one venue so healthy venues still execute
+    ticks: list[str] = []
+    errors: list[str] = []
+
+    class _OkAdapter:
+        _VENUE_LABEL = "Binance"
+        enabled = False
+
+        def __init__(self):
+            self.core = SimpleNamespace(_last_tick_status={"status": "ok"})
+
+        def _module_attr(self, name, default=None):
+            return 60.0 if name == "CHECK_SECONDS" else default
+
+        def check_once(self):
+            ticks.append("binance")
+
+        def log_tick_error(self, exc):
+            errors.append(str(exc))
+
+    class _FailAdapter:
+        _VENUE_LABEL = "Kraken"
+        enabled = False
+
+        def __init__(self):
+            self.core = SimpleNamespace(_last_tick_status={"status": "ok"})
+
+        def _module_attr(self, name, default=None):
+            return 60.0 if name == "CHECK_SECONDS" else default
+
+        def check_once(self):
+            raise RuntimeError("kraken_timeout")
+
+        def log_tick_error(self, exc):
+            errors.append(str(exc))
+
+    runner = MultiVenueTrailingRunner(
+        {"kraken": _FailAdapter(), "binance": _OkAdapter()},  # type: ignore[dict-item]
+        log=lambda _m: None,
+    )
+    statuses = runner.check_once()
+    assert ticks == ["binance"]
+    assert errors == ["kraken_timeout"]
+    assert statuses["binance"] == {"status": "ok"}
+    assert statuses["kraken"]["status"] == "error"
+    agg = runner._aggregate_heartbeat_status()
+    assert agg["status"] == "degraded"
+    assert set(agg["venues"]) == {"binance", "kraken"}

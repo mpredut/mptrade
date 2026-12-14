@@ -522,8 +522,8 @@ def test_one_new_section_reaches_real_consumers_without_source_edits(tmp_path):
         import instrument_registry as registry
         registry.DEFAULT_PATH = Path(sys.argv[1])
         assert not any(name in sys.modules for name in ("keys", "providers", "binance.client"))
-        import tradeall, assetguardian
-        from binance_api import trailing_stop, bapi_client
+        import tradeall, assetguardian, trailing_stop
+        from binance_api import bapi_client
         from instrument import load_for
         assert "TESTUSDC" in registry.symbols
         assert "TESTUSDC" in tradeall.TRADEALL_FIRE_SYMBOLS
@@ -534,8 +534,9 @@ def test_one_new_section_reaches_real_consumers_without_source_edits(tmp_path):
         assert "ARBUSDC" in assetguardian.TRACKED_SYMBOLS
         assert "TESTUSDC" in registry.symbols_for("binance", "archive")
         assert "BINANCE_TEST" in load_for("mt")
-        assert trailing_stop.TRAIL_PCT["TESTUSDC"] == 18
-        assert trailing_stop.TRAILING_INSTRUMENTS["TESTUSDC"].base == "TEST"
+        bin_cfg = trailing_stop.get_venue_config("binance")
+        assert bin_cfg.TRAIL_PCT["TESTUSDC"] == 18
+        assert bin_cfg.TRAILING_INSTRUMENTS["TESTUSDC"].base == "TEST"
         assert bapi_client._client is None
     ''')
     result = subprocess.run([sys.executable, "-c", code, str(path)], cwd=ROOT,

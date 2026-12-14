@@ -304,6 +304,21 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
         credentials = kraken_credentials("cache", values=values)
         return cls.build_client(credentials.key, credentials.secret), credentials.profile
 
+    @classmethod
+    def build_trailing_client(cls):
+        """Construct an isolated KrakenClient using the dedicated ``trail`` credential profile (falling back to ``bot``)."""
+        values = env_values_map(
+            _KRAKEN_DIR,
+            (
+                "KRAKEN_API_KEY_TRAIL",
+                "KRAKEN_API_SECRET_TRAIL",
+                "KRAKEN_API_KEY_BOT",
+                "KRAKEN_API_SECRET_BOT",
+            ),
+        )
+        credentials = kraken_credentials("trail", values=values)
+        return cls.build_client(credentials.key, credentials.secret)
+
     def _order_query_fallback_client(self):
         """Return a KrakenClient using the BOT profile when the auto-created fleet/SPARE key lacks order-query permission."""
         if self._cli is not None and self._cli is not getattr(self, "_auto_cli", None):

@@ -18,13 +18,13 @@ import pricewindow as pw
 import rtrade
 import time
 import unittest
-from binance_api.trailing_stop import TrailingStop
+from trailing_stop import KrakenTrailing, TrailingStop
 from cachetrend import CacheShortTrendManager
 from intelligence.internal.state.persistence import calculate_hurst_exponent
 from intelligence.internal.state.survival import block_slopes, episodes
 from intelligence.internal.state.volatility import calculate_volatility_1h
 from intelligence.sentiment.evaluators.price_series_evaluator import apply_short_trend_item
-from kraken import trailing_stop as kt_mod
+import trailing_stop as kt_mod
 from offline.research.monitortrades_backtest.replay_trend_source import (
     DynamicReplayTrendSource,
     ReplayTrendSource,

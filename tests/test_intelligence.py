@@ -45,7 +45,8 @@ import time
 import tradeall
 import types
 import unittest
-from binance_api import trailing_stop as bin_ts
+import trailing_stop as _ts_mod
+bin_ts = _ts_mod.get_venue_config("binance")
 from binance_api.bapi_ws import BinancePriceStream, PublicPriceStreamBase
 from botcore import pos_float_env, safe_pos_int, strict_ascii_int
 from cachepaths import (
@@ -256,8 +257,8 @@ from intelligence.sentiment.guards.post_stop_reentry_guard import PostStopReentr
 from intelligence.sentiment.sentiment_advisor import SentimentAdvisor
 from intelligence.sentiment.triggers.market_breadth_trigger import MarketBreadthTrigger
 from intelligence.sentiment.triggers.sentiment_contrarian_trigger import SentimentContrarianTrigger
-from kraken import trailing_stop as krk_ts
-from kraken.trailing_stop import KrakenTrailing
+krk_ts = _ts_mod.get_venue_config("kraken")
+from trailing_stop import KrakenTrailing, TrailingStop
 from llm_order_guard import check_geopolitical_order_guards, evaluate_high_stake_order_guard
 from market_monitor.pricefetcher import CacheAllPriceFetcherManager, PricePlatformInterface
 from market_regime import MarketRegimeContext, MarketRegimeEvidence, MarketRegimeService
@@ -1829,14 +1830,14 @@ def test_iter52_repair_ssot_monkeypatch_portfolio_scope_and_trailing_pct_lookup(
     assert TrailingAdapterBase._lookup_symbol_entry({"BTCUSDC": 1.5}, "   ") is None
     assert TrailingAdapterBase._lookup_symbol_entry({"BTCUSDC": 1.5}, 123) is None
 
-    bts = bin_ts.TrailingStop.__new__(bin_ts.TrailingStop)
+    bts = TrailingStop.__new__(TrailingStop)
     monkeypatch.setattr(bin_ts, "TRAIL_PCT", {"BTCUSDC": 1.75, "BAD": -1.0})
     assert bts.trail_pct_for("btcusdc") == pytest.approx(1.75)
     for bad_sym in ("", "   ", "BAD", True):
         with pytest.raises(KeyError):
             bts.trail_pct_for(bad_sym)
 
-    kts = krk_ts.KrakenTrailing.__new__(krk_ts.KrakenTrailing)
+    kts = KrakenTrailing.__new__(KrakenTrailing)
     monkeypatch.setattr(krk_ts, "TRAIL_PCT", {"HYPE": 2.25, "BAD": 0.0})
     monkeypatch.setattr(krk_ts, "DEFAULT_TRAIL_PCT", 3.5)
     assert kts.trail_pct_for("hype") == pytest.approx(2.25)

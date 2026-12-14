@@ -150,7 +150,7 @@ from kraken import (
 )
 from kraken.kraken_client import KrakenClient
 from kraken.common import load_isolated_kraken_cfg
-from kraken.trailing_stop import KrakenTrailing
+from trailing_stop import KrakenTrailing
 import llm_order_guard
 from market_monitor.newcoinsdiscovery import CoinGeckoSource, DexScreenerSource, NewCoinsFactory
 from market_monitor.pricechecker import PriceAlert, PriceChecker
@@ -8523,7 +8523,7 @@ def test_wave48_venue_clients_trailing_monitororder_and_open_order_id_scalar_bor
         t212_md.fetch_yahoo_candles("NVDA", "5d", "none")
 
     tc_mod = importlib.import_module("trailing_core")
-    ts_mod = importlib.import_module("binance_api.trailing_stop")
+    ts_mod = importlib.import_module("trailing_stop")
     assert tc_mod.extract_trailing_intent_action_asset(
         {"action": "null", "asset": "none", "metadata": {"action": "sell", "asset": "BTC"}}
     ) == ("SELL", "BTC")

@@ -23,8 +23,8 @@ from binance_api import (
     bapi_ws_bridge as ws_bridge,
     bapi_ws_normalize,
     market_data as b_md,
-    trailing_stop,
 )
+import trailing_stop
 from binance_api.bapi_ws import (
     BinanceAccountStream,
     BinancePriceStream,
@@ -32,7 +32,7 @@ from binance_api.bapi_ws import (
     WS_USERDATA_LOSS_TIMEOUT_SEC,
 )
 from binance_api.bapi_ws_normalize import parse_order_execution_report, parse_trade_execution_report
-from binance_api.trailing_stop import TrailingStop
+from trailing_stop import TrailingStop
 from decimal import Decimal
 from intelligence.external.collectors.bybit_liquidations_collector import BybitLiquidationCollector
 from intelligence.sentiment.evaluators.price_series_evaluator import compute_24h_price_metrics

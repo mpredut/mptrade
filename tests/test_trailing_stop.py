@@ -5,13 +5,15 @@ import os
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
-import binance_api.trailing_stop as binance_ts_mod
-from binance_api.trailing_stop import TrailingStop
 import instrument_registry as ic
 from kraken.market_data import pair_precision
 from providers.strategy_executor import OrderStatus
 from tests.conftest import DummyTrailingAdapter, TrailingTestBase, load_venue_modules
 from trailing_core import TrailingCore, should_sell, trailing_tick_step
+import trailing_stop as ts_root_mod
+from trailing_stop import KrakenTrailing, TrailingStop
+
+binance_ts_mod = ts_root_mod.get_venue_config("binance")
 
 _hl_md = load_venue_modules("hyperliquid", "market_data")
 
@@ -291,7 +293,7 @@ class TestPerCoinRebuy(_BinanceTrailingBase):
         with self.subTest(msg="long_trend_up_uses_the_configured_sma_and_fails_closed"):
             self.tearDown(); self.setUp()
             api = FakeApi(250.0); ts = self.ts(api)
-            day = int(binance_ts_mod.time.time() // 86400)
+            day = int(ts_root_mod.time.time() // 86400)
             kl = lambda n: [[d * 86400000, 0, 0, 0, "100.0", 0,
                              (d + 1) * 86400000 - 1] for d in range(day - n + 1, day + 1)]
             ts.api.client = SimpleNamespace(get_klines=lambda **kw: kl(binance_ts_mod.REBUY_TREND_DAYS + 1))
@@ -328,7 +330,7 @@ class TestPerCoinRebuy(_BinanceTrailingBase):
                         [good[0], good[0], good[2], good[3]]]
             bad_close = [row[:] for row in good]; bad_close[1][4] = "nan"
             bad_sets.append(bad_close)
-            with patch.object(binance_ts_mod, "REBUY_TREND_DAYS", 3), patch.object(binance_ts_mod.time, "time", return_value=day * 86400 + 60):
+            with patch.object(binance_ts_mod, "REBUY_TREND_DAYS", 3), patch.object(ts_root_mod.time, "time", return_value=day * 86400 + 60):
                 for candles in bad_sets:
                     ts = self.ts(FakeApi(250.0))
                     ts.api.client = SimpleNamespace(get_klines=lambda **kw: candles)
@@ -339,7 +341,7 @@ class TestPerCoinRebuy(_BinanceTrailingBase):
                 self.assertFalse(ts._long_trend_up("TAOUSDC"))
                 ts.api.price = 250.0
                 ts.api.client = SimpleNamespace(get_klines=lambda **kw: good[:-1])
-                with patch.object(binance_ts_mod.time, "time", return_value=(day + 1) * 86400 + 60):
+                with patch.object(ts_root_mod.time, "time", return_value=(day + 1) * 86400 + 60):
                     self.assertFalse(ts._long_trend_up("TAOUSDC"))
 
     def test_rebuy_execution(self):
@@ -694,7 +696,7 @@ class TestMinProfit(_BinanceTrailingBase):
             self.assertEqual(len(self.po.orders), 2)
             self.assertEqual(self.po.orders[1]["side"], "BUY")
             self.assertIs(self.po.orders[1]["post_only"], False)
-            expected_rebuy_px = 142.0 * (1.0 + binance_ts_mod.MONITOR_MIN_PROC / 100.0)
+            expected_rebuy_px = 142.0 * (1.0 + ts_root_mod.MONITOR_MIN_PROC / 100.0)
             self.assertAlmostEqual(self.po.orders[1]["price"], expected_rebuy_px)
 
             api.free = 2.0   # Rebuy filled -> position held again
@@ -1200,8 +1202,7 @@ def test_trailing_corrupt_balance_preserves_peak_and_loop_reports_non_ok_heartbe
     """Corrupt balances never flip open trailing state to is_flat/reset peak, and heartbeat reflects skipped/error ticks."""
     import pytest
     import trailing_core as tc
-    from binance_api.trailing_stop import TrailingStop
-    from kraken.trailing_stop import KrakenTrailing
+    from trailing_stop import KrakenTrailing, TrailingStop
 
     # 1. BinanceTrailing: corrupt balance row fails closed (has_valid_balance=False, total_qty=None)
     # and TrailingCore.check_once() preserves peak + is_flat=False untouched.
@@ -1229,7 +1230,7 @@ def test_trailing_corrupt_balance_preserves_peak_and_loop_reports_non_ok_heartbe
     # 2. KrakenTrailing: corrupt hold_trade keeps free_qty==0.0 (fail-closed) AND preserves peak / is_flat=False
     # Synthetic HYPE registry: KRAKEN_HYPE is retired from instruments.conf, but the fail-closed
     # balance mechanics under test are venue-generic.
-    import kraken.trailing_stop as kr_ts_mod
+    kr_ts_mod = ts_root_mod.get_venue_config("kraken")
     sf_kr = str(tmp_path / "kr_state.json")
     kr_bal = {"HYPE": {"balance": "20.0", "hold_trade": "0.0"}}
     kr_px = {"val": 50.0}
@@ -1255,9 +1256,7 @@ def test_trailing_corrupt_balance_preserves_peak_and_loop_reports_non_ok_heartbe
         assert st_kr.get("is_flat") is False
 
     # 2b. HyperliquidTrailing (StrategyExecutorTrailingAdapter): corrupt balance tuple preserves peak & is_flat=False
-    from tests.conftest import load_venue_modules
-
-    HyperliquidTrailing = load_venue_modules("hyperliquid", "trailing_stop").HyperliquidTrailing
+    from trailing_stop import HyperliquidTrailing
 
     sf_hl = str(tmp_path / "hl_state.json")
     hl_balances = {"HYPE": (15.0, 0.0)}
@@ -1313,7 +1312,7 @@ def test_pass24_trailing_loop_forces_heartbeat_on_status_transitions(tmp_path):
     """[Pass 24] _run_trailing_loop reports every tick status label and leaves transition forcing to touch_module_heartbeat."""
     import pytest
     import trailing_core as tc
-    from binance_api.trailing_stop import TrailingStop
+    from trailing_stop import TrailingStop
 
     sf = str(tmp_path / "trail_hb.json")
     api = SimpleNamespace(

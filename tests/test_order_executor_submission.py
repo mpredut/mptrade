@@ -622,7 +622,7 @@ def test_step_5b2_assetguardian_and_monitortrades_emit_canonical_intent_kwargs()
 
 def test_step_5b3_rtrade_and_trailing_stop_emit_canonical_intent_kwargs() -> None:
     import rtrade
-    from binance_api import trailing_stop as binance_ts
+    import trailing_stop as binance_ts
 
     # 1. rtrade pair quote (LIMIT, CALLER_OWNED, FEE_AWARE) + forced MARKET followup
     rt_pair_cross = rtrade._build_rtrade_place_kwargs(
@@ -754,7 +754,7 @@ def test_audit_wave_b_producer_safety_guards(monkeypatch) -> None:
     import assetguardian as ag
     import monitortrades as mt
     import rtrade
-    from binance_api import trailing_stop as binance_ts
+    import trailing_stop as binance_ts
     from providers.strategy_executor import SubmissionRefused
 
     # 1. String bypass_guards normalized cleanly (never split into single characters)
@@ -1062,7 +1062,7 @@ def test_step_5b4_intent_execution_and_venue_fee_maintenance_canonical_intents(m
 
 def test_post_5b4_adversarial_audit_fixes_and_final_live_producers(monkeypatch, tmp_path) -> None:
     import assetguardian as ag
-    from binance_api import trailing_stop as binance_ts
+    import trailing_stop as binance_ts
     from instrument import Instrument, _accepted_order_payload, _zero_fill_terminal_non_fill_status
     import monitororder as mo
     import order_guard as og

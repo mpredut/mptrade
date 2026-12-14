@@ -121,7 +121,6 @@ def test_live_venue_credentials_use_complete_profile_resolver():
     files = (
         "kraken/kraken_bot.py",
         "kraken/kraken_xstock_watch.py",
-        "kraken/trailing_stop.py",
         "providers/kraken_provider.py",
         "t212/ipo.py",
         "t212/t212_bot.py",
@@ -1283,13 +1282,18 @@ def test_venue_configs_follow_strict_1to1_module_naming_and_no_legacy_fragments(
         assert prov_keys, f"General provider config is empty: {prov_path}"
         strat_in_prov = sorted(k for k in prov_keys if k.startswith("STRAT_"))
         assert strat_in_prov == [], f"Strategy keys belong in *_bot.conf, not {prov_path}: {strat_in_prov}"
-        for cfg_name in (caps.bot_config_filename, caps.trailing_config_filename):
-            if not cfg_name:
-                continue
-            cfg_path = vdir / cfg_name
-            mod_path = vdir / f"{Path(cfg_name).stem}.py"
+        if caps.bot_config_filename:
+            cfg_path = vdir / caps.bot_config_filename
+            mod_path = vdir / f"{Path(caps.bot_config_filename).stem}.py"
             assert cfg_path.is_file(), f"Missing 1:1 config for {venue}: {cfg_path}"
             assert mod_path.is_file(), f"Config {cfg_path} does not match a 1:1 Python module {mod_path}"
+        if caps.trailing_config_filename:
+            cfg_path = vdir / caps.trailing_config_filename
+            root_mod_path = ROOT / f"{Path(caps.trailing_config_filename).stem}.py"
+            dup_mod_path = vdir / f"{Path(caps.trailing_config_filename).stem}.py"
+            assert cfg_path.is_file(), f"Missing trailing config for {venue}: {cfg_path}"
+            assert root_mod_path.is_file(), f"Missing unified root module {root_mod_path}"
+            assert not dup_mod_path.exists(), f"Legacy per-venue trailing module must remain unified: {dup_mod_path}"
         for forbidden in ("config.env", "runtime.env", "trailing.conf"):
             assert not (vdir / forbidden).exists(), f"Legacy venue config must not exist: {vdir / forbidden}"
         assert not list(vdir.glob("config.*.env*")), f"Legacy split config.*.env files remain in {vdir}"

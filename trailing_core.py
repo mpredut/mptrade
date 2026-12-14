@@ -44,6 +44,7 @@ from botcore import (
     clean_json_value,
     clean_scalar_str,
     clean_upper_scalar,
+    clone_process_env,
     env_items_with_prefix,
     extract_order_id,
     extract_order_side,
@@ -835,6 +836,23 @@ class TrailingAdapterBase:
     _SELL_LIMIT_SLIPPAGE_FACTOR: float = 1.0
     _REBUY_LIMIT_CUSHION_FACTOR: float = 1.0
     _INCLUDE_MARKET_IN_SELL_INTENT: bool = False
+    _venue_cfg: object = None
+
+    @classmethod
+    def venue_config(cls):
+        """Return the isolated per-venue configuration namespace for this adapter class, or None."""
+        return None
+
+    def _resolve_default_enabled(self) -> bool:
+        """Resolve default enabled flag from isolated venue config overlaid by live process env."""
+        if not self._ENABLED_ENV_VAR:
+            return False
+        env_map = self._module_attr("_ENV_MAP", None)
+        if isinstance(env_map, dict):
+            merged = dict(env_map)
+            merged.update(clone_process_env())
+            return required_bool_env(self._ENABLED_ENV_VAR, merged)
+        return required_bool_env(self._ENABLED_ENV_VAR)
 
     def _init_adapter_core(
         self,
@@ -892,6 +910,12 @@ class TrailingAdapterBase:
         return None
 
     def _module_attr(self, name: str, default=None):
+        inst_cfg = self._venue_cfg
+        if inst_cfg is not None and hasattr(inst_cfg, name):
+            return getattr(inst_cfg, name)
+        cls_cfg = type(self).venue_config()
+        if cls_cfg is not None and hasattr(cls_cfg, name):
+            return getattr(cls_cfg, name)
         for cls in type(self).__mro__:
             if cls is object or getattr(cls, "__module__", "") == __name__:
                 continue
@@ -1324,11 +1348,7 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
         self._lifecycles_by_asset: dict[str, TrackedOrderLifecycle] = {}
         mod_min_profit = safe_nonneg_float(self._module_attr("MIN_PROFIT_PCT", 0.0), default=0.0)
         eff_state_file = state_file if state_file is not None else self._module_attr("STATE_FILE", "")
-        default_enabled = (
-            required_bool_env(self._ENABLED_ENV_VAR)
-            if (enabled is None and self._ENABLED_ENV_VAR)
-            else False
-        )
+        default_enabled = self._resolve_default_enabled() if enabled is None else False
         self._init_adapter_core(
             log=log,
             enabled=enabled,
@@ -1881,3 +1901,118 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
                 f"    re-buy: {'ON' if rebuy_en else 'off'} (bounce +{rebuy_bounce}% from trough)",
             ],
         )
+
+
+class MultiVenueTrailingRunner:
+    """Coordinate multiple venue trailing adapters in one process with per-venue fault isolation."""
+
+    def __init__(
+        self,
+        adapters: dict[str, TrailingAdapterBase],
+        *,
+        log,
+        heartbeat_name: str = "trailing_stop",
+    ) -> None:
+        self.adapters = dict(adapters)
+        self.log = log
+        self.heartbeat_name = heartbeat_name
+        self._last_venue_statuses: dict[str, dict[str, object]] = {}
+
+    def _check_seconds_for(self, adapter: TrailingAdapterBase) -> float:
+        raw = adapter._module_attr("CHECK_SECONDS", 60.0)
+        return safe_pos_float(raw, default=60.0) or 60.0
+
+    def _tick_venue(self, venue: str, adapter: TrailingAdapterBase) -> dict[str, object]:
+        try:
+            adapter.check_once()
+            core_status = adapter.core._last_tick_status
+            status = dict(core_status) if isinstance(core_status, dict) else {"status": "ok"}
+        except Exception as exc:  # noqa: BLE001 -- isolate one venue's failure from sibling venues
+            status = {"status": "error", "error": f"{exc.__class__.__name__}: {exc}"}
+            adapter.log_tick_error(exc)
+        self._last_venue_statuses[venue] = status
+        return status
+
+    def _aggregate_heartbeat_status(self) -> dict[str, object]:
+        statuses = [str(s.get("status") or "ok") for s in self._last_venue_statuses.values()]
+        if not statuses:
+            overall = "ok"
+        elif all(st == "error" for st in statuses):
+            overall = "error"
+        elif any(st in ("error", "degraded", "skipped") for st in statuses):
+            overall = "degraded"
+        else:
+            overall = "ok"
+        return {"status": overall, "venues": dict(self._last_venue_statuses)}
+
+    def check_once(self) -> dict[str, dict[str, object]]:
+        for venue, adapter in self.adapters.items():
+            self._tick_venue(venue, adapter)
+        return dict(self._last_venue_statuses)
+
+    def print_status(self) -> None:
+        for idx, (venue, adapter) in enumerate(self.adapters.items()):
+            if idx > 0:
+                print()
+            print(f"=== {adapter._VENUE_LABEL or venue} ===")
+            adapter.print_status()
+
+    def run(self) -> None:
+        if not self.adapters:
+            self.log("=== TRAILING STOP MULTI-VENUE started -- no venues selected ===")
+            return
+        intervals = {venue: self._check_seconds_for(adp) for venue, adp in self.adapters.items()}
+        min_interval = min(intervals.values())
+        summary = ", ".join(
+            f"{adp._VENUE_LABEL or venue}({'ACTIVE' if adp.enabled else 'DRY'})"
+            for venue, adp in self.adapters.items()
+        )
+        self.log(f"=== TRAILING STOP MULTI-VENUE started -- {summary} ===")
+        for venue, adapter in self.adapters.items():
+            trail_map = adapter._module_attr("TRAIL_PCT")
+            protected = (
+                ", ".join(f"{k}={t}%" for k, t in trail_map.items())
+                if isinstance(trail_map, dict) and trail_map
+                else "(none configured)"
+            )
+            self.log(
+                f"    [{adapter._VENUE_LABEL or venue}] mode={'ACTIVE' if adapter.enabled else 'DRY'} "
+                f"every {intervals[venue]:.0f}s  protecting: {protected}"
+            )
+        touch_module_heartbeat(
+            self.heartbeat_name,
+            force=True,
+            intervals={"check_seconds": min_interval, "venues": intervals},
+        )
+        next_due = {venue: 0.0 for venue in self.adapters}
+        while True:
+            now = time.monotonic()
+            ran_any = False
+            for venue, adapter in self.adapters.items():
+                if now >= next_due[venue]:
+                    try:
+                        self._tick_venue(venue, adapter)
+                    except KeyboardInterrupt:
+                        return
+                    ran_any = True
+                    next_due[venue] = time.monotonic() + intervals[venue]
+            if ran_any:
+                touch_module_heartbeat(
+                    self.heartbeat_name,
+                    status=self._aggregate_heartbeat_status(),
+                )
+            sleep_s = max(0.5, min(next_due.values()) - time.monotonic())
+            try:
+                time.sleep(sleep_s)
+            except KeyboardInterrupt:
+                return
+
+    def dispatch_cli(self, args) -> int:
+        if _parse_bool_flag(getattr(args, "status", False), default=False):
+            self.print_status()
+            return 0
+        if _parse_bool_flag(getattr(args, "once", False), default=False):
+            self.check_once()
+            return 0
+        self.run()
+        return 0

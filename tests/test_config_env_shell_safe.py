@@ -19,7 +19,8 @@ import pytest
 import account_cache_health
 import active_intents
 import assetguardian as ag
-from binance_api import market_data as b_md, trailing_stop as b_ts
+from binance_api import market_data as b_md
+import trailing_stop as b_ts
 import botcore
 from botcore import resolve_now_ts
 import cachetrend as ct

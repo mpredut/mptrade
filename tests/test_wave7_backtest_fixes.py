@@ -48,7 +48,7 @@ WAVE7_PURE_ASCII_FILES = (
     "hyperliquid/backtest.py",
     "hyperliquid/signals.py",
     "kraken/backtest_trail.py",
-    "kraken/trailing_stop.py",
+    "trailing_stop.py",
     "t212/analyze_volatility.py",
     "strategies/replay_execution.py",
     "strategies/replay_metrics.py",

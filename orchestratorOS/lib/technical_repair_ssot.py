@@ -1302,14 +1302,14 @@ _LOG_BOT_CYCLE_RECOVERED_RE = re.compile(
     r"\[[A-Z0-9_]+\]\s+Current price:\s+\d+(?:\.\d+)?|"
     r"apply_weight_limit|Started\.\s+check_interval=|"
     r"\[Cache(?:CurrentPrice|24Price|365Price|Order|Trade)Manager\]\[info\]\s+(?:New order fills:|Save cache to file|[A-Z0-9_]+:\s+Added \d+ new items)|"
-    r"\[TRAIL\]\s+[A-Z0-9]+:\s+\d+(?:\.\d+)?\s+(?:peak|warming up)|\[TRAIL-K\]\s+heartbeat|"
+    r"\[TRAIL\]\s+[A-Z0-9]+:\s+\d+(?:\.\d+)?\s+(?:peak|warming up)|\[TRAIL(?:-K|-HL)?\]\s+heartbeat|"
     r"\[FORWARD \(from the anchor\)\]|\[STRAT\]\s+price=\d+(?:\.\d+)?|"
     r"===\s*xStock watcher started\s*===|price \d+(?:\.\d+)? vs allocation \d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
 _LOG_DAEMON_RECOVERED_RE = re.compile(
     r"(Daemon status:\s*active|Remote-control daemon started|Daemon is active and healthy|ui-sync:\s*check healthy|"
-    r"===\s*(?:STRATEGIE\s+.*?\s+PORNITA|(?:[A-Z0-9_]+\s+)?STRATEGY\s+STARTED)\s*===|===\s*TRAILING STOP(?:\s+KRAKEN)?\s+started|\[STRAT\]\s+state loaded|"
+    r"===\s*(?:STRATEGIE\s+.*?\s+PORNITA|(?:[A-Z0-9_]+\s+)?STRATEGY\s+STARTED)\s*===|===\s*TRAILING STOP(?:\s+(?:KRAKEN|HYPERLIQUID|BINANCE|MULTI-VENUE))?\s+started|\[STRAT\]\s+state loaded|"
     r"\[kraken_cache\]\s+start:|\[kraken_cache\]\[ws\]\s+subscribed ownTrades|"
     r"\[Pricefetcher\]\s+Checking symbol support:|\[price_?watcher\]|\[resources\]\s+OK\b|"
     r"\[verify\].*is LISTED and tradable|total size is [\d,]+\s+speedup is|"

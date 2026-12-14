@@ -61,7 +61,11 @@ from binance_api import (
 )
 from binance_api.bapi_ws import BinancePriceStream
 from binance_api.bapi_ws_bridge import mark_ws_available, should_poll_for_manager
-from binance_api.trailing_stop import TRAIL_PCT, TrailingStop
+import trailing_stop as _ts_mod
+from trailing_stop import KrakenTrailing, TrailingStop
+TRAIL_PCT = _ts_mod.get_venue_config("binance").TRAIL_PCT
+k_ts = _ts_mod.get_venue_config("kraken")
+KRAKEN_TRAIL_PCT = k_ts.TRAIL_PCT
 from botcore import (
     _REPO_ROOT,
     load_local_module,
@@ -140,10 +144,8 @@ from kraken import (
     kraken_xstock_watch,
     market_data as k_md,
     shadow_live as k_sh,
-    trailing_stop as k_ts,
 )
 from kraken.kraken_client import KrakenClient
-from kraken.trailing_stop import KrakenTrailing, TRAIL_PCT as KRAKEN_TRAIL_PCT
 from core.lock import FileLock
 from market_monitor import alertsconfig as alerts_config, newcoinsdiscovery as ncd, pricefetcher as pf
 from market_monitor.newcoinsdiscovery import NewCoinsMonitor, is_trackable_symbol
@@ -4149,7 +4151,7 @@ def test_batch33_market_monitor_kraken_reconciler_and_notifier_hardening(tmp_pat
         encoding="utf-8",
     )
     monkeypatch.setattr(k_ts, "CACHE_TREND", str(trend_file))
-    kt = object.__new__(k_ts.KrakenTrailing)
+    kt = object.__new__(KrakenTrailing)
     assert kt.trend("HYPE/USD") == pytest.approx(0.125)
 
     # 4. kraken_xstock_watch.yahoo_last prefers freshest intraday close and handles meta=None
