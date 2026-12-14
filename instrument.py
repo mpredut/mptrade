@@ -1743,12 +1743,17 @@ class Instrument:
             **self._build_profit_guard_kwargs(window_ref, regime_ctx, qty, None, None, None, include_qty=qty is not None),
         )
 
-    def open_lots(self, side: str, ai_order_ids=frozenset()) -> list:
+    def held_base_qty(self) -> Optional[tuple]:
+        """``(free, locked)`` of the base asset in the venue wallet (``order_guard.held_base_qty``, read-only)."""
+        return order_guard.held_base_qty(self._provider, self.symbol)
+
+    def open_lots(self, side: str, ai_order_ids=frozenset(), closings: Optional[list] = None) -> list:
         """The opposite-side lots still open for an order of ``side`` (``order_guard.open_lots``), built from the
         venue's fills of the profit window with their order ids, so a lot can be traced to the order that bought
         it (read-only). A fill ``ai_order_ids`` names is the AI executor's also where the venue hides the client
         id; the isolated owners keep their own book, as in the profit reference, and a SELL book is clipped to
-        what the wallet holds beyond their inventory. A read error propagates.
+        what the wallet holds beyond their inventory. ``closings`` receives what each fill of ``side`` closed
+        (``order_guard.open_lots``). A read error propagates.
         """
         side_u = normalize_side(side)
         window_s = order_guard.get_window_cfg(self._provider.name, self.symbol, side_u)
@@ -1770,8 +1775,9 @@ class Instrument:
             fills[1],
             side_u,
             order_guard.get_margin_cfg(self._provider.name),
-            order_guard.held_base_qty(self._provider, self.symbol) if side_u == "SELL" else None,
+            self.held_base_qty() if side_u == "SELL" else None,
             order_id_context.ISOLATED_FILL_OWNERS,
+            closings,
         )
 
     def profit_qty_cap(self, side: str, price: float, qty: float) -> Optional[float]:

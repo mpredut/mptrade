@@ -591,9 +591,12 @@ def held_base_qty(provider, symbol: str) -> Optional[tuple]:
     return None if free is None else (free, safe_nonneg_float(pair[1], default=None) or 0.0)
 
 
+LOT_DUST_RATIO = 0.02  # A remnant of a lot, or a closing of one, under this share of the lot is dust.
+
+
 def open_lots(
     opp_orders, same_orders, order_type: str, margin_pct: float, held: Optional[tuple] = None,
-    isolated_owners=frozenset(),
+    isolated_owners=frozenset(), closings: Optional[list] = None,
 ) -> list:
     """Opposite-side fills still open for an order of ``order_type``, as ``[qty, price, owner, fill]`` lots, the
     most favourable first (for a SELL the cheapest buys).
@@ -601,7 +604,9 @@ def open_lots(
     Each same-side fill closed, in time order, the lots it cleared ``margin_pct`` against, most favourable first;
     what it sold beyond them closed its owner's own lots (a loss exit belongs to the lot's buyer), then the rest.
     A lot therefore stays open until a sale has paid for it, whoever bought last, and the reference of the next
-    order is the lot that order would close. A remnant under 2% of its lot is dust.
+    order is the lot that order would close. A remnant under ``LOT_DUST_RATIO`` of its lot is dust.
+    ``closings``, when given, receives ``(same-side fill, lot, quantity)`` for every lot a fill closed (the lot
+    as ``[its quantity when opened, price, owner, fill]``): the record the lot audit judges sales by.
 
     ``held`` (``held_base_qty``: free, locked) is what the wallet holds: a book larger than it has lots that
     left the account some other way (a transfer, a fee paid in the asset, a sale on another pair), and the
@@ -641,9 +646,11 @@ def open_lots(
             take = min(qty, lot[0])
             lot[0] -= take
             qty -= take
+            if closings is not None and take > 1e-12:
+                closings.append((fill, [lot[4], *lot[1:4]], take))
             if qty <= 1e-12:
                 break
-        lots = [lot for lot in lots if lot[0] > lot[4] * 0.02 + 1e-12]
+        lots = [lot for lot in lots if lot[0] > lot[4] * LOT_DUST_RATIO + 1e-12]
     excess = 0.0
     if held is not None:
         excess = sum(lot[0] for lot in lots) - held[0] - max(held[1] - max(isolated_qty, 0.0), 0.0)

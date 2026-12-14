@@ -2074,6 +2074,8 @@ def format_supervisor_ntfy_notification(
     if isinstance(sensor_health, dict):
         if new_fams := [str(x).strip() for x in (sensor_health.get("new_llm_model_families") or []) if str(x).strip()]:
             body_lines.append(f"New agy CLI models detected: {', '.join(new_fams)}")
+        if lot_audit := sensor_health.get("lot_audit"):
+            body_lines.append(f"Lot audit: {lot_audit}")
 
     decisions_to_show = obj_attr(report, "market_trading_decisions") or ([m_single] if (m_single := obj_attr(report, "market_trading_decision")) else [])
     for m_dec in decisions_to_show:
@@ -2388,6 +2390,8 @@ def build_sensor_health_summary(sensors: Any) -> Dict[str, Any]:
             summary["new_llm_model_families"] = list(cat["new_families"])
         if cat.get("binary_versions"):
             summary["binary_versions"] = dict(cat["binary_versions"])
+    if isinstance(sys_vpn, dict) and sys_vpn.get("lot_audit"):
+        summary["lot_audit"] = str(sys_vpn["lot_audit"])
     return summary
 
 

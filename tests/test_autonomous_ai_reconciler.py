@@ -503,6 +503,34 @@ def test_dispatch_notification_via_urllib(temp_env):
         assert req.headers["Title"].decode("utf-8") if isinstance(req.headers["Title"], bytes) else req.headers["Title"]
 
 
+def test_the_daily_technical_run_audits_the_lot_books_and_sends_the_line(temp_env):
+    """The self-healing run reads the lot books once (the look-back of its log scan) and its notification
+    carries the result; a run without notifications does not read them."""
+    workspace, _, _ = temp_env
+    mock_resp = {"summary": "Daily audit clean.", "diagnosed_issues": [], "venue_actions": [], "code_remediation": {"has_fix": False}}
+    audit = {"books": [{"symbol": "TAOUSDC", "venue": "binance", "book_qty": 4.6, "held_qty": 4.6}], "breaches": []}
+    http_ok = MagicMock(status=200, code=200)
+    http_ok.__enter__.return_value = http_ok
+    reconciler = _reconciler(workspace, gemini_auditor=DummyLlmClient(mock_resp), mode="shadow", notify_enabled=True)
+    with patch("orchestratorOS.supervisor.autonomous_ai_reconciler.audit_lot_books", return_value=audit) as lot_audit, \
+            patch.object(reconciler.intent_gateway, "load_tradable_instruments", return_value={"TAO": "inst"}) as insts, \
+            patch("urllib.request.urlopen", return_value=http_ok) as http:
+        before = time.time()
+        report = reconciler.run_cycle(topic_key="auto_technical_repair")
+    line = "OK, no sale closed another owner's lot under the margin (books read: 1)"
+    assert report.sensor_health["lot_audit"] == line and report.notification_sent is True
+    assert f"Lot audit: {line}".encode() in http.call_args[0][0].data
+    insts.assert_called_once_with(include_closed_rth=True)
+    (audited, intents, since_ts), _ = lot_audit.call_args
+    assert list(audited) == ["inst"] and intents == []
+    assert before - 24.0 * 3600.0 - 5.0 <= since_ts <= time.time() - 24.0 * 3600.0
+
+    quiet = _reconciler(workspace, gemini_auditor=DummyLlmClient(mock_resp), mode="shadow", notify_enabled=False)
+    with patch("orchestratorOS.supervisor.autonomous_ai_reconciler.audit_lot_books") as unread:
+        assert "lot_audit" not in quiet.run_cycle(topic_key="auto_technical_repair").sensor_health
+    unread.assert_not_called()
+
+
 def test_full_run_cycle_and_artifacts(temp_env):
     workspace, cache_dir, _ = temp_env
 
@@ -5957,6 +5985,15 @@ def test_config_only_llm_model_migration_and_catalog_audit_auto_update(tmp_path,
     )
     assert is_err is False and target_topic == "ntfy-server" and priority == "default"
     assert "gemini-6-xenon (low/medium/high/xhigh)" in body
+
+    # The line of the daily lot audit rides the same notification word for word; no audit, no line
+    lot_line = "OK, no sale closed another owner's lot under the margin (books read: 7)"
+    sh_lot = build_sensor_health_summary(SimpleNamespace(**{**sensors_stub.__dict__, "system_and_vpn": {"lot_audit": lot_line}}))
+    _, body_lot, *_rest = format_supervisor_ntfy_notification(
+        SupervisorAuditReport(ts=time.time(), mode="shadow", summary="System healthy.", sensor_health=sh_lot),
+        "auto_technical_repair", "ntfy-error", "ntfy-server", "ntfy-server",
+    )
+    assert body_lot.endswith(f"Lot audit: {lot_line}") and "lot_audit" not in sh_new and "Lot audit" not in body
 
 
 def test_package_a_model_used_shadow_downgrade_rest_tokens_and_paid_vs_flash_quota_isolation(tmp_path, monkeypatch):

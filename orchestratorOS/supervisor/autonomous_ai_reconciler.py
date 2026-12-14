@@ -87,7 +87,9 @@ from orchestratorOS.supervisor.crypto_executor_delta_gate import (
     is_urgent_delta_gate_wakeup,
 )
 from providers.intent_state import eval_doc_was_actionable
+from providers.intent_state_store import load_durable_intents_state
 from state_io import read_json_recovering
+from orchestratorOS.lib.lot_book_audit import audit_lot_books, format_lot_audit
 from orchestratorOS.lib.technical_repair_ssot import (
     apply_code_patch_safely,
     apply_reconciliation_plan,
@@ -909,6 +911,15 @@ class AutonomousAIReconciler:
             if spec.can_self_heal
             else LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
         )
+        if spec.can_self_heal and self.notify_enabled:
+            try:  # The daily lot audit over the same look-back as the logs; its line goes out in the notification.
+                sensors.system_and_vpn["lot_audit"] = format_lot_audit(audit_lot_books(
+                    self.intent_gateway.load_tradable_instruments(include_closed_rth=True).values(),
+                    load_durable_intents_state(self.intent_gateway.intents_file, read_only=True),
+                    now - self.lookback_hours * 3600.0,
+                ))
+            except Exception as audit_err:
+                logger.warning("[%s] Lot audit unavailable: %s", topic_key, audit_err)
         resolved_topic = canonical_topic_key(topic_key)
         escalate_high_effort = False
         urgent_escalation = False

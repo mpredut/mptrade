@@ -228,6 +228,9 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   (`_is_sell_lot_scope`): Binance, Hyperliquid, and Kraken, whose tokenized shares can only be sold through the
   API and are therefore all lots the operator bought (`kraken_window_h` remembers them for 180 days). Before this rule the AI stop-loss lane closed any lot; since 6 Dec 95% of what
   it sold at a loss had been bought by bots or the operator, within minutes of a local low.
+  The rule is checked back from the fills once a day: `open_lots` records what each sale closed and the
+  technical run reports any sale that closed another owner's lot under the margin
+  (`orchestratorOS/lib/lot_book_audit.py`, the `Lot audit` line of its notification; `docs/OPERATIONS.md`).
   **Window extension 14d -> 180d on Binance/HL (14 Dec 2026, lot-rule audit #3, owner decision):** the default
   14d window (`default_window_h=336`) dropped old operator/bot buy&hold lots from the lot book, so a SELL with no
   lot in window passed unjudged at any price (91 real SELLs). `binance_window_h`/`hyperliquid_window_h` are now

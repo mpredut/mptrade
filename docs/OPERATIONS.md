@@ -132,6 +132,23 @@ server first. (The guard in `--supervise` refuses to start on `/home/mariusp`, b
 - PROD copies `cachedb/` and `statedb/` to DEV every hour (`offline/runners/sync_cache_to.sh dev`), so the ledger is
   there for heavy analysis.
 
+## The daily lot audit line
+
+The technical run of 03:35 (`auto_technical_repair`) ends its notification with `Lot audit: ...`
+(`orchestratorOS/lib/lot_book_audit.py`, read-only). It reads the lot book of every instrument whose SELL
+reference is `lots` and looks back over the same hours as the log scan:
+
+- `OK, no sale closed another owner's lot under the margin (books read: N)` is the normal line.
+- `N sale(s) closed another owner's lot under the margin: <seller> sold <qty> <symbol> at <price> from the
+  <owner> lot at <lot price> (<time> UTC)` means a sale got past the lot rule (the profit gate refuses such a
+  sale before it is placed, so look for a path that skips the gate, or for an order placed by hand). The AI's
+  stop of its own lots, rtrade's and VExecutor's exits are a seller's own lots and are not listed.
+- `held without a lot: <symbol> <qty>` is inventory the book has no buy for (older than the 180-day window, or
+  received some other way): the gate judges no sale of it.
+- `unreadable: <symbol>@<venue>` is a book the run could not read that night.
+
+The same line is kept in `cachedb/llm/auto_technical_repair_eval.json` under `sensor_health.lot_audit`.
+
 ## Quick diagnostics
 ```bash
 ./healthcheck.sh --check                 # state of every process (read-only)

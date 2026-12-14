@@ -500,6 +500,65 @@ class BuyReferenceSwitchTest(unittest.TestCase):
                 order_guard.profit_guard(provider, "HYPEUSD", "SELL", 100.0, 1.15, window_ref=ref)
             )
 
+    def test_the_lot_audit_names_the_sales_that_closed_another_owners_lot_under_the_margin(self):
+        """The lot book records what each sale closed and the daily audit reads it back. On 9 Dec 2026 the AI's
+        first sale closed tradeall's 147.9 lot under the margin and 3.62 TAO of the operator's 153.9 lot at a
+        loss; the two later sales closed only lots they had paid for."""
+        from orchestratorOS.lib.lot_book_audit import audit_lot_books, format_lot_audit
+
+        provider = self._tao_provider()
+        buys, sells = provider.get_orders("TAOUSDC", "BUY", 0), provider.get_orders("TAOUSDC", "SELL", 0)
+        closings = []
+        order_guard.open_lots(buys, sells, "SELL", 1.15, closings=closings)
+        self.assertEqual(
+            [(oic.fill_owner(sale), lot[1], lot[2], round(qty, 4)) for sale, lot, qty in closings],
+            [
+                ("ai_executor", 147.9, "tradeall", 1.0753), ("ai_executor", 153.9, "manual", 3.6195),
+                ("ai_executor", 147.0, "tradeall", 5.1106), ("ai_executor", 147.1, "tradeall", 2.4631),
+                ("tradeall", 147.1, "tradeall", 0.0924), ("tradeall", 147.3, "tradeall", 0.6381),
+            ],
+        )
+
+        class _Inst:
+            def __init__(self, held, rows=(buys, sells), venue="binance", symbol="TAOUSDC"):
+                self.held, self.rows, self.provider_name, self.symbol = held, rows, venue, symbol
+
+            def open_lots(self, side, ai_order_ids=frozenset(), closings=None):
+                if self.held is None:
+                    raise RuntimeError("history unavailable")
+                return order_guard.open_lots(*self.rows, side, 1.15, self.held, closings=closings)
+
+            def held_base_qty(self):
+                return self.held
+
+        first_sale = min(r["timestamp"] for r in sells) / 1000.0
+        # A venue that hides the client id: neither the seller nor the lot can be attributed, so it is not judged.
+        hashed = (
+            [{"side": "BUY", "price": 100.0, "quantity": 1.0, "timestamp": 1000.0 * first_sale, "clientOrderId": "0x34cd5678"}],
+            [{"side": "SELL", "price": 90.0, "quantity": 1.0, "timestamp": 1000.0 * first_sale + 1.0, "clientOrderId": "0x12ab5678"}],
+        )
+        lots_everywhere = _margins(binance_sell_reference="lots", hyperliquid_sell_reference="lots")
+        with patch.object(order_guard, "_MARGINS", lots_everywhere):
+            audit = audit_lot_books(
+                [_Inst((17.0, 0.5)), _Inst(None), _Inst((0.0, 0.0), hashed, "hyperliquid", "HYPEUSDC"),
+                 _Inst((1.0, 0.0), venue="kraken")],  # kraken: not judged lot by lot in this config
+                [], first_sale - 1.0,
+            )
+            later = audit_lot_books([_Inst((16.5291, 0.0))], [], first_sale + 1.0)
+        self.assertEqual(
+            [(b["seller"], round(b["qty"], 4), b["price"], b["lot_price"], b["lot_owner"]) for b in audit["breaches"]],
+            [("ai_executor", 1.0753, 149.1, 147.9, "tradeall"), ("ai_executor", 3.6195, 149.1, 153.9, "manual")],
+        )
+        self.assertEqual([b["symbol"] for b in audit["books"]], ["TAOUSDC", "TAOUSDC", "HYPEUSDC"])
+        line = format_lot_audit(audit)
+        self.assertTrue(line.startswith(
+            "2 sale(s) closed another owner's lot under the margin: ai_executor sold 1.0753 TAOUSDC at 149.1 from "
+            "the tradeall lot at 147.9 ("
+        ))
+        self.assertIn("; ai_executor sold 3.6195 TAOUSDC at 149.1 from the manual lot at 153.9 (", line)
+        self.assertTrue(line.endswith("; held without a lot: TAOUSDC 0.9709; unreadable: TAOUSDC@binance"))
+        self.assertEqual(format_lot_audit(later), "OK, no sale closed another owner's lot under the margin (books read: 1)")
+
     def test_the_buy_reference_reads_the_lot_book(self):
         """Which sales are still to be bought back is the lot book's account, as it is for a SELL: a buy closes
         the sales it bought back under, dearest first, so the sale it did not buy back under stays the
