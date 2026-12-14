@@ -9,9 +9,12 @@ the Kalman permissive BUY lag (kalman_trend=-1), or none (order would reach the 
 Assumption: an attempt that passes the throttle is counted as accepted (conservative for the
 fire limit); guard-level refusals downstream are not modelled.
 
-Result (14 Dec 2026, pin closed): the detector and both gates are reproduced. On the TAO V of
-11 Dec the 9 would_place fires of 16:47-19:08 match the live accel_surge_up attempts in
-logger/order_outcomes_2026-12-11.log within 1-11 s. Live, all 9 (and 6 big-window attempts this
+Result (14 Dec 2026, pin closed): the detector and the throttle are reproduced. Over the replayed
+span 63 of 68 would_place fires have a live small-window BUY attempt within 30 s in
+logger/order_outcomes_<date>.log (BTC 22 of 22, TAO 41 of 46). The Kalman gate is not: this
+KalmanTrend predicted no block where the live KalmanStateTracker refused 4 of those attempts. On
+the TAO V of 11 Dec the 9 would_place fires of 16:47-19:08 match the live accel_surge_up attempts
+within 1-11 s. Live, all 9 (and 6 big-window attempts this
 replay does not model) were refused downstream with qty_zero_after_policy: the 24h quantity
 budget (apply_weight_limit) was already spent by the morning buys (tradeall 113.79 USDC +
 assetguardian 906.33 USDC). From 10 Dec to 14 Dec 15:35 tradeall made 456 BUY attempts: 352
