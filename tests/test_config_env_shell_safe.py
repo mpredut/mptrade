@@ -2176,6 +2176,23 @@ def test_pass28_manage_backups_and_gitautodeploy_fail_closed_on_errors(tmp_path)
     assert "and restarted python_orchestrator.service" in mixed_out and "without a restart" not in mixed_out
     assert restart_log.read_text(encoding="utf-8").strip() == "restart python_orchestrator.service"
 
+    # A runtime change that reached the tree by a manual pull was never loaded (no restart where
+    # AUTODEPLOY_RESTART_ON_LOCAL is false, as on PROD): the next deploy restarts even if it brings only docs.
+    ad_conf = ad_repo / "autodeploy.local.conf"
+    ad_conf.write_text(ad_conf.read_text(encoding="utf-8").replace("RESTART_ON_LOCAL=true", "RESTART_ON_LOCAL=false"), encoding="utf-8")
+    (ad_peer / "tradeall.py").write_text("# runtime change\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-q", "-am", "runtime change"], cwd=ad_peer, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=ad_peer, check=True)
+    subprocess.run(["git", "pull", "-q", "--ff-only", "origin", "main"], cwd=ad_repo, check=True)
+    restart_log.unlink()
+    res_ad_manual = subprocess.run(
+        ["bash", str(ad_repo / "orchestratorOS" / "admin" / "manage_gitautodeploy.sh")],
+        env=ad_env, capture_output=True, text=True, timeout=20,
+    )
+    assert res_ad_manual.returncode == 0 and not res_ad_manual.stdout.strip() and not restart_log.exists()
+    healed_out = _push_and_deploy("docs after a manual pull", **{"docs/NOTE.md": "note 3\n"})
+    assert "and restarted python_orchestrator.service" in healed_out and restart_log.exists()
+
     # When origin/main moves while local HEAD diverged, manage_gitautodeploy.sh refuses AND alerts ntfy-error.
     (ad_peer / "procs.conf").write_text("# remote change\n", encoding="utf-8")
     subprocess.run(["git", "commit", "-q", "-am", "remote move"], cwd=ad_peer, check=True)
