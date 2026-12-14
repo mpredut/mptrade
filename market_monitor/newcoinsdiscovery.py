@@ -190,7 +190,7 @@ class NewCoinsFactory:
 
     @classmethod
     def register_source(cls, source_cls: type[NewCoinsSource]) -> type[NewCoinsSource]:
-        key = str(getattr(source_cls, "SOURCE_KEY", "") or getattr(source_cls, "SOURCE_NAME", "")).strip().lower()
+        key = str(source_cls.SOURCE_KEY or source_cls.SOURCE_NAME).strip().lower()
         if not key:
             raise ValueError(f"Source class {source_cls.__name__} must declare SOURCE_KEY")
         cls._SOURCE_REGISTRY[key] = source_cls
@@ -203,10 +203,10 @@ class NewCoinsFactory:
         norm = source_name.strip().lower()
         src_cls = cls._SOURCE_REGISTRY.get(norm)
         if src_cls is not None:
-            return bool(getattr(src_cls, "SOURCE_HAS_PRICE", False))
+            return bool(src_cls.SOURCE_HAS_PRICE)
         for cand_cls in cls._SOURCE_REGISTRY.values():
-            if str(getattr(cand_cls, "SOURCE_NAME", "")).strip().lower() == norm:
-                return bool(getattr(cand_cls, "SOURCE_HAS_PRICE", False))
+            if str(cand_cls.SOURCE_NAME).strip().lower() == norm:
+                return bool(cand_cls.SOURCE_HAS_PRICE)
         return False
 
     def __init__(self, enabled_sources: Optional[List[str]] = None, cmc_api_key: str = CMC_API_KEY):
@@ -238,7 +238,7 @@ class NewCoinsFactory:
                 require_callable=True,
             )
             self._all_sources[name] = (
-                eff_cls(cmc_api_key) if getattr(src_cls, "REQUIRES_CMC_KEY", False) else eff_cls()
+                eff_cls(cmc_api_key) if src_cls.REQUIRES_CMC_KEY else eff_cls()
             )
         self.sources = {
             name: src for name, src in self._all_sources.items() if src.is_available()
@@ -249,8 +249,8 @@ class NewCoinsFactory:
         if not isinstance(source_name, str) or not source_name.strip():
             return False
         src = casefold_get(getattr(self, "sources", {}), source_name.strip())
-        if src is not None and hasattr(src, "SOURCE_HAS_PRICE"):
-            return bool(getattr(src, "SOURCE_HAS_PRICE", False))
+        if src is not None:
+            return bool(src.SOURCE_HAS_PRICE)
         return self.registered_source_has_price(source_name)
 
     def get_all_new_coins(self, days_back: int = NEW_COINS_AGE_DAYS) -> Dict[str, List[Dict]]:

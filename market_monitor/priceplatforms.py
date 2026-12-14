@@ -200,7 +200,7 @@ class PricePlatformFactory:
 
     @classmethod
     def register_platform(cls, platform_cls: type[PricePlatformInterface]) -> type[PricePlatformInterface]:
-        key = str(getattr(platform_cls, "PLATFORM_KEY", "") or getattr(platform_cls, "platform_name", "")).strip().lower()
+        key = str(platform_cls.PLATFORM_KEY or getattr(platform_cls, "platform_name", "")).strip().lower()
         if not key:
             raise ValueError(f"Platform class {platform_cls.__name__} must declare PLATFORM_KEY")
         cls._PLATFORM_REGISTRY[key] = platform_cls
@@ -209,7 +209,7 @@ class PricePlatformFactory:
     def __init__(self, cmc_api_key: Optional[str] = None):
         ordered_classes = sorted(
             self._PLATFORM_REGISTRY.values(),
-            key=lambda c: getattr(c, "PRIORITY_ORDER", 100),
+            key=lambda c: c.PRIORITY_ORDER,
         )
         self._platforms: List[PricePlatformInterface] = []
         for plat_cls in ordered_classes:
@@ -219,7 +219,7 @@ class PricePlatformFactory:
                 modules=("market_monitor.pricefetcher", "market_monitor.priceplatforms"),
                 require_callable=True,
             )
-            if getattr(plat_cls, "REQUIRES_CMC_KEY", False):
+            if plat_cls.REQUIRES_CMC_KEY:
                 if cmc_api_key:
                     self._platforms.append(eff_cls(cmc_api_key))
             else:
@@ -624,7 +624,7 @@ def is_rth_equity_symbol(symbol: object, price_factory: Optional[object] = None)
         eq_sup = False
         other_sup = False
         for plat in getattr(price_factory, "_platforms", ()) or ():
-            is_eq_plat = bool(getattr(plat, "IS_EQUITY_PLATFORM", False)) or getattr(plat, "platform_name", "") == "Yahoo"
+            is_eq_plat = bool(plat.IS_EQUITY_PLATFORM) or getattr(plat, "platform_name", "") == "Yahoo"
             if is_eq_plat:
                 eq_sup = eq_sup or sym_u in getattr(plat, "_symbols", getattr(plat, "_supported_symbols", set()))
             elif sym_u in getattr(plat, "_supported_symbols", set()):

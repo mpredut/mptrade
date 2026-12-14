@@ -499,8 +499,8 @@ def _resolve_venue_sizing_specs(
     prov_cls = resolve_venue_provider_class(venue, provider=provider)
     if prov_cls is None:
         return None, None
-    buy_buf = safe_pos_float(getattr(prov_cls, "_BUY_SLIPPAGE_FEE_BUFFER", None), default=None)
-    raw_dust = getattr(prov_cls, "_SELL_DUST_SPEC", None)
+    buy_buf = safe_pos_float(prov_cls._BUY_SLIPPAGE_FEE_BUFFER, default=None)
+    raw_dust = prov_cls._SELL_DUST_SPEC
     dust_spec = raw_dust if isinstance(raw_dust, tuple) and len(raw_dust) == 2 else None
     return buy_buf, dust_spec
 

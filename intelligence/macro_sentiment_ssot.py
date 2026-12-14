@@ -917,7 +917,7 @@ def resolve_telemetry_domain_stale_thresholds_sec(
     ob_itv = derived["orderbook_interval_sec"]
     deriv_itv = derived["derivatives_interval_sec"]
     whale_itv = derived["whale_interval_sec"]
-    short_trend_max = safe_pos_float(getattr(_botcore, "SHORT_TREND_FRESHNESS_MAX_AGE_SEC", 300.0), 300.0) or 300.0
+    short_trend_max = _botcore.SHORT_TREND_FRESHNESS_MAX_AGE_SEC
     mb_itv = (
         resolve_effective_macro_benchmarks_interval_sec(derived["macro_benchmarks_interval_sec"], now_ts=now_ts)
         if now_ts is not None

@@ -130,7 +130,7 @@ class VenuePriceStreamBase(PublicPriceStreamBase, ABC):
         )
         super().__init__(symbols=symbols, stale_reconnect_sec=stale_reconnect_sec)
         self._prov_cls = prov_cls
-        self.ws_url = clean_scalar_str(ws_url) or getattr(prov_cls, "PUBLIC_WS_URL", "")
+        self.ws_url = clean_scalar_str(ws_url) or (prov_cls.PUBLIC_WS_URL if prov_cls is not None else "")
         self._last_emit_ts_ms: dict[str, int] = {}
         self._last_emit_price: dict[str, float] = {}
         self._extra_subscribe_builders: list[Callable[[], tuple[str, ...]]] = []

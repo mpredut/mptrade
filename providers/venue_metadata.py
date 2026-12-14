@@ -76,6 +76,7 @@ class ProviderVenueMetadataMixin:
     _HAS_NATIVE_L1_DERIVATIVES: bool = False
     _SUPPORTS_TOKENIZED_ASSETS: bool = False
     KNOWN_SPOT_PAIRS: dict[str, str] = {}  # Base asset -> the venue's own spot code (Hyperliquid "@107").
+    PUBLIC_WS_URL: str = ""  # The venue's public price stream; a venue with one names it in its WS mixin.
     _MERGES_AUDIT_TERMINAL_ORDERS: bool = False
     _USES_BARE_BASE_ORDER_SYMBOLS: bool = False
     _USES_SHARED_TRAILING_MAP: bool = False

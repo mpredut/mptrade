@@ -766,7 +766,7 @@ def resolve_venue_provider_class(
 def derive_venue_128bit_client_order_id(venue: Any, client_order_id: Any) -> str:
     """Map one durable client ID to the declarative 128-bit clientOrderId form for ``venue``."""
     prov_cls = resolve_venue_provider_class(venue)
-    spec = getattr(prov_cls, "_CLIENT_ID_128BIT_SPEC", None) if prov_cls is not None else None
+    spec = prov_cls._CLIENT_ID_128BIT_SPEC if prov_cls is not None else None
     if spec is None:
         raise ProviderError(f"Unsupported 128-bit client_order_id venue: {venue!r}")
     venue_label, domain_prefix, exact_re, hex_prefix = spec
@@ -792,7 +792,7 @@ def all_venue_native_client_order_ids(client_order_id: Any) -> set[str]:
     out = {raw.lower()}
     for venue_key in VENUE_PROVIDER_SPECS:
         prov_cls = resolve_venue_provider_class(venue_key)
-        if getattr(prov_cls, "_CLIENT_ID_128BIT_SPEC", None) is None:
+        if prov_cls is None or prov_cls._CLIENT_ID_128BIT_SPEC is None:
             continue
         try:
             out.add(derive_venue_128bit_client_order_id(prov_cls, raw).lower())
@@ -809,7 +809,7 @@ def format_venue_intent_client_order_id(venue: Any, token: str) -> Optional[str]
     if isinstance(token, bool) or not isinstance(token, str) or not token.strip():
         return None
     prov_cls = resolve_venue_provider_class(venue)
-    fmt = getattr(prov_cls, "_INTENT_CLIENT_ID_FORMAT", None) if prov_cls is not None else None
+    fmt = prov_cls._INTENT_CLIENT_ID_FORMAT if prov_cls is not None else None
     return fmt.format(token=token.strip()) if isinstance(fmt, str) and fmt else None
 
 

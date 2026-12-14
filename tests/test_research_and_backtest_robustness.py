@@ -4138,7 +4138,7 @@ def test_batch33_market_monitor_kraken_reconciler_and_notifier_hardening(tmp_pat
     mgr = object.__new__(pf.CacheAllPriceFetcherManager)
     mgr.symbol_preferred_source = {"HYPE": "coinmarketcap"}
     mgr.price_factory = SimpleNamespace(
-        _platforms=[SimpleNamespace(platform_name="CoinMarketCap", get_price=lambda sym: 42.5)],
+        _platforms=[SimpleNamespace(platform_name="CoinMarketCap", IS_EQUITY_PLATFORM=False, get_price=lambda sym: 42.5)],
         get_price=lambda sym: (_ for _ in ()).throw(AssertionError("should use preferred_source platform")),
     )
     items = mgr.get_remote_items("HYPE", 0)
