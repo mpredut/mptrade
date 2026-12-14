@@ -116,8 +116,9 @@ server first. (The guard in `--supervise` refuses to start on `/home/mariusp`, b
   `LOG_DELETE_AFTER_DAYS` (read one with `zcat`).
 - **Bot output:** dated `logger/<module>_YYYY-MM-DD.log` (`log.py` mirrors every `print` of the process there),
   compressed into `logger/archive/` after `LOG_COMPRESS_AFTER_DAYS` and deleted after `LOG_DELETE_AFTER_DAYS`.
-  `logs/*.log` are short console streams of the same lines (`LOGROTATE_KEEP` rotations of `LOGROTATE_MAX_SIZE`): a
-  rotated console log loses nothing.
+  `logs/*.log` are short console streams (`LOGROTATE_KEEP` rotations of `LOGROTATE_MAX_SIZE`). A Python process
+  writes the same lines to both, so rotating its console log loses nothing; a shell script's log (`autodeploy`,
+  `manage_logs`, the watchdogs) exists only in `logs/`.
 - **Not archived here:** telemetry snapshots under `cachedb/telemetry/` are overwritten on every run. The market and
   on-chain history used in research (Binance klines, CoinMetrics flows, DefiLlama stablecoin supply) is public and can
   be fetched again in full.
