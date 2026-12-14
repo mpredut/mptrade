@@ -705,7 +705,8 @@ class AutonomousIntentGateway:
         ``sell_lots`` = ``{"lots": [[qty, price], ...], "sellable_usd": usd, "next_pass_px": px}``: the open buys,
         cheapest first (``Instrument.open_lots``), what the lots in profit at the row's price are worth there, and
         the price from which the next lot sells (None when every lot already does). Only where the lot rule
-        applies (``_is_sell_lot_scope``); a position whose book cannot be read keeps its row as it is.
+        applies (``_is_sell_lot_scope``); a position whose book is empty (nothing held, or only buys older than
+        the window, which the gate does not judge) or cannot be read keeps its row as it is.
         """
         summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
         rows = [pos for pos in summary.get("tradable_positions") or () if isinstance(pos, dict)]
@@ -721,7 +722,7 @@ class AutonomousIntentGateway:
             except Exception as lots_err:
                 logger.debug("[LLM TRADER] SELL lots unavailable on %s: %s", symbol, lots_err)
                 lots = None
-            if lots is None:
+            if not lots:
                 continue
             pass_mult = 1.0 + get_margin_cfg(venue) / 100.0
             held = [lot for lot in lots if lot[1] * pass_mult > px]  # Lots are sorted, so these are the dearer ones.

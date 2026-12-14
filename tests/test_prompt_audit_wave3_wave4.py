@@ -697,6 +697,7 @@ def test_sell_lots_reach_the_crypto_prompt_from_the_gate_lot_book():
         "tao": _Inst("TAOUSDC", "TAO", tao_lots),
         "arb": _Inst("ARBUSDC", "ARB", arb_lots),
         "btc": _Inst("BTCUSDC", "BTC", None),  # unreadable book: the row keeps the lot view it had
+        "hype": _Inst("HYPEUSDC", "HYPE", []),  # empty book (nothing held): no empty list on the line
     }
     gw = AutonomousIntentGateway.__new__(AutonomousIntentGateway)
     gw.guard_override_min_confidence = 0.92
@@ -711,6 +712,7 @@ def test_sell_lots_reach_the_crypto_prompt_from_the_gate_lot_book():
         {"venue": "binance", "symbol": "BTCUSDC", "base": "BTC", "quote": "USDC", "free_base": 0.01, "value_usd": 470.0,
          "price": 47000.0, "active_avg_buy_px": 46000.0},
         {"venue": "t212", "symbol": "NVDA_US_EQ", "free_base": 1.0, "price": 180.0},  # no instrument of this scope
+        {"venue": "binance", "symbol": "HYPEUSDC", "base": "HYPE", "quote": "USDC", "free_base": 0.0, "price": 62.0},
     ]
     summary = {"tradable_positions": rows}
     with patch("orchestratorTrade.autonomous_intent_gateway.get_margin_cfg", return_value=1.15), patch(
@@ -723,7 +725,7 @@ def test_sell_lots_reach_the_crypto_prompt_from_the_gate_lot_book():
     # ARB at 0.1012: every lot but the dearest is in profit (0.1 * 1.0115 = 0.10115)
     assert rows[1]["sell_lots"]["sellable_usd"] == pytest.approx(2250.0 * 0.1012, abs=0.01)
     assert rows[1]["sell_lots"]["next_pass_px"] == 0.105298  # 0.1041 * 1.0115 = 0.10529715, rounded up
-    assert "sell_lots" not in rows[2] and "sell_lots" not in rows[3]
+    assert not any("sell_lots" in row for row in rows[2:])
 
     tao_line = _format_tradable_position_line(rows[0])
     assert "sell_lots=[0.6344@147.3, 2.3656@153.9], sellable_usd=$98.43, next_pass_px=155.67" in tao_line
