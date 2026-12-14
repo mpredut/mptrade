@@ -173,6 +173,11 @@ _ANTI_PANIC_POS52W_COMPACT_CLAUSE: str = (
 _EQUITY_STRUCTURAL_INVALIDATION_CLAUSE: str = (
     "`invalidation_px` on 4h/1d structure (~1x `atr(4h)` or wider, no tight -0.5%..-1% noise stops)"
 )
+# Shared by crypto and equities: which lots a by=AI SELL may close at a loss (the lot ownership rule in code).
+_LOT_OWNERSHIP_EXIT_CLAUSE: str = (
+    "Code sells at a loss only lots you bought, once a closed bar confirms their stop; any other lot "
+    "leaves in profit only and your SELL is cut to what qualifies"
+)
 # Shared by crypto and equities: a yearly low is a level to lose, not a floor to buy or hold against.
 _ANNUAL_LOW_NOT_SUPPORT_CLAUSE: str = (
     "The 52-week low is not support: its break, or a break of the 4h/1d swing low, on volume is an exit signal, "
@@ -282,7 +287,7 @@ def _format_equity_supervisor_rules(
         stop_close_min=stop_close_min,
         role=(
             "You are the primary portfolio manager for `t212` US equities (`t212_bot` is observe-only and reconciles fills/positions; "
-            "no competing bot profit/trend gates). You own entries, take-profits, and stop-losses. Maximize risk-adjusted net NAV after FX and spread."
+            "no competing bot profit/trend gates). You own entries, take-profits, and the stop of your own buys. Maximize risk-adjusted net NAV after FX and spread."
         ),
         priorities_falling_sfx=" or deteriorating macro/earnings tape",
         priorities_flow_lbl="RTH flow/volume",
@@ -299,17 +304,20 @@ def _format_equity_supervisor_rules(
             "24/7 Kraken `SPCXxUSD` sibling context for `SPCX_US_EQ`."
         ),
         exits_hdr="EXITS",
-        exits_stop_intro="every position carries",
+        exits_stop_intro="every position you open carries",
         stop_clause=_EQUITY_STRUCTURAL_INVALIDATION_CLAUSE,
         exits_stop_verbs="never widen the stop or average down instead",
         exits_stop_tail=(
-            " (cost basis `avg_cost`/`lifo_avg`/`open_lifo_lots` is informational, never a hold constraint). "
+            "; operator (`by=MANUAL`) lots leave only in profit. "
             "Before any loss SELL near annual lows, inspect `Pos52w`/12m chart: when `Pos52w<=25%`, do NOT panic-sell normal support retests, "
             "exit only on confirmed HTF breakdown + unabsorbed selling; "
             f"hard code breaker: loss SELL at `Pos52w<={annual_low_pos52w_pct:g}%` (`spot>=low_52w`) requires `conf>={annual_low_min_conf:g}` & `urgency:\"HIGH\"`. "
         ),
         exits_tp="trim 30-50% into resistance, 15m/1h fade or extension",
-        exits_extra=" (avoid +2-3% micro-scalps).",
+        exits_extra=(
+            f" (avoid +2-3% micro-scalps). {_LOT_OWNERSHIP_EXIT_CLAUSE}. "
+            "A stop-loss is deferred right after the US cash open."
+        ),
         orders_hdr="ORDERS (`by=AI` vs `by=MANUAL`)",
         orders_body=(
             "Manage your own resting `DAY` orders via `replace_open_orders: true` or `\"decision\":\"CANCEL\"`+`cancel_order_ids:[...]`. "
@@ -325,7 +333,7 @@ def _format_equity_supervisor_rules(
         ),
         confidence_scorecard_sfx=" (48h advisory BUY cooldown on loss streaks)",
         compact_regime="DOWN on 4h/1d (or weak `SPY`/`QQQ` + negative `ExtVsRTH` gap) = no BUY without a completed base (1h/4h higher low + 1h close above prior swing high on constructive RTH flow: `rvol_1h`/`cvd_15m`/`session_vwap`); a 52w-low break on volume is an exit",
-        compact_exits_extra=f"check `Pos52w`/12m chart (`Pos52w<={annual_low_pos52w_pct:g}%` loss SELL needs `conf>={annual_low_min_conf:g}`+HIGH); ",
+        compact_exits_extra=f"loss SELL only on lots you bought (operator lots leave in profit only); check `Pos52w`/12m chart (`Pos52w<={annual_low_pos52w_pct:g}%` loss SELL needs `conf>={annual_low_min_conf:g}`+HIGH); ",
         compact_tp="TP into resistance/15m-1h fade",
         compact_orders="Orders: `t212_bot` is observe-only (AI owns entries/exits); manage `by=AI` `DAY` limits, avoid cancelling `by=MANUAL`",
         compact_entries="resting `LIMIT` at support (`VAL`/`session_vwap`/swing low; `ob_proxy` is 5m proxy, not L2), size to `t212` cash, adds only at a lower level, no 90s/5m triggers, no passive entries near RTH close",
@@ -378,8 +386,7 @@ def _format_crypto_supervisor_rules(
         exits_stop_tail="; bot and operator lots leave only in profit. ",
         exits_tp="trim into resistance, exhaustion or fading flow",
         exits_extra=(
-            ". Code sells at a loss only lots you bought, once a closed bar confirms their stop; any other lot "
-            f"leaves in profit only and your SELL is cut to what qualifies{xs_exception_sfx}. "
+            f". {_LOT_OWNERSHIP_EXIT_CLAUSE}{xs_exception_sfx}. "
             "A stop-loss is deferred during a sharp 5m fall and right after the US cash open."
         ),
         orders_hdr="BOT & OPERATOR ORDERS (`by=BOT`/`by=MANUAL`)",

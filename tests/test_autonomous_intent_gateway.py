@@ -7424,7 +7424,7 @@ def test_ai_sell_lot_scope_covers_a_venue_judged_lot_by_lot_outside_the_two_lane
     assert not gw._is_sell_lot_scope("SPCXxUSD", "kraken")  # legacy bypass-all: the AI obeys no gate
     gw.guard_override_min_confidence = 0.92
     assert gw._is_sell_lot_scope("SPCXxUSD", "kraken") and not gw._is_guard_lane_scope("SPCXxUSD", "kraken")
-    assert gw._is_sell_lot_scope("BTCUSDC", "binance") and not gw._is_sell_lot_scope("SPCX_US_EQ", "t212")
+    assert gw._is_sell_lot_scope("BTCUSDC", "binance") and gw._is_sell_lot_scope("SPCX_US_EQ", "t212")
 
     inst = _make_mock_inst(
         "SPCXxUSD", base="SPCXx", quote="USD", venue="kraken", price=133.0, free_balance=3.0,
@@ -7471,6 +7471,37 @@ def test_ai_sell_lot_scope_covers_a_venue_judged_lot_by_lot_outside_the_two_lane
     plan = {"decisions": [{"decision": "HOLD", "symbol": "SPCXxUSD", "venue": "kraken", "invalidation_px": 127.4}]}
     assert gw.record_position_stops(plan, held) == {}
     assert AiPositionStopStateStore.read_dict(gw.cache_dir) == {}
+
+
+def test_ai_stop_loss_on_a_lot_scoped_share_waits_out_the_us_cash_open(temp_workspace):
+    """Trading 212 is judged lot by lot outside the two lanes: a by=AI SELL that reaches into the AI's own loss
+    lots is a stop-loss and is deferred right after the US cash open like one on the override lane."""
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+    gw.stop_loss_us_open_grace_min = 15.0
+    inst = _make_mock_inst(
+        "NVDA_US_EQ", base="NVDA", quote="USD", venue="t212", price=120.0, free_balance=2.0,
+        place_return={"orderId": "NV1", "status": "NEW"},
+    )
+    inst.open_orders.return_value = []
+    inst.probe_entry_gates.return_value = "profit_guard"
+
+    def _sell(open_age_min):
+        with patch.object(gw, "_dispatch_notify", return_value=True), patch.object(
+            gw, "_resolve_ai_sell_lot_scope", return_value=(True, 200.0, "", {}, "profit_guard")
+        ), patch("orchestratorTrade.autonomous_intent_gateway.us_rth_open_age_min", return_value=open_age_min):
+            return gw.submit(
+                {"decision": "SELL", "symbol": "NVDA_US_EQ", "venue": "t212", "order_type": "LIMIT",
+                 "limit_price": 120.0, "confidence": 0.95, "suggested_notional_usd": 200.0, "urgency": "HIGH"},
+                source="auto_sharetrade_executor", max_mode="enforce", instruments_map={"NVDA_US_EQ": inst},
+            )
+
+    rec = _sell(4.0)
+    assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].startswith("ai_stop_loss_us_open_grace(NVDA_US_EQ@t212")
+    inst.place.assert_not_called()
+    assert _sell(20.0)["status"] == "EXECUTED"
 
 
 def test_gateway_lowers_a_near_miss_resting_bid_onto_the_gate_line(temp_workspace):

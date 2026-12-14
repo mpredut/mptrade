@@ -1962,7 +1962,10 @@ class AutonomousIntentGateway:
                 )
                 effective_usd = lane_usd
                 intent["risk_budget_clamped"] = lane_reason
-            if decision == "SELL" and lane_metrics.get("guard_lane") == "override":
+            # A stop-loss: the override lane, or a lot-scoped SELL that reaches into the AI's own loss lots.
+            if decision == "SELL" and (
+                lane_metrics.get("guard_lane") == "override" or (lots_on and gate_reason == "profit_guard")
+            ):
                 try:
                     margin_pct = get_margin_cfg(venue)
                 except Exception:
