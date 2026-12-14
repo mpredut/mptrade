@@ -249,6 +249,12 @@ def _exit_key(symbol: str, episode_ts: float) -> str:
     return f"{_state_key(symbol, EXIT)}:{math.trunc(episode_ts)}"
 
 
+def _exit_symbols(root: dict) -> set[str]:
+    """The symbols that have an exit record."""
+    marker = f":{EXIT}:"
+    return {key.partition(marker)[0] for key in root if marker in key}
+
+
 def _persistor(root: dict, path: str, key: str, *, episode_ts: float | None = None):
     def persist(pending):
         entry = dict(root.get(key) or {})
@@ -526,9 +532,13 @@ def run_cycle() -> dict:
     path = VexecutorStateStore.default_path()
     root = VexecutorStateStore.load_state(path)
     errors = []
-    for symbol, armed in instruments.items():
+    # A lot bought before its instrument was disarmed keeps its exit: only its buyer may close it at a loss.
+    for symbol in [*instruments, *sorted(_exit_symbols(root) - instruments.keys())]:
         try:
-            evaluate_symbol(symbol, armed, list(instruments), root, path, time.time())
+            if symbol in instruments:
+                evaluate_symbol(symbol, instruments[symbol], list(instruments), root, path, time.time())
+            else:
+                _evaluate_exits(symbol, root, path, time.time())
         except Exception as exc:  # noqa: BLE001 -- one symbol must not stop the others.
             errors.append(f"{symbol}: {exc}"[:200])
             print(f"[{symbol}] Runtime ERROR: {exc}")

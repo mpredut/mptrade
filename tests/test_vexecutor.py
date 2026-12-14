@@ -396,6 +396,28 @@ def test_exit_attempts_share_one_lifecycle_so_a_refusal_that_repeats_is_audited_
     assert events.count(("submit_refused", "SELL")) == 1
 
 
+def test_a_lot_keeps_its_exit_after_its_instrument_is_disarmed(venue, monkeypatch):
+    """The owner removes vexecutor.fall_usd while a lot is open: its SELL is still followed and closed at the limit."""
+    root = {}
+    bid = _fill_bid(venue, root)
+    monkeypatch.setattr(vx, "_instruments", lambda: {})
+    monkeypatch.setattr(vx.VexecutorStateStore, "default_path", lambda: STATE)
+    monkeypatch.setattr(vx.VexecutorStateStore, "load_state", lambda path: copy.deepcopy(venue.saved))
+    monkeypatch.setattr(vx.time, "time", lambda: venue.now)
+    assert vx.run_cycle() == {"status": "ok"} and len(venue.places) == 2 and not venue.cancelled
+    venue.now += vx.EXIT_VALIDITY_SECONDS
+    assert vx.run_cycle() == {"status": "ok"}
+    assert venue.cancelled == ["778"]
+    close = venue.places[-1]
+    assert close["kind"] == "VEXECUTOR_EXIT_CLOSE" and close["qty"] == pytest.approx(bid["qty"])
+    venue.status = OrderStatus("closed", close["qty"], close["qty"] * 90.0, 0.0)
+    venue.now += 60.0
+    assert vx.run_cycle() == {"status": "ok"} and not _exit_records(venue.saved)
+    # Nothing is left to follow, and nothing new is bought: the instrument is no longer armed.
+    venue.now += 60.0
+    assert vx.run_cycle() == {"status": "ok"} and len(venue.places) == 3
+
+
 def test_a_bid_cancelled_after_a_partial_fill_exits_what_it_filled(venue):
     root = {}
     venue.step(root)
