@@ -269,6 +269,16 @@ V of a two-V day (50% of the whole campaign decline completes only after it), so
 enable selectively (e.g. TAO/ARB) only by owner decision. A vsignal-leg-based refill would catch the second V
 but is unproven and multiplies capital in chop — not implemented.
 
+Re-check on one finite account (14 Dec 2026, `replay_regimes.py`, results `regimes_by_year.csv`): the replay
+above gave every campaign a fresh 10000 and compared realized profit only. Sized as live (tiers are shares of
+the free cash at campaign creation), per calendar year 2021-2026 on public 1-minute klines of BTC, TAO, ARB,
+HYPE, ETH and SOL, and judged on realized profit plus the open lots at year end: the year result follows the
+year's direction under every policy; the high-water anchor changes it by about -1 pp of the account in a
+falling year (14 of 14 at or below zero; TAO 2025 -4.7, TAO 2026 -3.4, HYPE 2026 -2.0, ARB 2026 -1.7) and by
++2.4 / +3.4 pp in the rising BTC years 2023 / 2024; ep50 on top of it changes TAO by -0.8 / 0.0 / -1.0 pp and
+ARB by 0.0 / +1.3 / 0.0 / 0.0 pp. Re-arming a tier with the cash of its own profitable sale never fired on
+the traded pairs after 2021. The episode refill stays OFF.
+
 Deep-tier guard exemption (owner, 14 Dec 2026, config-gated): `AG_DEEP_TIER_GUARD_BYPASS` (empty = all guards
 stay, the default) lists guard IDs to bypass on BUY tiers whose threshold is >= `AG_DEEP_TIER_MIN_PCT` (14.0).
 `_submit_buy_tier` passes them as `extra_bypass_guards` to `buy_with_all_cash`, unioned with the standing

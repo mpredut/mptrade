@@ -16,6 +16,12 @@ multiplier, volatility multiplier reused from the fleet function, normalized 100
 at campaign creation. Open lots at the end of the series are reported as stuck with their
 unrealized PnL; worst MAE is the deepest adverse excursion of any lot while held.
 
+Read the realized column with the open one: every campaign here gets a fresh 10000, so a policy that
+buys more shows more of both. replay_regimes.py repeats the comparison on one finite account per
+calendar year (2021-2026); there the campaign anchor costs about 1 pp of the account in a falling
+year (TAO 2025 -4.7, 2026 -3.4) and adds 2-3 pp in a rising BTC year, and the episode refill adds
+nothing on the traded pairs.
+
 Usage: python replay_campaigns.py <bars.csv> <label> [...]   (bars: m,c,h,l with m = epoch sec)
 """
 import math
@@ -109,24 +115,38 @@ def dips(c, n, min_fall=1.5):
     return out
 
 
-def simulate(t, c, vol, rmax, policy, dip_list):
-    mode, t_min, z_pct, band, share = (tuple(policy) + (0.0,))[:5]
-    n = len(c)
+def simulate(t, c, vol, rmax, policy, dip_list, lo=WINDOW, hi=None, finite=False):
+    """Replay one policy over minutes [lo, hi); lots still open at hi are marked at c[hi - 1].
+
+    policy = (mode, expiry_min, decay_pct, band, refill_share, recycle). recycle: a tier whose lot
+    was sold at profit inside the same campaign is re-armed with the returned cash, and may buy
+    again only at or below its last fill (no extra cash deployed, unlike the episode refill).
+    finite: one account of CASH as live sizes it (a campaign's tiers are shares of the free cash at
+    its creation, a buy is capped by the free cash, a sale returns its proceeds); the default gives
+    every campaign a fresh CASH however much is already stuck in open lots.
+    """
+    mode, t_min, z_pct, band, share, recycle = (tuple(policy) + (0.0, False))[:6]
+    n = len(c) if hi is None else hi
     camp = None
+    camp_seq = 0
+    live = []
+    free = CASH
     refills = 0
     lots = []
     buys = []
     realized = 0.0
     worst_mae = 0.0
     max_deployed = 0.0
-    for i in range(WINDOW, n):
+    for i in range(max(lo, WINDOW), n):
         px = c[i]
         roll_dd = (px / rmax[i] - 1.0) * 100.0
         if camp is not None and abs(roll_dd) < RESET:
             camp = None
         if camp is None:
             if abs(roll_dd) >= max(FLOOR, ag._trigger_threshold_for_buy_tier(ag.BUY_TIERS[0][0], 1.0, vol[i]) - band):
-                camp = {"peak": rmax[i], "born": i, "anch": i, "done": set(), "spent": {}}
+                camp_seq += 1
+                camp = {"peak": rmax[i], "born": i, "anch": i, "done": set(), "spent": {}, "cap": {},
+                        "id": camp_seq, "init": free if finite else CASH}
         else:
             if rmax[i] > camp["peak"]:
                 camp["peak"] = rmax[i]
@@ -141,35 +161,49 @@ def simulate(t, c, vol, rmax, policy, dip_list):
                 retraced = (px - camp["trough"]) / (camp["peak"] - camp["trough"])
                 if retraced >= share:
                     # episode refill: re-arm tiers AND budget after the fall retraces `share`
-                    camp = {"peak": rmax[i], "born": i, "anch": i, "done": set(), "spent": {}, "trough": px}
+                    camp_seq += 1
+                    camp = {"peak": rmax[i], "born": i, "anch": i, "done": set(), "spent": {}, "cap": {},
+                            "id": camp_seq, "trough": px, "init": free if finite else CASH}
                     refills += 1
         if camp is None:
             continue
         dd = abs((px / camp["peak"] - 1.0) * 100.0) if mode != "roll" else abs(roll_dd)
         for thr, alloc in sorted(ag.BUY_TIERS, key=lambda x: -x[0]):
             eff = max(FLOOR, ag._trigger_threshold_for_buy_tier(thr, 1.0, vol[i]) - band)
-            if thr in camp["done"] or dd < eff:
+            if thr in camp["done"] or dd < eff or px > camp["cap"].get(thr, px):
                 continue
-            cash = CASH * ag.BUY_USE_CASH_RATIO * alloc - camp["spent"].get(thr, 0.0)
-            if cash <= 0:
+            cash = camp["init"] * ag.BUY_USE_CASH_RATIO * alloc - camp["spent"].get(thr, 0.0)
+            if finite:
+                cash = min(cash, free * ag.BUY_USE_CASH_RATIO)
+            if cash <= CASH * 0.001:
                 continue
+            free -= cash
             camp["done"].add(thr)
             camp["spent"][thr] = camp["spent"].get(thr, 0.0) + cash
-            lots.append([i, px, cash, px])
+            lot = [i, px, cash, px, thr, camp["id"]]
+            lots.append(lot)
+            live.append(lot)
             buys.append((i, thr, px, cash))
             break
         deployed = 0.0
-        for lot in lots:
-            if lot[2] <= 0:
-                continue
+        sold = False
+        for lot in live:
             lot[3] = min(lot[3], px)
             if px >= lot[1] * (1.0 + EXIT_PCT / 100.0):
                 realized += lot[2] * (EXIT_PCT / 100.0) - lot[2] * COST / 100.0
+                free += lot[2] * (1.0 + (EXIT_PCT - COST) / 100.0)
+                if recycle and camp is not None and camp["id"] == lot[5]:
+                    camp["done"].discard(lot[4])
+                    camp["spent"][lot[4]] = camp["spent"].get(lot[4], 0.0) - lot[2]
+                    camp["cap"][lot[4]] = lot[1]
                 lot[2] = 0.0
+                sold = True
             else:
                 deployed += lot[2]
+        if sold:
+            live = [lot for lot in live if lot[2] > 0]
         max_deployed = max(max_deployed, deployed)
-    stuck = [(lot[0], lot[2], (c[-1] / lot[1] - 1.0) * 100.0) for lot in lots if lot[2] > 0]
+    stuck = [(lot[0], lot[2], (c[n - 1] / lot[1] - 1.0) * 100.0) for lot in live]
     for lot in lots:
         worst_mae = min(worst_mae, (lot[3] / lot[1] - 1.0) * 100.0)
     caught = sum(1 for b, _ in dip_list if any(b - 15 <= i <= b + 45 for i, _, _, _ in buys))

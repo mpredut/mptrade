@@ -22,6 +22,10 @@ profit_guard, 68 qty_zero_after_policy, 20 Kalman, 10 accepted. A would_place ve
 bound; read logger/order_outcomes_<date>.log before calling it a missed order (the Order Ledger
 does not record these refusals).
 
+Lifting those refusals has no support in the same span: the price 1 h / 4 h / 24 h after a would_place
+fire moved TAO +0.17 / +0.01 / -1.16 % (46 fires) and BTC -0.38 / -0.74 / -0.94 % (22 fires), against
++0.01 / +0.02 / -0.06 % and -0.06 / -0.23 / -0.42 % after a random second of the same days.
+
 Usage: python replay_gates.py <ticks.csv> <label> [...]
 """
 import os
