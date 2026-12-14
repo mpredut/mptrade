@@ -770,8 +770,10 @@ class CacheBoundedJsonlArchiveMixin:
       5. Direct zero-tuple ``get_series_arrays()`` slicing from the underlying C ``int64``/``float64`` buffers.
     """
 
+    MEMORY_ROWS: int = 35_000  # Rows kept in memory per symbol unless the archive names its own bound.
+
     def _memory_row_limit(self) -> int:
-        return safe_pos_int(getattr(self, "MEMORY_ROWS", 35_000), default=35_000) or 35_000
+        return safe_pos_int(self.MEMORY_ROWS, default=None) or CacheBoundedJsonlArchiveMixin.MEMORY_ROWS
 
     def _new_symbol_bucket(self, symbol: str) -> CompactPriceSeries:
         return CompactPriceSeries()
@@ -3341,7 +3343,7 @@ class CacheCurrentPriceManager(NonBlockingRestSyncMixin, CachePriceManagerBase):
         if ws_manager not in self._ws_managers:
             self._ws_managers.append(ws_manager)
         ws_venue = normalize_venue_name(
-            venue or getattr(ws_manager, "_VENUE_NAME", None), default=""
+            venue or ws_manager._VENUE_NAME, default=""
         )
         if ws_venue:
             ws_by_venue = getattr(self, "_ws_by_venue", None)

@@ -675,6 +675,8 @@ class TestCacheCurrentPriceFrequency(TempDirTestCase):
 
 class _FakeWSManager:
     """Mimics BinanceWebSocketManager: subscribe(sub) + push() -> on_items_update."""
+    _VENUE_NAME = "binance"
+
     def __init__(self):
         self._subs = []
     def subscribe(self, sub):

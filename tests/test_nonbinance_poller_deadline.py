@@ -765,6 +765,8 @@ class TestFetchDeadline(TempDirTestCase):
         stopped_calls = []
 
         class _FakeWs:
+            _VENUE_NAME = ""  # A stream attached without a venue names none, as VenuePricePoller does.
+
             def __init__(self, label, syms):
                 self.label = label
                 self.syms = list(syms)
@@ -1310,6 +1312,8 @@ class TestFetchDeadline(TempDirTestCase):
         unsub_calls = []
 
         class _FakeWs:
+            _VENUE_NAME = ""  # A stream attached without a venue names none, as VenuePricePoller does.
+
             def __init__(self, label, syms, *, fail_start=False):
                 self.label = label
                 self.syms = list(syms)

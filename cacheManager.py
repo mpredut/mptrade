@@ -161,11 +161,11 @@ class CacheFactory:
             if venue_arg and callable(disk_fn):
                 filename = disk_fn(venue_arg)
             else:
-                filename = getattr(manager_class, "DEFAULT_FILENAME", None)
+                filename = manager_class.DEFAULT_FILENAME
         if prefix is None:
-            prefix = getattr(manager_class, "FILE_PREFIX", None)
+            prefix = manager_class.FILE_PREFIX
         if ext is None:
-            ext = getattr(manager_class, "FILE_EXT", None)
+            ext = manager_class.FILE_EXT
         entry = {
             "class": manager_class,
             "filename": filename,

@@ -280,7 +280,7 @@ class MacroTelemetryCollectorBase(TelemetryCacheCollectorInterface, ABC):
     @classmethod
     def _build_fetch_deadline(cls, fetch_fn: Optional[Callable[..., Any]] = None) -> Optional[float]:
         """Return monotonic wall-clock deadline when using live network fetches and ``_FETCH_DEADLINE_SEC > 0``."""
-        budget = safe_nonneg_float(getattr(cls, "_FETCH_DEADLINE_SEC", 0.0), 0.0) or 0.0
+        budget = safe_nonneg_float(cls._FETCH_DEADLINE_SEC, 0.0) or 0.0
         return (_time.monotonic() + budget) if (fetch_fn is None and budget > 0.0) else None
 
     @staticmethod

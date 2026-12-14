@@ -55,7 +55,7 @@ from pricewindow import (  # noqa: F401 (re-export: test compat)
 # config.env before reading any environment variables below.
 # botcore.load_dotenv does not overwrite variables already set by the real
 # environment (for example, a systemd EnvironmentFile); it only fills gaps.
-from botcore import (PRICE_FRESHNESS_MAX_AGE_MS, PRICE_STREAM_POLL_INTERVAL_SEC,
+from botcore import (PRICE_STREAM_POLL_INTERVAL_SEC,
                      _parse_bool_flag, bind_attr_call, check_cooldown_gate,
                      exact_nonneg_int, exact_pos_int, extract_order_id,
                      format_price_log, load_dotenv, normalize_epoch_sec, normalize_side,
@@ -1110,7 +1110,7 @@ class TrendCoordinator:
             else ("" if isinstance(symbol, bool) or not isinstance(symbol, str) else symbol.strip().upper())
         ) or symbol
         lock = getattr(self, "_lock", None)
-        ttl = safe_nonneg_float(getattr(self, "REGIME_CTX_MEMO_TTL_SEC", 1.0), default=1.0)
+        ttl = safe_nonneg_float(self.REGIME_CTX_MEMO_TTL_SEC, default=1.0)
         now_mono = time.monotonic()
         with lock or contextlib.nullcontext():
             memo = getattr(self, "_regime_ctx_memo", None)
@@ -1169,7 +1169,7 @@ class TrendCoordinator:
                 raw_max_age_ms = (
                     stale_fn(symbol)
                     if callable(stale_fn)
-                    else getattr(self.current_price_mgr, "STALE_THRESHOLD_MS", PRICE_FRESHNESS_MAX_AGE_MS)
+                    else self.current_price_mgr.STALE_THRESHOLD_MS
                 )
                 max_age_ms = safe_float(raw_max_age_ms, default=None)
                 if ts_ms_f is None or max_age_ms is None:

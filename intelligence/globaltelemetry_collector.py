@@ -652,9 +652,9 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
             return False
         try:
             eff_now = resolve_now_ts(self._resolve_step_now(now))
-            sources = [str(getattr(c, "VENUE_SOURCE", "") or "bybit_ws") for c in active_cols]
+            sources = [str(c.VENUE_SOURCE or "bybit_ws") for c in active_cols]
             connected_sources = [
-                str(getattr(c, "VENUE_SOURCE", "") or "bybit_ws")
+                str(c.VENUE_SOURCE or "bybit_ws")
                 for c in active_cols
                 if bool(getattr(c, "is_running", False))
             ]

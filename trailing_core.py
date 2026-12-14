@@ -1777,7 +1777,7 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
 
         side_u = clean_upper_scalar(side) or "SELL"
         market_flag = _parse_bool_flag(market, False)
-        venue_slug = clean_scalar_str(getattr(self, "_VENUE_SLUG", None)) or "default"
+        venue_slug = clean_scalar_str(self._VENUE_SLUG) or "default"
         # Adapters configured with marketable limit cushions (e.g. Kraken/HL 0.995x sell / 1.005x rebuy)
         # intentionally cross the spread and must never send post_only=True (prevents Kraken auto-cancel loops).
         is_aggressive_limit = (

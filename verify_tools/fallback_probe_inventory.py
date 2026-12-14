@@ -21,21 +21,18 @@ _MODULE_NAME_SUFFIXES = ("_mod", "_module")
 FROZEN_PROBES: dict[str, dict[str, int]] = {
     "binance_api/bapi_client.py": {"constant": 3},
     "cacheInterface.py": {"module": 6},
-    "cacheManager.py": {"constant": 3},
-    "cacheprice.py": {"constant": 4, "module": 3},
+    "cacheprice.py": {"constant": 2, "module": 3},
     "core/heartbeat_runtime.py": {"constant": 1, "module": 1},
     "core/time_market.py": {"constant": 1},
     "hyperliquid/shadow_longterm.py": {"module": 1},
     "instrument.py": {"mock": 2},
     "instrument_registry.py": {"module": 2},
     "intelligence/cli.py": {"mock": 1},
-    "intelligence/external/collectors/base_collector.py": {"constant": 1},
-    "intelligence/globaltelemetry_collector.py": {"constant": 2},
     "intelligence/internal/state/survival.py": {"module": 1},
-    "intelligence/sentiment/collectors/macro_telemetry_collector.py": {"constant": 1, "module": 4},
+    "intelligence/sentiment/collectors/macro_telemetry_collector.py": {"module": 4},
     "intelligence/sentiment/collectors/portfolio_collector.py": {"constant": 2, "mock": 1},
     "intelligence/sentiment/llm_client.py": {"mock": 13},
-    "intelligence/sentiment/llm_quota_router.py": {"constant": 1, "mock": 2},
+    "intelligence/sentiment/llm_quota_router.py": {"mock": 2},
     "kraken/kraken_client.py": {"constant": 1},
     "notify_engine/ntfyapi.py": {"module": 2},
     "orchestratorOS/admin/agy_store_fix.py": {"constant": 1},
@@ -45,8 +42,6 @@ FROZEN_PROBES: dict[str, dict[str, int]] = {
     "providers/order_ohlc_utils.py": {"module": 1},
     "providers/ssot_bridge.py": {"module": 3},
     "strategies/state_store.py": {"constant": 1},
-    "tradeall.py": {"constant": 2},
-    "trailing_core.py": {"constant": 1},
 }
 
 

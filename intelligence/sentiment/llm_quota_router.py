@@ -1578,7 +1578,7 @@ class LlmQuotaRouterMixin:
             if rem_m and rem_m not in compact_chain:
                 compact_chain.append(rem_m)
         snap = quota_snapshot
-        if snap is None and idx > 0 and isinstance(getattr(self, "_QUOTA_MEM_CACHE", None), dict):
+        if snap is None and idx > 0 and isinstance(self._QUOTA_MEM_CACHE, dict):
             snap = self._QUOTA_MEM_CACHE
         if isinstance(snap, dict) and compact_chain:
             now = time.time()

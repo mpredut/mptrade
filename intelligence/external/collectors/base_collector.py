@@ -79,7 +79,7 @@ def _cached_registry_specs() -> Tuple[Any, ...]:
     load_fn = getattr(_ir, "load_registry", None)
     if not callable(load_fn):
         return ()
-    def_path = getattr(_ir, "DEFAULT_PATH", None)
+    def_path = _ir.DEFAULT_PATH
     mtime = 0.0
     if getattr(load_fn, "__module__", "") == "instrument_registry" and def_path is not None:
         try:
