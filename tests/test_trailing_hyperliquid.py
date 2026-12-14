@@ -414,6 +414,13 @@ def test_dynamic_trailing_venue_derivation_across_intents_telemetry_and_ownershi
     assert hl_all.configured is True
     assert hl_all.running is True
 
+    # Absolute path to root trailing_stop.py still counts as running for all venues,
+    # while an absolute path to another venue's legacy script does not.
+    owners_abs = oi.build_inventory(tmp_path, commands=["python3 /home/predut/mptrade/trailing_stop.py --venue all"])
+    assert next(o for o in owners_abs if o.owner_id == "hyperliquid-trailing").running is True
+    owners_other_legacy = oi.build_inventory(tmp_path, commands=["python3 /home/predut/mptrade/kraken/trailing_stop.py"])
+    assert next(o for o in owners_other_legacy if o.owner_id == "hyperliquid-trailing").running is False
+
     owners_bin_only = oi.build_inventory(tmp_path, commands=["python3 trailing_stop.py --venue binance"])
     hl_bin_only = next(o for o in owners_bin_only if o.owner_id == "hyperliquid-trailing")
     assert hl_bin_only.configured is True

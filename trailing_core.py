@@ -1560,12 +1560,15 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
             if not cand:
                 continue
             entry = casefold_get(snap, cand)
-            if isinstance(entry, (tuple, list)) and len(entry) >= 2:
-                free_v = safe_nonneg_float(entry[0], default=None)
-                hold_v = None if entry[1] is None else safe_nonneg_float(entry[1], default=None)
-                if free_v is None or (entry[1] is not None and hold_v is None):
-                    return None
-                return free_v, hold_v
+            if entry is None:
+                continue
+            if not isinstance(entry, (tuple, list)) or len(entry) < 2:
+                return None
+            free_v = safe_nonneg_float(entry[0], default=None)
+            hold_v = safe_nonneg_float(entry[1], default=None)
+            if free_v is None or hold_v is None:
+                return None
+            return free_v, hold_v
         return 0.0, 0.0
 
     def begin_tick(self) -> bool:

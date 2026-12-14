@@ -510,6 +510,16 @@ class TestRebuyGuardsKraken(_KrakenTrailingBase):
         c.open_orders = lambda: {"TX-NON-DICT": "malformed"}
         self.assertFalse(ts.unlock_qty("HYPEUSD"))
 
+        # BalanceEx -> plain Balance fallback (hold_trade=None) and corrupt non-tuple rows fail closed
+        ts._tick_balances = {"HYPE": (20.0, None)}
+        self.assertFalse(ts.has_valid_balance("HYPE"))
+        self.assertEqual(ts.free_qty("HYPE"), 0.0)
+        self.assertIsNone(ts.total_qty("HYPE"))
+        ts._tick_balances = {"HYPE": "corrupt_non_tuple"}
+        self.assertFalse(ts.has_valid_balance("HYPE"))
+        self.assertEqual(ts.free_qty("HYPE"), 0.0)
+        self.assertIsNone(ts.total_qty("HYPE"))
+
     def test_sell_trend_defer_up_to_7m_then_forces_sell(self):
         c = FakeK(60.0, total=25.0, held=0.0)
         logs = []

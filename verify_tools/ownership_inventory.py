@@ -29,6 +29,7 @@ from botcore import (
     _parse_bool_flag,
 )
 from cachepaths import (  # noqa: E402
+    VENUE_CAPABILITIES,
     ensure_quote_suffix,
     normalize_venue_name,
     split_symbol_assets,
@@ -164,6 +165,7 @@ def _fleet_role_instruments(root: Path) -> dict[str, list[tuple[str, str, str, s
 
 _TRAILING_VENUE_FLAG_RE = re.compile(r"(?:^|\s)--venue(?:=|\s+)([^\s]+)")
 _ROOT_TRAILING_CMD_RE = re.compile(r"(?:^|[\s/])trailing_stop\.py(?:\s|$)")
+_VENUE_CODE_DIRS = frozenset(caps.code_dir for caps in VENUE_CAPABILITIES.values() if caps.code_dir)
 
 
 def _trailing_command_covers_venue(command: str, venue: str, legacy_process: str) -> bool:
@@ -171,9 +173,10 @@ def _trailing_command_covers_venue(command: str, venue: str, legacy_process: str
         return True
     if not _ROOT_TRAILING_CMD_RE.search(command):
         return False
-    # Ignore legacy per-venue paths for a different venue (e.g. binance_api/trailing_stop.py).
+    # Ignore legacy per-venue paths for a different venue (e.g. binance_api/trailing_stop.py),
+    # while still accepting absolute paths to root trailing_stop.py (e.g. /home/.../mptrade/trailing_stop.py).
     for token in command.split():
-        if token.endswith("/trailing_stop.py"):
+        if token.endswith("/trailing_stop.py") and Path(token).parent.name in _VENUE_CODE_DIRS:
             return token.endswith(legacy_process)
     match = _TRAILING_VENUE_FLAG_RE.search(command)
     if not match:
