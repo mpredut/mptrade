@@ -7,6 +7,14 @@ campaign's tiers are shares of the free cash at its creation; replay_campaigns.p
 campaign a fresh 10000), marks the lots open at year end at the last close and reports
 net = realized + open mark as a percentage of the account. Data: public Binance USDT 1-minute klines (npz with one array `k`, rows open_ms,o,h,l,c,...).
 
+Regime variants (a regime known at the minute: close above or below its 200-day mean; the first 200
+days of a series count as below). Result of 14 Dec 2026: choosing the anchor or the refill by regime
+moves the year by about 0 pp. Buying half or nothing below the mean is the only variant with a large
+effect and it cuts both ways: BTC 2022 +5.7 / +57.8 pp, BTC 2026 +8.0 / +23.2, SOL 2023 -16.8 / -56.7,
+TAO 2026 +0.2 / -7.2, and nothing in the years where the ladder fills on the first fall from the top
+while the price is still above its mean (ETH 2022, ARB 2024 and 2025, TAO 2025). HYPE has under 200
+days of history and is left out of the regime runs. Not shipped.
+
 Usage: python replay_regimes.py <klines.npz> <label> [...]
 """
 import os
@@ -26,6 +34,18 @@ POLICIES = (
 )
 
 
+REGIME_DAYS = 200
+# name, policy while the close is above its 200-day mean, (mode, refill share, buy scale) while below
+REGIME_POLICIES = (
+    ("switch_anchor", ("both", 48 * 60, 10, 0.0), ("roll", 0.0, 1.0)),
+    ("switch_anchor_ep50", ("both", 48 * 60, 10, 0.0, 0.50), ("roll", 0.0, 1.0)),
+    ("rolling_bear_half", ("roll", 0, 0, 0.0), ("roll", 0.0, 0.5)),
+    ("rolling_bear_none", ("roll", 0, 0, 0.0), ("roll", 0.0, 0.0)),
+    ("switch_ep50_bear_half", ("both", 48 * 60, 10, 0.0, 0.50), ("roll", 0.0, 0.5)),
+    ("switch_ep50_bear_none", ("both", 48 * 60, 10, 0.0, 0.50), ("roll", 0.0, 0.0)),
+)
+
+
 def main():
     rows = []
     for path, label in zip(sys.argv[1::2], sys.argv[2::2]):
@@ -34,6 +54,8 @@ def main():
         c = k[:, 4].astype(float)
         rmax = pd.Series(c).rolling(rc.WINDOW, min_periods=rc.WINDOW).max().to_numpy()
         vol = rc.vol_mult_vectorized(t, c)
+        span = REGIME_DAYS * rc.DAY
+        bull = c > pd.Series(c).rolling(span, min_periods=span).mean().shift(1).to_numpy()
         years = pd.to_datetime(t, unit="s").year.to_numpy()
         for year in np.unique(years):
             idx = np.flatnonzero(years == year)
@@ -41,11 +63,13 @@ def main():
             if hi - lo < 30 * rc.DAY:
                 continue
             move = (c[hi - 1] / c[max(lo, rc.WINDOW)] - 1.0) * 100.0
-            for name, pol in POLICIES:
-                r = rc.simulate(t, c, vol, rmax, pol, [], lo, hi, finite=True)
+            runs = [(name, pol, None) for name, pol in POLICIES] + list(REGIME_POLICIES)
+            for name, pol, bear in runs:
+                r = rc.simulate(t, c, vol, rmax, pol, [], lo, hi, finite=True, bull=bull if bear else None, bear=bear)
                 net = r["realized"] + r["stuck_unreal"]
                 rows.append({
-                    "symbol": label, "year": int(year), "year_move_pct": round(move, 1), "policy": name,
+                    "symbol": label, "year": int(year), "year_move_pct": round(move, 1),
+                    "bull_share": round(float(bull[lo:hi].mean()), 2), "policy": name,
                     "buys": r["buys"], "spent": round(r["spent"]), "max_deployed": round(r["max_deployed"]),
                     "realized": round(r["realized"]), "stuck_n": r["stuck_n"], "open_mark": round(r["stuck_unreal"]),
                     "net": round(net), "net_pct_of_account": round(100.0 * net / rc.CASH, 2),

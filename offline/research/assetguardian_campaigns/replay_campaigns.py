@@ -115,7 +115,7 @@ def dips(c, n, min_fall=1.5):
     return out
 
 
-def simulate(t, c, vol, rmax, policy, dip_list, lo=WINDOW, hi=None, finite=False):
+def simulate(t, c, vol, rmax, policy, dip_list, lo=WINDOW, hi=None, finite=False, bull=None, bear=None):
     """Replay one policy over minutes [lo, hi); lots still open at hi are marked at c[hi - 1].
 
     policy = (mode, expiry_min, decay_pct, band, refill_share, recycle). recycle: a tier whose lot
@@ -124,7 +124,10 @@ def simulate(t, c, vol, rmax, policy, dip_list, lo=WINDOW, hi=None, finite=False
     finite: one account of CASH as live sizes it (a campaign's tiers are shares of the free cash at
     its creation, a buy is capped by the free cash, a sale returns its proceeds); the default gives
     every campaign a fresh CASH however much is already stuck in open lots.
+    bull / bear: a per-minute boolean regime known at that minute and (mode, refill_share, buy_scale)
+    used while it is False; `policy` applies while it is True.
     """
+    bull_mode, bull_share = policy[0], (tuple(policy) + (0.0,))[4]
     mode, t_min, z_pct, band, share, recycle = (tuple(policy) + (0.0, False))[:6]
     n = len(c) if hi is None else hi
     camp = None
@@ -139,6 +142,9 @@ def simulate(t, c, vol, rmax, policy, dip_list, lo=WINDOW, hi=None, finite=False
     max_deployed = 0.0
     for i in range(max(lo, WINDOW), n):
         px = c[i]
+        scale = 1.0
+        if bull is not None:
+            mode, share, scale = (bull_mode, bull_share, 1.0) if bull[i] else bear
         roll_dd = (px / rmax[i] - 1.0) * 100.0
         if camp is not None and abs(roll_dd) < RESET:
             camp = None
@@ -173,6 +179,7 @@ def simulate(t, c, vol, rmax, policy, dip_list, lo=WINDOW, hi=None, finite=False
             if thr in camp["done"] or dd < eff or px > camp["cap"].get(thr, px):
                 continue
             cash = camp["init"] * ag.BUY_USE_CASH_RATIO * alloc - camp["spent"].get(thr, 0.0)
+            cash *= scale
             if finite:
                 cash = min(cash, free * ag.BUY_USE_CASH_RATIO)
             if cash <= CASH * 0.001:
