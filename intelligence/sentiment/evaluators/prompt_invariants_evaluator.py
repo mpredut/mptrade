@@ -25,6 +25,7 @@ from botcore import (
 )
 from cachepaths import canonical_base_asset, has_equity_suffix, matches_asset_scope, normalize_venue_name
 from instrument_registry import casefold_get
+from intelligence.sentiment.evaluators.portfolio_evaluator import OPEN_LOTS_HELD_QTY_TOLERANCE
 from intelligence.sentiment.evaluators.price_series_evaluator import (
     stale_closed_equity_metric_keys,
 )
@@ -1923,7 +1924,7 @@ def audit_rendered_prompt_text(
                 tot_lq = sum(q for q, _ in parsed_lots)
                 if fb_q_row is not None and tot_lq > 0.0:
                     held_q = fb_q_row + (lb_q_row or 0.0)
-                    if tot_lq > held_q + max(1e-4, held_q * 0.005):
+                    if tot_lq > held_q + max(1e-4, held_q * OPEN_LOTS_HELD_QTY_TOLERANCE):
                         violations.append(
                             InvariantViolation(
                                 "PROMPT_POSITION_ANCHORS_AND_CYCLE_MATH",

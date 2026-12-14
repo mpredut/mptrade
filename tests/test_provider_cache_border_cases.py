@@ -2966,6 +2966,10 @@ def test_wave17_kalman_reset_string_price_short_trend_nan_bool_and_repo_zero_raw
     sample_lots = [{"qty": 1.0, "price": 100.0}, {"qty": 1.0, "price": 102.0}]
     assert clip_open_lots_to_held_qty(sample_lots, math.nan) == sample_lots
     assert clip_open_lots_to_held_qty(sample_lots, 1.0, total_qty=math.nan) == [{"qty": 1.0, "price": 102.0}]
+    # Lots 0.8% over the wallet (base-asset buy fees) are clipped: the oldest lot absorbs the difference.
+    assert clip_open_lots_to_held_qty(
+        [{"qty": 5.22, "price": 59.116}, {"qty": 0.47, "price": 61.872}], 5.644638
+    ) == [{"qty": 5.174638, "price": 59.116}, {"qty": 0.47, "price": 61.872}]
 
     # 6. Repo-wide invariant: zero raw open(), float(), or int() calls in any non-root Python module
     repo_root = Path(botcore.__file__).resolve().parent

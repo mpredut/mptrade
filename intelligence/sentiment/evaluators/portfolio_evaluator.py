@@ -355,13 +355,18 @@ def select_fresh_open_lots(
     return fresh_lots, newest_lot_ts
 
 
+# Open lots may exceed the held quantity by at most this fraction (base-asset buy fees, rounding) before
+# they are clipped; the prompt invariant ``lifo_lots_qty`` checks the same bound.
+OPEN_LOTS_HELD_QTY_TOLERANCE: float = 0.005
+
+
 def clip_open_lots_to_held_qty(
     lots: Sequence[Dict[str, Any]],
     held_qty: float,
     *,
     total_qty: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
-    """Clip LIFO ``lots`` from the newest lot backward when total lot quantity exceeds ``held_qty * 1.02``."""
+    """Clip LIFO ``lots`` from the newest lot backward when total lot quantity exceeds ``held_qty`` by ``OPEN_LOTS_HELD_QTY_TOLERANCE``."""
     lots_list = list(lots) if isinstance(lots, Sequence) and not isinstance(lots, (str, bytes)) else []
     held_f = safe_nonneg_float(held_qty, 0.0) or 0.0
     tot_f = safe_nonneg_float(total_qty, None) if total_qty is not None else None
@@ -370,7 +375,7 @@ def clip_open_lots_to_held_qty(
         if tot_f is not None
         else sum(safe_pos_float(lt.get("qty"), 0.0) or 0.0 for lt in lots_list if isinstance(lt, dict))
     )
-    if held_f <= 1e-8 or tot_q <= held_f * 1.02:
+    if held_f <= 1e-8 or tot_q <= held_f * (1.0 + OPEN_LOTS_HELD_QTY_TOLERANCE):
         return lots_list
     clipped_rev: List[Dict[str, Any]] = []
     rem_q = held_f
