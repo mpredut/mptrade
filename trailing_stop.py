@@ -59,6 +59,7 @@ from cachepaths import (
     venue_capabilities,
 )
 import instrument_registry as _sym_registry
+from instrument_registry import casefold_get
 from notify_engine.ntfyapi import bind_notify
 from order_executor import build_producer_place_kwargs
 from order_lifecycle import (
@@ -288,7 +289,7 @@ def _print_persisted_status_for_venue(adapter_cls: type[TrailingAdapterBase]) ->
     trail_map = cfg.TRAIL_PCT if isinstance(cfg.TRAIL_PCT, dict) else {}
     if adapter_cls._PREFER_ASSET_LABEL:
         for asset, trail in trail_map.items():
-            entry = state.get(asset, {})
+            entry = casefold_get(state, asset, {})
             if not isinstance(entry, dict):
                 entry = {}
             peak = safe_pos_float(entry.get("peak"), default=None)
@@ -303,7 +304,7 @@ def _print_persisted_status_for_venue(adapter_cls: type[TrailingAdapterBase]) ->
         return
 
     for symbol, trail in trail_map.items():
-        entry = state.get(symbol, {})
+        entry = casefold_get(state, symbol, {})
         if not isinstance(entry, dict):
             entry = {}
         peak = safe_pos_float(entry.get("peak"), default=None)
@@ -842,7 +843,7 @@ class HyperliquidTrailing(StrategyExecutorTrailingAdapter):
         merged = dict(cfg._ENV_MAP)
         merged.update(clone_process_env())
         for env_key in ("HL_SPOT_TOKEN", "HL_COIN"):
-            raw = clean_upper_scalar(optional_env(env_key, "", merged))
+            raw = clean_upper_scalar(optional_env(env_key, "", env=merged))
             if raw:
                 return raw
         return "HYPE"
@@ -952,6 +953,8 @@ def main(argv: list[str] | None = None) -> int:
             _print_persisted_status_for_venue(adapter_cls)
         return 0
 
+    import log as _log_mirror  # noqa: F401 -- ensure daily logger/trailing_stop_YYYY-MM-DD.log mirror
+
     if socket.getdefaulttimeout() is None:
         socket.setdefaulttimeout(30)
 
@@ -964,8 +967,24 @@ def main(argv: list[str] | None = None) -> int:
     single_instance("trailing_stop")
     for venue in venues:
         single_instance(f"{venue}_trailing")
-    adapters = {venue: VENUE_ADAPTER_REGISTRY[venue].build_runtime(log=log) for venue in venues}
-    runner = MultiVenueTrailingRunner(adapters, log=log, heartbeat_name="trailing_stop")
+    adapters: dict[str, TrailingAdapterBase] = {}
+    init_errors: dict[str, dict[str, object]] = {}
+    for venue in venues:
+        try:
+            adapters[venue] = VENUE_ADAPTER_REGISTRY[venue].build_runtime(log=log)
+        except Exception as exc:  # noqa: BLE001 -- isolate one venue's startup failure from sibling venues
+            err_msg = f"{exc.__class__.__name__}: {exc}"
+            init_errors[venue] = {"status": "error", "error": err_msg}
+            log(f"  ! [TRAIL] {venue}: runtime init failed ({err_msg}) -- continuing with remaining venues")
+    if not adapters:
+        log("  ! [TRAIL] all selected venues failed runtime initialization -- exiting")
+        return 1
+    runner = MultiVenueTrailingRunner(
+        adapters,
+        log=log,
+        heartbeat_name="trailing_stop",
+        init_errors=init_errors,
+    )
     return runner.dispatch_cli(args)
 
 

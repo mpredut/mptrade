@@ -484,3 +484,76 @@ def test_unified_trailing_stop_cli_registry_status_and_multi_venue_runner(tmp_pa
     agg = runner._aggregate_heartbeat_status()
     assert agg["status"] == "degraded"
     assert set(agg["venues"]) == {"binance", "kraken"}
+
+
+def test_unified_trailing_status_casefold_and_multi_venue_init_fault_isolation(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """--status matches persisted state keys case-insensitively and multi-venue init isolates per-venue startup failures."""
+    bin_state = tmp_path / "trailing_state_binance.json"
+    bin_state.write_text(json.dumps({"btcusdc": {"peak": 91234.5}}), encoding="utf-8")
+    bin_cfg = ts_root_mod.get_venue_config("binance")
+    monkeypatch.setattr(bin_cfg, "STATE_FILE", str(bin_state))
+    assert ts_root_mod.main(["--venue", "binance", "--status"]) == 0
+    out_bin = capsys.readouterr().out
+    assert "BTCUSDC: state=tracking peak=91234.5" in out_bin
+
+    hl_state = tmp_path / "trailing_state_hyperliquid.json"
+    hl_state.write_text(json.dumps({"hype": {"peak": 48.25}}), encoding="utf-8")
+    hl_cfg = ts_root_mod.get_venue_config("hyperliquid")
+    monkeypatch.setattr(hl_cfg, "STATE_FILE", str(hl_state))
+    assert ts_root_mod.main(["--venue", "hyperliquid", "--status"]) == 0
+    out_hl = capsys.readouterr().out
+    assert "HYPE: peak=48.25" in out_hl
+
+    # Multi-venue --once isolates one failing build_runtime() so healthy venues still tick
+    locks: list[str] = []
+    ran: list[str] = []
+    monkeypatch.setattr(ts_root_mod, "single_instance", lambda name: locks.append(name))
+
+    class _HealthyAdapter:
+        _VENUE_LABEL = "Binance"
+        enabled = False
+
+        def __init__(self):
+            self.core = SimpleNamespace(_last_tick_status={"status": "ok"})
+
+        def _module_attr(self, name, default=None):
+            return {"BTCUSDC": 13.375} if name == "TRAIL_PCT" else (60.0 if name == "CHECK_SECONDS" else default)
+
+        def check_once(self):
+            ran.append("binance")
+
+        def log_tick_error(self, _exc):
+            pass
+
+    monkeypatch.setattr(ts_root_mod.TrailingStop, "build_runtime", classmethod(lambda cls, **kw: _HealthyAdapter()))
+    monkeypatch.setattr(
+        ts_root_mod.KrakenTrailing,
+        "build_runtime",
+        classmethod(lambda cls, **kw: (_ for _ in ()).throw(RuntimeError("missing_kraken_trail_keys"))),
+    )
+    assert ts_root_mod.main(["--venue", "binance,kraken", "--once"]) == 0
+    assert locks == ["trailing_stop", "binance_trailing", "kraken_trailing"]
+    assert ran == ["binance"]
+
+    # If every selected venue fails build_runtime(), multi-venue exits non-zero
+    monkeypatch.setattr(
+        ts_root_mod.TrailingStop,
+        "build_runtime",
+        classmethod(lambda cls, **kw: (_ for _ in ()).throw(RuntimeError("binance_init_failed"))),
+    )
+    assert ts_root_mod.main(["--venue", "binance,kraken", "--once"]) == 1
+
+    # MultiVenueTrailingRunner preserves init_errors in degraded heartbeat status
+    runner_err = MultiVenueTrailingRunner(
+        {"binance": _HealthyAdapter()},  # type: ignore[dict-item]
+        log=lambda _m: None,
+        init_errors={"kraken": {"status": "error", "error": "RuntimeError: missing_kraken_trail_keys"}},
+    )
+    runner_err.check_once()
+    agg_err = runner_err._aggregate_heartbeat_status()
+    assert agg_err["status"] == "degraded"
+    assert agg_err["venues"]["binance"] == {"status": "ok"}
+    assert agg_err["venues"]["kraken"]["status"] == "error"
+    assert runner_err._configured_symbols() == ["BTCUSDC"]

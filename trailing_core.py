@@ -1912,11 +1912,15 @@ class MultiVenueTrailingRunner:
         *,
         log,
         heartbeat_name: str = "trailing_stop",
+        init_errors: dict[str, dict[str, object]] | None = None,
     ) -> None:
         self.adapters = dict(adapters)
         self.log = log
         self.heartbeat_name = heartbeat_name
-        self._last_venue_statuses: dict[str, dict[str, object]] = {}
+        self._init_errors: dict[str, dict[str, object]] = {
+            k: dict(v) for k, v in (init_errors or {}).items()
+        }
+        self._last_venue_statuses: dict[str, dict[str, object]] = dict(self._init_errors)
 
     def _check_seconds_for(self, adapter: TrailingAdapterBase) -> float:
         raw = adapter._module_attr("CHECK_SECONDS", 60.0)
@@ -1934,7 +1938,8 @@ class MultiVenueTrailingRunner:
         return status
 
     def _aggregate_heartbeat_status(self) -> dict[str, object]:
-        statuses = [str(s.get("status") or "ok") for s in self._last_venue_statuses.values()]
+        combined = {**self._init_errors, **self._last_venue_statuses}
+        statuses = [str(s.get("status") or "ok") for s in combined.values()]
         if not statuses:
             overall = "ok"
         elif all(st == "error" for st in statuses):
@@ -1943,12 +1948,12 @@ class MultiVenueTrailingRunner:
             overall = "degraded"
         else:
             overall = "ok"
-        return {"status": overall, "venues": dict(self._last_venue_statuses)}
+        return {"status": overall, "venues": combined}
 
     def check_once(self) -> dict[str, dict[str, object]]:
         for venue, adapter in self.adapters.items():
             self._tick_venue(venue, adapter)
-        return dict(self._last_venue_statuses)
+        return {**self._init_errors, **self._last_venue_statuses}
 
     def print_status(self) -> None:
         for idx, (venue, adapter) in enumerate(self.adapters.items()):
@@ -1956,6 +1961,17 @@ class MultiVenueTrailingRunner:
                 print()
             print(f"=== {adapter._VENUE_LABEL or venue} ===")
             adapter.print_status()
+
+    def _configured_symbols(self) -> list[str]:
+        syms: list[str] = []
+        for adapter in self.adapters.values():
+            trail_map = adapter._module_attr("TRAIL_PCT")
+            if isinstance(trail_map, dict):
+                for key in trail_map:
+                    key_s = clean_scalar_str(key)
+                    if key_s and key_s not in syms:
+                        syms.append(key_s)
+        return syms
 
     def run(self) -> None:
         if not self.adapters:
@@ -1982,20 +1998,22 @@ class MultiVenueTrailingRunner:
         touch_module_heartbeat(
             self.heartbeat_name,
             force=True,
+            status=self._aggregate_heartbeat_status() if self._init_errors else None,
+            symbols=self._configured_symbols(),
             intervals={"check_seconds": min_interval, "venues": intervals},
         )
         next_due = {venue: 0.0 for venue in self.adapters}
         while True:
-            now = time.monotonic()
             ran_any = False
             for venue, adapter in self.adapters.items():
-                if now >= next_due[venue]:
+                tick_now = time.monotonic()
+                if tick_now >= next_due[venue]:
                     try:
                         self._tick_venue(venue, adapter)
                     except KeyboardInterrupt:
                         return
                     ran_any = True
-                    next_due[venue] = time.monotonic() + intervals[venue]
+                    next_due[venue] = tick_now + intervals[venue]
             if ran_any:
                 touch_module_heartbeat(
                     self.heartbeat_name,
