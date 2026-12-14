@@ -2324,4 +2324,33 @@ def test_resolved_trend_line_throttled_to_change_and_beat(capsys, monkeypatch):
     assert "resolved trend: up" in _evaluate()
 
 
+def test_fire_gate_traces_throttle_limit_and_retry(monkeypatch, capsys):
+    import tradeall as ta
+    monkeypatch.setattr(ta, "_FIRE_GATE_DEBUG", True)
+    ts = ta.TrendState(162.0, 222.0)
+    ts.start_trend("UP")
+    ts._confirmed_count_up = ta.FIRE_MAX_PER_TREND
+    assert ta._fire_trend_order(True, "TAOUSDC", ts, "UP", "BUY", 100.0, "accel_surge_up") is None
+    assert "throttle_limit" in capsys.readouterr().out
+    ts2 = ta.TrendState(162.0, 222.0)
+    ts2.start_trend("UP")
+    ts2.mark_fire_attempt("UP")
+    assert ta._fire_trend_order(True, "TAOUSDC", ts2, "UP", "BUY", 100.0, "accel_surge_up") is None
+    assert "retry_cooldown" in capsys.readouterr().out
+    monkeypatch.setattr(ta, "_FIRE_GATE_DEBUG", False)
+    assert ta._fire_trend_order(True, "TAOUSDC", ts, "UP", "BUY", 100.0, "accel_surge_up") is None
+    assert "throttle_limit" not in capsys.readouterr().out
+
+
+def test_fire_gate_skip_trace_memoized(monkeypatch, capsys):
+    import tradeall as ta
+    monkeypatch.setattr(ta, "_FIRE_GATE_DEBUG", True)
+    monkeypatch.setattr(ta, "_FIRE_GATE_MEMO", {})
+    ts = ta.TrendState(162.0, 222.0)
+    assert ta.logic_small("SMALL", True, "TAOUSDC", 0.0, 0.0, ts, 100.0, price_window=None) is None
+    assert "[FIRE-GATE] TAOUSDC no fire" in capsys.readouterr().out
+    assert ta.logic_small("SMALL", True, "TAOUSDC", 0.0, 0.0, ts, 100.0, price_window=None) is None
+    assert "[FIRE-GATE]" not in capsys.readouterr().out
+
+
 
