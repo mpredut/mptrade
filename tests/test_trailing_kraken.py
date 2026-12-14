@@ -355,7 +355,7 @@ class TestRebuyGuardsKraken(_KrakenTrailingBase):
             total=20.0,
             held=0.0,
             open_orders_fn=lambda cli: (
-                {"OPEN-TP-1": {"descr": {"type": "sell", "pair": "HYPE/USD", "price": "75.0"}}}
+                {"OPEN-TP-1": {"vol": "20.0", "descr": {"type": "sell", "pair": "HYPE/USD", "price": "75.0"}}}
                 if cli.held > 0
                 else {}
             ),
@@ -489,23 +489,26 @@ class TestRebuyGuardsKraken(_KrakenTrailingBase):
             ts_mod.CACHE_TREND = prev_cache
 
     def test_free_balance_fails_closed_on_corrupt_hold_trade_and_unlock_qty_handles_null_descr(self):
+        for bad_hold in ("corrupt", "-5.0", True):
+            c_bad = FakeK(60.0, balances={"HYPE": {"balance": "25.0", "hold_trade": bad_hold}})
+            ts_bad = self.ts(c_bad)
+            self.assertFalse(ts_bad.begin_tick())
+            self.assertEqual(ts_bad.free_qty("HYPE"), 0.0)
+            self.assertFalse(ts_bad.has_valid_balance("HYPE"))
+
         c = FakeK(60.0, total=25.0, held=0.0)
         ts = self.ts(c)
-        ts._tick_balances = {"HYPE": {"balance": "25.0", "hold_trade": "corrupt"}}
-        self.assertEqual(ts.free_qty("HYPE"), 0.0)
-        ts._tick_balances = {"HYPE": {"balance": "25.0", "hold_trade": "-5.0"}}
-        self.assertEqual(ts.free_qty("HYPE"), 0.0)
-        ts._tick_balances = {"HYPE": {"balance": "25.0", "hold_trade": True}}
-        self.assertEqual(ts.free_qty("HYPE"), 0.0)
-
         cancelled = []
         c.open_orders = lambda: {
-            "TX-NULL-DESCR": {"descr": None, "pair": "HYPEUSD", "type": "sell"},
-            "TX-NON-DICT": "malformed",
+            "TX-NULL-DESCR": {"descr": None, "pair": "HYPEUSD", "type": "sell", "vol": "25.0", "price": "60.0"},
         }
         c.cancel_order = lambda txid: cancelled.append(txid) or {"count": 1}
         self.assertTrue(ts.unlock_qty("HYPEUSD"))
         self.assertEqual(cancelled, ["TX-NULL-DESCR"])
+
+        # Malformed non-dict order entry fails closed inside KrakenProvider.open_orders()
+        c.open_orders = lambda: {"TX-NON-DICT": "malformed"}
+        self.assertFalse(ts.unlock_qty("HYPEUSD"))
 
     def test_sell_trend_defer_up_to_7m_then_forces_sell(self):
         c = FakeK(60.0, total=25.0, held=0.0)

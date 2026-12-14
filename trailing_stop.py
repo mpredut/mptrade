@@ -1,21 +1,13 @@
 #!/usr/bin/env python3
 """Unified multi-venue trailing-stop crash circuit breaker with re-buy support.
 
-Consolidates the Binance, Kraken, and Hyperliquid trailing-stop adapters into a single
-canonical module backed by the venue-agnostic ``trailing_core.TrailingCore``,
-``TrailingAdapterBase``, ``StrategyExecutorTrailingAdapter``, and
-``MultiVenueTrailingRunner``.
+Consolidates Binance, Kraken, and Hyperliquid trailing-stop adapters into one canonical
+module over ``trailing_core`` (``TrailingCore``, ``TrailingAdapterBase``,
+``StrategyExecutorTrailingAdapter``, ``MultiVenueTrailingRunner``).
 
-Per-venue membership and thresholds live in ``instruments.conf`` (``role.trailing=yes``)
-and per-venue policy files live in ``<venue_dir>/trailing_stop.conf`` (registered on
-``cachepaths.VenueCapabilities.trailing_config_filename``). Persisted state remains
-strictly isolated per venue at ``statedb/bots/trailing_state_<venue>.json``.
-
-Usage:
-  python3 trailing_stop.py                       # multi-venue loop (--venue all)
-  python3 trailing_stop.py --venue binance       # single-venue loop
-  python3 trailing_stop.py --once                # one check across all venues
-  python3 trailing_stop.py --status              # read-only persisted state (no keys needed)
+Per-venue membership/thresholds live in ``instruments.conf`` (``role.trailing=yes``),
+per-venue policies in ``*/trailing_stop.conf``, and persisted state per venue in
+``statedb/bots/trailing_state_<venue>.json``.
 """
 
 from __future__ import annotations
@@ -35,7 +27,6 @@ from botcore import (
     clean_scalar_str,
     clean_upper_scalar,
     clone_process_env,
-    extract_order_side,
     load_layered_env_config,
     log,
     optional_env,
@@ -52,14 +43,12 @@ from cachepaths import (
     CACHE_SHORT_TREND_FILENAME,
     cache_path,
     canonical_base_asset,
-    kraken_pair_matches,
     normalize_venue_name,
     resolve_venue_trailing_state_path,
     split_kraken_pair,
     venue_capabilities,
 )
 import instrument_registry as _sym_registry
-from instrument_registry import casefold_get
 from notify_engine.ntfyapi import bind_notify
 from order_executor import build_producer_place_kwargs
 from order_lifecycle import (
@@ -82,6 +71,7 @@ from trailing_core import (
     add_once_status_cli_args,
     load_trailing_common_env,
     load_venue_trailing_registry,
+    print_trailing_status,
 )
 
 _ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -133,124 +123,67 @@ class VenueTrailingConfig:
 
 def _venue_config_layer_paths(venue: str, root_dir: str = _ROOT) -> tuple[str, ...]:
     caps = venue_capabilities(venue)
-    code_dir = caps.code_dir or venue
-    venue_dir = os.path.join(root_dir, code_dir)
-    layers: list[str] = [
-        os.path.join(root_dir, "config.env"),
-        os.path.join(root_dir, ".env"),
-    ]
-    if caps.provider_config_filename:
-        layers.append(os.path.join(venue_dir, caps.provider_config_filename))
-    if caps.bot_config_filename:
-        layers.append(os.path.join(venue_dir, caps.bot_config_filename))
-    trailing_conf = caps.trailing_config_filename or "trailing_stop.conf"
-    layers.append(os.path.join(venue_dir, trailing_conf))
-    layers.append(os.path.join(venue_dir, ".env"))
+    vdir = os.path.join(root_dir, caps.code_dir or venue)
+    layers = [os.path.join(root_dir, "config.env"), os.path.join(root_dir, ".env")]
+    for fname in (caps.provider_config_filename, caps.bot_config_filename):
+        if fname:
+            layers.append(os.path.join(vdir, fname))
+    layers.append(os.path.join(vdir, caps.trailing_config_filename or "trailing_stop.conf"))
+    layers.append(os.path.join(vdir, ".env"))
     return tuple(layers)
 
 
 def load_venue_trailing_config(spec: VenueTrailingSpec, *, root_dir: str = _ROOT) -> VenueTrailingConfig:
     """Load one venue's isolated trailing config and instrument maps without mutating os.environ."""
     file_env = load_layered_env_config(*_venue_config_layer_paths(spec.venue, root_dir=root_dir))
-    eff_env = dict(file_env)
-    eff_env.update(clone_process_env())
-
-    prefix = spec.env_prefix
-    (
-        check_seconds,
-        rebuy_enabled,
-        rebuy_bounce_pct,
-        rebuy_skip_if_trend_down,
-        sell_skip_if_trend_up,
-        sell_trend_defer_max_sec,
-        min_profit_pct,
-    ) = load_trailing_common_env(prefix, env=eff_env)
-
-    default_trail_pct = (
-        required_float_env(f"{prefix}DEFAULT_PCT", eff_env)
-        if spec.has_default_trail_pct
-        else None
-    )
-    min_notional_usd = (
-        spec.fixed_min_notional_usd
-        if spec.fixed_min_notional_usd is not None
-        else required_float_env(f"{prefix}MIN_NOTIONAL_USD", eff_env)
-    )
-    trailing_enabled = required_bool_env(f"{prefix}ENABLED", eff_env)
-    trailing_market = (
-        required_bool_env(f"{prefix}MARKET", eff_env)
-        if spec.has_trailing_market
-        else True
-    )
-    sell_fraction = (
-        required_float_env(f"{prefix}SELL_FRACTION", eff_env)
-        if spec.has_sell_fraction
-        else 1.0
-    )
-    rebuy_tranches = (
-        required_int_env(f"{prefix}REBUY_TRANCHES", eff_env)
-        if spec.has_rebuy_tranches
-        else 1
-    )
-    rebuy_trend_days = 0
-    if spec.has_rebuy_trend_days:
-        rebuy_trend_days = required_int_env(f"{prefix}REBUY_TREND_DAYS", eff_env)
-        if not 1 <= rebuy_trend_days < 1000:
-            raise ValueError(f"{prefix}REBUY_TREND_DAYS must be in [1, 999]")
-
-    (
-        trailing_instruments,
-        trail_pct,
-        pair_for,
-        rebuy_mode,
-        quote_for,
-    ) = load_venue_trailing_registry(
+    eff_env = {**file_env, **clone_process_env()}
+    p = spec.env_prefix
+    check_s, rebuy_en, bounce, skip_down, skip_up, defer_s, min_prof = load_trailing_common_env(p, env=eff_env)
+    default_pct = required_float_env(f"{p}DEFAULT_PCT", eff_env) if spec.has_default_trail_pct else None
+    trend_days = required_int_env(f"{p}REBUY_TREND_DAYS", eff_env) if spec.has_rebuy_trend_days else 0
+    if spec.has_rebuy_trend_days and not 1 <= trend_days < 1000:
+        raise ValueError(f"{p}REBUY_TREND_DAYS must be in [1, 999]")
+    instruments, trail_pct, pair_for, rebuy_mode, quote_for = load_venue_trailing_registry(
         spec.venue,
-        env_prefix=prefix if spec.has_default_trail_pct else "",
+        env_prefix=p if spec.has_default_trail_pct else "",
         key_by_asset=spec.key_by_asset,
-        default_trail_pct=default_trail_pct,
+        default_trail_pct=default_pct,
         env=eff_env,
     )
-
-    state_file = resolve_venue_trailing_state_path(
-        spec.venue,
-        resolve_subdir=spec.resolve_state_subdir,
-    )
-    notify_fn = (
-        bind_notify(spec.notify_env_keys, spec.notify_default_label)
-        if spec.notify_env_keys
-        else None
-    )
-
+    state_file = resolve_venue_trailing_state_path(spec.venue, resolve_subdir=spec.resolve_state_subdir)
     values: dict[str, Any] = {
         "VENUE": spec.venue,
         "_ENV_MAP": file_env,
         "STATE_FILE": state_file,
         "DEFAULT_STATE": state_file,
-        "TRAILING_INSTRUMENTS": trailing_instruments,
+        "TRAILING_INSTRUMENTS": instruments,
         "TRAIL_PCT": trail_pct,
         "PAIR_FOR": pair_for,
         spec.rebuy_mode_attr: rebuy_mode,
         "QUOTE_FOR": quote_for,
-        "TRAILING_ENABLED": trailing_enabled,
-        "MIN_NOTIONAL_USD": min_notional_usd,
-        "CHECK_SECONDS": check_seconds,
-        "REBUY_ENABLED": rebuy_enabled,
-        "REBUY_BOUNCE_PCT": rebuy_bounce_pct,
-        "REBUY_SKIP_IF_TREND_DOWN": rebuy_skip_if_trend_down,
-        "SELL_SKIP_IF_TREND_UP": sell_skip_if_trend_up,
-        "SELL_TREND_DEFER_MAX_SEC": sell_trend_defer_max_sec,
-        "MIN_PROFIT_PCT": min_profit_pct,
-        "TRAILING_MARKET": trailing_market,
-        "SELL_FRACTION": sell_fraction,
-        "REBUY_TRANCHES": rebuy_tranches,
-        "REBUY_TREND_DAYS": rebuy_trend_days,
-        "notify": notify_fn,
+        "TRAILING_ENABLED": required_bool_env(f"{p}ENABLED", eff_env),
+        "MIN_NOTIONAL_USD": (
+            spec.fixed_min_notional_usd
+            if spec.fixed_min_notional_usd is not None
+            else required_float_env(f"{p}MIN_NOTIONAL_USD", eff_env)
+        ),
+        "CHECK_SECONDS": check_s,
+        "REBUY_ENABLED": rebuy_en,
+        "REBUY_BOUNCE_PCT": bounce,
+        "REBUY_SKIP_IF_TREND_DOWN": skip_down,
+        "SELL_SKIP_IF_TREND_UP": skip_up,
+        "SELL_TREND_DEFER_MAX_SEC": defer_s,
+        "MIN_PROFIT_PCT": min_prof,
+        "TRAILING_MARKET": required_bool_env(f"{p}MARKET", eff_env) if spec.has_trailing_market else True,
+        "SELL_FRACTION": required_float_env(f"{p}SELL_FRACTION", eff_env) if spec.has_sell_fraction else 1.0,
+        "REBUY_TRANCHES": required_int_env(f"{p}REBUY_TRANCHES", eff_env) if spec.has_rebuy_tranches else 1,
+        "REBUY_TREND_DAYS": trend_days,
+        "notify": bind_notify(spec.notify_env_keys, spec.notify_default_label) if spec.notify_env_keys else None,
     }
     if spec.use_cache_trend_file:
         values["CACHE_TREND"] = cache_path(CACHE_SHORT_TREND_FILENAME)
     if spec.has_default_trail_pct:
-        values["DEFAULT_TRAIL_PCT"] = default_trail_pct
+        values["DEFAULT_TRAIL_PCT"] = default_pct
     return VenueTrailingConfig(values)
 
 
@@ -258,7 +191,7 @@ _VENUE_CONFIG_CACHE: dict[str, VenueTrailingConfig] = {}
 
 
 def get_venue_config(venue: str, *, reload: bool = False) -> VenueTrailingConfig:
-    """Return the cached isolated ``VenueTrailingConfig`` for ``venue`` (loading lazily on first use)."""
+    """Return the cached isolated ``VenueTrailingConfig`` for ``venue`` (loaded lazily)."""
     norm = normalize_venue_name(venue) or (clean_scalar_str(venue) or "").lower()
     adapter_cls = VENUE_ADAPTER_REGISTRY.get(norm)
     if adapter_cls is None:
@@ -268,63 +201,35 @@ def get_venue_config(venue: str, *, reload: bool = False) -> VenueTrailingConfig
     return _VENUE_CONFIG_CACHE[norm]
 
 
-def _resolve_persisted_enabled(adapter_cls: type[TrailingAdapterBase], cfg: VenueTrailingConfig) -> bool:
-    merged = dict(cfg._ENV_MAP)
-    merged.update(clone_process_env())
-    return required_bool_env(adapter_cls._ENABLED_ENV_VAR, merged)
+class _VenueConfiguredMixin:
+    """Bind per-venue lazy ``VenueTrailingConfig`` lookup onto leaf trailing adapters."""
+
+    _VENUE_SLUG: str = ""
+
+    @classmethod
+    def venue_config(cls) -> VenueTrailingConfig:
+        return get_venue_config(cls._VENUE_SLUG)
 
 
 def _print_persisted_status_for_venue(adapter_cls: type[TrailingAdapterBase]) -> None:
     """Print persisted trailing state for ``adapter_cls`` without creating live venue clients."""
     cfg = adapter_cls.venue_config()
-    enabled = _resolve_persisted_enabled(adapter_cls, cfg)
+    enabled = required_bool_env(adapter_cls._ENABLED_ENV_VAR, {**cfg._ENV_MAP, **clone_process_env()})
     state = TrailingStateStore.load_state(
-        cfg.STATE_FILE,
-        fail_closed=False,
-        label="trailing status",
-        read_only=True,
+        cfg.STATE_FILE, fail_closed=False, label="trailing status", read_only=True,
     )
-    if not isinstance(state, dict):
-        state = {}
-    trail_map = cfg.TRAIL_PCT if isinstance(cfg.TRAIL_PCT, dict) else {}
-    if adapter_cls._PREFER_ASSET_LABEL:
-        for asset, trail in trail_map.items():
-            entry = casefold_get(state, asset, {})
-            if not isinstance(entry, dict):
-                entry = {}
-            peak = safe_pos_float(entry.get("peak"), default=None)
-            t_f = safe_nonneg_float(trail, default=0.0)
-            rb = entry.get("rebuy") if isinstance(entry.get("rebuy"), dict) else None
-            print(
-                f"{asset}: peak={peak} trailing={trail}% "
-                + (f"sells below {peak * (1 - t_f / 100):.4f}" if peak else "(no peak yet)")
-                + (f"  | re-buy ARMED (qty {rb.get('qty')}, min {rb.get('low')})" if rb else "")
-            )
-        print(f"ENABLED={enabled}  REBUY={cfg.REBUY_ENABLED} (bounce {cfg.REBUY_BOUNCE_PCT}%)")
-        return
-
-    for symbol, trail in trail_map.items():
-        entry = casefold_get(state, symbol, {})
-        if not isinstance(entry, dict):
-            entry = {}
-        peak = safe_pos_float(entry.get("peak"), default=None)
-        tr_f = safe_nonneg_float(trail, default=0.0)
-        mode = (
-            "pending order" if entry.get("pending_order") else
-            "warming up" if "warmup_at" in entry else
-            "waiting for rebuy" if entry.get("rebuy") else
-            "tracking" if peak else "uninitialized"
-        )
-        stop = peak * (1 - tr_f / 100) if peak else None
-        print(
-            f"{symbol}: state={mode} peak={peak} trailing={trail}% threshold={stop} "
-            f"warmup_at={entry.get('warmup_at')}"
-        )
-    print("Persisted state only; this does not confirm a running bot or a fresh price.")
-    print(f"ENABLED={enabled} (a dry run if False)")
+    rows = list(cfg.TRAIL_PCT.items()) if isinstance(cfg.TRAIL_PCT, dict) else []
+    print_trailing_status(
+        state,
+        rows,
+        enabled=enabled,
+        prefer_asset_label=adapter_cls._PREFER_ASSET_LABEL,
+        rebuy_enabled=cfg.REBUY_ENABLED,
+        rebuy_bounce_pct=cfg.REBUY_BOUNCE_PCT,
+    )
 
 
-class TrailingStop(TrailingAdapterBase):
+class TrailingStop(_VenueConfiguredMixin, TrailingAdapterBase):
     """Binance adapter for TrailingCore (routed through MarketApi/Instrument.place)."""
 
     _VENUE_SLUG = "binance"
@@ -348,10 +253,6 @@ class TrailingStop(TrailingAdapterBase):
     )
 
     @classmethod
-    def venue_config(cls) -> VenueTrailingConfig:
-        return get_venue_config(cls._VENUE_SLUG)
-
-    @classmethod
     def build_runtime(cls, *, log=log) -> TrailingStop:
         from providers.binance_provider import BinanceProvider
         from providers.market_api import api as po
@@ -371,17 +272,14 @@ class TrailingStop(TrailingAdapterBase):
     ):
         cfg = self.venue_config()
         self._venue_cfg = cfg
-        self.api = api
-        self.po = po
-        self.sym = sym
-        eff_sell_fraction = cfg.SELL_FRACTION if sell_fraction is None else sell_fraction
-        eff_state_file = cfg.STATE_FILE if state_file is None else state_file
-        eff_min_profit = cfg.MIN_PROFIT_PCT if min_profit_pct is None else min_profit_pct
+        self.api, self.po, self.sym = api, po, sym
         self.sell_fraction = _finite(
-            eff_sell_fraction, name="TRAILING_SELL_FRACTION", minimum=0.0, maximum=1.0
+            cfg.SELL_FRACTION if sell_fraction is None else sell_fraction,
+            name="TRAILING_SELL_FRACTION", minimum=0.0, maximum=1.0,
         )
         eff_min_profit = _finite(
-            eff_min_profit, name="TRAILING_MIN_PROFIT_PCT", minimum=0.0
+            cfg.MIN_PROFIT_PCT if min_profit_pct is None else min_profit_pct,
+            name="TRAILING_MIN_PROFIT_PCT", minimum=0.0,
         )
         _finite(cfg.CHECK_SECONDS, name="TRAILING_CHECK_SECONDS", minimum=0.1)
         _finite(cfg.REBUY_BOUNCE_PCT, name="TRAILING_REBUY_BOUNCE_PCT", minimum=0.0)
@@ -389,12 +287,11 @@ class TrailingStop(TrailingAdapterBase):
             raise ValueError("TRAILING_REBUY_TRANCHES currently supports only the value 1")
         self._balances = []
         self._long_trend_cache = {}
-        default_enabled = self._resolve_default_enabled() if enabled is None else False
         self._init_adapter_core(
             log=log,
             enabled=enabled,
-            default_enabled=default_enabled,
-            state_file=eff_state_file,
+            default_enabled=self._resolve_default_enabled() if enabled is None else False,
+            state_file=cfg.STATE_FILE if state_file is None else state_file,
             min_notional=cfg.MIN_NOTIONAL_USD,
             rebuy_enabled=cfg.REBUY_ENABLED,
             rebuy_bounce_pct=cfg.REBUY_BOUNCE_PCT,
@@ -406,12 +303,8 @@ class TrailingStop(TrailingAdapterBase):
             min_profit_pct=eff_min_profit,
         )
         self.order_lifecycle = TrackedOrderLifecycle(
-            self.po,
-            provider_name="BINANCE",
-            venue="Binance",
-            missing_confirmations=1,
-            retry_on_lookup_error=True,
-            max_age_seconds=180,
+            self.po, provider_name="BINANCE", venue="Binance",
+            missing_confirmations=1, retry_on_lookup_error=True, max_age_seconds=180,
         )
 
     def _long_trend_up(self, symbol: str) -> bool:
@@ -420,37 +313,29 @@ class TrailingStop(TrailingAdapterBase):
         if symbol is None:
             return False
         trend_days = self._module_attr("REBUY_TREND_DAYS", 100)
-        now = time.time()
-        day = math.floor(now / 86400.0)
+        day = math.floor(time.time() / 86400.0)
         cached = self._long_trend_cache.get(symbol)
         try:
             if cached and cached[1] == day:
                 sma = cached[0]
             else:
-                klines = self.api.client.get_klines(
-                    symbol=symbol, interval="1d", limit=trend_days + 1
-                ) or []
+                klines = self.api.client.get_klines(symbol=symbol, interval="1d", limit=trend_days + 1) or []
                 closed = [
                     k for k in klines
                     if isinstance(k, (list, tuple)) and len(k) >= 7
                     and not any(isinstance(k[i], bool) for i in (0, 4, 6))
-                    and (
-                        safe_float(k[6], default=None) is not None
-                        and safe_float(k[6], default=0.0) < day * 86400000
-                    )
+                    and (safe_float(k[6], default=None) is not None and safe_float(k[6], default=0.0) < day * 86400000)
                 ]
                 window = closed[-trend_days:]
                 if len(window) != trend_days:
                     raise ValueError("insufficient completed daily history")
                 closes = []
-                for index, kline in enumerate(window):
-                    expected_open = (day - trend_days + index) * 86400000
+                for idx, kline in enumerate(window):
+                    exp_open = (day - trend_days + idx) * 86400000
                     close = safe_pos_float(kline[4], default=None)
-                    open_t = safe_float(kline[0], default=None)
-                    close_t = safe_float(kline[6], default=None)
                     if (
-                        open_t != expected_open
-                        or close_t != expected_open + 86400000 - 1
+                        safe_float(kline[0], default=None) != exp_open
+                        or safe_float(kline[6], default=None) != exp_open + 86400000 - 1
                         or close is None
                     ):
                         raise ValueError("stale, discontinuous or invalid daily history")
@@ -471,12 +356,17 @@ class TrailingStop(TrailingAdapterBase):
             return None
         matches = [
             row for row in (balances or [])
-            if isinstance(row, dict)
-            and clean_upper_scalar(row.get("asset")) == target
+            if isinstance(row, dict) and clean_upper_scalar(row.get("asset")) == target
         ]
-        if not matches or (unique and len(matches) != 1):
-            return None
-        return matches[0]
+        return None if (not matches or (unique and len(matches) != 1)) else matches[0]
+
+    def _lookup_balance_pair(self, asset: str) -> tuple[float, float | None] | None:
+        bal = self._find_balance_row(self._balances, asset)
+        if bal is None:
+            return 0.0, 0.0
+        free = safe_nonneg_float(bal.get("free", 0.0), default=None)
+        locked = safe_nonneg_float(bal.get("locked", 0.0), default=None)
+        return None if (free is None or locked is None) else (free, locked)
 
     def cost_basis(self, pair: str):
         """Use reconciled BUY/SELL inventory for new-position warm-up, when known."""
@@ -484,17 +374,16 @@ class TrailingStop(TrailingAdapterBase):
             return None
         try:
             inst_map = self._module_attr("TRAILING_INSTRUMENTS") or {}
-            spec = self._lookup_symbol_entry(inst_map, pair) or inst_map[pair]
-            asset = spec.base
-            balance = self._find_balance_row(self._balances, asset, unique=True)
-            if balance is None:
+            asset = (self._lookup_symbol_entry(inst_map, pair) or inst_map[pair]).base
+            bal = self._find_balance_row(self._balances, asset, unique=True)
+            if bal is None:
                 return None
-            free = safe_nonneg_float(balance.get("free"), default=None)
-            locked = safe_nonneg_float(balance.get("locked"), default=None)
+            free = safe_nonneg_float(bal.get("free"), default=None)
+            locked = safe_nonneg_float(bal.get("locked"), default=None)
             if free is None or locked is None:
                 return None
             return self.po.position_cost_basis(
-                pair_norm or pair, free + locked, COST_BASIS_LOOKBACK_S, provider_name=self._VENUE_SLUG
+                pair_norm or pair, free + locked, COST_BASIS_LOOKBACK_S, provider_name=self._VENUE_SLUG,
             )
         except Exception as e:  # noqa: BLE001
             return self._log_cost_basis_unavailable(pair, e, "\u2014")
@@ -519,46 +408,23 @@ class TrailingStop(TrailingAdapterBase):
             self.log(f"  ! [TRAIL] balances unavailable ({e}) \u2014 skipping the tick")
             return False
 
-    def has_valid_balance(self, asset: str) -> bool:
-        bal = self._find_balance_row(self._balances, asset)
-        if bal is None:
-            return True
-        f = safe_nonneg_float(bal.get("free", 0.0), default=None)
-        l = safe_nonneg_float(bal.get("locked", 0.0), default=None)
-        return f is not None and l is not None
-
-    def free_qty(self, asset: str) -> float:
-        bal = self._find_balance_row(self._balances, asset)
-        return safe_nonneg_float(bal.get("free"), default=0.0) if bal is not None else 0.0
-
-    def total_qty(self, asset: str) -> float | None:
-        bal = self._find_balance_row(self._balances, asset)
-        if bal is None:
-            return 0.0
-        f = safe_nonneg_float(bal.get("free", 0.0), default=None)
-        l = safe_nonneg_float(bal.get("locked", 0.0), default=None)
-        if f is None or l is None:
-            return None
-        return safe_nonneg_float(f + l, default=None)
-
     def unlock_qty(self, pair: str) -> bool:
         """Cancel open SELL orders to release locked quantity for emergency stop."""
         try:
             cancel_fn = getattr(self.api, "cancel_open_orders", None)
-            if callable(cancel_fn):
-                inst_map = self._module_attr("TRAILING_INSTRUMENTS") or {}
-                spec = self._lookup_symbol_entry(inst_map, pair)
-                asset = spec.base if spec is not None else None
-                if asset and self._balances:
-                    bal = self._find_balance_row(self._balances, asset)
-                    if bal is not None and safe_pos_float(bal.get("locked", 0.0), default=0.0) <= 0.0:
-                        return False
-                cancel_fn("SELL", pair)
-                refreshed = self.api.get_account_assets_balances()
-                if isinstance(refreshed, list) and refreshed:
-                    self._balances = refreshed
-                    return True
+            if not callable(cancel_fn):
                 return False
+            inst_map = self._module_attr("TRAILING_INSTRUMENTS") or {}
+            spec = self._lookup_symbol_entry(inst_map, pair)
+            if spec is not None and self._balances:
+                bal = self._find_balance_row(self._balances, spec.base)
+                if bal is not None and safe_pos_float(bal.get("locked", 0.0), default=0.0) <= 0.0:
+                    return False
+            cancel_fn("SELL", pair)
+            refreshed = self.api.get_account_assets_balances()
+            if isinstance(refreshed, list) and refreshed:
+                self._balances = refreshed
+                return True
         except Exception as e:  # noqa: BLE001
             self.log(f"  ! [TRAIL] failed to cancel open orders for {pair}: {e}")
         return False
@@ -567,19 +433,10 @@ class TrailingStop(TrailingAdapterBase):
         return safe_pos_float(self.api.get_current_price(pair), None)
 
     def _submit_lifecycle_order(
-        self,
-        intent,
-        persist,
-        pair,
-        side,
-        qty,
-        price,
-        kind="TRAIL",
-        bypass_guards=None,
-        market=False,
+        self, intent, persist, pair, side, qty, price, kind="TRAIL", bypass_guards=None, market=False,
     ):
         """Submit through Instrument without losing its typed refusal state."""
-        outcome_context = {}
+        outcome_context: dict[str, Any] = {}
         side_u = clean_upper_scalar(side) or ""
         if bypass_guards is None:
             bypass_guards = {"all"} if side_u == "SELL" else {"math_reference"}
@@ -588,15 +445,9 @@ class TrailingStop(TrailingAdapterBase):
         price_f = safe_pos_float(price, None)
         submit_price = price
         if side_u in {"BUY", "SELL"} and use_crossing and price_f is not None:
-            cand = compute_near_market_limit_price(
-                side_u, price_f, MONITOR_MIN_PROC / 100.0, crossing=True
-            )
-            sell_anchor = safe_pos_float(
-                intent.get("sell_price") if isinstance(intent, dict) else None, default=None
-            )
-            if side_u == "BUY" and sell_anchor is not None and price_f < sell_anchor <= cand:
-                cand = price_f
-            submit_price = cand
+            cand = compute_near_market_limit_price(side_u, price_f, MONITOR_MIN_PROC / 100.0, crossing=True)
+            sell_anchor = safe_pos_float(intent.get("sell_price") if isinstance(intent, dict) else None, default=None)
+            submit_price = price_f if (side_u == "BUY" and sell_anchor is not None and price_f < sell_anchor <= cand) else cand
 
         def submit_once():
             if side_u not in {"BUY", "SELL"}:
@@ -607,45 +458,22 @@ class TrailingStop(TrailingAdapterBase):
                 raise SubmissionRefused("invalid_price")
             coid = intent.get("client_order_id") if isinstance(intent, dict) else None
             place_kw = build_producer_place_kwargs(
-                owner="trailing_stop",
-                venue=self._VENUE_SLUG,
-                symbol=pair,
-                side=side_u,
-                qty=qty,
-                limit_price=submit_price,
-                reference_price=price_f if price_f is not None else submit_price,
-                is_market=is_market,
-                crossing_allowed=use_crossing,
-                wait_for_trend=(side_u != "SELL"),
-                force=is_market,
-                kind=kind,
+                owner="trailing_stop", venue=self._VENUE_SLUG, symbol=pair, side=side_u, qty=qty,
+                limit_price=submit_price, reference_price=price_f if price_f is not None else submit_price,
+                is_market=is_market, crossing_allowed=use_crossing, wait_for_trend=(side_u != "SELL"),
+                force=is_market, kind=kind,
                 intent_id=intent.get("intent_id") if isinstance(intent, dict) else None,
-                client_order_id=coid,
-                bypass_guards=bypass_guards,
-                outcome_context=outcome_context,
+                client_order_id=coid, bypass_guards=bypass_guards, outcome_context=outcome_context,
             )
             if coid:
                 place_kw.setdefault("client_order_id", coid)
-            response = self.po.place(pair, side_u, submit_price, qty, **place_kw)
-            return propagate_submission_refusal(response, outcome_context)
+            return propagate_submission_refusal(self.po.place(pair, side_u, submit_price, qty, **place_kw), outcome_context)
 
         return self._submit_and_clear_if_refused(intent, persist, submit_once)
 
-    def run(self):
-        mode = "\u26a0 ACTIVE (it really sells)" if self.enabled else "DRY RUN (it only logs)"
-        check_sec = safe_pos_float(self._module_attr("CHECK_SECONDS", 60.0), default=60.0) or 60.0
-        self._run_trailing_loop(
-            check_sec,
-            [
-                f"=== TRAILING STOP started \u2014 {mode} ===",
-                "    coins/thresholds: "
-                + ", ".join(f"{symbol}={trail}%" for symbol, _asset, _pair, trail in self.assets()),
-            ],
-        )
 
-
-class KrakenTrailing(StrategyExecutorTrailingAdapter):
-    """Kraken adapter delegating shared trailing lifecycle logic to ``StrategyExecutorTrailingAdapter``."""
+class KrakenTrailing(_VenueConfiguredMixin, StrategyExecutorTrailingAdapter):
+    """Kraken adapter delegating balances, unlock, and lifecycle to ``KrakenProvider``."""
 
     _VENUE_SLUG = "kraken"
     _VENUE_LABEL = "Kraken"
@@ -657,16 +485,9 @@ class KrakenTrailing(StrategyExecutorTrailingAdapter):
         env_prefix="KRAKEN_TRAILING_",
         key_by_asset=True,
         rebuy_mode_attr="REBUY_MODE_BY_ASSET",
-        has_default_trail_pct=True,
-        has_trailing_market=True,
-        has_rebuy_trend_days=False,
         notify_env_keys=("SYMBOL_LABEL", "KRAKEN_PAIR"),
         notify_default_label="CRYPTO",
     )
-
-    @classmethod
-    def venue_config(cls) -> VenueTrailingConfig:
-        return get_venue_config(cls._VENUE_SLUG)
 
     @classmethod
     def build_runtime(cls, *, log=log) -> KrakenTrailing:
@@ -699,115 +520,12 @@ class KrakenTrailing(StrategyExecutorTrailingAdapter):
             notify_fn=cfg.notify,
         )
 
-    def _balance_ex_map(self) -> dict | None:
-        if self._tick_balances is not None:
-            return self._tick_balances
-        try:
-            bx_map = self.client._private("BalanceEx")
-        except Exception as e:  # noqa: BLE001
-            self.log(f"  ! {self._LOG_TAG} BalanceEx failed ({e.__class__.__name__}: {e})")
-            return None
-        if not isinstance(bx_map, dict) or not bx_map:
-            return None
-        return bx_map
-
-    def _fetch_balances_snapshot(self) -> dict | None:
-        return self._balance_ex_map()
-
-    def _balance_ex_entries(self, asset: str) -> list[object]:
-        if isinstance(asset, bool) or not isinstance(asset, str) or not asset.strip():
-            return []
-        bx_map = self._balance_ex_map()
-        if not isinstance(bx_map, dict):
-            return []
-        from providers.kraken_provider import _kraken_balance_asset_candidates
-
-        cand_folded = {
-            c.casefold()
-            for c in _kraken_balance_asset_candidates(asset)
-            if isinstance(c, str) and c
-        }
-        if not cand_folded:
-            return []
-        return [
-            val
-            for k, val in bx_map.items()
-            if isinstance(k, str) and k.strip().casefold() in cand_folded
-        ]
-
-    def has_valid_balance(self, asset: str) -> bool:
-        if self._balance_ex_map() is None:
-            return False
-        for bx in self._balance_ex_entries(asset):
-            if not isinstance(bx, dict):
-                return False
-            bal_f = safe_nonneg_float(bx.get("balance"), default=None)
-            hold_f = safe_nonneg_float(bx.get("hold_trade", 0.0), default=None)
-            if bal_f is None or hold_f is None:
-                return False
-        return True
-
-    def free_qty(self, asset: str) -> float:
-        """Return FREE balance (total minus order holds), excluding locked orders."""
-        total_free = 0.0
-        for bx in self._balance_ex_entries(asset):
-            if not isinstance(bx, dict):
-                return 0.0
-            bal_f = safe_nonneg_float(bx.get("balance"), default=None)
-            hold_f = safe_nonneg_float(bx.get("hold_trade", 0.0), default=None)
-            if bal_f is None or hold_f is None:
-                return 0.0
-            total_free += safe_nonneg_float(bal_f - hold_f, default=0.0)
-        return total_free
-
-    def total_qty(self, asset: str) -> float | None:
-        if self._balance_ex_map() is None:
-            return None
-        total_bal = 0.0
-        for bx in self._balance_ex_entries(asset):
-            if not isinstance(bx, dict):
-                return None
-            bal_f = safe_nonneg_float(bx.get("balance", 0), default=None)
-            if bal_f is None:
-                return None
-            total_bal += bal_f
-        return total_bal
-
     def _asset_for_pair(self, pair: str) -> str:
-        resolved = super()._asset_for_pair(pair)
-        return resolved or split_kraken_pair(pair)[0]
-
-    def _open_sell_orders_for_unlock(self, pair: str) -> list[str]:
-        open_ords = self.client.open_orders() or {}
-        if not isinstance(open_ords, dict):
-            return []
-        oids: list[str] = []
-        for txid, ord_info in open_ords.items():
-            if not isinstance(ord_info, dict):
-                continue
-            raw_descr = ord_info.get("descr")
-            descr = raw_descr if isinstance(raw_descr, dict) else {}
-            ord_pair = str(descr.get("pair") or ord_info.get("pair") or "")
-            if extract_order_side(ord_info) == "SELL" and (
-                ord_pair == pair or kraken_pair_matches(pair, ord_pair)
-            ):
-                oids.append(str(txid))
-        return oids
-
-    def _cancel_open_order_for_unlock(self, pair: str, oid: str) -> bool:
-        _ = pair
-        res = self.client.cancel_order(oid)
-        if res is False or (
-            isinstance(res, dict)
-            and "count" in res
-            and safe_pos_float(res.get("count"), default=0.0) <= 0.0
-        ):
-            return False
-        return True
+        return super()._asset_for_pair(pair) or split_kraken_pair(pair)[0]
 
 
-class HyperliquidTrailing(StrategyExecutorTrailingAdapter):
-    """Hyperliquid spot adapter delegating all trailing logic to ``StrategyExecutorTrailingAdapter``."""
+class HyperliquidTrailing(_VenueConfiguredMixin, StrategyExecutorTrailingAdapter):
+    """Hyperliquid spot adapter delegating all trailing logic to ``HyperliquidProvider``."""
 
     _VENUE_SLUG = "hyperliquid"
     _VENUE_LABEL = "Hyperliquid"
@@ -819,16 +537,10 @@ class HyperliquidTrailing(StrategyExecutorTrailingAdapter):
         env_prefix="HL_TRAILING_",
         key_by_asset=True,
         rebuy_mode_attr="REBUY_MODE_BY_ASSET",
-        has_default_trail_pct=True,
-        has_trailing_market=True,
         has_rebuy_trend_days=True,
         notify_env_keys=("SYMBOL_LABEL", "HL_COIN"),
         notify_default_label="HL",
     )
-
-    @classmethod
-    def venue_config(cls) -> VenueTrailingConfig:
-        return get_venue_config(cls._VENUE_SLUG)
 
     @classmethod
     def build_runtime(cls, *, log=log) -> HyperliquidTrailing:
@@ -840,11 +552,9 @@ class HyperliquidTrailing(StrategyExecutorTrailingAdapter):
     def _default_primary_token(cls, cfg: VenueTrailingConfig) -> str:
         if cfg.TRAIL_PCT:
             return next(iter(cfg.TRAIL_PCT))
-        merged = dict(cfg._ENV_MAP)
-        merged.update(clone_process_env())
+        merged = {**cfg._ENV_MAP, **clone_process_env()}
         for env_key in ("HL_SPOT_TOKEN", "HL_COIN"):
-            raw = clean_upper_scalar(optional_env(env_key, "", env=merged))
-            if raw:
+            if raw := clean_upper_scalar(optional_env(env_key, "", env=merged)):
                 return raw
         return "HYPE"
 
@@ -865,14 +575,12 @@ class HyperliquidTrailing(StrategyExecutorTrailingAdapter):
         self.client = client
         self._explicit_provider = provider is not None
         primary_tok = self._default_primary_token(cfg)
-        if provider is not None:
-            primary_provider = provider
-        else:
+        if provider is None:
             from providers.hyperliquid_provider import HyperliquidProvider
 
-            primary_provider = HyperliquidProvider(token=primary_tok, client=client)
+            provider = HyperliquidProvider(token=primary_tok, client=client)
         self._init_executor_adapter(
-            primary_provider,
+            provider,
             log=log,
             enabled=enabled,
             state_file=cfg.STATE_FILE if state_file is None else state_file,
@@ -889,14 +597,12 @@ class HyperliquidTrailing(StrategyExecutorTrailingAdapter):
         base = canonical_base_asset(pair) or clean_upper_scalar(pair) or ""
         if not base:
             return self.executor
-        cached = self._executors_by_asset.get(base)
-        if cached is not None:
+        if (cached := self._executors_by_asset.get(base)) is not None:
             return cached
         from providers.hyperliquid_provider import HyperliquidProvider
 
         exec_api = AuditedStrategyExecutor(
-            HyperliquidProvider(token=base, client=self.client),
-            venue=self._VENUE_LABEL,
+            HyperliquidProvider(token=base, client=self.client), venue=self._VENUE_LABEL,
         )
         self._executors_by_asset[base] = exec_api
         return exec_api
@@ -913,13 +619,12 @@ def resolve_selected_venues(raw_venue: str = "all") -> list[str]:
     """Parse ``--venue`` (``all`` or comma-separated venue slugs) into validated registry keys."""
     clean = (clean_scalar_str(raw_venue) or "all").lower()
     if clean == "all":
-        return list(VENUE_ADAPTER_REGISTRY.keys())
+        return list(VENUE_ADAPTER_REGISTRY)
     selected: list[str] = []
     for token in split_csv(clean):
         norm = normalize_venue_name(token) or token.strip().lower()
         if norm not in VENUE_ADAPTER_REGISTRY:
-            supported = ", ".join(VENUE_ADAPTER_REGISTRY)
-            raise ValueError(f"Unknown trailing-stop venue {token!r} (expected 'all' or one of: {supported})")
+            raise ValueError(f"Unknown trailing-stop venue {token!r} (expected 'all' or one of: {', '.join(VENUE_ADAPTER_REGISTRY)})")
         if norm not in selected:
             selected.append(norm)
     if not selected:
@@ -961,8 +666,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(venues) == 1:
         venue = venues[0]
         single_instance(f"{venue}_trailing")
-        adapter = VENUE_ADAPTER_REGISTRY[venue].build_runtime(log=log)
-        return adapter.dispatch_cli(args)
+        return VENUE_ADAPTER_REGISTRY[venue].build_runtime(log=log).dispatch_cli(args)
 
     single_instance("trailing_stop")
     for venue in venues:
@@ -979,13 +683,9 @@ def main(argv: list[str] | None = None) -> int:
     if not adapters:
         log("  ! [TRAIL] all selected venues failed runtime initialization -- exiting")
         return 1
-    runner = MultiVenueTrailingRunner(
-        adapters,
-        log=log,
-        heartbeat_name="trailing_stop",
-        init_errors=init_errors,
-    )
-    return runner.dispatch_cli(args)
+    return MultiVenueTrailingRunner(
+        adapters, log=log, heartbeat_name="trailing_stop", init_errors=init_errors,
+    ).dispatch_cli(args)
 
 
 if __name__ == "__main__":

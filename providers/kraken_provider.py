@@ -546,7 +546,11 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
                 err_l = str(exc).lower()
                 if any(tok in err_l for tok in _KRAKEN_FALLBACK_ERR_TOKENS):
                     raise
-        res = cli.balance() if callable(bal_fn) else {}
+        res = (
+            cli.balance()
+            if callable(bal_fn)
+            else (cli._private("BalanceEx") if callable(getattr(cli, "_private", None)) else {})
+        )
         return res if isinstance(res, dict) else {}
 
     def usd_cash_breakdown(self) -> dict[str, float]:
@@ -606,7 +610,7 @@ class KrakenProvider(KrakenWsLedgerMixin, MarketDataProvider):
         """Fetch all requested and held Kraken ``(free, hold_trade)`` balances in one ``BalanceEx`` call."""
         try:
             bal = self._query_with_bot_fallback(self._available_balances_from_client)
-            if not isinstance(bal, dict):
+            if not isinstance(bal, dict) or not bal:
                 return None
             has_ex_payload = any(isinstance(v, dict) for v in bal.values())
             out: dict[str, tuple[float, Optional[float]]] = {}

@@ -4437,9 +4437,9 @@ def test_iter80_pricefetcher_refresh_and_kraken_trailing_unlock(monkeypatch, tmp
         cancelled=[],
         held=10.0,
         open_orders=lambda: {
-            "TX-FAIL": {"descr": {"type": "sell", "pair": "HYPE/USD"}},
-            "TX-ZERO": {"descr": {"type": "sell", "pair": "HYPEUSD"}},
-            "TX-OK": {"descr": {"type": "sell", "pair": "HYPE/USD"}},
+            "TX-FAIL": {"vol": "3.0", "descr": {"type": "sell", "pair": "HYPE/USD", "price": "60.0"}},
+            "TX-ZERO": {"vol": "3.0", "descr": {"type": "sell", "pair": "HYPEUSD", "price": "60.0"}},
+            "TX-OK": {"vol": "4.0", "descr": {"type": "sell", "pair": "HYPE/USD", "price": "60.0"}},
         },
     )
     cli._private = lambda method, data=None: (

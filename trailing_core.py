@@ -181,6 +181,54 @@ def add_once_status_cli_args(
     parser.add_argument("--status", action="store_true", help=status_help)
 
 
+def print_trailing_status(
+    state: object,
+    rows: list[tuple[str, object]],
+    *,
+    enabled: bool,
+    prefer_asset_label: bool = False,
+    rebuy_enabled: bool = False,
+    rebuy_bounce_pct: float = 0.0,
+) -> None:
+    """Print persisted trailing-stop peaks and thresholds in canonical format."""
+    state_map = state if isinstance(state, dict) else {}
+    if prefer_asset_label:
+        for asset, trail in rows:
+            entry = casefold_get(state_map, asset, {})
+            if not isinstance(entry, dict):
+                entry = {}
+            peak = safe_pos_float(entry.get("peak"), default=None)
+            t_f = safe_nonneg_float(trail, default=0.0)
+            rb = entry.get("rebuy") if isinstance(entry.get("rebuy"), dict) else None
+            print(
+                f"{asset}: peak={peak} trailing={trail}% "
+                + (f"sells below {peak * (1 - t_f / 100):.4f}" if peak else "(no peak yet)")
+                + (f"  | re-buy ARMED (qty {rb.get('qty')}, min {rb.get('low')})" if rb else "")
+            )
+        print(f"ENABLED={enabled}  REBUY={rebuy_enabled} (bounce {rebuy_bounce_pct}%)")
+        return
+
+    for symbol, trail in rows:
+        entry = casefold_get(state_map, symbol, {})
+        if not isinstance(entry, dict):
+            entry = {}
+        peak = safe_pos_float(entry.get("peak"), default=None)
+        tr_f = safe_nonneg_float(trail, default=0.0)
+        mode = (
+            "pending order" if entry.get("pending_order") else
+            "warming up" if "warmup_at" in entry else
+            "waiting for rebuy" if entry.get("rebuy") else
+            "tracking" if peak else "uninitialized"
+        )
+        stop = peak * (1 - tr_f / 100) if peak else None
+        print(
+            f"{symbol}: state={mode} peak={peak} trailing={trail}% threshold={stop} "
+            f"warmup_at={entry.get('warmup_at')}"
+        )
+    print("Persisted state only; this does not confirm a running bot or a fresh price.")
+    print(f"ENABLED={enabled} (a dry run if False)")
+
+
 def parse_trailing_cli_args(description: str, lock_name: str) -> argparse.Namespace:
     """Parse standard ``--once`` / ``--status`` CLI arguments and acquire the single-instance lock unless ``--status``."""
     ap = argparse.ArgumentParser(description=description)
@@ -795,11 +843,14 @@ class TrailingCore:
         if not self.a.begin_tick():
             self._last_tick_status = {"status": "skipped", "reason": "balance_unavailable"}
             return
-        if self.item_isolation:                               # Binance: isolate each coin and save when mutated
+        try:
             state = self.load()
             before = clean_json_value(state, stringify_keys=False)
             item_errors = 0
             for key, asset, pair, trail in self.a.assets():
+                if not self.item_isolation:
+                    self._process(key, asset, pair, trail, state)
+                    continue
                 try:
                     self._process(key, asset, pair, trail, state)
                 except Exception as e:  # noqa: BLE001 -- one coin must not stop the rest
@@ -809,17 +860,11 @@ class TrailingCore:
             self._last_tick_status = (
                 {"status": "degraded", "item_errors": item_errors} if item_errors else {"status": "ok"}
             )
-        else:                                                 # Kraken: one try per tick; retry errors without saving
-            try:
-                state = self.load()
-                before = clean_json_value(state, stringify_keys=False)
-                for key, asset, pair, trail in self.a.assets():
-                    self._process(key, asset, pair, trail, state)
-                self._save_if_changed(state, before)
-                self._last_tick_status = {"status": "ok"}
-            except Exception as e:  # noqa: BLE001 -- resilience: retry after a network failure
-                self._last_tick_status = {"status": "error", "error": f"{e.__class__.__name__}: {e}"}
-                self.a.log_tick_error(e)
+        except Exception as e:  # noqa: BLE001 -- resilience: retry after a network failure
+            if self.item_isolation:
+                raise
+            self._last_tick_status = {"status": "error", "error": f"{e.__class__.__name__}: {e}"}
+            self.a.log_tick_error(e)
 
 
 class TrailingAdapterBase:
@@ -908,6 +953,22 @@ class TrailingAdapterBase:
             if val is not None and (predicate is None or predicate(val)):
                 return val
         return None
+
+    def _lookup_balance_pair(self, asset: str) -> tuple[float, float | None] | None:
+        return None
+
+    def has_valid_balance(self, asset: str) -> bool:
+        return self._lookup_balance_pair(asset) is not None
+
+    def free_qty(self, asset: str) -> float:
+        pair_val = self._lookup_balance_pair(asset)
+        return pair_val[0] if pair_val is not None else 0.0
+
+    def total_qty(self, asset: str) -> float | None:
+        pair_val = self._lookup_balance_pair(asset)
+        if pair_val is None or pair_val[1] is None:
+            return None
+        return safe_nonneg_float(pair_val[0] + pair_val[1], default=None)
 
     def _module_attr(self, name: str, default=None):
         inst_cfg = self._venue_cfg
@@ -1138,7 +1199,10 @@ class TrailingAdapterBase:
         return None
 
     def log_tick_error(self, arg) -> None:
-        self.log("  ! " + f"{self._LOG_TAG} cycle error ({arg}) -- continuing")
+        if self._PREFER_ASSET_LABEL:
+            self.log(f"  ! {self._LOG_TAG} cycle failed ({arg.__class__.__name__}: {arg}) -- retrying")
+        else:
+            self.log(f"  ! {self._LOG_TAG} cycle error ({arg}) -- continuing")
 
     @staticmethod
     def _extract_order_result_status(result) -> tuple[str, str]:
@@ -1149,31 +1213,19 @@ class TrailingAdapterBase:
         return "PENDING", f"orderId={intent.get('order_id')}"
 
     def _log_sell_result(
-        self,
-        result,
-        *,
-        asset,
-        pair,
-        qty,
-        price,
-        order_price,
-        peak,
-        trail,
-        use_market: bool,
+        self, result, *, asset, pair, qty, price, order_price, peak, trail, use_market: bool,
     ) -> None:
+        status_lbl, detail = self._extract_order_result_status(result)
+        if self._PREFER_ASSET_LABEL:
+            order_desc = "MARKET" if use_market else f"@ ~{safe_float(order_price, 0.0):.4f}"
+            self.log(f"  [SELL] {self._LOG_TAG} SELL {status_lbl} {qty} {asset} {order_desc} ({detail})")
+            return
         price_f = safe_float(price, 0.0)
         peak_f = safe_float(peak, price_f)
-        status_lbl, detail = self._extract_order_result_status(result)
         if status_lbl == "REFUSED":
-            self.log(
-                f"  [STOP] {self._LOG_TAG} SELL REFUSED {pair} {qty} @ ~{price_f:.4f} "
-                f"({detail})"
-            )
+            self.log(f"  [STOP] {self._LOG_TAG} SELL REFUSED {pair} {qty} @ ~{price_f:.4f} ({detail})")
         else:
-            self.log(
-                f"  [STOP] {self._LOG_TAG} SELL PENDING {pair} {qty} @ ~{price_f:.4f} "
-                f"(peak {peak_f:.4f}, -{trail}%, {detail})"
-            )
+            self.log(f"  [STOP] {self._LOG_TAG} SELL PENDING {pair} {qty} @ ~{price_f:.4f} (peak {peak_f:.4f}, -{trail}%, {detail})")
 
     def execute_sell(self, key, asset, pair, qty, price, peak, trail, persist):
         use_market = _parse_bool_flag(getattr(self, "trailing_market", True), True)
@@ -1192,29 +1244,18 @@ class TrailingAdapterBase:
             kind="TRAIL_SELL", bypass_guards={"all"}, market=use_market,
         )
         self._log_sell_result(
-            result,
-            asset=asset,
-            pair=pair,
-            qty=qty,
-            price=price,
-            order_price=order_price,
-            peak=peak,
-            trail=trail,
-            use_market=use_market,
+            result, asset=asset, pair=pair, qty=qty, price=price,
+            order_price=order_price, peak=peak, trail=trail, use_market=use_market,
         )
         return result
 
-    def _log_rebuy_result(
-        self,
-        result,
-        *,
-        asset,
-        pair,
-        qty,
-        price_ref: float,
-        order_price,
-    ) -> None:
+    def _log_rebuy_result(self, result, *, asset, pair, qty, price_ref: float, order_price) -> None:
         status_lbl, detail = self._extract_order_result_status(result)
+        if self._PREFER_ASSET_LABEL:
+            rebuy_lbl = "RE-BUY REFUSED" if status_lbl == "REFUSED" else "REBUY PENDING"
+            suffix = " (not catching the knife)" if status_lbl == "REFUSED" else ""
+            self.log(f"  [REBUY] {self._LOG_TAG} {rebuy_lbl} {qty} {asset} @ ~{safe_float(order_price, 0.0):.4f} ({detail}){suffix}")
+            return
         self.log(f"  [REBUY] {self._LOG_TAG} RE-BUY {status_lbl} {pair} {qty} @ ~{price_ref:.4f} ({detail})")
 
     def execute_rebuy(self, key, asset, pair, qty, price, rb, persist):
@@ -1239,12 +1280,7 @@ class TrailingAdapterBase:
             kind="TRAIL_REBUY", bypass_guards=bypass_guards,
         )
         self._log_rebuy_result(
-            result,
-            asset=asset,
-            pair=pair,
-            qty=qty,
-            price_ref=price_ref,
-            order_price=order_price,
+            result, asset=asset, pair=pair, qty=qty, price_ref=price_ref, order_price=order_price,
         )
         return result
 
@@ -1253,25 +1289,46 @@ class TrailingAdapterBase:
 
     def print_status(self) -> None:
         state = self.core.load(read_only=True)
-        for s, _asset, _pair, tr in self.assets():
-            st = casefold_get(state, s, {}) if isinstance(state, dict) else {}
-            if not isinstance(st, dict):
-                st = {}
-            peak = safe_pos_float(st.get("peak"), default=None)
-            tr_f = safe_nonneg_float(tr, default=0.0)
-            mode = (
-                "pending order" if st.get("pending_order") else
-                "warming up" if "warmup_at" in st else
-                "waiting for rebuy" if st.get("rebuy") else
-                "tracking" if peak else "uninitialized"
+        trail_map = self._module_attr("TRAIL_PCT")
+        rows = (
+            list(trail_map.items())
+            if (self._PREFER_ASSET_LABEL and isinstance(trail_map, dict))
+            else [(s, tr) for s, _a, _p, tr in self.assets()]
+        )
+        print_trailing_status(
+            state,
+            rows,
+            enabled=self.enabled,
+            prefer_asset_label=self._PREFER_ASSET_LABEL,
+            rebuy_enabled=self._module_attr("REBUY_ENABLED", self.core.rebuy_enabled),
+            rebuy_bounce_pct=self._module_attr("REBUY_BOUNCE_PCT", self.core.rebuy_bounce_pct),
+        )
+
+    def run(self) -> None:
+        check_sec = safe_pos_float(self._module_attr("CHECK_SECONDS", 60.0), default=60.0) or 60.0
+        if self._PREFER_ASSET_LABEL:
+            mode = "[ACTIVE] (it really sells)" if self.enabled else "DRY RUN (it only logs)"
+            trail_map = self._module_attr("TRAIL_PCT")
+            protected = (
+                ", ".join(f"{a}={t}%" for a, t in trail_map.items())
+                if isinstance(trail_map, dict) and trail_map
+                else "(none configured)"
             )
-            stop = peak * (1 - tr_f / 100) if peak else None
-            print(
-                f"{s}: state={mode} peak={peak} trailing={tr}% threshold={stop} "
-                f"warmup_at={st.get('warmup_at')}"
-            )
-        print("Persisted state only; this does not confirm a running bot or a fresh price.")
-        print(f"ENABLED={self.enabled} (a dry run if False)")
+            rebuy_en = _parse_bool_flag(self._module_attr("REBUY_ENABLED", self.core.rebuy_enabled), False)
+            rebuy_bounce = self._module_attr("REBUY_BOUNCE_PCT", self.core.rebuy_bounce_pct)
+            banner = [
+                f"=== TRAILING STOP {self._VENUE_LABEL.upper()} started -- {mode} ===",
+                f"    protecting: {protected}  (FREE balance only)",
+                f"    re-buy: {'ON' if rebuy_en else 'off'} (bounce +{rebuy_bounce}% from trough)",
+            ]
+        else:
+            mode = "\u26a0 ACTIVE (it really sells)" if self.enabled else "DRY RUN (it only logs)"
+            banner = [
+                f"=== TRAILING STOP started \u2014 {mode} ===",
+                "    coins/thresholds: "
+                + ", ".join(f"{symbol}={trail}%" for symbol, _asset, _pair, trail in self.assets()),
+            ]
+        self._run_trailing_loop(check_sec, banner)
 
     def dispatch_cli(self, args) -> int:
         if _parse_bool_flag(getattr(args, "status", False), default=False):
@@ -1520,19 +1577,6 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
         if self._tick_balances is None:
             self.log(f"  ! {self._LOG_TAG} empty or invalid balance snapshot -- skipping the tick")
         return self._tick_balances is not None
-
-    def has_valid_balance(self, asset: str) -> bool:
-        return self._lookup_balance_pair(asset) is not None
-
-    def free_qty(self, asset: str) -> float:
-        pair_val = self._lookup_balance_pair(asset)
-        return pair_val[0] if pair_val is not None else 0.0
-
-    def total_qty(self, asset: str) -> float | None:
-        pair_val = self._lookup_balance_pair(asset)
-        if pair_val is None or pair_val[1] is None:
-            return None
-        return safe_nonneg_float(pair_val[0] + pair_val[1], default=None)
 
     def _asset_for_pair(self, pair: str) -> str:
         inst_map = self._module_attr("TRAILING_INSTRUMENTS")
@@ -1815,92 +1859,10 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
             ),
         )
 
-    def log_tick_error(self, e) -> None:
-        self.log(f"  ! {self._LOG_TAG} cycle failed ({e.__class__.__name__}: {e}) -- retrying")
-
-    def _log_sell_result(
-        self,
-        result,
-        *,
-        asset,
-        pair,
-        qty,
-        price,
-        order_price,
-        peak,
-        trail,
-        use_market: bool,
-    ) -> None:
-        order_desc = "MARKET" if use_market else f"@ ~{safe_float(order_price, 0.0):.4f}"
-        status_lbl, detail = self._extract_order_result_status(result)
-        self.log(f"  [SELL] {self._LOG_TAG} SELL {status_lbl} {qty} {asset} {order_desc} ({detail})")
-
-    def _log_rebuy_result(
-        self,
-        result,
-        *,
-        asset,
-        pair,
-        qty,
-        price_ref: float,
-        order_price,
-    ) -> None:
-        status_lbl, detail = self._extract_order_result_status(result)
-        rebuy_lbl = "RE-BUY REFUSED" if status_lbl == "REFUSED" else "REBUY PENDING"
-        suffix = " (not catching the knife)" if status_lbl == "REFUSED" else ""
-        self.log(
-            f"  [REBUY] {self._LOG_TAG} {rebuy_lbl} {qty} {asset} "
-            f"@ ~{safe_float(order_price, 0.0):.4f} ({detail}){suffix}"
-        )
-
-    def print_status(self) -> None:
-        state = self.core.load(read_only=True)
-        trail_map = self._module_attr("TRAIL_PCT")
-        rows = (
-            list(trail_map.items())
-            if isinstance(trail_map, dict)
-            else [(s, tr) for s, _a, _p, tr in self.assets()]
-        )
-        for a, t in rows:
-            e = casefold_get(state, a, {}) if isinstance(state, dict) else {}
-            if not isinstance(e, dict):
-                e = {}
-            peak = safe_pos_float(e.get("peak"), default=None)
-            t_f = safe_nonneg_float(t, default=0.0)
-            rb = e.get("rebuy") if isinstance(e.get("rebuy"), dict) else None
-            print(
-                f"{a}: peak={peak} trailing={t}% "
-                + (f"sells below {peak * (1 - t_f / 100):.4f}" if peak else "(no peak yet)")
-                + (f"  | re-buy ARMED (qty {rb.get('qty')}, min {rb.get('low')})" if rb else "")
-            )
-        rebuy_en = self._module_attr("REBUY_ENABLED", self.core.rebuy_enabled)
-        rebuy_bounce = self._module_attr("REBUY_BOUNCE_PCT", self.core.rebuy_bounce_pct)
-        print(f"ENABLED={self.enabled}  REBUY={rebuy_en} (bounce {rebuy_bounce}%)")
-
     def check_once(self) -> None:
         super().check_once()
         if self._EMIT_HEARTBEAT_LOG:
             self.log(f"  {self._LOG_TAG} heartbeat")
-
-    def run(self) -> None:
-        mode = "[ACTIVE] (it really sells)" if self.enabled else "DRY RUN (it only logs)"
-        trail_map = self._module_attr("TRAIL_PCT")
-        protected = (
-            ", ".join(f"{a}={t}%" for a, t in trail_map.items())
-            if isinstance(trail_map, dict) and trail_map
-            else "(none configured)"
-        )
-        rebuy_en = _parse_bool_flag(self._module_attr("REBUY_ENABLED", self.core.rebuy_enabled), False)
-        rebuy_bounce = self._module_attr("REBUY_BOUNCE_PCT", self.core.rebuy_bounce_pct)
-        check_sec = safe_pos_float(self._module_attr("CHECK_SECONDS", 60.0), default=60.0) or 60.0
-        self._run_trailing_loop(
-            check_sec,
-            [
-                f"=== TRAILING STOP {self._VENUE_LABEL.upper()} started -- {mode} ===",
-                f"    protecting: {protected}  (FREE balance only)",
-                f"    re-buy: {'ON' if rebuy_en else 'off'} (bounce +{rebuy_bounce}% from trough)",
-            ],
-        )
 
 
 class MultiVenueTrailingRunner:
