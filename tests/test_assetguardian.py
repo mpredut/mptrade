@@ -97,9 +97,168 @@ class AssetGuardianTest(unittest.TestCase):
                     "AG_ANCHOR_MAX_AGE_SEC",
                     "AG_ANCHOR_DECAY_PCT",
                     "AG_TIER_BAND_PCT",
+                    "AG_EPISODE_REFILL_SHARE",
+                    "AG_DEEP_TIER_MIN_PCT",
                 },
             )
 
+
+    def test_episode_refill_policy(self):
+        base_campaign = {
+            "peak_price": 200.0, "peak_ts": 1000.0, "created_at": 1000.0,
+            "initial_cash": 1000.0, "trough_price": 100.0,
+            "completed_tiers": [7.0, 10.0], "spent_quote_by_tier": {"7": 200.0, "10": 300.0},
+            "total_spent_quote": 500.0, "attempts_by_tier": {"7": 1},
+        }
+        maximum_row = {"price": 180.0, "timestamp": 2000.0}
+
+        with self.subTest(msg="test_refill_off_is_bit_identical"):
+            state = MemoryState({"version": 3, "symbols": {"TAOUSDC": {"buy": dict(base_campaign)}}})
+            campaign = dict(base_campaign)
+            with patch.object(ag, "STATE", state):
+                out = ag._episode_refill_campaign("TAOUSDC", campaign, maximum_row, 150.0, 3000.0, 0.0)
+            self.assertIs(out, campaign)
+            self.assertEqual(state.value["symbols"]["TAOUSDC"]["buy"], base_campaign)
+
+        with self.subTest(msg="test_refill_rearms_tiers_and_budget_at_share"):
+            state = MemoryState({"version": 3, "symbols": {"TAOUSDC": {"buy": dict(base_campaign)}}})
+            with patch.object(ag, "STATE", state):
+                out = ag._episode_refill_campaign("TAOUSDC", dict(base_campaign), maximum_row, 150.0, 3000.0, 0.5)
+            # retrace (150-100)/(200-100) = 0.5 >= 0.5 -> fresh episode
+            self.assertEqual(out["peak_price"], 180.0)
+            self.assertEqual(out["peak_ts"], 2000.0)
+            self.assertEqual(out["created_at"], 3000.0)
+            self.assertEqual(out["trough_price"], 150.0)
+            self.assertEqual(out["completed_tiers"], [])
+            self.assertEqual(out["spent_quote_by_tier"], {})
+            self.assertEqual(out["total_spent_quote"], 0.0)
+            self.assertEqual(out["attempts_by_tier"], {})
+            self.assertEqual(out["initial_cash"], 1000.0)
+            self.assertEqual(state.value["symbols"]["TAOUSDC"]["buy"]["completed_tiers"], [])
+
+        with self.subTest(msg="test_refill_below_share_does_not_fire"):
+            campaign = dict(base_campaign)
+            with patch.object(ag, "STATE", MemoryState()):
+                out = ag._episode_refill_campaign("TAOUSDC", campaign, maximum_row, 140.0, 3000.0, 0.5)
+            self.assertIs(out, campaign)  # retrace 0.4 < 0.5
+
+        with self.subTest(msg="test_refill_requires_bounce_above_trough"):
+            campaign = {**base_campaign, "peak_price": 100.0, "trough_price": 99.9}
+            with patch.object(ag, "STATE", MemoryState()):
+                out = ag._episode_refill_campaign(
+                    "TAOUSDC", campaign, {"price": 100.0, "timestamp": 2000.0}, 100.0, 3000.0, 0.5)
+            self.assertIs(out, campaign)  # px 100 <= trough*1.005 = 100.3995
+
+        with self.subTest(msg="test_refill_skips_pending_campaign"):
+            campaign = {**base_campaign, "pending": {"order_id": "1"}}
+            with patch.object(ag, "STATE", MemoryState()):
+                out = ag._episode_refill_campaign("TAOUSDC", campaign, maximum_row, 150.0, 3000.0, 0.5)
+            self.assertIs(out, campaign)
+
+        with self.subTest(msg="test_trough_tracking_persists_new_min"):
+            state = MemoryState({"version": 3, "symbols": {"TAOUSDC": {"buy": dict(base_campaign)}}})
+            with patch.object(ag, "STATE", state):
+                out = ag._track_buy_campaign_trough("TAOUSDC", dict(base_campaign), 90.0)
+            self.assertEqual(out["trough_price"], 90.0)
+            self.assertEqual(state.value["symbols"]["TAOUSDC"]["buy"]["trough_price"], 90.0)
+
+        with self.subTest(msg="test_trough_tracking_no_write_when_not_a_new_min"):
+            state = MemoryState({"version": 3, "symbols": {"TAOUSDC": {"buy": dict(base_campaign)}}})
+            campaign = dict(base_campaign)
+            with patch.object(ag, "STATE", state):
+                out = ag._track_buy_campaign_trough("TAOUSDC", campaign, 120.0)
+            self.assertIs(out, campaign)
+            self.assertEqual(state.value["symbols"]["TAOUSDC"]["buy"]["trough_price"], 100.0)
+
+        with self.subTest(msg="test_trough_legacy_seed_mirrors_to_cycle_cache_without_extra_save"):
+            legacy = {k: v for k, v in base_campaign.items() if k != "trough_price"}
+            state = MemoryState({"version": 3, "symbols": {"TAOUSDC": {"buy": dict(legacy)}}})
+            saves = []
+            orig_save = state.save
+
+            def counting_save(value):
+                saves.append(value)
+                return orig_save(value)
+
+            with patch.object(ag, "STATE", state), patch.object(state, "save", counting_save):
+                with ag._cycle_io_scope():
+                    loaded = ag._symbol_campaign("TAOUSDC", "buy")
+                    out = ag._track_buy_campaign_trough("TAOUSDC", loaded, 90.0)
+                    self.assertEqual(out["trough_price"], 90.0)
+                    self.assertEqual(len(saves), 0)  # no standalone per-cycle write
+                    self.assertEqual(ag._symbol_campaign("TAOUSDC", "buy")["trough_price"], 90.0)
+
+    def test_episode_refill_share_per_instrument_override(self):
+        with patch.object(ag, "_EPISODE_REFILL_SHARE_OVERRIDES", {"taousdc": 0.5}):
+            self.assertEqual(ag._episode_refill_share("TAOUSDC"), 0.5)
+            self.assertEqual(ag._episode_refill_share("taousdc"), 0.5)
+            self.assertEqual(ag._episode_refill_share("BTCUSDC"), ag.EPISODE_REFILL_SHARE)
+
+    def test_episode_refill_share_override_built_from_registry(self):
+        spec = SimpleNamespace(
+            enabled=True, symbol="TAOUSDC",
+            has_role=lambda role: role == "assetguardian",
+            param=lambda consumer, key, default=None, cast=None: (
+                0.5 if (consumer, key) == ("ag", "refill_share") else default),
+        )
+        disabled = SimpleNamespace(enabled=False, symbol="BTCUSDC",
+                                   has_role=lambda role: True,
+                                   param=lambda *a, **k: 0.9)
+        with patch.object(ag, "load_registry", return_value={"T": spec, "B": disabled}):
+            overrides = ag._build_episode_refill_share_overrides()
+        self.assertEqual(overrides, {"taousdc": 0.5})
+
+    def test_deep_tier_guard_bypass(self):
+        with self.subTest(msg="test_parser_rejects_never_exemptable_and_unknown_guards"):
+            for illegal in ("G_PROF", "GI_WHALE", "G_PROF,GI_OBOOK", "BOGUS", "G_QLIMIT1"):
+                with self.assertRaises(ValueError):
+                    ag._parse_deep_tier_bypass(illegal)
+            self.assertEqual(ag._parse_deep_tier_bypass(""), frozenset())
+            self.assertEqual(ag._parse_deep_tier_bypass("gi_obook, gllm1"), frozenset({"GI_OBOOK", "GLLM1"}))
+            self.assertEqual(
+                ag._parse_deep_tier_bypass("G_QLIMIT2,GI_FUNDING,GLLM2,GLLM3"),
+                frozenset({"G_QLIMIT2", "GI_FUNDING", "GLLM2", "GLLM3"}),
+            )
+
+        with self.subTest(msg="test_respect_guard_default_bypasses_only_qlimit1"):
+            provider = Mock()
+            provider.free_balance.return_value = 1000.0
+            with patch.object(ag.mkt, "provider_by_name", return_value=provider), \
+                 patch.object(ag.api, "get_current_price", return_value=100.0), \
+                 patch.object(ag.mkt, "place", return_value={"orderId": 7}) as place:
+                self.assertTrue(ag.buy_with_all_cash("TAOUSDC", cash_ratio=0.5, respect_guard=True))
+            self.assertEqual(place.call_args.kwargs["bypass_guards"], {"G_QLIMIT1"})
+
+        with self.subTest(msg="test_extra_bypass_unions_on_respect_guard"):
+            provider = Mock()
+            provider.free_balance.return_value = 1000.0
+            with patch.object(ag.mkt, "provider_by_name", return_value=provider), \
+                 patch.object(ag.api, "get_current_price", return_value=100.0), \
+                 patch.object(ag.mkt, "place", return_value={"orderId": 8}) as place:
+                self.assertTrue(ag.buy_with_all_cash(
+                    "TAOUSDC", cash_ratio=0.5, respect_guard=True,
+                    extra_bypass_guards={"GI_OBOOK", "GLLM1"}))
+            self.assertEqual(place.call_args.kwargs["bypass_guards"], {"G_QLIMIT1", "GI_OBOOK", "GLLM1"})
+
+        with self.subTest(msg="test_deep_tier_submit_applies_configured_bypass"):
+            campaign = {"peak_price": 242.0, "peak_ts": 2.0, "initial_cash": 1000.0, "completed_tiers": []}
+            with patch.object(ag, "STATE", MemoryState()), \
+                 patch.object(ag, "DEEP_TIER_GUARD_BYPASS", frozenset({"GI_OBOOK"})), \
+                 patch.object(ag, "DEEP_TIER_MIN_PCT", 14.0), \
+                 patch.object(ag, "buy_with_all_cash",
+                              return_value={"orderId": 710, "status": "NEW", "origQty": "1.5"}) as buy:
+                ag._submit_buy_tier("TAOUSDC", 200.0, 500.0, (14.0, 0.5), campaign)
+            self.assertEqual(buy.call_args.kwargs["extra_bypass_guards"], frozenset({"GI_OBOOK"}))
+
+        with self.subTest(msg="test_shallow_tier_submit_keeps_all_guards"):
+            campaign = {"peak_price": 242.0, "peak_ts": 2.0, "initial_cash": 1000.0, "completed_tiers": []}
+            with patch.object(ag, "STATE", MemoryState()), \
+                 patch.object(ag, "DEEP_TIER_GUARD_BYPASS", frozenset({"GI_OBOOK"})), \
+                 patch.object(ag, "DEEP_TIER_MIN_PCT", 14.0), \
+                 patch.object(ag, "buy_with_all_cash",
+                              return_value={"orderId": 711, "status": "NEW", "origQty": "1.5"}) as buy:
+                ag._submit_buy_tier("TAOUSDC", 225.0, 348.25, (7.0, 0.35), campaign)
+            self.assertEqual(buy.call_args.kwargs["extra_bypass_guards"], frozenset())
 
     def setUp(self):
         state_patch = patch.object(ag, "STATE", MemoryState())

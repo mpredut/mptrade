@@ -94,6 +94,7 @@ CANONICAL_KEY_ORDER: tuple[str, ...] = (
     "vexecutor.fall_pct",
     "vexecutor.rise_usd",
     "vexecutor.rise_pct",
+    "ag.refill_share",
 )
 CANONICAL_KEY_WIDTH: int = max(len(k) for k in CANONICAL_KEY_ORDER)
 REQUIRED_BASE_KEYS: frozenset[str] = frozenset(
@@ -132,6 +133,7 @@ _NUMERIC_STRICT_KEYS: frozenset[str] = frozenset(
         "vexecutor.fall_pct",
         "vexecutor.rise_usd",
         "vexecutor.rise_pct",
+        "ag.refill_share",
     }
 )
 _DEFAULT_USD_QUOTES = DEFAULT_USD_QUOTES
@@ -365,6 +367,9 @@ def _load_registry_cached(path=None) -> tuple[tuple[str, int, int], dict]:
                     raise ValueError(f"instruments.conf [{name}]: {vx_usd} must be > 0")
                 if not 0 < spec.number(vx_pct) < 100:
                     raise ValueError(f"instruments.conf [{name}]: {vx_pct} must be in (0, 100)")
+        if "ag.refill_share" in params:
+            if not 0.0 <= spec.number("ag.refill_share") <= 1.0:
+                raise ValueError(f"instruments.conf [{name}]: ag.refill_share must be in [0, 1]")
         result[name] = spec
     lru_dict_put(_REGISTRY_CACHE, cache_key, result, 16)
     return cache_key, result

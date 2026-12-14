@@ -252,10 +252,34 @@ which is exactly the tail they cap. A 1pp band spent ~60-80% more cash EARLIER i
 entries, more stuck lots) and missed the deeper V-bottom, so it stays off. Entry guards are unchanged: every
 tier still passes `respect_guard=True` (profit gate, cascade/whale brake, LLM vetting).
 
-Known limitation, deliberate: a second V inside one campaign finds only the deeper uncompleted tiers, because
-the first V consumes every crossed fresh tier within consecutive cycles. Re-arming per episode (vsignal-style
-retrace refill) would catch it but multiplies deployed capital in chop; the owner rejected that direction, so
-episode refill is not implemented.
+Episode refill (owner, 14 Dec 2026, config-gated OFF): `AG_EPISODE_REFILL_SHARE` (0 = off, the default)
+re-arms ALL tiers AND the per-tier budget once a campaign's decline retraces that fraction of its
+peak->trough range (`_episode_refill_campaign`), re-anchoring the peak to the rolling max and restarting the
+trough at the current price — a fresh episode inside the same unrecovered campaign. The campaign trough
+(`trough_price`) is tracked per cycle; a new minimum persists on its own, while a campaign persisted before
+this policy seeds in memory and rides the next legitimate save (no standalone per-cycle write, the I/O-dedup
+invariant). Per-instrument enablement: `ag.refill_share` in instruments.conf (validated [0,1]) overrides the
+fleet key, resolved once at load (`_episode_refill_share`). The recovery reset and the age/decay brake run
+first and are unchanged; with share 0 the behavior is bit-identical to the pre-refill ladder.
+
+Evidence (ep50/ep66 variants in the same replay harness, 150d of the four traded pairs): ep50 (0.50) added
++8.6% realized on TAO / +9.5% on ARB for +3.8%/+4.7% cash and +1-2 stuck lots, zero gain on BTC, and worse
+efficiency on HYPE (same realized, +12% cash, +4 stuck); ep66 (0.66) was ~inert. It does NOT catch the second
+V of a two-V day (50% of the whole campaign decline completes only after it), so it stays OFF fleet-wide;
+enable selectively (e.g. TAO/ARB) only by owner decision. A vsignal-leg-based refill would catch the second V
+but is unproven and multiplies capital in chop — not implemented.
+
+Deep-tier guard exemption (owner, 14 Dec 2026, config-gated): `AG_DEEP_TIER_GUARD_BYPASS` (empty = all guards
+stay, the default) lists guard IDs to bypass on BUY tiers whose threshold is >= `AG_DEEP_TIER_MIN_PCT` (14.0).
+`_submit_buy_tier` passes them as `extra_bypass_guards` to `buy_with_all_cash`, unioned with the standing
+`G_QLIMIT1` bypass; `G_PROF` (profit-only rule) and `GI_WHALE` (real taker/OI flow) can NEVER be exempted
+(`_parse_deep_tier_bypass` rejects them at load). Motivation: the Dec 1-14 Order Ledger shows guards blocked
+591 assetguardian BUY attempts, but those are retries of only 23 distinct intents and **0 were permanently
+blocked** — every blocked intent eventually submitted. Guards DELAY (TAO 11 Dec: defer_wait 05:01->06:45,
+filled 143.9 vs 142.8 first attempt, +0.8%) and DOWNSCALE (tradeall TAO 11 Dec: 1.575 requested -> 0.7875
+filled), they do not exclude deep entries. `GI_OBOOK` (resting ask walls) is spoof-able; `GI_WHALE` is not.
+Exempt a guard on deep tiers only by explicit owner decision with rationale recorded here; measure the
+counterfactual (how many blocked entries would have been profitable) before exempting `GI_OBOOK`.
 
 ### Hold Bias for `by=AI` Sales (owner, 10 Dec 2026)
 

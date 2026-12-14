@@ -56,14 +56,16 @@ from cacheprice import (
     stop_price_ws_streams,
 )
 import cachetrend as cm
-from instrument_registry import casefold_get, symbols_for
+from instrument_registry import casefold_get, load_registry, symbols_for
 
 # Load tunable parameters from the versioned, secret-free config before reading
 # environment variables below. load_dotenv does not overwrite real environment.
 from botcore import (
     _parse_bool_flag,
     clamp_float,
+    clean_upper_scalar,
     coerce_finite_float,
+    defined_env,
     exact_nonneg_int,
     extract_order_id,
     extract_order_price,
@@ -96,6 +98,7 @@ REQUIRED_CONFIG_KEYS = (
     "AG_P3B_SELL_DEFENSIVE_MAX_DISCOUNT", "AG_P3B_SELL_TRIM_MAX_DISCOUNT",
     "AG_P3B_BUY_ACCUMULATE_MAX_DISCOUNT", "AG_P3B_BUY_DEFENSIVE_MAX_PENALTY",
     "AG_ANCHOR_MAX_AGE_SEC", "AG_ANCHOR_DECAY_PCT", "AG_TIER_BAND_PCT",
+    "AG_EPISODE_REFILL_SHARE", "AG_DEEP_TIER_MIN_PCT",
 )
 
 
@@ -127,6 +130,28 @@ P3B_BUY_DEFENSIVE_MAX_PENALTY = required_float_env("AG_P3B_BUY_DEFENSIVE_MAX_PEN
 ANCHOR_MAX_AGE_SECONDS = required_float_env("AG_ANCHOR_MAX_AGE_SEC")
 ANCHOR_DECAY_PERCENT = required_float_env("AG_ANCHOR_DECAY_PCT")
 TIER_BAND_PCT = required_float_env("AG_TIER_BAND_PCT")
+# Episode refill: re-arm tiers + per-tier budget once the decline retraces this fraction of the campaign
+# peak->trough range (0 = OFF, bit-identical to the pre-refill behavior). Per-instrument: ag.refill_share.
+EPISODE_REFILL_SHARE = required_float_env("AG_EPISODE_REFILL_SHARE")
+# Deep-tier guard exemption: guards bypassed on BUY tiers with threshold >= DEEP_TIER_MIN_PCT (empty = none).
+DEEP_TIER_MIN_PCT = required_float_env("AG_DEEP_TIER_MIN_PCT")
+# G_PROF (profit-only rule) and GI_WHALE (real taker/OI flow) can never be exempted on deep tiers.
+_DEEP_TIER_BYPASS_ALLOWED = frozenset({"G_QLIMIT2", "GI_OBOOK", "GI_FUNDING", "GLLM1", "GLLM2", "GLLM3"})
+
+
+def _parse_deep_tier_bypass(raw: str) -> frozenset:
+    """Parse the comma-separated deep-tier guard exemption, rejecting never-exemptable guards."""
+    parsed = frozenset(tok for tok in (clean_upper_scalar(t) for t in raw.split(",")) if tok)
+    illegal = parsed - _DEEP_TIER_BYPASS_ALLOWED
+    if illegal:
+        raise ValueError(
+            f"AG_DEEP_TIER_GUARD_BYPASS may only exempt {sorted(_DEEP_TIER_BYPASS_ALLOWED)}; "
+            f"got {sorted(illegal)} (G_PROF and GI_WHALE are never exemptable)"
+        )
+    return parsed
+
+
+DEEP_TIER_GUARD_BYPASS = _parse_deep_tier_bypass(defined_env("AG_DEEP_TIER_GUARD_BYPASS"))
 
 
 def _progressive_tier_allocations(count, initial_allocation, *, mode="convex"):
@@ -196,6 +221,29 @@ SELL_TIERS = tuple(
 TRACKED_SYMBOLS = tuple(symbols_for(None, "assetguardian"))
 LEGACY_BUY_SYMBOL = TRACKED_SYMBOLS[0] if TRACKED_SYMBOLS else "BTCUSDC"
 ORDER_MISSING_CONFIRMATIONS = required_int_env("AG_ORDER_MISSING_CONFIRMATIONS")
+
+
+def _build_episode_refill_share_overrides() -> dict:
+    """Per-instrument ag.refill_share overrides, resolved once from the cached registry.
+
+    instruments.conf changes require a fleet restart, so a load-time map adds no per-cycle I/O.
+    """
+    out = {}
+    for spec in load_registry().values():
+        if not spec.enabled or not spec.has_role("assetguardian"):
+            continue
+        val = spec.param("ag", "refill_share", default=None, cast=float)
+        if val is not None:
+            out[spec.symbol.casefold()] = val
+    return out
+
+
+_EPISODE_REFILL_SHARE_OVERRIDES = _build_episode_refill_share_overrides()
+
+
+def _episode_refill_share(symbol: str) -> float:
+    """Episode-refill retrace fraction for ``symbol``: per-instrument override, else the fleet key."""
+    return casefold_get(_EPISODE_REFILL_SHARE_OVERRIDES, symbol, EPISODE_REFILL_SHARE)
 
 
 class AssetGuardianState:
@@ -283,6 +331,7 @@ for _ag_val, _ag_name in (
     (PORTFOLIO_ASSET_MIN_GROWTH_PERCENT, "AG_PORTFOLIO_ASSET_MIN_GROWTH_PCT"),
     (RTRADE_BLOCK_CANCEL_SECONDS, "AG_RTRADE_BLOCK_CANCEL_SEC"),
     (P3B_MAX_AGE_SECONDS, "AG_P3B_MAX_AGE_SEC"),
+    (DEEP_TIER_MIN_PCT, "AG_DEEP_TIER_MIN_PCT"),
 ):
     if _ag_val <= 0:
         raise ValueError(f"{_ag_name} must be finite and > 0")
@@ -290,9 +339,12 @@ for _ag_val, _ag_name in (
     (ANCHOR_MAX_AGE_SECONDS, "AG_ANCHOR_MAX_AGE_SEC"),
     (ANCHOR_DECAY_PERCENT, "AG_ANCHOR_DECAY_PCT"),
     (TIER_BAND_PCT, "AG_TIER_BAND_PCT"),
+    (EPISODE_REFILL_SHARE, "AG_EPISODE_REFILL_SHARE"),
 ):
     if _ag_val < 0:
         raise ValueError(f"{_ag_name} must be finite and >= 0 (0 disables the policy)")
+if EPISODE_REFILL_SHARE > 1.0:
+    raise ValueError("AG_EPISODE_REFILL_SHARE must be in [0, 1] (0 disables the episode refill)")
 for _ag_val, _ag_hi, _ag_name in (
     (PORTFOLIO_SELL_ALLOCATION, 1.0, "AG_PORTFOLIO_SELL_ALLOCATION"),
     (PORTFOLIO_SELL_MAX_DISCOUNT, 0.50, "AG_PORTFOLIO_SELL_MAX_DISCOUNT"),
@@ -1016,7 +1068,7 @@ def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold, *, w
 
 def buy_with_all_cash(
     buy_symbol, cash_ratio=BUY_USE_CASH_RATIO, cash_amount=None,
-    client_order_id=None, respect_guard=False, wait_for_trend=True,
+    client_order_id=None, respect_guard=False, wait_for_trend=True, extra_bypass_guards=(),
 ):
     _LAST_SUBMIT_OUTCOME.clear()
     try:
@@ -1041,11 +1093,12 @@ def buy_with_all_cash(
     if requested_cash is None:
         return _refuse_submit("invalid_requested_cash", False, " Invalid requested cash amount for buy.")
     cash_to_use = min(requested_cash, free_cash * BUY_USE_CASH_RATIO)
-    bypass_guards = (
-        {"G_QLIMIT1"}
-        if _parse_bool_flag(respect_guard, default=False)
-        else {"G_PROF", "G_QLIMIT1", "G_QLIMIT2", "GI_OBOOK", "GI_WHALE", "GI_FUNDING", "GLLM1", "GLLM2", "GLLM3"}
-    )
+    if _parse_bool_flag(respect_guard, default=False):
+        # Deep-tier exemption (config-gated, default empty): G_QLIMIT1 plus the owner-approved guards.
+        # extra_bypass_guards is the validated DEEP_TIER_GUARD_BYPASS set (never G_PROF / GI_WHALE).
+        bypass_guards = {"G_QLIMIT1"} | set(extra_bypass_guards)
+    else:
+        bypass_guards = {"G_PROF", "G_QLIMIT1", "G_QLIMIT2", "GI_OBOOK", "GI_WHALE", "GI_FUNDING", "GLLM1", "GLLM2", "GLLM3"}
     return _prepare_and_place_ag_order(
         pname, provider, buy_symbol, "BUY", current_price, lambda px: cash_to_use / px,
         wait_for_trend=bool(wait_for_trend), bypass_guards=bypass_guards, client_order_id=client_order_id,
@@ -1350,6 +1403,73 @@ def _rearm_campaign_anchor(symbol, campaign, maximum_row, now_ts):
         "peak_price": window_peak,
         "peak_ts": maximum_row.get("timestamp"),
         "created_at": now_ts,
+    }
+    _save_symbol_campaign(symbol, "buy", campaign)
+    return campaign
+
+
+def _track_buy_campaign_trough(symbol, campaign, current_price):
+    """Track the campaign's deepest price so the episode-refill retrace can be measured.
+
+    An established campaign persists a new minimum on its own (event-driven functional state). A campaign
+    persisted before trough tracking has no trough_price: it is seeded in memory and mirrored into the
+    cycle-cached state root so the next legitimate campaign save persists it, adding no standalone per-cycle
+    write (the I/O-dedup invariant, mirroring the created_at age-brake migration). Pending campaigns are
+    left untouched.
+    """
+    if not campaign or _has_pending_campaign(campaign):
+        return campaign
+    px = _finite_float(current_price, positive=True)
+    if px is None:
+        return campaign
+    stored = _finite_float(campaign.get("trough_price"), positive=True)
+    if stored is not None and px >= stored:
+        return campaign
+    campaign = {**campaign, "trough_price": px}
+    if stored is None:
+        cycle = getattr(_CYCLE_SCOPE, "cache", None)
+        if cycle is not None and cycle.get("state_id") == id(STATE) and isinstance(cycle.get("state_root"), dict):
+            row = casefold_get(cycle["state_root"].get("symbols", {}), symbol, {})
+            if isinstance(row, dict) and isinstance(row.get("buy"), dict):
+                row["buy"]["trough_price"] = px
+        return campaign
+    _save_symbol_campaign(symbol, "buy", campaign)
+    return campaign
+
+
+def _episode_refill_campaign(symbol, campaign, maximum_row, current_price, now_ts, share):
+    """Re-arm ALL tiers + per-tier budget once the decline retraces ``share`` of peak->trough (0 = off).
+
+    A fresh episode inside the same unrecovered campaign: the peak re-anchors to the rolling max,
+    completed tiers and spent budget clear, and the trough restarts at the current price. Mirrors the
+    ep50/ep66 replay harness; the recovery reset and the age/decay brake run first and are unchanged.
+    """
+    if share <= 0 or not campaign or _has_pending_campaign(campaign):
+        return campaign
+    peak = _finite_float(campaign.get("peak_price"), positive=True)
+    trough = _finite_float(campaign.get("trough_price"), positive=True)
+    px = _finite_float(current_price, positive=True)
+    window_peak = _finite_float(maximum_row.get("price"), positive=True)
+    if peak is None or trough is None or px is None or window_peak is None:
+        return campaign
+    if peak <= trough or px <= trough * 1.005:
+        return campaign
+    if (px - trough) / (peak - trough) < share:
+        return campaign
+    print(
+        f"[{symbol}] BUY campaign episode refill ({share:.0%} retrace of peak {peak:.8f} -> trough "
+        f"{trough:.8f}): tiers + budget re-armed, peak re-anchored to {window_peak:.8f}."
+    )
+    campaign = {
+        **campaign,
+        "peak_price": window_peak,
+        "peak_ts": maximum_row.get("timestamp"),
+        "created_at": now_ts,
+        "trough_price": px,
+        "completed_tiers": [],
+        "spent_quote_by_tier": {},
+        "total_spent_quote": 0.0,
+        "attempts_by_tier": {},
     }
     _save_symbol_campaign(symbol, "buy", campaign)
     return campaign
@@ -2128,13 +2248,15 @@ def _submit_buy_tier(symbol, current_price, cash_amount, tier, state, *, wait_fo
     px_f = _finite_float(current_price, positive=True)
     if cash_f is None or px_f is None:
         return False
+    # Deep-tier guard exemption applies only to tiers at/above the configured drawdown depth.
+    deep_bypass = DEEP_TIER_GUARD_BYPASS if threshold >= DEEP_TIER_MIN_PCT else frozenset()
     return _submit_campaign_tier(
         symbol, "buy", state, threshold, cash_f / px_f, current_price,
         {"threshold": threshold, "allocation": allocation, "requested_cash": cash_amount},
         lambda client_order_id: buy_with_all_cash(
             buy_symbol=symbol, cash_amount=cash_amount,
             client_order_id=client_order_id, respect_guard=True,
-            wait_for_trend=wait_for_trend,
+            wait_for_trend=wait_for_trend, extra_bypass_guards=deep_bypass,
         ),
     )
 
@@ -2348,6 +2470,10 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
             return False
 
     existing_buy_campaign = _rearm_campaign_anchor(symbol, existing_buy_campaign, maximum_row, eval_now_ts)
+    existing_buy_campaign = _track_buy_campaign_trough(symbol, existing_buy_campaign, current_price)
+    existing_buy_campaign = _episode_refill_campaign(
+        symbol, existing_buy_campaign, maximum_row, current_price, eval_now_ts, _episode_refill_share(symbol)
+    )
     anchor_price = (
         _finite_float(existing_buy_campaign.get("peak_price"), positive=True)
         if existing_buy_campaign else None

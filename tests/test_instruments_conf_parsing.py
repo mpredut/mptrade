@@ -116,6 +116,27 @@ market_hours = 24x7
         self.assertEqual(instrument.isolation, "own_ledger")
 
 
+    def test_ag_refill_share_override_parses_and_validates(self):
+        registry._REGISTRY_CACHE.clear()
+        path = self._write(section(**{"role.assetguardian": "yes", "ag.refill_share": "0.5"}))
+        spec = registry.load_registry(path)["BINANCE_TEST"]
+        self.assertEqual(spec.param("ag", "refill_share", None, float), 0.5)
+        for bad in ("1.5", "-0.1"):
+            with self.subTest(value=bad):
+                registry._REGISTRY_CACHE.clear()
+                path = self._write(section(**{"role.assetguardian": "yes", "ag.refill_share": bad}))
+                with self.assertRaisesRegex(ValueError, "ag.refill_share"):
+                    registry.load_registry(path)
+        registry._REGISTRY_CACHE.clear()
+
+    def test_ag_refill_share_absent_defaults_to_none(self):
+        registry._REGISTRY_CACHE.clear()
+        path = self._write(section(**{"role.assetguardian": "yes"}))
+        spec = registry.load_registry(path)["BINANCE_TEST"]
+        self.assertIsNone(spec.param("ag", "refill_share", None, float))
+        registry._REGISTRY_CACHE.clear()
+
+
 class TestCurrentRegistry(unittest.TestCase):
     def test_all_enabled_mt_instruments_parse_numeric_params(self):
         instruments = load_instruments()
