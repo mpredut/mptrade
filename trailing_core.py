@@ -861,9 +861,9 @@ class TrailingCore:
                 {"status": "degraded", "item_errors": item_errors} if item_errors else {"status": "ok"}
             )
         except Exception as e:  # noqa: BLE001 -- resilience: retry after a network failure
+            self._last_tick_status = {"status": "error", "error": f"{e.__class__.__name__}: {e}"}
             if self.item_isolation:
                 raise
-            self._last_tick_status = {"status": "error", "error": f"{e.__class__.__name__}: {e}"}
             self.a.log_tick_error(e)
 
 
@@ -1796,7 +1796,7 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
         if side_u == "BUY" and price_f is not None and price_f > 0.0:
             free_fn = getattr(exec_api, "free_balance", None)
             if callable(free_fn):
-                _, quote_asset = split_symbol_assets(pair)
+                quote_asset = self._quote_for_symbol(pair=pair)
                 if quote_asset:
                     try:
                         raw_q_bal = free_fn(quote_asset)

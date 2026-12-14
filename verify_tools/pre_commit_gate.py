@@ -420,6 +420,13 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
                 violations.append(f"{caps.code_dir}/{legacy_name}: legacy venue config must not exist")
         for split_cfg in sorted(vdir.glob("config.*.env*")):
             violations.append(f"{caps.code_dir}/{split_cfg.name}: legacy split venue config must not exist")
+        if caps.trailing_config_filename:
+            root_mod_path = root / f"{Path(caps.trailing_config_filename).stem}.py"
+            dup_mod_path = vdir / f"{Path(caps.trailing_config_filename).stem}.py"
+            if dup_mod_path.exists():
+                violations.append(
+                    f"{caps.code_dir}/{dup_mod_path.name}: legacy per-venue trailing module must stay unified in {root_mod_path.name}"
+                )
         if rel_paths is None:
             if caps.bot_config_filename:
                 cfg_path = vdir / caps.bot_config_filename
@@ -436,7 +443,6 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
             if caps.trailing_config_filename:
                 cfg_path = vdir / caps.trailing_config_filename
                 root_mod_path = root / f"{Path(caps.trailing_config_filename).stem}.py"
-                dup_mod_path = vdir / f"{Path(caps.trailing_config_filename).stem}.py"
                 if not cfg_path.is_file():
                     violations.append(
                         f"{caps.code_dir}/{caps.trailing_config_filename}: missing trailing config for {venue}"
@@ -444,10 +450,6 @@ def audit_static_config_policy(root: Path = _ROOT, rel_paths: Sequence[str] | No
                 elif not root_mod_path.is_file():
                     violations.append(
                         f"{caps.code_dir}/{caps.trailing_config_filename}: missing unified module {root_mod_path.name}"
-                    )
-                if dup_mod_path.exists():
-                    violations.append(
-                        f"{caps.code_dir}/{dup_mod_path.name}: legacy per-venue trailing module must stay unified in {root_mod_path.name}"
                     )
 
     return violations

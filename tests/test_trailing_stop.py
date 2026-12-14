@@ -1395,4 +1395,52 @@ def test_trailing_tick_step_warmup_crash_breaker_and_trend_deferral():
     assert act == "sell" and ds is None
 
 
+def test_binance_trailing_corrupt_locked_duplicate_rows_trend_days_and_check_once_error_status(tmp_path):
+    """Fail closed on duplicate balance rows, invalid trend_days, corrupt locked in unlock_qty, and load errors."""
+    import pytest
+
+    sf = str(tmp_path / "bin_cycle4.json")
+    cancelled: list[tuple[str, str]] = []
+    api = SimpleNamespace(
+        get_account_assets_balances=lambda: [
+            {"asset": "BTC", "free": "0.0", "locked": "0.0"},
+            {"asset": "BTC", "free": "0.5", "locked": "0.0"},
+        ],
+        get_current_price=lambda _pair: 100.0,
+        cancel_open_orders=lambda side, pair: cancelled.append((side, pair)),
+        client=SimpleNamespace(get_klines=lambda **_kw: (_ for _ in ()).throw(AssertionError("must not fetch klines"))),
+    )
+    ts = TrailingStop(api, MagicMock(), SimpleNamespace(symbols=["BTCUSDC"]), log=lambda _m: None, enabled=False, state_file=sf)
+    ts.begin_tick()
+
+    # Duplicate rows for BTC must fail closed (never silently pick row 0 and mark flat)
+    assert ts.has_valid_balance("BTC") is False
+    assert ts.total_qty("BTC") is None
+    assert ts.free_qty("BTC") == 0.0
+    # Duplicate rows must not short-circuit emergency unlock
+    assert ts.unlock_qty("BTCUSDC") is True
+    assert cancelled == [("SELL", "BTCUSDC")]
+
+    # Corrupt locked value must not skip emergency cancel_open_orders
+    cancelled.clear()
+    ts._balances = [{"asset": "BTC", "free": "0.1", "locked": "NaN"}]
+    api.get_account_assets_balances = lambda: [{"asset": "BTC", "free": "0.6", "locked": "0.0"}]
+    assert ts.unlock_qty("BTCUSDC") is True
+    assert cancelled == [("SELL", "BTCUSDC")]
+
+    # Invalid / boolean REBUY_TREND_DAYS fails closed without calling get_klines
+    for bad_days in (0, -5, True, 1000, "bad"):
+        with patch.object(ts._venue_cfg, "REBUY_TREND_DAYS", bad_days):
+            assert ts._long_trend_up("BTCUSDC") is False
+
+    # item_isolation=True updates _last_tick_status before re-raising on state load error
+    api.get_account_assets_balances = lambda: [{"asset": "BTC", "free": "1.0", "locked": "0.0"}]
+    with patch.object(ts.core, "load", side_effect=OSError("disk_read_failed")):
+        with pytest.raises(OSError, match="disk_read_failed"):
+            ts.check_once()
+    assert ts.core._last_tick_status["status"] == "error"
+    assert "disk_read_failed" in ts.core._last_tick_status["error"]
+
+
+
 

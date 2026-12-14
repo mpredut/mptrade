@@ -36,6 +36,7 @@ from botcore import (
     safe_float,
     safe_nonneg_float,
     safe_pos_float,
+    safe_pos_int,
     single_instance,
     split_csv,
 )
@@ -151,6 +152,10 @@ def load_venue_trailing_config(spec: VenueTrailingSpec, *, root_dir: str = _ROOT
         env=eff_env,
     )
     state_file = resolve_venue_trailing_state_path(spec.venue, resolve_subdir=spec.resolve_state_subdir)
+    notify_default = next(
+        (val for key in spec.notify_env_keys if (val := clean_scalar_str(eff_env.get(key)))),
+        spec.notify_default_label,
+    )
     values: dict[str, Any] = {
         "VENUE": spec.venue,
         "_ENV_MAP": file_env,
@@ -178,7 +183,7 @@ def load_venue_trailing_config(spec: VenueTrailingSpec, *, root_dir: str = _ROOT
         "SELL_FRACTION": required_float_env(f"{p}SELL_FRACTION", eff_env) if spec.has_sell_fraction else 1.0,
         "REBUY_TRANCHES": required_int_env(f"{p}REBUY_TRANCHES", eff_env) if spec.has_rebuy_tranches else 1,
         "REBUY_TREND_DAYS": trend_days,
-        "notify": bind_notify(spec.notify_env_keys, spec.notify_default_label) if spec.notify_env_keys else None,
+        "notify": bind_notify(spec.notify_env_keys, notify_default) if spec.notify_env_keys else None,
     }
     if spec.use_cache_trend_file:
         values["CACHE_TREND"] = cache_path(CACHE_SHORT_TREND_FILENAME)
@@ -310,9 +315,9 @@ class TrailingStop(_VenueConfiguredMixin, TrailingAdapterBase):
     def _long_trend_up(self, symbol: str) -> bool:
         """Compare a fresh price with a complete, contiguous closed-day SMA."""
         symbol = clean_upper_scalar(symbol)
-        if symbol is None:
+        trend_days = safe_pos_int(self._module_attr("REBUY_TREND_DAYS", 100), default=0) or 0
+        if symbol is None or not (1 <= trend_days < 1000):
             return False
-        trend_days = self._module_attr("REBUY_TREND_DAYS", 100)
         day = math.floor(time.time() / 86400.0)
         cached = self._long_trend_cache.get(symbol)
         try:
@@ -351,19 +356,26 @@ class TrailingStop(_VenueConfiguredMixin, TrailingAdapterBase):
             return False
 
     @staticmethod
-    def _find_balance_row(balances: list | None, asset: str, *, unique: bool = False) -> dict | None:
+    def _matching_balance_rows(balances: list | None, asset: str) -> list[dict] | None:
         if (target := clean_upper_scalar(asset)) is None:
             return None
-        matches = [
+        return [
             row for row in (balances or [])
             if isinstance(row, dict) and clean_upper_scalar(row.get("asset")) == target
         ]
+
+    @classmethod
+    def _find_balance_row(cls, balances: list | None, asset: str, *, unique: bool = False) -> dict | None:
+        matches = cls._matching_balance_rows(balances, asset)
         return None if (not matches or (unique and len(matches) != 1)) else matches[0]
 
     def _lookup_balance_pair(self, asset: str) -> tuple[float, float | None] | None:
-        bal = self._find_balance_row(self._balances, asset)
-        if bal is None:
+        matches = self._matching_balance_rows(self._balances, asset)
+        if matches is None or len(matches) > 1:
+            return None
+        if not matches:
             return 0.0, 0.0
+        bal = matches[0]
         free = safe_nonneg_float(bal.get("free", 0.0), default=None)
         locked = safe_nonneg_float(bal.get("locked", 0.0), default=None)
         return None if (free is None or locked is None) else (free, locked)
@@ -417,8 +429,8 @@ class TrailingStop(_VenueConfiguredMixin, TrailingAdapterBase):
             inst_map = self._module_attr("TRAILING_INSTRUMENTS") or {}
             spec = self._lookup_symbol_entry(inst_map, pair)
             if spec is not None and self._balances:
-                bal = self._find_balance_row(self._balances, spec.base)
-                if bal is not None and safe_pos_float(bal.get("locked", 0.0), default=0.0) <= 0.0:
+                bal = self._find_balance_row(self._balances, spec.base, unique=True)
+                if bal is not None and safe_nonneg_float(bal.get("locked", 0.0), default=None) == 0.0:
                     return False
             cancel_fn("SELL", pair)
             refreshed = self.api.get_account_assets_balances()

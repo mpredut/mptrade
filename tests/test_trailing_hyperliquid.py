@@ -564,3 +564,49 @@ def test_unified_trailing_status_casefold_and_multi_venue_init_fault_isolation(
     assert agg_err["venues"]["binance"] == {"status": "ok"}
     assert agg_err["venues"]["kraken"]["status"] == "error"
     assert runner_err._configured_symbols() == ["BTCUSDC"]
+
+
+def test_isolated_venue_notify_labels_unsplittable_rebuy_quote_and_staged_duplicate_gate(
+    tmp_path: Path, monkeypatch
+):
+    """Isolated configs bind venue notify labels, rebuy clamping tolerates unsplittable pairs, and pre-commit blocks duplicate trailing modules."""
+    import notify_engine.ntfyapi as ntfyapi
+    from verify_tools.pre_commit_gate import audit_static_config_policy
+
+    # 1. Isolated venue notify binds venue-specific SYMBOL_LABEL without polluting os.environ
+    for k in ("SYMBOL_LABEL", "KRAKEN_PAIR", "HL_COIN"):
+        monkeypatch.delenv(k, raising=False)
+    seen_notify: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        ntfyapi,
+        "notify",
+        lambda title, body, source, symbol, **_kw: seen_notify.append((source, symbol)),
+    )
+    kr_cfg = ts_root_mod.load_venue_trailing_config(ts_root_mod.KrakenTrailing._TRAILING_SPEC)
+    hl_cfg = ts_root_mod.load_venue_trailing_config(ts_root_mod.HyperliquidTrailing._TRAILING_SPEC)
+    kr_cfg.notify("t", "b", "kraken-trail", price=1.0, desktop=False)
+    hl_cfg.notify("t", "b", "hyperliquid-trail", price=1.0, desktop=False)
+    assert seen_notify == [("kraken-trail", "Kraken"), ("hyperliquid-trail", "Hyperliquid HYPE")]
+
+    # 2. Unsplittable pair (e.g. Hyperliquid spot index "@107") resolves quote asset via _quote_for_symbol without TypeError
+    fake_prov = FakeHLProvider(price=20.0)
+    fake_prov.free_balance = lambda q: 25.0 if str(q).upper() == "USDC" else 0.0
+    ts_hl = ts_root_mod.HyperliquidTrailing(
+        provider=fake_prov, log=lambda _m: None, enabled=True, state_file=str(tmp_path / "hl_rebuy.json"),
+    )
+    intent = ts_hl._order_intent("REBUY", "HYPE", "HYPE", "@107", 2.0, 20.0, anchor=19.0, sell_price=22.0)
+    res = ts_hl._submit_lifecycle_order(
+        intent, lambda _p: None, "@107", "BUY", 2.0, 20.0, kind="TRAIL_REBUY", bypass_guards={"all"},
+    )
+    assert res.outcome == "active"
+    assert len(fake_prov.orders) == 1
+    assert fake_prov.orders[0]["symbol"] == "@107" and fake_prov.orders[0]["side"] == "buy"
+    assert fake_prov.orders[0]["qty"] == round((25.0 * 0.996) / 20.0, 2)  # clamped to free USDC * 0.996 / 20.0
+
+    # 3. Staged pre-commit check catches re-introduced legacy per-venue trailing_stop.py
+    fake_root = tmp_path / "repo"
+    (fake_root / "binance_api").mkdir(parents=True)
+    (fake_root / "binance_api" / "trailing_stop.py").write_text("# duplicate\n", encoding="utf-8")
+    violations = audit_static_config_policy(fake_root, rel_paths=["binance_api/trailing_stop.py"])
+    assert any("binance_api/trailing_stop.py" in v for v in violations)
+
