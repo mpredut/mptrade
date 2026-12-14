@@ -867,22 +867,51 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         # The book is clipped to what the wallet holds: lots that left the account some other way (a transfer, a
         # fee paid in the asset) are dropped oldest first, so the newest lots are the ones still judged.
         clipped = lambda held: [
-            (round(qty, 4), px) for qty, px, _, _ in order_guard.open_lots(buys, sells, "SELL", 1.15, held)
+            (round(qty, 4), px) for qty, px, _, _ in order_guard.open_lots(buys, sells, "SELL", 1.15, (held, 0.0))
         ]
         self.assertEqual(clipped(3.0), [(0.6344, 147.3), (2.3656, 153.9)])
         self.assertEqual(clipped(0.2), [(0.2, 147.3)])
         self.assertEqual(len(clipped(99.0)), 4)
         self.assertEqual(clipped(0.0), [])
-        self.assertEqual(order_guard.held_base_qty(provider, "TAOUSDC"), 10000.0)  # free, the venue reports no lock
+        # An isolated owner keeps its own book: what rtrade bought and has not sold is in the wallet and not in
+        # these lots, so the wallet is counted without it. Left in, it lets as much of the gone lots back.
+        rt_buy = {**buys[-1], "price": 150.6, "quantity": 1.6404, "clientOrderId": "RT_rtrade-TAOUSDC_0_MXGJQ22M0V"}
+        rt_buy.pop("owner", None)
+        rt_sell = {**rt_buy, "side": "SELL", "price": 151.4, "timestamp": rt_buy["timestamp"] + 1000.0}
+        others = lambda held, rt_sells=(): [
+            (round(qty, 4), px)
+            for qty, px, _, _ in order_guard.open_lots(
+                [*buys, rt_buy], [*sells, *rt_sells], "SELL", 1.15, held, oic.ISOLATED_FILL_OWNERS
+            )
+        ]
+        self.assertEqual(others((3.0, 1.6404)), clipped(3.0))  # rtrade holds its lot, locked in its exit order
+        self.assertEqual(others((2.0, 2.6404)), clipped(3.0))  # beside 1.0 the others have resting
+        self.assertEqual(others((3.0, 0.0), [rt_sell]), clipped(3.0))  # rtrade sold it: nothing to take off
+        self.assertEqual(others((3.0, 0.0), [rt_sell, rt_sell]), clipped(3.0))  # never a negative inventory
+        # Its exit filled and the wallet shows it before the history does: the free part stays in the book.
+        self.assertEqual(others((3.0, 0.0)), clipped(3.0))
+        self.assertEqual(round(sum(qty for qty, _ in clipped(3.0 + 1.6404)), 4), 4.6404)
+        self.assertEqual(order_guard.held_base_qty(provider, "TAOUSDC"), (10000.0, 0.0))  # the venue reports no lock
         self.assertIsNone(order_guard.held_base_qty(provider, "NOSUCHUSDC"))
         with patch.object(provider, "free_and_locked_balance", return_value=(0.19, 0.31)):
-            self.assertAlmostEqual(order_guard.held_base_qty(provider, "TAOUSDC"), 0.5)
+            self.assertEqual(order_guard.held_base_qty(provider, "TAOUSDC"), (0.19, 0.31))
             with patch.object(order_guard, "_MARGINS", _margins(tradeall_sell_reference="lots")):
                 small = order_guard.evaluate_math_profit_reference(
                     provider, "TAOUSDC", "SELL", 149.1, 1.15, module="tradeall", qty=0.5
                 )
                 self.assertTrue(small.allowed)  # 0.5 TAO in the wallet: the newest lot, bought at 147.3
                 self.assertIsNone(small.qty_cap)
+        # The gate takes rtrade's open buy off the wallet: 0.5 TAO of the others plus 1.6404 locked in its exit
+        # is the same book, so no older lot comes back to cap or refuse the sale.
+        rt_provider = _OrdersProvider(orders_by_side={"BUY": [*buys, rt_buy], "SELL": sells})
+        with patch.object(rt_provider, "free_and_locked_balance", return_value=(0.5, 1.6404)), patch.object(
+            order_guard, "_MARGINS", _margins(tradeall_sell_reference="lots")
+        ):
+            beside_rtrade = order_guard.evaluate_math_profit_reference(
+                rt_provider, "TAOUSDC", "SELL", 149.1, 1.15, module="tradeall", qty=1.0
+            )
+            self.assertTrue(beside_rtrade.allowed)
+            self.assertIsNone(beside_rtrade.qty_cap)
         with patch.object(provider, "free_and_locked_balance", return_value=None):
             self.assertIsNone(order_guard.held_base_qty(provider, "TAOUSDC"))  # unreadable: the book stays whole
 

@@ -196,8 +196,9 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
 - **Who sells at a loss (lot ownership, 10 Dec 2026).** One rule for every seller: a sale closes only lots it is
   in profit against. `order_guard.open_lots` keeps the lot book of a symbol (the buys of the profit window, each
   with its owner; a sale closes the lots it cleared the margin against, cheapest first, then its owner's own
-  lots, then the rest; a SELL book larger than the wallet, free plus locked, loses its oldest lots:
-  `held_base_qty`) and `lot_reference` judges an order against the lots it would close: the `lots` profit
+  lots, then the rest; a SELL book larger than the wallet, free plus locked and less what the isolated
+  owners bought and still hold in their exit orders, loses its oldest lots: `held_base_qty`) and
+  `lot_reference` judges an order against the lots it would close: the `lots` profit
   reference mode cuts a SELL to the quantity in profit (`ProfitRefVerdict.qty_cap`, applied by `Instrument.place`
   through the late scale and by the AI gateway as a notional clamp). The exceptions are loss exits of a lot's own
   buyer: VExecutor's exit, rtrade's time limit, and the by=AI stop-loss, which closes only open lots the AI

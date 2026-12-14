@@ -623,16 +623,19 @@ def active_cycle_window_ref(opp_orders, same_orders=None, order_type="SELL", *, 
     return _aggregate_reference_prices(active_lots, active_opp, side, mode, order_qty)
 
 
-def held_base_qty(provider, symbol: str) -> Optional[float]:
-    """What the venue wallet holds of ``symbol``'s base asset, free plus locked in resting orders; None when the
-    venue cannot tell. ``open_lots`` clips the lot book to it."""
+def held_base_qty(provider, symbol: str) -> Optional[tuple]:
+    """``(free, locked in resting orders)`` of ``symbol``'s base asset in the venue wallet; None when the venue
+    cannot tell. ``open_lots`` clips the lot book to it."""
     spec = provider.resolve_venue_instrument_spec(provider.name, symbol)
     pair = provider.free_and_locked_balance(spec.base) if spec is not None else None
     free = safe_nonneg_float(pair[0], default=None) if pair is not None else None
-    return None if free is None else free + (safe_nonneg_float(pair[1], default=None) or 0.0)
+    return None if free is None else (free, safe_nonneg_float(pair[1], default=None) or 0.0)
 
 
-def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float, held_qty: Optional[float] = None) -> list:
+def open_lots(
+    opp_orders, same_orders, order_type: str, margin_pct: float, held: Optional[tuple] = None,
+    isolated_owners=frozenset(),
+) -> list:
     """Opposite-side fills still open for an order of ``order_type``, as ``[qty, price, owner, fill]`` lots, the
     most favourable first (for a SELL the cheapest buys).
 
@@ -641,10 +644,15 @@ def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float, held_
     A lot therefore stays open until a sale has paid for it, whoever bought last, and the reference of the next
     order is the lot that order would close. A remnant under 2% of its lot is dust.
 
-    ``held_qty`` (``held_base_qty``) is what the wallet holds: a book larger than it has lots that left the
-    account some other way (a transfer, a fee paid in the asset, a sale on another pair), and the oldest are
-    dropped until it fits. On 14 Dec 2026 the 180-day TAO book kept 23.8 TAO bought near 290 against a wallet
-    of 0.19.
+    ``held`` (``held_base_qty``: free, locked) is what the wallet holds: a book larger than it has lots that
+    left the account some other way (a transfer, a fee paid in the asset, a sale on another pair), and the
+    oldest are dropped until it fits. On 14 Dec 2026 the 180-day TAO book kept 23.8 TAO bought near 290 against
+    a wallet of 0.19.
+
+    ``isolated_owners`` (``ISOLATED_FILL_OWNERS`` for every other caller) keep a book of their own: their fills
+    open and close no lot here, and what they bought and have not sold is not this book's to hold. It rests in
+    their exit orders, so it comes off the locked part only: a fill the history has not caught up with can never
+    take the free part out of the book. Left in, 1.64 TAO rtrade had just bought let 1.55 TAO of gone lots back.
     """
     side = require_buy_sell_side(order_type, name="order_type")
     events = []
@@ -654,8 +662,12 @@ def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float, held_
             if ts > 0 and qty > 0 and px > 0:
                 events.append((ts, is_same, qty, px, o))
     lots: list = []  # [remaining qty, price, owner, fill, initial qty, fill time]
+    isolated_qty = 0.0  # what the isolated owners bought and have not sold (a SELL book: the opposite side buys)
     for ts, is_same, qty, px, fill in sorted(events, key=lambda ev: ev[:2]):
         owner = _order_id_ctx.fill_owner(fill)
+        if owner in isolated_owners:
+            isolated_qty += -qty if is_same else qty
+            continue
         if not is_same:
             lots.append([qty, px, owner, fill, qty, ts])
             continue
@@ -673,7 +685,9 @@ def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float, held_
             if qty <= 1e-12:
                 break
         lots = [lot for lot in lots if lot[0] > lot[4] * 0.02 + 1e-12]
-    excess = sum(lot[0] for lot in lots) - held_qty if held_qty is not None else 0.0
+    excess = 0.0
+    if held is not None:
+        excess = sum(lot[0] for lot in lots) - held[0] - max(held[1] - max(isolated_qty, 0.0), 0.0)
     for lot in sorted(lots, key=lambda lot: lot[5]):  # The oldest lots are the ones no longer in the wallet.
         if excess <= 1e-12:
             break
@@ -1556,11 +1570,15 @@ def evaluate_math_profit_reference(
     if mode == "lots" and hasattr(provider, "get_orders"):
         window_s = get_window_cfg(provider_name, symbol, side, module=module, reference_mode=mode)
         try:
-            fills = [_reference_fills(provider, symbol, fill_side, window_s, module) for fill_side in (opp_side, side)]
+            fills = [provider.get_orders(symbol, fill_side, window_s) for fill_side in (opp_side, side)]
             if fills[0] is None or fills[1] is None:
                 raise ProviderError(f"window_reference({symbol}): failed to read order history")
             lots = open_lots(
-                fills[0], fills[1], side, prof_pct, held_base_qty(provider, symbol) if side == "SELL" else None
+                fills[0], fills[1], side, prof_pct, held_base_qty(provider, symbol) if side == "SELL" else None,
+                # Only an isolated owner counts its own fills (as ``_reference_fills`` has it for the other modes).
+                frozenset()
+                if resolve_caller_module(module) in _order_id_ctx.ISOLATED_FILL_OWNERS
+                else _order_id_ctx.ISOLATED_FILL_OWNERS,
             )
         except Exception as exc:
             print(f"[GUARD] {side} {symbol} (mode=lots): order history unavailable ({exc}) -> BLOCKED")
