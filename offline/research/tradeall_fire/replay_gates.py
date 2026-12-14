@@ -9,6 +9,16 @@ the Kalman permissive BUY lag (kalman_trend=-1), or none (order would reach the 
 Assumption: an attempt that passes the throttle is counted as accepted (conservative for the
 fire limit); guard-level refusals downstream are not modelled.
 
+Result (14 Dec 2026, pin closed): the detector and both gates are reproduced. On the TAO V of
+11 Dec the 9 would_place fires of 16:47-19:08 match the live accel_surge_up attempts in
+logger/order_outcomes_2026-12-11.log within 1-11 s. Live, all 9 (and 6 big-window attempts this
+replay does not model) were refused downstream with qty_zero_after_policy: the 24h quantity
+budget (apply_weight_limit) was already spent by the morning buys (tradeall 113.79 USDC +
+assetguardian 906.33 USDC). From 10 Dec to 14 Dec 15:35 tradeall made 456 BUY attempts: 352
+profit_guard, 68 qty_zero_after_policy, 20 Kalman, 10 accepted. A would_place verdict is an upper
+bound; read logger/order_outcomes_<date>.log before calling it a missed order (the Order Ledger
+does not record these refusals).
+
 Usage: python replay_gates.py <ticks.csv> <label> [...]
 """
 import os
