@@ -2324,33 +2324,27 @@ def test_resolved_trend_line_throttled_to_change_and_beat(capsys, monkeypatch):
     assert "resolved trend: up" in _evaluate()
 
 
-def test_fire_gate_traces_throttle_limit_and_retry(monkeypatch, capsys):
-    import tradeall as ta
-    monkeypatch.setattr(ta, "_FIRE_GATE_DEBUG", True)
+def test_throttled_fire_names_its_symbol_and_is_traced_once_per_retry_interval(monkeypatch, capsys):
+    monkeypatch.setattr(ta, "_FIRE_THROTTLE_TRACE_TS", {})
+    monkeypatch.setattr(ta, "track_and_place_order", MagicMock(side_effect=AssertionError("throttle let a fire through")))
     ts = ta.TrendState(162.0, 222.0)
     ts.start_trend("UP")
+    ts.mark_fire_attempt("UP")
+    surge = ta.SMALL_SLOPE_THRESHOLD + 1.0
+
+    def _throttled_surges(count):
+        capsys.readouterr()
+        for _ in range(count):
+            assert ta.logic_small("SMALL", True, "TAOUSDC", 1, surge, ts, 100.0) is None
+        return capsys.readouterr().out
+
+    out = _throttled_surges(3)
+    assert out.count("[SMALL-WINDOW] TAOUSDC Momentum BUY surge") == 3
+    assert out.count("[FIRE-GATE] TAOUSDC UP retry_cooldown reason=small_window_surge_up") == 1
     ts._confirmed_count_up = ta.FIRE_MAX_PER_TREND
-    assert ta._fire_trend_order(True, "TAOUSDC", ts, "UP", "BUY", 100.0, "accel_surge_up") is None
-    assert "throttle_limit" in capsys.readouterr().out
-    ts2 = ta.TrendState(162.0, 222.0)
-    ts2.start_trend("UP")
-    ts2.mark_fire_attempt("UP")
-    assert ta._fire_trend_order(True, "TAOUSDC", ts2, "UP", "BUY", 100.0, "accel_surge_up") is None
-    assert "retry_cooldown" in capsys.readouterr().out
-    monkeypatch.setattr(ta, "_FIRE_GATE_DEBUG", False)
-    assert ta._fire_trend_order(True, "TAOUSDC", ts, "UP", "BUY", 100.0, "accel_surge_up") is None
-    assert "throttle_limit" not in capsys.readouterr().out
-
-
-def test_fire_gate_skip_trace_memoized(monkeypatch, capsys):
-    import tradeall as ta
-    monkeypatch.setattr(ta, "_FIRE_GATE_DEBUG", True)
-    monkeypatch.setattr(ta, "_FIRE_GATE_MEMO", {})
-    ts = ta.TrendState(162.0, 222.0)
-    assert ta.logic_small("SMALL", True, "TAOUSDC", 0.0, 0.0, ts, 100.0, price_window=None) is None
-    assert "[FIRE-GATE] TAOUSDC no fire" in capsys.readouterr().out
-    assert ta.logic_small("SMALL", True, "TAOUSDC", 0.0, 0.0, ts, 100.0, price_window=None) is None
-    assert "[FIRE-GATE]" not in capsys.readouterr().out
+    assert _throttled_surges(3).count("[FIRE-GATE] TAOUSDC UP throttle_limit") == 1
+    ta._FIRE_THROTTLE_TRACE_TS[("TAOUSDC", "UP", "throttle_limit")] -= ta.FIRE_MIN_RETRY_INTERVAL_SEC
+    assert _throttled_surges(2).count("[FIRE-GATE] TAOUSDC UP throttle_limit") == 1
 
 
 

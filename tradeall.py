@@ -69,11 +69,6 @@ MIN_EVAL_INTERVAL_SEC = required_float_env("TRADEALL_MIN_EVAL_INTERVAL_SEC")
 MAX_EVAL_INTERVAL_SEC = 30.0
 _EVAL_DEBUG = required_bool_env("TREND_EVAL_DEBUG")
 set_eval_trace(_EVAL_DEBUG)
-# Bounded decision traces for the silent fire gates (throttle limit/retry, kinematic skip).
-# The suppressed paths otherwise print nothing, so a missed V-fire cannot be attributed
-# from logs alone; this flag makes the next live V close that pin (owner, 14 Dec 2026).
-_FIRE_GATE_DEBUG = required_bool_env("TRADEALL_FIRE_GATE_DEBUG")
-_FIRE_GATE_MEMO = {}
 # technical_repair_ssot reads "[TRADEALL] <sym> resolved trend:" as a liveness/recovery
 # marker, so the regime line keeps a periodic beat even when the trend is unchanged.
 _REGIME_LOG_INTERVAL_SEC = MAX_EVAL_INTERVAL_SEC * 2.0
@@ -368,6 +363,7 @@ _symbol_order_ids = {}
 _SYMBOL_TICK_SIZE_CACHE: dict[str, float] = {}
 _ACCEL_LOSS_SELL_LAST_TS: dict[str, float] = {}
 _ACCEL_LOSS_SELL_STREAK: dict[str, int] = {}
+_FIRE_THROTTLE_TRACE_TS: dict[tuple, float] = {}
 
 
 def _resolve_accel_loss_cap_pct(symbol) -> float:
@@ -725,16 +721,14 @@ def _fire_trend_order(enable, symbol, trend_state, direction, action, price, rea
     if not enable:
         return None
     if not panic_exit:
-        if trend_state.fire_limit_reached(direction):
-            if _FIRE_GATE_DEBUG:
-                print(f"[FIRE-GATE] {symbol} {direction} throttle_limit "
-                      f"(accepted={trend_state._confirmed_count_up if direction == 'UP' else trend_state._confirmed_count_down}"
-                      f"/{FIRE_MAX_PER_TREND}) reason={reason}")
-            return None
-        if not trend_state.can_retry_fire(direction):
-            if _FIRE_GATE_DEBUG:
-                print(f"[FIRE-GATE] {symbol} {direction} retry_cooldown "
-                      f"(need {FIRE_MIN_RETRY_INTERVAL_SEC:.0f}s since last attempt) reason={reason}")
+        throttle = ("throttle_limit" if trend_state.fire_limit_reached(direction)
+                    else "" if trend_state.can_retry_fire(direction) else "retry_cooldown")
+        if throttle:
+            # The throttle leaves no other trace (no order outcome, no ledger event), and a
+            # throttled trend fires on every evaluation: one line per retry interval.
+            if check_cooldown_gate(_FIRE_THROTTLE_TRACE_TS, (symbol, direction, throttle),
+                                   trend_state._now_sec(), cooldown_sec=FIRE_MIN_RETRY_INTERVAL_SEC):
+                print(f"[FIRE-GATE] {symbol} {direction} {throttle} reason={reason}")
             return None
     trend_state.mark_fire_attempt(direction)
     result = track_and_place_order(
@@ -782,7 +776,7 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
 
     def _advance_and_fire_small_window(is_up: bool, reason: str, log_prefix: str, log_detail: str, panic_ready=False):
         direction, action = _dir_action(is_up)
-        print(f"[SMALL-WINDOW] {log_prefix} {action} {'surge' if is_up else 'plunge'}: {log_detail}")
+        print(f"[SMALL-WINDOW] {symbol} {log_prefix} {action} {'surge' if is_up else 'plunge'}: {log_detail}")
         if trend_state.is_trend_up() if direction == "UP" else trend_state.is_trend_down():
             trend_state.confirm_trend()
         else:
@@ -859,21 +853,6 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
                 )
         except Exception as e:
             print(f"[SMALL-WINDOW] Acceleration calculation error for {symbol}: {e}")
-    if _FIRE_GATE_DEBUG:
-        now = time.time()
-        if now - _FIRE_GATE_MEMO.get(symbol, 0.0) >= 60.0:
-            _FIRE_GATE_MEMO[symbol] = now
-            vel_short = acc_short = vel_med = 0.0
-            if price_window is not None and gradient > 0:
-                try:
-                    vel_short, acc_short = price_window.calculate_acceleration(window_sec=ACCEL_WINDOW_SEC)
-                    vel_med, _ = price_window.calculate_acceleration(window_sec=max(ACCEL_WINDOW_SEC * 2.0, 180.0))
-                except Exception:
-                    pass
-            print(f"[FIRE-GATE] {symbol} no fire: gradient={gradient:.4f} slope={slope:.4f} "
-                  f"vel90={vel_short:.3f} acc90={acc_short:.3f} vel180={vel_med:.3f} "
-                  f"(thr={PRICE_CHANGE_THRESHOLD_EUR:.3f}, small={SMALL_SLOPE_THRESHOLD:.2f}, "
-                  f"vel>={ACCEL_MIN_VEL_SHORT}, acc>={ACCEL_MIN_ACC_SHORT}, velmed>={ACCEL_MIN_VEL_MED})")
     return None
 
 
