@@ -1747,7 +1747,8 @@ class Instrument:
         """The opposite-side lots still open for an order of ``side`` (``order_guard.open_lots``), built from the
         venue's fills of the profit window with their order ids, so a lot can be traced to the order that bought
         it (read-only). A fill ``ai_order_ids`` names is the AI executor's also where the venue hides the client
-        id; the fills of isolated owners are left out, as in the profit reference. A read error propagates.
+        id; the fills of isolated owners are left out, as in the profit reference, and a SELL book is clipped
+        to what the wallet holds. A read error propagates.
         """
         side_u = normalize_side(side)
         window_s = order_guard.get_window_cfg(self._provider.name, self.symbol, side_u)
@@ -1765,7 +1766,13 @@ class Instrument:
                     and not order_id_context.is_isolated_owner_row(row)
                 ]
             )
-        return order_guard.open_lots(fills[0], fills[1], side_u, order_guard.get_margin_cfg(self._provider.name))
+        return order_guard.open_lots(
+            fills[0],
+            fills[1],
+            side_u,
+            order_guard.get_margin_cfg(self._provider.name),
+            order_guard.held_base_qty(self._provider, self.symbol) if side_u == "SELL" else None,
+        )
 
     def profit_qty_cap(self, side: str, price: float, qty: float) -> Optional[float]:
         """The quantity the profit gate lets an order of ``qty`` at ``price`` close when that is less than ``qty``

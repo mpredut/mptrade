@@ -864,6 +864,27 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         # Over every lot plus the margin nothing is capped, more than is open included; under the cheapest, refused.
         self.assertEqual([ref(156.0, 3.0), ref(156.0, 30.0), ref(148.0, 0.5)], [(153.9, None), (154.1, None), (147.3, None)])
         self.assertEqual(order_guard.lot_reference([], "SELL", 149.1, 1.15, 1.0), (None, None))
+        # The book is clipped to what the wallet holds: lots that left the account some other way (a transfer, a
+        # fee paid in the asset) are dropped oldest first, so the newest lots are the ones still judged.
+        clipped = lambda held: [
+            (round(qty, 4), px) for qty, px, _, _ in order_guard.open_lots(buys, sells, "SELL", 1.15, held)
+        ]
+        self.assertEqual(clipped(3.0), [(0.6344, 147.3), (2.3656, 153.9)])
+        self.assertEqual(clipped(0.2), [(0.2, 147.3)])
+        self.assertEqual(len(clipped(99.0)), 4)
+        self.assertEqual(clipped(0.0), [])
+        self.assertEqual(order_guard.held_base_qty(provider, "TAOUSDC"), 10000.0)  # free, the venue reports no lock
+        self.assertIsNone(order_guard.held_base_qty(provider, "NOSUCHUSDC"))
+        with patch.object(provider, "free_and_locked_balance", return_value=(0.19, 0.31)):
+            self.assertAlmostEqual(order_guard.held_base_qty(provider, "TAOUSDC"), 0.5)
+            with patch.object(order_guard, "_MARGINS", _margins(tradeall_sell_reference="lots")):
+                small = order_guard.evaluate_math_profit_reference(
+                    provider, "TAOUSDC", "SELL", 149.1, 1.15, module="tradeall", qty=0.5
+                )
+                self.assertTrue(small.allowed)  # 0.5 TAO in the wallet: the newest lot, bought at 147.3
+                self.assertIsNone(small.qty_cap)
+        with patch.object(provider, "free_and_locked_balance", return_value=None):
+            self.assertIsNone(order_guard.held_base_qty(provider, "TAOUSDC"))  # unreadable: the book stays whole
 
         with patch.object(order_guard, "_MARGINS", _margins(tradeall_sell_reference="lots")):
             judge = lambda px, qty: order_guard.evaluate_math_profit_reference(

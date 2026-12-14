@@ -623,7 +623,16 @@ def active_cycle_window_ref(opp_orders, same_orders=None, order_type="SELL", *, 
     return _aggregate_reference_prices(active_lots, active_opp, side, mode, order_qty)
 
 
-def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float) -> list:
+def held_base_qty(provider, symbol: str) -> Optional[float]:
+    """What the venue wallet holds of ``symbol``'s base asset, free plus locked in resting orders; None when the
+    venue cannot tell. ``open_lots`` clips the lot book to it."""
+    spec = provider.resolve_venue_instrument_spec(provider.name, symbol)
+    pair = provider.free_and_locked_balance(spec.base) if spec is not None else None
+    free = safe_nonneg_float(pair[0], default=None) if pair is not None else None
+    return None if free is None else free + (safe_nonneg_float(pair[1], default=None) or 0.0)
+
+
+def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float, held_qty: Optional[float] = None) -> list:
     """Opposite-side fills still open for an order of ``order_type``, as ``[qty, price, owner, fill]`` lots, the
     most favourable first (for a SELL the cheapest buys).
 
@@ -631,6 +640,11 @@ def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float) -> li
     what it sold beyond them closed its owner's own lots (a loss exit belongs to the lot's buyer), then the rest.
     A lot therefore stays open until a sale has paid for it, whoever bought last, and the reference of the next
     order is the lot that order would close. A remnant under 2% of its lot is dust.
+
+    ``held_qty`` (``held_base_qty``) is what the wallet holds: a book larger than it has lots that left the
+    account some other way (a transfer, a fee paid in the asset, a sale on another pair), and the oldest are
+    dropped until it fits. On 14 Dec 2026 the 180-day TAO book kept 23.8 TAO bought near 290 against a wallet
+    of 0.19.
     """
     side = require_buy_sell_side(order_type, name="order_type")
     events = []
@@ -639,11 +653,11 @@ def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float) -> li
             ts, qty, px = _order_ts_qty_price(o)
             if ts > 0 and qty > 0 and px > 0:
                 events.append((ts, is_same, qty, px, o))
-    lots: list = []  # [remaining qty, price, owner, fill, initial qty]
-    for _, is_same, qty, px, fill in sorted(events, key=lambda ev: ev[:2]):
+    lots: list = []  # [remaining qty, price, owner, fill, initial qty, fill time]
+    for ts, is_same, qty, px, fill in sorted(events, key=lambda ev: ev[:2]):
         owner = _order_id_ctx.fill_owner(fill)
         if not is_same:
-            lots.append([qty, px, owner, fill, qty])
+            lots.append([qty, px, owner, fill, qty, ts])
             continue
         lots.sort(
             key=lambda lot: (
@@ -659,7 +673,14 @@ def open_lots(opp_orders, same_orders, order_type: str, margin_pct: float) -> li
             if qty <= 1e-12:
                 break
         lots = [lot for lot in lots if lot[0] > lot[4] * 0.02 + 1e-12]
-    lots.sort(key=lambda lot: lot[1], reverse=side == "BUY")
+    excess = sum(lot[0] for lot in lots) - held_qty if held_qty is not None else 0.0
+    for lot in sorted(lots, key=lambda lot: lot[5]):  # The oldest lots are the ones no longer in the wallet.
+        if excess <= 1e-12:
+            break
+        drop = min(excess, lot[0])
+        lot[0] -= drop
+        excess -= drop
+    lots = sorted((lot for lot in lots if lot[0] > 1e-12), key=lambda lot: lot[1], reverse=side == "BUY")
     return [lot[:4] for lot in lots]
 
 
@@ -1538,7 +1559,9 @@ def evaluate_math_profit_reference(
             fills = [_reference_fills(provider, symbol, fill_side, window_s, module) for fill_side in (opp_side, side)]
             if fills[0] is None or fills[1] is None:
                 raise ProviderError(f"window_reference({symbol}): failed to read order history")
-            lots = open_lots(fills[0], fills[1], side, prof_pct)
+            lots = open_lots(
+                fills[0], fills[1], side, prof_pct, held_base_qty(provider, symbol) if side == "SELL" else None
+            )
         except Exception as exc:
             print(f"[GUARD] {side} {symbol} (mode=lots): order history unavailable ({exc}) -> BLOCKED")
             return ProfitRefVerdict(False, reason="history_unavailable")
