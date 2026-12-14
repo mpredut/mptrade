@@ -5,7 +5,6 @@
 #   off    -- do nothing
 #   shadow -- (DEFAULT) detect a moved origin, log what it would do; apply NOTHING
 #   on     -- pull the fast-forward and `systemctl restart python_orchestrator.service`
-#             (no restart when the pull changes only docs/, tests/, offline/ or Markdown files)
 set -u
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
@@ -105,16 +104,6 @@ if [ "$local_sha" != "$remote_sha" ]; then
     g ls-files --stage 2>/dev/null | awk '$1 == "100755" {print $4}' | while IFS= read -r _f; do
         [ -f "$ROOT/$_f" ] && [ ! -x "$ROOT/$_f" ] && chmod +x "$ROOT/$_f" 2>/dev/null || true
     done
-    # No fleet process loads docs, tests, offline research or Markdown: a pull that changes nothing else
-    # is deployed without a restart. Any other path, or a diff that cannot be read, restarts as before.
-    # The diff starts at the last deployed commit, not at HEAD, so a runtime change that reached the tree
-    # by a manual pull (no restart) is still loaded by the next deploy.
-    changed="$(g diff --name-only --no-renames "${last_sha:-$local_sha}" "$remote_sha" 2>/dev/null)"
-    if [ -n "$changed" ] && ! printf '%s\n' "$changed" | grep -qvE '^(docs|tests|offline)/|\.md$'; then
-        printf '%s %s\n' "$remote_sha" "$(date +%s)" > "$LAST_MARK"
-        log "OK deployed $BRANCH -> ${remote_sha:0:9} without a restart (docs, tests, offline or Markdown only)"
-        exit 0
-    fi
 fi
 
 [ "$AUTODEPLOY_MODE" = shadow ] && shadow_report_and_exit "restart python_orchestrator.service"
