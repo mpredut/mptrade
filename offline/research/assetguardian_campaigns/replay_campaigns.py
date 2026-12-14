@@ -110,9 +110,10 @@ def dips(c, n, min_fall=1.5):
 
 
 def simulate(t, c, vol, rmax, policy, dip_list):
-    mode, t_min, z_pct, band = policy
+    mode, t_min, z_pct, band, share = (tuple(policy) + (0.0,))[:5]
     n = len(c)
     camp = None
+    refills = 0
     lots = []
     buys = []
     realized = 0.0
@@ -135,6 +136,13 @@ def simulate(t, c, vol, rmax, policy, dip_list):
             if mode in ("decay", "both") and rmax[i] < camp["peak"] * (1.0 - z_pct / 100.0):
                 camp["peak"] = rmax[i]
                 camp["anch"] = i
+            camp["trough"] = min(camp.get("trough", px), px)
+            if share > 0 and camp["peak"] > camp["trough"] and px > camp["trough"] * 1.005:
+                retraced = (px - camp["trough"]) / (camp["peak"] - camp["trough"])
+                if retraced >= share:
+                    # episode refill: re-arm tiers AND budget after the fall retraces `share`
+                    camp = {"peak": rmax[i], "born": i, "anch": i, "done": set(), "spent": {}, "trough": px}
+                    refills += 1
         if camp is None:
             continue
         dd = abs((px / camp["peak"] - 1.0) * 100.0) if mode != "roll" else abs(roll_dd)
@@ -175,7 +183,7 @@ def simulate(t, c, vol, rmax, policy, dip_list):
         "buys": len(buys), "spent": spent, "realized": realized, "stuck_n": len(stuck),
         "stuck_unreal": sum(c * u / 100.0 for _, c, u in stuck), "worst_mae": worst_mae,
         "max_deployed": max_deployed, "dips_caught": caught, "dips": len(dip_list), "known": known,
-        "buys_list": buys,
+        "refills": refills, "buys_list": buys,
     }
 
 
@@ -187,6 +195,10 @@ def main():
         policies.append((f"P3_{z}pct", ("decay", 0, z, 0.0)))
     policies.append(("P2_72h_b", ("expiry", 72 * 60, 0, 1.0)))
     policies.append(("shipped", ("both", 48 * 60, 10, 0.0)))
+    policies.append(("shipped_ep50", ("both", 48 * 60, 10, 0.0, 0.50)))
+    policies.append(("shipped_ep66", ("both", 48 * 60, 10, 0.0, 0.66)))
+    policies.append(("P0_ep50", ("roll", 0, 0, 0.0, 0.50)))
+    policies.append(("P1_ep50", ("hw", 0, 0, 0.0, 0.50)))
     rows = []
     for path, label in zip(sys.argv[1::2], sys.argv[2::2]):
         t, c, h, lo = load(path)
@@ -203,7 +215,8 @@ def main():
             print(
                 f"{name:9s} buys {r['buys']:3d} spent {r['spent']:8.0f} real {r['realized']:7.1f} "
                 f"stuck {r['stuck_n']:2d}/{r['stuck_unreal']:7.1f} mae {r['worst_mae']:6.1f} "
-                f"maxdep {r['max_deployed']:7.0f} dips {r['dips_caught']:2d}/{r['dips']:2d} known {r['known']}",
+                f"maxdep {r['max_deployed']:7.0f} dips {r['dips_caught']:2d}/{r['dips']:2d} "
+                f"refill {r['refills']:3d} known {r['known']}",
                 flush=True,
             )
         cut = pd.Timestamp("2026-12-10 00:00", tz="Europe/Bucharest").timestamp()

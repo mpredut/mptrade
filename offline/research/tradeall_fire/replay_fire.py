@@ -6,7 +6,9 @@ the ACCEL surge predicates would fire, at the shipped thresholds and at lowered 
 the SIGNAL level: order-level gates (trend state, cooldowns, guards) can still block a fire, so a
 fire here is an upper bound on what a threshold change would add.
 
-Windows: small = 90s (TAO trend.fast_window_sec), big = 222s; accel windows 90s/180s as in tradeall.
+Windows: small = 222s (pricewindow.WINDOW_SECONDS_SMALL, the live momentum window), big = 9000s;
+accel windows 90s/180s as in tradeall. An earlier revision used 90s for the small window and
+therefore over-fired on V-bounces: the live 222s gradient still points down at the bounce.
 Usage: python replay_fire.py <ticks.csv> <label> [...]   (ticks: ts_ms,px)
 """
 import math
@@ -29,6 +31,7 @@ VARIANTS = (
     ("accel_x0.25", 0.25, 1.0),
     ("small_x0.5", 1.0, 0.5),
     ("both_quarter", 0.25, 0.5),
+    ("burst90", 1.0, 1.0),
 )
 FIRE_COOLDOWN_SEC = 1800
 
@@ -63,9 +66,11 @@ def main():
         px = f["px"].to_numpy(float)
         order = np.argsort(ts, kind="stable")
         ts, px = ts[order], px[order]
-        small_win = pw.PriceWindow(label, 90, sample_rate_sec=1.0, window_seconds=90.0)
-        big_win = pw.PriceWindow(label, 222, sample_rate_sec=1.0, window_seconds=222.0)
+        small_win = pw.PriceWindow(label, 222, sample_rate_sec=1.0, window_seconds=222.0)
+        big_win = pw.PriceWindow(label, 9000, sample_rate_sec=1.0, window_seconds=9000.0)
+        burst_win = pw.PriceWindow(label, 90, sample_rate_sec=1.0, window_seconds=90.0)
         analyzer = pw.WindowAnalyzer(small_win)
+        burst_analyzer = pw.WindowAnalyzer(burst_win)
         windows = rebound_windows(ts, px)
         last = {name: -(10**9) for name, _, _ in VARIANTS}
         events = []
@@ -76,20 +81,31 @@ def main():
             while ti < len(ts) and ts[ti] <= t * 1000:
                 small_win.process_price(float(px[ti]), int(ts[ti]))
                 big_win.process_price(float(px[ti]), int(ts[ti]))
+                burst_win.process_price(float(px[ti]), int(ts[ti]))
                 ti += 1
             if len(small_win.prices) < 30:
                 continue
             slope, _ = analyzer.check_price_change(THR)
             gradient = small_win.get_short_trend()[0]
-            if gradient <= 0:
-                continue
             vel90, acc90 = small_win.calculate_acceleration(90.0)
             vel180, _ = small_win.calculate_acceleration(180.0)
+            burst_hit = False
+            if len(burst_win.prices) >= 30:
+                g90 = burst_win.get_short_trend()[0]
+                s90, _ = burst_analyzer.check_price_change(THR)
+                v90b, a90b = burst_win.calculate_acceleration(90.0)
+                burst_hit = g90 > 0 and s90 >= THR and v90b >= V and a90b >= A and vel180 >= M
+            if gradient <= 0 and not burst_hit:
+                continue
             for name, am, sm in VARIANTS:
-                hit_small = slope > SMALL * sm
-                hit_accel = (
-                    slope >= THR and vel90 >= V * am and acc90 >= A * am and vel180 >= M * am
-                )
+                if name == "burst90":
+                    hit_small, hit_accel = False, burst_hit
+                else:
+                    hit_small = gradient > 0 and slope > SMALL * sm
+                    hit_accel = (
+                        gradient > 0 and slope >= THR
+                        and vel90 >= V * am and acc90 >= A * am and vel180 >= M * am
+                    )
                 reason = "small_window_surge_up" if hit_small else ("accel_surge_up" if hit_accel else None)
                 if reason is None or t - last[name] < FIRE_COOLDOWN_SEC:
                     continue
