@@ -287,6 +287,9 @@ class QwenCliTransport(HeadlessCliTransportBase):
             return (fallback_txt or None), None
         if isinstance(payload, dict):
             return extract_cli_dict_payload(payload, error_label="qwen_cli_error")
+        if raw.startswith('[{"type":'):
+            # Undecodable CLI event stream: fail the attempt so the next transport answers.
+            return None, "qwen_cli_unparseable_event_stream"
         return strip_think_blocks(raw) or None, None
 
     @classmethod
