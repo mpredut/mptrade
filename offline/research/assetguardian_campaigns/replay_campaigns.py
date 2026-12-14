@@ -115,7 +115,7 @@ def dips(c, n, min_fall=1.5):
     return out
 
 
-def simulate(t, c, vol, rmax, policy, dip_list, lo=WINDOW, hi=None, finite=False, bull=None, bear=None):
+def simulate(t, c, vol, rmax, policy, dip_list, lo=WINDOW, hi=None, finite=False, bull=None, bear=None, size=None):
     """Replay one policy over minutes [lo, hi); lots still open at hi are marked at c[hi - 1].
 
     policy = (mode, expiry_min, decay_pct, band, refill_share, recycle). recycle: a tier whose lot
@@ -125,7 +125,7 @@ def simulate(t, c, vol, rmax, policy, dip_list, lo=WINDOW, hi=None, finite=False
     its creation, a buy is capped by the free cash, a sale returns its proceeds); the default gives
     every campaign a fresh CASH however much is already stuck in open lots.
     bull / bear: a per-minute boolean regime known at that minute and (mode, refill_share, buy_scale)
-    used while it is False; `policy` applies while it is True.
+    used while it is False; `policy` applies while it is True. size: a per-minute buy scale instead.
     """
     bull_mode, bull_share = policy[0], (tuple(policy) + (0.0,))[4]
     mode, t_min, z_pct, band, share, recycle = (tuple(policy) + (0.0, False))[:6]
@@ -179,7 +179,7 @@ def simulate(t, c, vol, rmax, policy, dip_list, lo=WINDOW, hi=None, finite=False
             if thr in camp["done"] or dd < eff or px > camp["cap"].get(thr, px):
                 continue
             cash = camp["init"] * ag.BUY_USE_CASH_RATIO * alloc - camp["spent"].get(thr, 0.0)
-            cash *= scale
+            cash *= scale if size is None else size[i]
             if finite:
                 cash = min(cash, free * ag.BUY_USE_CASH_RATIO)
             if cash <= CASH * 0.001:

@@ -15,6 +15,13 @@ TAO 2026 +0.2 / -7.2, and nothing in the years where the ladder fills on the fir
 while the price is still above its mean (ETH 2022, ARB 2024 and 2025, TAO 2025). HYPE has under 200
 days of history and is left out of the regime runs. Not shipped.
 
+On top of the live stablecoin brake (buy x0.5 while the total supply shrank over 7 days, read one day
+late; simulate(size=...), DEV ~/exp/ag_regimes/replay_brakes.py, 20 symbol-years from each series'
+second year on), half-size buys below the 200-day mean add +1.7 pp a year on BTC, TAO and ARB. All of
+it comes from 2026 (BTC +10.5, ARB +3.3, TAO +1.0) and BTC 2022 (+4.9); the recovery year 2023 pays
+for it (BTC -2.7, ETH -2.6, SOL -12.7) and ten symbol-years do not move. Two falling markets are too
+few to size a brake on: closed, not shipped.
+
 Usage: python replay_regimes.py <klines.npz> <label> [...]
 """
 import os
