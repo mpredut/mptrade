@@ -189,7 +189,9 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   within 180 days in 97% of cases and within a year in every case, against 81% and 87% above 1, and 99% against
   80% while the stablecoin supply was shrinking; on 35 other coins, by the BTC reading, 92% against 80%. A buyer
   with a stop (+2.85% / -7.76%, BTC hourly 2017-2026) made +1.35% a trade below 1 under a shrinking supply and
-  -0.34% above 1. It is not a timing signal (the price fell a further 29-58% after the first day below 1 in four
+  -0.34% above 1; the same buyer on 35 other coins made +0.13% against -0.65% (30 of 35 coins better, but SOL,
+  ADA, LINK and AVAX stay negative below 1), so on other coins the waiver is about neutral for a buyer with a
+  stop and the gain is on BTC and for lots that are held. It is not a timing signal (the price fell a further 29-58% after the first day below 1 in four
   of the seven periods) and it adds no size: it only stops halving buys in the one state where the brakes were
   wrong. Scripts: DEV `~/exp/onchain/an_buy_signals*.py`. Tested and left out: sustained exchange outflows
   (z <= -0.8), which change neither the forward return since 2022 nor how long a lot stays open. The composite
