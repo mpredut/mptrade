@@ -141,6 +141,7 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
     _OHLC_MARKET_DATA_SPEC: Optional[tuple[Optional[str], str, str]] = None
     _OHLC_DEFAULT_INTERVAL: Any = 60
     _REMOTE_TRADES_CLIENT_ATTR: Optional[str] = None
+    _VALIDATE_REMOTE_TRADES_SYMBOL: bool = True
 
     @classmethod
     def fetch_venue_remote_trades(
@@ -257,7 +258,7 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         cls, symbol: str, start_time_ms: int = 0, client=None, **_kwargs: Any
     ) -> Optional[List[dict]]:
         """Fetch normalized remote fills for ``symbol`` using an injected ``client`` when compatible."""
-        req_attr = getattr(cls, "_REMOTE_TRADES_CLIENT_ATTR", None)
+        req_attr = cls._REMOTE_TRADES_CLIENT_ATTR
         if not req_attr or client is None or not callable(getattr(client, req_attr, None)) or clean_scalar_str(symbol) is None:
             return None
         start_ms = safe_nonneg_int(start_time_ms, default=0)
@@ -272,7 +273,7 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         self, symbol: str, start_time_ms: int = 0, *, client=None
     ) -> List[dict]:
         """Fetch and normalize remote fills for ``symbol`` since ``start_time_ms`` without mutating disk caches."""
-        if _parse_bool_flag(getattr(self, "_VALIDATE_REMOTE_TRADES_SYMBOL", True), default=True):
+        if _parse_bool_flag(self._VALIDATE_REMOTE_TRADES_SYMBOL, default=True):
             self.validate_symbol(symbol)
         if (sym_u := clean_upper_scalar(symbol)) is None:
             return []
@@ -431,10 +432,10 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
     @classmethod
     def _venue_live_orders_enabled(cls) -> bool:
         """Return whether the venue-level live-order config gate is enabled."""
-        env_key = getattr(cls, "_LIVE_ORDERS_ENV", None)
+        env_key = cls._LIVE_ORDERS_ENV
         if not env_key:
             return True
-        dir_attr = getattr(cls, "_LIVE_ORDERS_DIR_ATTR", None)
+        dir_attr = cls._LIVE_ORDERS_DIR_ATTR
         val = resolve_patched_attr(dir_attr, None, modules=(cls.__module__,)) if dir_attr else None
         return bool_env(env_key, str(val) if isinstance(val, (str, Path)) and str(val) else None)
 
@@ -448,12 +449,12 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
             return _parse_bool_flag(live_override, False)
         self._before_execution_enabled_check()
         cls = type(self)
-        env_key = getattr(cls, "_LIVE_ORDERS_ENV", None)
+        env_key = cls._LIVE_ORDERS_ENV
         if env_key:
-            dir_attr = getattr(cls, "_LIVE_ORDERS_DIR_ATTR", None)
+            dir_attr = cls._LIVE_ORDERS_DIR_ATTR
             val = (
                 resolve_patched_attr(dir_attr, None, modules=(cls.__module__,))
-                if dir_attr and _parse_bool_flag(getattr(cls, "_LIVE_ORDERS_EXEC_READS_DIR", True), True)
+                if dir_attr and _parse_bool_flag(cls._LIVE_ORDERS_EXEC_READS_DIR, True)
                 else None
             )
             folder = str(val) if isinstance(val, (str, Path)) and str(val) else None

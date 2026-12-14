@@ -21,6 +21,7 @@ from binance_api.bapi_ws_bridge import (
 )
 from order_ledger_reconciler_worker import OrderLedgerReconciler
 from providers.base import MarketDataProvider
+from providers.venue_metadata import ProviderVenueMetadataMixin
 from state_io import atomic_write_json
 from verify_tools import check_cache_coherence as ccc
 from verify_tools.account_cache_coherence import (
@@ -391,18 +392,19 @@ def test_non_binance_open_order_delta_triggers_balance_refresh_and_fanout_cohere
     }
     refresh_calls: list[tuple[str, bool]] = []
 
-    class _FakeProv:
-        def __init__(self, venue: str):
-            self._v = venue
+    class _FakeProv(ProviderVenueMetadataMixin):
+        _v = ""
 
         def open_orders_by_symbol(self, syms):
             return {s: list(state_by_venue[self._v].get(s, [])) for s in syms}
 
+    # One provider class per venue: the resolver answers with a class that carries the venue contract.
+    fake_prov_classes = {v: type(f"_FakeProv_{v}", (_FakeProv,), {"_v": v}) for v in state_by_venue}
     monkeypatch.setattr(cacheaccount.sym, "symbols_for", lambda v: list(state_by_venue[v].keys()))
     monkeypatch.setattr(
         MarketDataProvider,
         "resolve_venue_provider_class",
-        classmethod(lambda cls, v: (lambda: _FakeProv(v)) if v in state_by_venue else None),
+        classmethod(lambda cls, v: fake_prov_classes.get(v)),
     )
     monkeypatch.setattr(cacheaccount, "cache_path", lambda fname: str(acct_dir / fname))
     monkeypatch.setattr(cacheaccount, "_record_venue_health_sync", lambda *a, **k: True)

@@ -114,10 +114,7 @@ def resolve_runtime_market_regime_snapshot(symbol: str, now=None, mgr=None):
         resolved = pw.resolve_dynamic_trend_snapshot(snap, symbol)
         if fw is not None:
             eff_now = botcore.resolve_now_ts(now)
-            max_age = safe_pos_float(
-                getattr(mgr, "TREND_STALE_SEC", None),
-                default=botcore.SHORT_TREND_FRESHNESS_MAX_AGE_SEC,
-            )
+            max_age = botcore.SHORT_TREND_FRESHNESS_MAX_AGE_SEC  # The bound the short-trend manager itself uses.
             w_ts = (
                 botcore.extract_timestamp_s(resolved, default=None)
                 if isinstance(resolved, dict)
@@ -284,10 +281,7 @@ class MarketApi:
             _add(tok_sym)
         if raw.startswith("@"):
             for prov in providers or ():
-                known_pairs = getattr(prov, "KNOWN_SPOT_PAIRS", None)
-                if not isinstance(known_pairs, dict):
-                    continue
-                for base_tok, spot_code in known_pairs.items():
+                for base_tok, spot_code in prov.KNOWN_SPOT_PAIRS.items():
                     if str(spot_code or "").strip() == raw and base_tok:
                         _add(ensure_quote_suffix(str(base_tok).strip().upper(), "USDC"))
                         _add(ensure_quote_suffix(str(base_tok).strip().upper(), "USD"))
@@ -334,7 +328,7 @@ class MarketApi:
                     prov_obj = self._resolve_routed_or_named_provider(symbol, provider_name)
                     exp_src_pref = (
                         "yahoo"
-                        if getattr(prov_obj, "_ASSET_SCOPE", "") == "equities"
+                        if prov_obj._ASSET_SCOPE == "equities"
                         else normalize_venue_name(provider_name)
                     )
                 for cand in self._archive_symbol_candidates(symbol, providers=self._providers):
@@ -370,7 +364,7 @@ class MarketApi:
         if provider_name is not None or self.supports_symbol(symbol):
             provider = self._provider_explicit_or_routed(symbol, provider_name)
         else:
-            eq_prov = next((c for c in self._providers if getattr(c, "_ASSET_SCOPE", "crypto") == "equities"), None)
+            eq_prov = next((c for c in self._providers if c._ASSET_SCOPE == "equities"), None)
             provider = self._validate_provider_symbol(eq_prov or self._provider_for(symbol), symbol)
         return provider.fetch_intraday_chart(
             symbol,
@@ -414,15 +408,15 @@ class MarketApi:
             (
                 prov
                 for prov in self._providers
-                if getattr(prov, "_ASSET_SCOPE", "crypto") == target_scope
-                and getattr(prov, "_HISTORICAL_OHLC_PRIORITY", None) is not None
+                if prov._ASSET_SCOPE == target_scope
+                and prov._HISTORICAL_OHLC_PRIORITY is not None
                 and (
                     not is_tok
-                    or bool(getattr(prov, "_SUPPORTS_TOKENIZED_ASSETS", False))
+                    or prov._SUPPORTS_TOKENIZED_ASSETS
                     or (bool(tok_venue) and normalize_venue_name(prov) == tok_venue)
                 )
             ),
-            key=lambda prov: safe_int(getattr(prov, "_HISTORICAL_OHLC_PRIORITY", 999), default=999),
+            key=lambda prov: safe_int(prov._HISTORICAL_OHLC_PRIORITY, default=999),
         )
         if not candidates:
             return []
@@ -1062,7 +1056,7 @@ class MarketApi:
         """Resolve the canonical crypto OHLC provider for ``symbol`` (including unconfigured reference pairs)."""
         if (sym_u := clean_upper_scalar(symbol)) is None or is_equity_symbol(sym_u):
             return None
-        crypto_provs = [p for p in self._providers if getattr(p, "_ASSET_SCOPE", "crypto") == "crypto"]
+        crypto_provs = [p for p in self._providers if p._ASSET_SCOPE == "crypto"]
         for prov in crypto_provs:
             try:
                 if prov.supports_symbol(sym_u):
@@ -1078,12 +1072,12 @@ class MarketApi:
             fallback_cands = [
                 p
                 for p in crypto_provs
-                if quote_u in (getattr(p, "_REFERENCE_FALLBACK_QUOTES", ()) or ())
+                if quote_u in p._REFERENCE_FALLBACK_QUOTES
             ]
             if fallback_cands:
                 return min(
                     fallback_cands,
-                    key=lambda p: getattr(p, "_REFERENCE_FALLBACK_PRIORITY", 100),
+                    key=lambda p: p._REFERENCE_FALLBACK_PRIORITY,
                 )
         return None
 
@@ -1109,7 +1103,7 @@ class MarketApi:
         if not sym_u:
             return fb_v
         if has_equity_suffix(sym_u) or is_equity_symbol(sym_u):
-            eq_prov = next((p for p in self._providers if getattr(p, "_ASSET_SCOPE", "crypto") == "equities"), None)
+            eq_prov = next((p for p in self._providers if p._ASSET_SCOPE == "equities"), None)
             return normalize_venue_name(eq_prov.name) if eq_prov is not None else fb_v
         crypto_prov = self.resolve_crypto_ohlc_provider(sym_u)
         if crypto_prov is not None:

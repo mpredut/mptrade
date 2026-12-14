@@ -40,6 +40,7 @@ from providers.ohlc_bar_archive import (
     plan_incremental_bar_fetch,
     upsert_ohlc_bar_archive,
 )
+from providers.venue_metadata import ProviderVenueMetadataMixin
 from verify_tools.chart_view import main as chart_view_main
 
 
@@ -1551,7 +1552,7 @@ def test_offline_and_manual_ohlc_scripts_normalize_via_market_api_and_shared_hel
 
     rest_calls: list[tuple[str, str, Any, dict[str, Any]]] = []
 
-    class _FakeT212:
+    class _FakeT212(ProviderVenueMetadataMixin):
         name = "T212"
         _ASSET_SCOPE = "equities"
 

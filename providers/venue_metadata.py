@@ -75,6 +75,7 @@ class ProviderVenueMetadataMixin:
     _QUOTE_ISOLATED_TELEMETRY_VENUE: bool = True
     _HAS_NATIVE_L1_DERIVATIVES: bool = False
     _SUPPORTS_TOKENIZED_ASSETS: bool = False
+    KNOWN_SPOT_PAIRS: dict[str, str] = {}  # Base asset -> the venue's own spot code (Hyperliquid "@107").
     _MERGES_AUDIT_TERMINAL_ORDERS: bool = False
     _USES_BARE_BASE_ORDER_SYMBOLS: bool = False
     _USES_SHARED_TRAILING_MAP: bool = False
@@ -160,7 +161,7 @@ class ProviderVenueMetadataMixin:
         prov_cls = cls.resolve_venue_provider_class(venue)
         if prov_cls is None and fallback_venue:
             prov_cls = cls.resolve_venue_provider_class(fallback_venue)
-        return getattr(prov_cls, "_DEFAULT_FEE_SPEC", cls._DEFAULT_FEE_SPEC)
+        return (prov_cls or cls)._DEFAULT_FEE_SPEC
 
     @classmethod
     def _resolve_venue_target_cls(cls, venue: Any) -> type["ProviderVenueMetadataMixin"]:
@@ -174,11 +175,9 @@ class ProviderVenueMetadataMixin:
     ) -> tuple[str, float, float, float, float, float, bool]:
         """Return ``(fee_tier, maker_bps, taker_bps, min_notional, default_step, default_tick, prefer_static_tick)``."""
         target_cls = cls._resolve_venue_target_cls(venue)
-        fee_tier, maker_bps, taker_bps, min_notional = getattr(
-            target_cls, "_DEFAULT_FEE_SPEC", cls._DEFAULT_FEE_SPEC
-        )
+        fee_tier, maker_bps, taker_bps, min_notional = target_cls._DEFAULT_FEE_SPEC
         default_step, default_tick = target_cls.default_step_and_tick(price)
-        prefer_static_tick = bool(getattr(target_cls, "_PREFER_STATIC_TICK_SIZE", False))
+        prefer_static_tick = bool(target_cls._PREFER_STATIC_TICK_SIZE)
         return (
             fee_tier,
             maker_bps,
@@ -203,7 +202,7 @@ class ProviderVenueMetadataMixin:
         if (v_str := clean_scalar_str(raw)) is None:
             return True
         prov_cls = cls.resolve_venue_provider_class(v_str)
-        return bool(getattr(prov_cls, "_USES_SHARED_REGISTRY_SYMBOLS", False))
+        return prov_cls is not None and bool(prov_cls._USES_SHARED_REGISTRY_SYMBOLS)
 
     @classmethod
     def is_exact_telemetry_symbol_venue(
@@ -215,12 +214,12 @@ class ProviderVenueMetadataMixin:
     ) -> bool:
         """Return whether external telemetry disk caching requires exact symbol isolation for ``venue``."""
         target_cls = cls._resolve_venue_target_cls(venue)
-        if getattr(target_cls, "_EXACT_TELEMETRY_CACHE_SYMBOL", False):
+        if target_cls._EXACT_TELEMETRY_CACHE_SYMBOL:
             return True
         return bool(
             _parse_bool_flag(quote_isolated, False)
             and (
-                getattr(target_cls, "_QUOTE_ISOLATED_TELEMETRY_VENUE", True)
+                target_cls._QUOTE_ISOLATED_TELEMETRY_VENUE
                 or _parse_bool_flag(multi_venue_base, False)
             )
         )
@@ -250,13 +249,13 @@ class ProviderVenueMetadataMixin:
     def resolve_venue_default_quote(cls, venue: Any, fallback: str = "USD") -> str:
         """Return the default quote currency for ``venue`` when unparsed from ``symbol``."""
         prov_cls = cls.resolve_venue_provider_class(venue)
-        q = clean_upper_scalar(getattr(prov_cls, "_DEFAULT_QUOTE_ASSET", None)) if prov_cls is not None else None
+        q = clean_upper_scalar(prov_cls._DEFAULT_QUOTE_ASSET) if prov_cls is not None else None
         return q or clean_upper_scalar(fallback) or "USD"
 
     @classmethod
     def resolve_venue_position_price_decimals(cls, venue: Any) -> int:
         """Return mark/position price rounding decimals for ``venue``."""
-        dec = safe_nonneg_int(getattr(cls._resolve_venue_target_cls(venue), "_POSITION_PRICE_DECIMALS", 6), default=6)
+        dec = safe_nonneg_int(cls._resolve_venue_target_cls(venue)._POSITION_PRICE_DECIMALS, default=6)
         return 6 if dec is None else dec
 
     @classmethod
@@ -281,7 +280,7 @@ class ProviderVenueMetadataMixin:
     def resolve_venue_intent_executor_tag(cls, venue: Any) -> str:
         """Resolve the canonical autonomous intent executor bracket tag for ``venue``."""
         prov_cls = cls.resolve_venue_provider_class(venue)
-        tag = clean_scalar_str(getattr(prov_cls, "_DEFAULT_INTENT_EXECUTOR_TAG", None)) if prov_cls is not None else None
+        tag = clean_scalar_str(prov_cls._DEFAULT_INTENT_EXECUTOR_TAG) if prov_cls is not None else None
         return tag or cls._DEFAULT_INTENT_EXECUTOR_TAG
 
     @classmethod
@@ -300,9 +299,8 @@ class ProviderVenueMetadataMixin:
         ) or load_env_file_defaults
         for venue_key in cls._VENUE_PROVIDER_SPECS:
             prov_cls = cls.resolve_venue_provider_class(venue_key)
-            rel = getattr(prov_cls, "_RUNTIME_ENV_RELPATH", None) if prov_cls is not None else None
-            prov_scope = str(getattr(prov_cls, "_ASSET_SCOPE", "crypto") or "crypto").strip().lower()
-            if rel and (scope == "all" or scope == prov_scope):
+            rel = prov_cls._RUNTIME_ENV_RELPATH if prov_cls is not None else None
+            if rel and (scope == "all" or scope == prov_cls._ASSET_SCOPE):
                 loader(str(ws_path.joinpath(*rel)))
 
     @classmethod
@@ -484,7 +482,7 @@ class ProviderVenueMetadataMixin:
         for v_key in cls._VENUE_PROVIDER_SPECS:
             try:
                 prov_cls = cls.resolve_venue_provider_class(v_key)
-                if prov_cls is None or getattr(prov_cls, "_ASSET_SCOPE", "crypto") != "crypto":
+                if prov_cls is None or prov_cls._ASSET_SCOPE != "crypto":
                     continue
                 prim, sec = prov_cls.public_orderbook_depth_urls(query_sym)
             except Exception as exc:
@@ -492,7 +490,7 @@ class ProviderVenueMetadataMixin:
                 cls._log_orderbook_provider_error("URL resolution", v_key, query_sym, exc)
                 continue
             crypto_venues.append(v_key)
-            if getattr(prov_cls, "_ORDERBOOK_L2_INFO_BOOK", False):
+            if prov_cls._ORDERBOOK_L2_INFO_BOOK:
                 l2_info_venues.add(v_key)
             primary_map[v_key] = prim
             secondary_map[v_key] = sec
@@ -602,7 +600,7 @@ class ProviderVenueMetadataMixin:
             return ""
         for v_key in cls._VENUE_PROVIDER_SPECS:
             prov_cls = cls.resolve_venue_provider_class(v_key)
-            host = (clean_scalar_str(getattr(prov_cls, "_PUBLIC_ORDERBOOK_HOST", None)) or "").lower()
+            host = (clean_scalar_str(prov_cls._PUBLIC_ORDERBOOK_HOST) or "").lower() if prov_cls is not None else ""
             if host and (url_host == host or url_host.endswith(f".{host}")):
                 return v_key
         return ""
@@ -657,7 +655,7 @@ class ProviderVenueMetadataMixin:
             return None, None
         try:
             prov_cls = cls.resolve_venue_provider_class(v_norm)
-            if prov_cls is None or getattr(prov_cls, "_ASSET_SCOPE", "crypto") != "crypto":
+            if prov_cls is None or prov_cls._ASSET_SCOPE != "crypto":
                 return None, None
             req = prov_cls.public_spot_cvd_15m_request(query_sym, now_ts)
             if req is None:
@@ -683,7 +681,7 @@ class ProviderVenueMetadataMixin:
             return None, None
         try:
             prov_cls = cls.resolve_venue_provider_class(v_norm)
-            if prov_cls is None or getattr(prov_cls, "_ASSET_SCOPE", "crypto") != "crypto":
+            if prov_cls is None or prov_cls._ASSET_SCOPE != "crypto":
                 return None, None
             req = prov_cls.public_spot_cvd_15m_request(query_sym, now_ts)
             if req is None:
@@ -711,7 +709,7 @@ class ProviderVenueMetadataMixin:
             return None, None
         try:
             prov_cls = cls.resolve_venue_provider_class(v_norm)
-            if prov_cls is None or getattr(prov_cls, "_ASSET_SCOPE", "crypto") != "crypto":
+            if prov_cls is None or prov_cls._ASSET_SCOPE != "crypto":
                 return None, None
             req = prov_cls.public_primary_quote_spot_cvd_15m_request(query_sym, now_ts)
             if req is not None:
