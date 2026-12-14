@@ -599,6 +599,12 @@ def test_auto_technical_repair_opus_fallback_and_claude_readonly_tools(dual_tran
             "LLM_TOPIC_FALLBACK_MODELS_AUTO_TECHNICAL_REPAIR": "claude-opus-5-5-high,gemini-4-carbon-high",
         },
     ) == {}
+    # Rotation slots are audited against the agy catalog too (external transports are not agy models).
+    from core.llm_topics import resolve_configured_llm_models
+    from orchestratorOS.lib.technical_repair_ssot import _is_agy_catalog_model
+
+    rot_models = resolve_configured_llm_models({"LLM_PRIMARY_ROTATION_MODELS": "claude_code:opus,gemini-9-x-medium"})
+    assert [m for m in rot_models if _is_agy_catalog_model(m)] == ["gemini-9-x-medium"]
 
 
 def test_claude_code_primary_opus_regular_fable_extreme_and_fallback_chain(dual_transport_env, tmp_path, monkeypatch):

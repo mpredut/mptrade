@@ -437,7 +437,7 @@ def _probe_binary_version(cmd: List[str], *, runner: Any, timeout_sec: float = 3
         return ""
 
 
-_EXTERNAL_TRANSPORT_MODEL_PREFIXES: Tuple[str, ...] = ("openai_compat:", "qwen_cli:")
+_EXTERNAL_TRANSPORT_MODEL_PREFIXES: Tuple[str, ...] = ("openai_compat:", "qwen_cli:", "claude_code:")
 
 
 def _is_agy_catalog_model(model_name: str) -> bool:
