@@ -5,6 +5,7 @@ import signal as _signal
 import time
 import datetime
 import threading
+import traceback
 
 # Local imports.
 from notify_engine import ntfyapi as alert  # noqa: F401 (re-export: test compat)
@@ -363,7 +364,7 @@ _symbol_order_ids = {}
 _SYMBOL_TICK_SIZE_CACHE: dict[str, float] = {}
 _ACCEL_LOSS_SELL_LAST_TS: dict[str, float] = {}
 _ACCEL_LOSS_SELL_STREAK: dict[str, int] = {}
-_FIRE_THROTTLE_TRACE_TS: dict[tuple, float] = {}
+_BOUNDED_TRACE_TS: dict[tuple, float] = {}  # Last print time of each once-per-retry-interval diagnostic line.
 
 
 def _resolve_accel_loss_cap_pct(symbol) -> float:
@@ -390,7 +391,8 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
     and records newly placed order IDs.
     """
     action, symbol = normalize_side(action) or str(action or "").upper(), _resolve_tradeall_symbol(symbol)
-    print(f"Iteration {count} generated price {proposed_price} versus {current_price}")
+    print(f"[TRADEALL] {symbol} {action} attempt: reason={reason}, confirms={count}, "
+          f"proposed={proposed_price}, current={current_price}")
 
     if order_ids is None:
         if symbol not in _symbol_order_ids:
@@ -523,7 +525,7 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
     except Exception as _e:
         print(f"[TRADEALL] cancel_expired_orders error for {symbol}: {_e}")
 
-    print(f"{action} price: {format_price_log(base_price)} {quote}".strip())
+    print(f"[TRADEALL] {symbol} {action} limit price: {format_price_log(base_price)} {quote}".strip())
 
     direction = -1 if action == "BUY" else 1
     for i in range(num_orders):
@@ -549,7 +551,11 @@ class TrendState:
         now_fn=time.time,
         *,
         min_confirm_interval_sec: float = 0.0,
+        label: str = "",
     ):
+        # "[<symbol> <window>] " on every line this trend prints: its transitions are always logged and
+        # must be attributable after the fact. Per-evaluation repeats print only under TREND_EVAL_DEBUG.
+        self._tag = f"[{label}] " if label else ""
         self.state = 'HOLD'
         self.old_state = self.state
         self.expired = False
@@ -587,7 +593,7 @@ class TrendState:
         self.end_time = None
         self.expired = False
         (self._confirmed_count_up, self._confirmed_count_down, self._last_attempt_up_ts, self._last_attempt_down_ts) = (0, 0, None, None)
-        print(f"Start of {self.state} trend at {timeToHMS(self.start_time)}")
+        print(f"{self._tag}Start of {self.state} trend at {timeToHMS(self.start_time)}")
         return self.old_state
 
     def fire_limit_reached(self, direction):
@@ -621,7 +627,8 @@ class TrendState:
         ):
             self.confirm_count += 1
             self._last_counted_confirm_ts = now
-            print(f"{self.confirm_count} times trend confirmed: {self.state} at {timeToHMS(self.last_confirmation_time)}")
+            if _EVAL_DEBUG:
+                print(f"{self._tag}{self.confirm_count} times trend confirmed: {self.state} at {timeToHMS(self.last_confirmation_time)}")
         return self.confirm_count
 
     def get_started_trend_time(self):
@@ -641,7 +648,8 @@ class TrendState:
         if -60.0 <= elapsed_time < fresh_trend_time:
             return True
 
-        print(f"No fresh trend! Current trend start {math.trunc(elapsed_time)} sec back > {math.trunc(fresh_trend_time)} sec ")
+        if _EVAL_DEBUG:
+            print(f"{self._tag}No fresh trend! Current trend start {math.trunc(elapsed_time)} sec back > {math.trunc(fresh_trend_time)} sec ")
         return False
 
 
@@ -666,7 +674,8 @@ class TrendState:
         if trend_duration <= 0:
             return False
         rate = self.confirm_count * 2.5 * TIME_SLEEP_GET_PRICE / trend_duration
-        print(f"uniform rate is {rate} <> {TREND_UNIFORM_RATE_THRESHOLD}")
+        if _EVAL_DEBUG:
+            print(f"{self._tag}uniform rate is {rate} <> {TREND_UNIFORM_RATE_THRESHOLD}")
         # Ten confirmations per 1.5 minutes.
         return rate > TREND_UNIFORM_RATE_THRESHOLD
 
@@ -680,10 +689,10 @@ class TrendState:
         if lct:
             time_since_last_confirmation = self._now_sec() - lct
             if time_since_last_confirmation > self.expiration_trend_time or time_since_last_confirmation < -60.0:
-                print(f"Trend expired: {self.state}. Time since last confirmation: {time_since_last_confirmation} seconds")
+                print(f"{self._tag}Trend expired: {self.state}. Time since last confirmation: {time_since_last_confirmation} seconds")
                 self.old_state = self.state
                 self.end_time = self.last_confirmation_time
-                print(f"Trend ended: {self.state} at {timeToHMS(self.end_time)} after {self.confirm_count} confirmations.")
+                print(f"{self._tag}Trend ended: {self.state} at {timeToHMS(self.end_time)} after {self.confirm_count} confirmations.")
                 self.old_confirm_count = self.confirm_count
                 self.state = 'HOLD'
                 self.confirm_count = 0
@@ -706,6 +715,21 @@ class TrendState:
 
 
 
+def _trace_fire_gate(symbol, trend_state, direction, gate, reason):
+    """Log why a fire condition placed no order: at once for each trend, gate and reason, then once per retry interval.
+
+    A blocked fire leaves no order outcome and no ledger event, and its condition holds on
+    every evaluation. The confirmation count and the trend age are what the freshness,
+    uniform-rate and consistency tests read, so the line is enough to redo them afterwards.
+    Symbols tradeall cannot trade are left out: their attempts already log "skipped".
+    """
+    if _resolve_tradeall_symbol(symbol) in TRADEALL_FIRE_SYMBOLS and check_cooldown_gate(
+            _BOUNDED_TRACE_TS, (symbol, direction, gate, reason, trend_state.start_time), trend_state._now_sec(),
+            cooldown_sec=FIRE_MIN_RETRY_INTERVAL_SEC):
+        print(f"[FIRE-GATE] {symbol} {direction} {gate} reason={reason} "
+              f"confirms={trend_state.confirm_count} age={math.trunc(trend_state.get_started_trend_time())}s")
+
+
 def _fire_trend_order(enable, symbol, trend_state, direction, action, price, reason, regime_ctx=None, panic_exit=False, **kwargs):
     """Enforce the per-trend cooldown and accepted-submission limit.
 
@@ -724,11 +748,7 @@ def _fire_trend_order(enable, symbol, trend_state, direction, action, price, rea
         throttle = ("throttle_limit" if trend_state.fire_limit_reached(direction)
                     else "" if trend_state.can_retry_fire(direction) else "retry_cooldown")
         if throttle:
-            # The throttle leaves no other trace (no order outcome, no ledger event), and a
-            # throttled trend fires on every evaluation: one line per retry interval.
-            if check_cooldown_gate(_FIRE_THROTTLE_TRACE_TS, (symbol, direction, throttle),
-                                   trend_state._now_sec(), cooldown_sec=FIRE_MIN_RETRY_INTERVAL_SEC):
-                print(f"[FIRE-GATE] {symbol} {direction} {throttle} reason={reason}")
+            _trace_fire_gate(symbol, trend_state, direction, throttle, reason)
             return None
     trend_state.mark_fire_attempt(direction)
     result = track_and_place_order(
@@ -867,13 +887,17 @@ def logic(win, enable, symbol, gradient, slope, trend_state, current_price, regi
     # Check for trend confirmation or initiation
     if (gradient > 0 and slope < 0) or (gradient < 0 and slope > 0):
         direction, action = _dir_action(gradient > 0)
-        label = "DOWN" if direction == "UP" else "UP"
-        print(f"LARGE DIFFERENCE {win} {label}!")
+        if _EVAL_DEBUG:
+            print(f"LARGE DIFFERENCE {win} {'DOWN' if direction == 'UP' else 'UP'}!")
         if trend_state.is_trend_up() if direction == "UP" else trend_state.is_trend_down():
             trend_state.confirm_trend()
-            if trend_state.is_trend_uniform_confirmed() and trend_state.is_trend_fresh():
-                _fire_once(direction, action, f"trend_confirmed_{direction.lower()}")
-                print(f"place_order_smart {action}")
+            reason = f"trend_confirmed_{direction.lower()}"
+            gate = ("not_uniform" if not trend_state.is_trend_uniform_confirmed()
+                    else "" if trend_state.is_trend_fresh() else "not_fresh")
+            if gate:
+                _trace_fire_gate(symbol, trend_state, direction, gate, reason)
+            else:
+                _fire_once(direction, action, reason)
         else:
             prev_confirm_count = trend_state.confirm_count
             old_trend = trend_state.start_trend(direction)
@@ -883,19 +907,26 @@ def logic(win, enable, symbol, gradient, slope, trend_state, current_price, regi
     # Originally 18 confirmations per minute * 3; effectively six per minute.
     if (slope <= 0 and trend_state.is_trend_up()) or (slope >= 0 and trend_state.is_trend_down()):
         direction, action = _dir_action(bool(trend_state.is_trend_up()))
+        reason = f"consistent_or_old_{direction.lower()}"
         if (trend_state.is_trend_consistent_validated()
         or trend_state.is_started_trend_older_than(TREND_TO_BE_OLD_SECONDS)):
-            print(f"ATTENTION {action} ALL {win} .... ")
-            _fire_once(direction, action, f"consistent_or_old_{direction.lower()}")
+            if _EVAL_DEBUG:
+                print(f"ATTENTION {action} ALL {win} .... ")
+            _fire_once(direction, action, reason)
+        else:
+            _trace_fire_gate(symbol, trend_state, direction, "not_consistent", reason)
 
     # Extreme slope counter-trend exhaustion / reversal case
     if (slope <= -SLOPE_EXTREME_THRESHOLD and trend_state.is_trend_down()) or (slope >= SLOPE_EXTREME_THRESHOLD and trend_state.is_trend_up()):
         direction, action = _dir_action(slope <= -SLOPE_EXTREME_THRESHOLD)
+        reason = "slope<=-5.1_and_old_down" if direction == "UP" else "slope>=5.1_and_old_up"
         if (trend_state.is_trend_consistent_validated()
         and trend_state.is_started_trend_older_than(TREND_TO_BE_OLD_SECONDS)):
-            print(f"ATTENTION 3: {action} ALL {win} .... ")
-            reason = "slope<=-5.1_and_old_down" if direction == "UP" else "slope>=5.1_and_old_up"
+            if _EVAL_DEBUG:
+                print(f"ATTENTION 3: {action} ALL {win} .... ")
             _fire_once(direction, action, reason)
+        else:
+            _trace_fire_gate(symbol, trend_state, direction, "not_consistent_and_old", reason)
 
 
 # Function to handle the price logic for a specific currency.
@@ -920,7 +951,7 @@ def handle_symbol(symbol, current_price, price_window, price_window_big,
     gradient, gradient_coff, slope_full, gradient_recent = price_window.get_short_trend()
 
     if slope * gradient < 0:
-        print(f"ALERT slope1 = {slope} gradient = {gradient}")
+        print(f"ALERT {symbol} slope1 = {slope} gradient = {gradient}")
 
     if regime_ctx is None:
         try:
@@ -1024,8 +1055,8 @@ class TrendCoordinator:
         self.trend_states = {}
         self.trend_states_big = {}
         for symbol in self.symbols:
-            self.trend_states[symbol] = self._new_trend_state()
-            self.trend_states_big[symbol] = self._new_trend_state()
+            self.trend_states[symbol] = self._new_trend_state(f"{symbol} SMALL")
+            self.trend_states_big[symbol] = self._new_trend_state(f"{symbol} BIG")
             # Windows and the fast channel live in ``instant_mgr``; subscribe here.
             # Use Cache24 only for its evaluation signal (dirty flag and event).
             if cache24_managers is not None:
@@ -1037,13 +1068,14 @@ class TrendCoordinator:
                 if c24 is not None:
                     c24.subscribe_price(self)
 
-    def _new_trend_state(self) -> TrendState:
+    def _new_trend_state(self, label: str = "") -> TrendState:
         eff_min_interval = safe_pos_float(getattr(self, "min_interval", None), default=TIME_SLEEP_GET_PRICE)
         min_confirm = TIME_SLEEP_GET_PRICE if eff_min_interval < TIME_SLEEP_GET_PRICE else 0.0
         return TrendState(
             expiration_trend_time=2.7 * 60,
             fresh_trend_time=3.7 * 60,
             min_confirm_interval_sec=min_confirm,
+            label=label,
         )
 
     def _resolve_symbol(self, symbol: str) -> str:
@@ -1125,9 +1157,9 @@ class TrendCoordinator:
             return None
         symbol = self._resolve_symbol(symbol)
         if symbol not in self.trend_states:
-            self.trend_states[symbol] = self._new_trend_state()
+            self.trend_states[symbol] = self._new_trend_state(f"{symbol} SMALL")
         if symbol not in self.trend_states_big:
-            self.trend_states_big[symbol] = self._new_trend_state()
+            self.trend_states_big[symbol] = self._new_trend_state(f"{symbol} BIG")
         evaluated = False
         try:
             if not is_symbol_market_open(symbol):
@@ -1313,6 +1345,11 @@ class TrendCoordinator:
                         last_err = f"{symbol}: {type(e).__name__}: {e}"
                         failed_symbols[symbol] = last_err
                         print(f"[TrendCoordinator] Error while evaluating {symbol}: {e}")
+                        # The stack cannot be recovered later: print it once per symbol, error type and
+                        # retry interval, so an error that repeats on every evaluation stays one line.
+                        if check_cooldown_gate(_BOUNDED_TRACE_TS, ("traceback", symbol, type(e).__name__), time.time(),
+                                               cooldown_sec=FIRE_MIN_RETRY_INTERVAL_SEC):
+                            traceback.print_exc()
             else:
                 now_wait = time.time()
                 wait_timeout = self.max_interval

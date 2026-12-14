@@ -2764,7 +2764,7 @@ def test_wave15_bind_attr_call_monkeypatch_seams_isolated_cfg_loader_and_nan_ts_
     coord.symbol_aliases = {}
     coord.trend_states = {}
     coord.trend_states_big = {}
-    coord._new_trend_state = lambda: SimpleNamespace()
+    coord._new_trend_state = lambda *_label: SimpleNamespace()
     coord._resolve_symbol = lambda sym: sym
     coord.current_price_mgr = SimpleNamespace(
         STALE_THRESHOLD_MS=5000,

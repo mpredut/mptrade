@@ -1011,6 +1011,22 @@ class TestTrendCoordinator(TempDirTestCase):
             thread_cold.join(timeout=2)
             self.assertFalse(thread_cold.is_alive())
 
+        with self.subTest("an evaluation error prints its stack once per retry interval"):
+            coord = self._make_coord()
+            failures = []
+
+            def _boom(_symbol):
+                failures.append(1)
+                if len(failures) >= 3:
+                    coord._stop.set()
+                raise RuntimeError("guard exploded")
+
+            coord.evaluate = _boom
+            with patch.object(ta, "_BOUNDED_TRACE_TS", {}), patch.object(ta.traceback, "print_exc") as mock_stack:
+                coord.run()
+            self.assertEqual(len(failures), 3)
+            mock_stack.assert_called_once()
+
     def test_coordinator_validation_and_rejection_rules(self):
         with self.subTest("invalid intervals fail fast and symbols deduplicated"):
             for minimum, maximum in ((0, 30), (-1, 30), (31, 30), (1, float("nan"))):
@@ -2281,6 +2297,43 @@ def test_eval_debug_gates_per_tick_trace(capsys, monkeypatch):
     ta.logic("BIG", False, "BTCUSDT", 0.0, 0.0, state, 100.0)
     assert "LOGIC gradient" in capsys.readouterr().out
 
+    # A real big-window trend. The repeats of every evaluation are debug-only; the transitions and the
+    # reason a fire placed no order are always logged with the symbol, the reason once per retry interval.
+    for name, value in (("_BOUNDED_TRACE_TS", {}), ("TRADEALL_FIRE_SYMBOLS", {"TAOUSDC"}), ("log_decision", MagicMock()),
+                        ("TREND_MIN_VALIDATED_SECONDS", 3600.0), ("TREND_CONSISTENT_CONFIRMS", 10**6),
+                        ("TREND_TO_BE_OLD_SECONDS", 10.0**9),
+                        ("track_and_place_order", MagicMock(side_effect=AssertionError("no fire expected")))):
+        monkeypatch.setattr(ta, name, value)
+    clock = [1_797_000_000.0]
+    big = ta.TrendState(162.0, 222.0, now_fn=lambda: clock[0], label="TAOUSDC BIG")
+
+    def _evaluations(count, debug):
+        monkeypatch.setattr(ta, "_EVAL_DEBUG", debug)
+        capsys.readouterr()
+        for _ in range(count):
+            clock[0] += 1.0
+            ta.logic("BIG", True, "TAOUSDC", 1.0, -3.0, big, 100.0)
+        return capsys.readouterr().out
+
+    quiet = _evaluations(5, False)
+    assert quiet.count("[TAOUSDC BIG] Start of UP trend at ") == 1
+    assert quiet.count("[FIRE-GATE] TAOUSDC UP not_uniform reason=trend_confirmed_up confirms=2 age=1s") == 1
+    assert quiet.count("[FIRE-GATE] TAOUSDC UP not_consistent reason=consistent_or_old_up confirms=1 age=0s") == 1
+    assert quiet.count("[FIRE-GATE]") == 2
+    assert not any(repeat in quiet for repeat in ("LARGE DIFFERENCE", "times trend confirmed", "ATTENTION", "LOGIC gradient"))
+    verbose = _evaluations(2, True)
+    assert "LARGE DIFFERENCE BIG DOWN!" in verbose and "[TAOUSDC BIG] 7 times trend confirmed: UP" in verbose
+    assert "[FIRE-GATE]" not in verbose
+    # Validated but older than the freshness window: its own gate line, with the age that failed the test.
+    for name, value in (("TREND_MIN_VALIDATED_SECONDS", 0.0), ("TREND_MIN_VALIDATED_CONFIRMS", 0), ("TREND_UNIFORM_RATE_THRESHOLD", 0.0)):
+        monkeypatch.setattr(ta, name, value)
+    big.start_time = clock[0] - 2 * big.fresh_trend_time
+    assert "[FIRE-GATE] TAOUSDC UP not_fresh reason=trend_confirmed_up confirms=8 age=445s" in _evaluations(1, False)
+    clock[0] += 10 * big.expiration_trend_time
+    ended = _evaluations(1, False)
+    assert "[TAOUSDC BIG] Trend expired: UP." in ended and "[TAOUSDC BIG] Trend ended: UP at " in ended
+    assert "after 8 confirmations." in ended and "[TAOUSDC BIG] Start of UP trend at " in ended
+
 
 def test_pricewindow_eval_trace_toggle(capsys, monkeypatch):
     pw = _window([100.0 + i for i in range(30)], sample_rate=1.0)
@@ -2325,25 +2378,28 @@ def test_resolved_trend_line_throttled_to_change_and_beat(capsys, monkeypatch):
 
 
 def test_throttled_fire_names_its_symbol_and_is_traced_once_per_retry_interval(monkeypatch, capsys):
-    monkeypatch.setattr(ta, "_FIRE_THROTTLE_TRACE_TS", {})
+    monkeypatch.setattr(ta, "_BOUNDED_TRACE_TS", {})
+    monkeypatch.setattr(ta, "TRADEALL_FIRE_SYMBOLS", {"TAOUSDC"})
     monkeypatch.setattr(ta, "track_and_place_order", MagicMock(side_effect=AssertionError("throttle let a fire through")))
     ts = ta.TrendState(162.0, 222.0)
     ts.start_trend("UP")
     ts.mark_fire_attempt("UP")
     surge = ta.SMALL_SLOPE_THRESHOLD + 1.0
 
-    def _throttled_surges(count):
+    def _throttled_surges(count, symbol="TAOUSDC"):
         capsys.readouterr()
         for _ in range(count):
-            assert ta.logic_small("SMALL", True, "TAOUSDC", 1, surge, ts, 100.0) is None
+            assert ta.logic_small("SMALL", True, symbol, 1, surge, ts, 100.0) is None
         return capsys.readouterr().out
 
     out = _throttled_surges(3)
     assert out.count("[SMALL-WINDOW] TAOUSDC Momentum BUY surge") == 3
-    assert out.count("[FIRE-GATE] TAOUSDC UP retry_cooldown reason=small_window_surge_up") == 1
+    assert out.count("[FIRE-GATE] TAOUSDC UP retry_cooldown reason=small_window_surge_up confirms=") == 1
+    # A symbol tradeall only tracks gets no gate line: its attempts already log "skipped".
+    assert "[FIRE-GATE]" not in _throttled_surges(2, symbol="ETHUSDC")
     ts._confirmed_count_up = ta.FIRE_MAX_PER_TREND
     assert _throttled_surges(3).count("[FIRE-GATE] TAOUSDC UP throttle_limit") == 1
-    ta._FIRE_THROTTLE_TRACE_TS[("TAOUSDC", "UP", "throttle_limit")] -= ta.FIRE_MIN_RETRY_INTERVAL_SEC
+    ta._BOUNDED_TRACE_TS[("TAOUSDC", "UP", "throttle_limit", "small_window_surge_up", ts.start_time)] -= ta.FIRE_MIN_RETRY_INTERVAL_SEC
     assert _throttled_surges(2).count("[FIRE-GATE] TAOUSDC UP throttle_limit") == 1
 
 

@@ -119,6 +119,14 @@ server first. (The guard in `--supervise` refuses to start on `/home/mariusp`, b
   `logs/*.log` are short console streams (`LOGROTATE_KEEP` rotations of `LOGROTATE_MAX_SIZE`). A Python process
   writes the same lines to both, so rotating its console log loses nothing; a shell script's log (`autodeploy`,
   `manage_logs`, the watchdogs) exists only in `logs/`.
+- **tradeall fire trail (always on, every line names its symbol):** `[<SYM> SMALL|BIG] Start of UP|DOWN trend`;
+  `[SMALL-WINDOW] <SYM> ... surge|plunge` (the detection with its kinematics, on every evaluation it holds);
+  `[TRADEALL] <SYM> BUY|SELL attempt: reason=..., confirms=N` followed by the guard lines and the `order_outcomes` row;
+  `[FIRE-GATE] <SYM> UP|DOWN <gate> reason=... confirms=N age=Ns` when a fire condition placed no order
+  (`throttle_limit`, `retry_cooldown`, `not_uniform`, `not_fresh`, `not_consistent`: at once for each trend, gate and
+  reason, then once per retry interval); `[KALMAN-GATE] ... BLOCKED`; `[<SYM> SMALL|BIG] Trend expired` /
+  `Trend ended ... after N confirmations`; and the stack of an evaluation error. `TREND_EVAL_DEBUG=true` adds only
+  the per-evaluation repeats of these facts, so the trail of a past moment does not depend on it.
 - **Not archived here:** telemetry snapshots under `cachedb/telemetry/` are overwritten on every run. The market and
   on-chain history used in research (Binance klines, CoinMetrics flows, DefiLlama stablecoin supply) is public and can
   be fetched again in full.
