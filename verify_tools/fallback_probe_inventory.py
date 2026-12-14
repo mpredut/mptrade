@@ -48,7 +48,6 @@ FROZEN_PROBES: dict[str, dict[str, int]] = {
     "order_retry.py": {"mock": 2},
     "providers/binance_provider.py": {"constant": 2, "module": 5},
     "providers/execution_audit.py": {"mock": 1},
-    "providers/intent_execution.py": {"mock": 12},
     "providers/kraken_provider.py": {"constant": 1},
     "providers/order_id_context.py": {"constant": 3},
     "providers/order_ohlc_utils.py": {"module": 1, "mock": 1},

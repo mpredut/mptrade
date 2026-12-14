@@ -241,12 +241,7 @@ def ensure_submit_account_cache_ready(
         return True, ""
     prov = getattr(inst, "_provider", None)
     req_fn = getattr(inst, "_provider_bool_cap", None)
-    if (
-        prov is None
-        or hasattr(prov, "_mock_name")
-        or not callable(req_fn)
-        or hasattr(req_fn, "_mock_name")
-    ):
+    if prov is None or not callable(req_fn):
         return True, ""
     needs_permit = req_fn("requires_cache_permit") is True
     needs_venue_health = (not needs_permit) and (req_fn("enforces_venue_account_cache_health") is True)
@@ -254,11 +249,11 @@ def ensure_submit_account_cache_ready(
         return True, ""
     if needs_permit:
         check_fn = getattr(prov, "prepare_order_state", None)
-        if not callable(check_fn) or hasattr(check_fn, "_mock_name"):
+        if not callable(check_fn):
             return False, "account_cache_not_fresh"
     else:
         gate_fn = getattr(prov, "require_account_cache_fresh_for_submit", None)
-        if not callable(gate_fn) or hasattr(gate_fn, "_mock_name"):
+        if not callable(gate_fn):
             return True, ""
         sym = str(getattr(inst, "symbol", "") or "")
         check_fn = lambda: (gate_fn(sym, "BUY"), True)[1]
@@ -510,14 +505,6 @@ def _iter_matching_open_orders(
     return out
 
 
-def _is_unconfigured_mock_callable(fn: Any) -> bool:
-    return bool(
-        hasattr(fn, "_mock_name")
-        and getattr(fn, "side_effect", None) is None
-        and hasattr(getattr(fn, "return_value", None), "_mock_name")
-    )
-
-
 def _call_inst_or_provider_order_lookup(
     inst: Any, method_name: str, order_ref: str, *, raise_on_error: bool = False
 ) -> Any:
@@ -526,9 +513,9 @@ def _call_inst_or_provider_order_lookup(
     prov = getattr(inst, "_provider", None)
     prov_fn = getattr(prov, method_name, None) if prov is not None else None
     try:
-        if callable(inst_fn) and not _is_unconfigured_mock_callable(inst_fn):
+        if callable(inst_fn):
             return inst_fn(str(order_ref))
-        if sym and callable(prov_fn) and not _is_unconfigured_mock_callable(prov_fn):
+        if sym and callable(prov_fn):
             return prov_fn(sym, str(order_ref))
     except Exception:
         if raise_on_error:
@@ -570,7 +557,7 @@ def _missing_target_order_blocks_replacement(
         st_side = (
             extract_order_side(st)
             if isinstance(st, dict)
-            else normalize_side(getattr(st, "side", None) if not hasattr(getattr(st, "side", None), "_mock_name") else None)
+            else normalize_side(getattr(st, "side", None))
         )
         if st_side in ("BUY", "SELL") and st_side != want_side:
             return False
@@ -794,10 +781,9 @@ def cancel_existing_ai_open_orders(
         or clean_upper_scalar(raw_inst_sym)
         or ""
     )
-    if sym_str and not hasattr(raw_inst_sym, "_mock_name"):
+    if sym_str:
         try:
-            raw_prov = getattr(inst, "provider_name", None)
-            prov_arg = None if hasattr(raw_prov, "_mock_name") else clean_scalar_str(raw_prov)
+            prov_arg = clean_scalar_str(getattr(inst, "provider_name", None))
             for cid_done in canceled_ids:
                 MarketDataProvider.resolve_accepted_retry_order(
                     sym_str, cid_done, provider_name=prov_arg
@@ -816,7 +802,6 @@ def cancel_existing_ai_open_orders(
                     include_bot_orders=include_bots,
                     only_bot_orders=only_bots,
                     any_side=eff_any_side,
-                    cancel_fn_is_mock=hasattr(cancel_fn, "_mock_name"),
                     provider_name=prov_arg,
                     target_order_ids=unmatched_targets,
                     non_ai_cancel_filter=non_ai_cancel_filter,
@@ -864,12 +849,12 @@ def find_duplicate_ai_open_limit_order(
         intent_notional_by_id: dict[str, tuple[float, float]] = {}
         inst_venue_norm = (
             ""
-            if inst_venue is None or isinstance(inst_venue, bool) or hasattr(inst_venue, "_mock_name")
+            if inst_venue is None or isinstance(inst_venue, bool)
             else normalize_venue_name(clean_scalar_str(inst_venue), default="")
         )
         inst_sym_key = (
             ""
-            if inst_sym is None or isinstance(inst_sym, bool) or hasattr(inst_sym, "_mock_name")
+            if inst_sym is None or isinstance(inst_sym, bool)
             else canonical_symbol_key(inst_sym)
         )
         if req_notional and isinstance(intents, list):
@@ -1184,7 +1169,7 @@ def reconcile_open_intent_by_client_id(
 
     open_lookup_failed = False
     open_fn = getattr(inst, "open_orders", None)
-    if callable(open_fn) and not _is_unconfigured_mock_callable(open_fn):
+    if callable(open_fn):
         try:
             raw_open = open_fn()
         except Exception as exc:
@@ -1213,7 +1198,7 @@ def reconcile_open_intent_by_client_id(
         return False
 
     has_cid_lookup = any(
-        callable(fn) and not _is_unconfigured_mock_callable(fn)
+        callable(fn)
         for fn in (
             getattr(inst, "order_by_client_id", None),
             getattr(getattr(inst, "_provider", None), "order_by_client_id", None),

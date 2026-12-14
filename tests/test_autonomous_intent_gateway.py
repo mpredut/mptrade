@@ -3101,6 +3101,7 @@ def test_reconcile_resumed_intent_adopts_already_filled_order_via_client_id_with
         }
     ])
     btc_inst.open_orders.return_value = []
+    del btc_inst.order_by_client_id  # As on the real Instrument: the lookup by client ID lives on the provider.
     btc_inst._provider.order_by_client_id = MagicMock(
         return_value={
             "orderId": "fill_771",
