@@ -1028,6 +1028,7 @@ class PortfolioPromptViewEvaluator(PromptViewEvaluatorBase):
             "profitable_lifo": profitable_lifo,
             "older_core_qty": older_core_qty,
             "lifo_rem_vwap": lifo_rem_vwap,
+            "sell_lots": p_map.get("sell_lots"),
             "lifo_realized_pnl_usd": lifo_realized_pnl_usd,
             "fee_tier": eff_pos.get("fee_tier") or "STANDARD",
             "maker_bps": maker_bps,

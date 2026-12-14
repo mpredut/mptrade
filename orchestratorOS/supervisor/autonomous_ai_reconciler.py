@@ -889,6 +889,11 @@ class AutonomousAIReconciler:
             include_market_portfolio=spec.can_trade,
             asset_scope=scope,
         )
+        if spec.can_trade:
+            try:
+                self.intent_gateway.attach_sell_lots(getattr(sensors, "portfolio_summary", None), asset_scope=scope)
+            except Exception as lots_err:
+                logger.warning("[%s] SELL lots unavailable: %s", topic_key, lots_err)
         if spec.can_trade and str(scope).strip().lower() not in ("equities", "equity"):
             try:
                 sensors.buy_pass_px = self.intent_gateway.resolve_buy_pass_prices()

@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import logging
+import math
 import os
 import sys
 import time
@@ -695,6 +696,44 @@ class AutonomousIntentGateway:
             if isinstance(pass_px, float) and pass_px > 0.0:
                 lines[symbol] = pass_px
         return lines
+
+    def attach_sell_lots(self, portfolio_summary: Any, asset_scope: str = "all") -> None:
+        """Put on each tradable position of ``asset_scope`` the lots a SELL of it is judged against, so the prompt
+        shows the AI the book the profit gate uses instead of a lot view of its own (read-only; the snapshot rows
+        are annotated).
+
+        ``sell_lots`` = ``{"lots": [[qty, price], ...], "sellable_usd": usd, "next_pass_px": px}``: the open buys,
+        cheapest first (``Instrument.open_lots``), what the lots in profit at the row's price are worth there, and
+        the price from which the next lot sells (None when every lot already does). Only where the lot rule
+        applies (``_is_sell_lot_scope``); a position whose book cannot be read keeps its row as it is.
+        """
+        summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
+        rows = [pos for pos in summary.get("tradable_positions") or () if isinstance(pos, dict)]
+        insts = self.load_tradable_instruments(asset_scope=asset_scope) if rows else {}
+        for pos in rows:
+            venue, symbol = clean_scalar_str(pos.get("venue")) or "", clean_scalar_str(pos.get("symbol")) or ""
+            px = safe_pos_float(pos.get("price"), default=None)
+            if px is None or not self._is_sell_lot_scope(symbol, venue):
+                continue
+            inst = self.resolve_instrument(symbol, venue, insts)
+            try:
+                lots = inst.open_lots("SELL") if inst is not None else None
+            except Exception as lots_err:
+                logger.debug("[LLM TRADER] SELL lots unavailable on %s: %s", symbol, lots_err)
+                lots = None
+            if lots is None:
+                continue
+            pass_mult = 1.0 + get_margin_cfg(venue) / 100.0
+            held = [lot for lot in lots if lot[1] * pass_mult > px]  # Lots are sorted, so these are the dearer ones.
+            next_px = held[0][1] * pass_mult if held else None
+            if next_px is not None:  # Six significant digits, rounded up: a SELL priced on the line must pass.
+                digits = 5 - math.floor(math.log10(next_px))
+                next_px = round(math.ceil(next_px * 10.0**digits) / 10.0**digits, digits)
+            pos["sell_lots"] = {
+                "lots": [[round(lot[0], 8), lot[1]] for lot in lots],
+                "sellable_usd": round((sum(lot[0] for lot in lots) - sum(lot[0] for lot in held)) * px, 2),
+                "next_pass_px": next_px,
+            }
 
     def _resolve_live_spot_px(self, inst: Any, price: float, is_limit: bool) -> float:
         """The live spot a LIMIT order is judged against; the order price when it is MARKET or the read fails."""

@@ -46,8 +46,10 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |  1B. Live Tradable Spot Instruments (active-first: held -> locked_quote -> flat)[G0] |
 |      - Header explicitly clarifies: per-order max_buy <= $2000; simultaneous BUYs    |
 |        share venue free cash above.                                                  |
-|      - avg_cost (pnl_vs_cost), last_buy/sell, peak_px (dd_from_peak), open_lifo_lots,|
-|        lifo_avg (pnl_vs_lifo), lifo_realized_pnl, limits(max_buy, max_sell).         |
+|      - avg_cost (pnl_vs_cost), last_buy/sell, peak_px (dd_from_peak), sell_lots (the |
+|        profit gate's lot book; + sellable_usd, next_pass_px while a lot is held back;|
+|        open_lifo_lots / lifo_avg only where the lot rule does not judge the SELL),   |
+|        lifo_realized_pnl, limits(max_buy, max_sell).                                 |
 |      - Venue Specs & Fees Markdown table (Tier, M/T bps, MinNotional/Qty/Step/Tick)  |
 |        [G2: every 5 warm turns or on change].                                        |
 |  1C. Open Orders & Linked Trade Plans (fused table)                            [G0]  |

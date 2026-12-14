@@ -8,6 +8,7 @@ Intentional prompt compression & cycle-boundary invariants (BY DESIGN -- DO NOT 
 - Section numbering (`### 1.` -> `### 3.`): Sections `2/2B/2C` (SRE/logs/VPN) are emitted only for `can_self_heal` topics and omitted on trading topics.
 - `bottom_6h(...)` (Section 3): Conditional pattern detector emitted only when an active 6h bottom structure forms (`pos_6h <= 70%` with meaningful drawdown).
 - `open_lifo_lots` (Section 3C): Capped to the latest 4 lots (`<=14d`) for top-of-stack LIFO harvesting and omitted when `len(open_lots) <= 1` (already covered by `avg_cost`/`last_buy_px`).
+- `sell_lots` (Section 3C): Where the lot rule judges a SELL (`AutonomousIntentGateway.attach_sell_lots`) the position line shows the profit gate's own lot book and leaves out `open_lifo_lots`, `profitable_lifo_usd`, `older_core_qty` and `lifo_avg`: the AI must not plan on a cost the gate does not use.
 - `last_cycle_execution_status` (Section 3C): Emitted when recent (`<=60m`) executions/fills/rejections or newly resting (`<=30m`) orders exist; omitted when idle or when all `OPEN_RESTING`/`PARTIALLY_FILLED` orders are `>30m` old and already displayed in `open_limit_orders`.
 - `equity_bellwethers` on `scope="crypto"` (Section 2 & Section 3C): Omitted on `scope="crypto"` (broad US macro risk is already covered by `SPY/QQQ/VIX/DXY/US10Y` in `Macro Benchmarks`, and `SPCX_US_EQ` context is carried in `kraken_xstocks`); full equity bellwethers remain on `scope="equities"` and `scope="all"`.
 - `hyperliquid_readonly` (Section 1): Omitted when the same venue already appears in `tradable_positions` to avoid duplicating equity/cash/qty.
@@ -2282,6 +2283,10 @@ def _format_unified_markets_and_bellwethers_sections(
     return lines
 
 
+# The cheapest lots a position line lists (those a SELL closes first); the rest are summed up by their dearest price.
+_SHOWN_SELL_LOTS = 4
+
+
 def _format_tradable_position_line(
     pos: Dict[str, Any],
     max_usd: float = 2000.0,
@@ -2305,7 +2310,17 @@ def _format_tradable_position_line(
         else:
             pct_sfx = f" ({anc['pct_lbl']}={pct_val}%)" if pct_val is not None else ""
         t_extra += f", {anc['lbl']}={anc['px']}{pct_sfx}"
-    if shown_lots := pv["shown_lifo_lots"]:
+    if isinstance(sell_lots := pv["sell_lots"], dict):
+        # The book the profit gate judges a SELL by (AutonomousIntentGateway.attach_sell_lots) replaces the LIFO
+        # lot view: the AI must not plan on a cost the gate does not use.
+        gate_lots = sell_lots["lots"]
+        lot_parts = [f"{_fmt_plain_float(l_q, compact=True)}@{_fmt_plain_float(l_px)}" for l_q, l_px in gate_lots[:_SHOWN_SELL_LOTS]]
+        if len(gate_lots) > _SHOWN_SELL_LOTS:
+            lot_parts.append(f"+{len(gate_lots) - _SHOWN_SELL_LOTS} to {_fmt_plain_float(gate_lots[-1][1])}")
+        t_extra += f", sell_lots=[{', '.join(lot_parts)}]"
+        if (next_px := sell_lots["next_pass_px"]) is not None:  # A lot is held back: say how much is not.
+            t_extra += f", sellable_usd=${sell_lots['sellable_usd']:.2f}, next_pass_px={_fmt_plain_float(next_px)}"
+    elif shown_lots := pv["shown_lifo_lots"]:
         lot_parts = [
             f"{_fmt_plain_float(l_q, compact=True)}@{_fmt_plain_float(l_px)}"
             + (f"({fmt_signed(l_pnl)}%)" if l_pnl is not None else "")
@@ -2320,7 +2335,7 @@ def _format_tradable_position_line(
             )
         if (older_q := pv["older_core_qty"]) is not None:
             t_extra += f", older_core_qty={_fmt_plain_float(older_q)}_{lot_base_lbl}"
-    if (lifo_vwap := pv["lifo_rem_vwap"]) is not None:
+    if (lifo_vwap := pv["lifo_rem_vwap"]) is not None and not isinstance(sell_lots, dict):
         vwap, vwap_pnl = lifo_vwap
         vwap_sfx = f" (pnl_vs_lifo={fmt_signed(vwap_pnl)}%)" if vwap_pnl is not None else ""
         t_extra += f", lifo_avg={vwap}{vwap_sfx}"

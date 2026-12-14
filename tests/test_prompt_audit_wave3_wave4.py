@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 import time
+
+import pytest
 
 from intelligence.macro.calendar_ssot import resolve_macro_economic_calendar
 from intelligence.macro.geopolitical_analyzer import GeopoliticalThreatAnalyzer
@@ -669,3 +672,86 @@ def test_buy_gate_lines_reach_the_crypto_prompt_from_the_gateway_reader():
     ) in with_lines
     without = build_supervisor_prompt(SimpleNamespace(**base), logs, topic_spec("auto_cryptotrade_executor"))
     assert "BUY gate lines" not in without
+
+
+def test_sell_lots_reach_the_crypto_prompt_from_the_gate_lot_book():
+    """A position line shows the lots the profit gate judges a SELL by, not a lot view of the prompt's own."""
+    from orchestratorOS.supervisor.prompt_sections import _format_tradable_position_line
+    from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
+
+    class _Inst:
+        enabled = True
+
+        def __init__(self, symbol, base, lots):
+            self.symbol, self.base, self.quote, self.provider_name, self._lots = symbol, base, "USDC", "binance", lots
+
+        def open_lots(self, side):
+            assert side == "SELL"
+            if self._lots is None:
+                raise RuntimeError("history unavailable")
+            return self._lots
+
+    tao_lots = [[0.6344, 147.3, "tradeall", {}], [2.3656, 153.9, "manual", {}]]
+    arb_lots = [[q, px, "tradeall", {}] for q, px in ((500.0, 0.09), (700.0, 0.095), (900.0, 0.098), (100.0, 0.099), (50.0, 0.1), (60.0, 0.1041))]
+    insts = {
+        "tao": _Inst("TAOUSDC", "TAO", tao_lots),
+        "arb": _Inst("ARBUSDC", "ARB", arb_lots),
+        "btc": _Inst("BTCUSDC", "BTC", None),  # unreadable book: the row keeps the lot view it had
+    }
+    gw = AutonomousIntentGateway.__new__(AutonomousIntentGateway)
+    gw.guard_override_min_confidence = 0.92
+    gw.workspace_dir = "."
+    gw.load_tradable_instruments = lambda **kw: insts if kw == {"asset_scope": "crypto"} else {}
+    lifo = [{"lot_id": "L1", "qty": 2.0, "entry_px": 160.0}, {"lot_id": "L2", "qty": 1.0, "entry_px": 148.8}]
+    rows = [
+        {"venue": "binance", "symbol": "TAOUSDC", "base": "TAO", "quote": "USDC", "free_base": 3.0, "value_usd": 465.45,
+         "price": 155.15, "active_avg_buy_px": 152.5, "open_lots": lifo},
+        {"venue": "binance", "symbol": "ARBUSDC", "base": "ARB", "quote": "USDC", "free_base": 2310.0, "value_usd": 233.77,
+         "price": 0.1012, "active_avg_buy_px": 0.0955},
+        {"venue": "binance", "symbol": "BTCUSDC", "base": "BTC", "quote": "USDC", "free_base": 0.01, "value_usd": 470.0,
+         "price": 47000.0, "active_avg_buy_px": 46000.0},
+        {"venue": "t212", "symbol": "NVDA_US_EQ", "free_base": 1.0, "price": 180.0},  # no instrument of this scope
+    ]
+    summary = {"tradable_positions": rows}
+    with patch("orchestratorTrade.autonomous_intent_gateway.get_margin_cfg", return_value=1.15), patch(
+        "orchestratorTrade.autonomous_intent_gateway.get_profit_guard_mode_cfg", return_value="lots"
+    ):
+        gw.attach_sell_lots(summary, asset_scope="crypto")
+        gw.attach_sell_lots(None)  # no snapshot: nothing to annotate
+    # TAO at 155.15: the 147.3 lot is 1.15% in profit, the 153.9 one sells from 153.9 * 1.0115, rounded up
+    assert rows[0]["sell_lots"] == {"lots": [[0.6344, 147.3], [2.3656, 153.9]], "sellable_usd": 98.43, "next_pass_px": 155.67}
+    # ARB at 0.1012: every lot but the dearest is in profit (0.1 * 1.0115 = 0.10115)
+    assert rows[1]["sell_lots"]["sellable_usd"] == pytest.approx(2250.0 * 0.1012, abs=0.01)
+    assert rows[1]["sell_lots"]["next_pass_px"] == 0.105298  # 0.1041 * 1.0115 = 0.10529715, rounded up
+    assert "sell_lots" not in rows[2] and "sell_lots" not in rows[3]
+
+    tao_line = _format_tradable_position_line(rows[0])
+    assert "sell_lots=[0.6344@147.3, 2.3656@153.9], sellable_usd=$98.43, next_pass_px=155.67" in tao_line
+    assert not any(name in tao_line for name in ("open_lifo_lots", "profitable_lifo_usd", "older_core_qty", "lifo_avg"))
+    arb_line = _format_tradable_position_line(rows[1])
+    assert "sell_lots=[500@0.09, 700@0.095, 900@0.098, 100@0.099, +2 to 0.1041], sellable_usd=$227.70, next_pass_px=0.105298" in arb_line
+    # Every lot in profit: nothing is held back, so no amount and no next price
+    rows[0]["price"] = 160.0
+    with patch("orchestratorTrade.autonomous_intent_gateway.get_margin_cfg", return_value=1.15), patch(
+        "orchestratorTrade.autonomous_intent_gateway.get_profit_guard_mode_cfg", return_value="lots"
+    ):
+        gw.attach_sell_lots(summary, asset_scope="crypto")
+    assert rows[0]["sell_lots"]["next_pass_px"] is None
+    all_line = _format_tradable_position_line(rows[0])
+    assert "sell_lots=[0.6344@147.3, 2.3656@153.9], " in all_line and "sellable_usd" not in all_line and "next_pass_px" not in all_line
+    # Without the gate's book the line keeps the LIFO lot view
+    assert "open_lifo_lots=[2@160.0" in _format_tradable_position_line({**rows[0], "sell_lots": None})
+
+    logs = LogEventSummary(total_scanned_files=0, error_count=0, warning_count=0)
+    base = dict(evaluated_at_ts=1796000000.0, prices_and_trends={"TAOUSDC": {"price": 160.0}}, microstructure={})
+    legend = (
+        "- SELL lots (`sell_lots` on a position are the buys a SELL of it may close, cheapest first: the book the "
+        "profit gate judges by. Where `sellable_usd` is shown only that much is in profit now and the next lot "
+        "sells from `next_pass_px`; a larger SELL is cut to it, your own stopped lots aside)."
+    )
+    with_lots = build_supervisor_prompt(SimpleNamespace(portfolio_summary=summary, **base), logs, topic_spec("auto_cryptotrade_executor"))
+    assert legend in with_lots and "sell_lots=[0.6344@147.3, 2.3656@153.9]" in with_lots
+    bare = build_supervisor_prompt(
+        SimpleNamespace(portfolio_summary={"tradable_positions": [rows[3]]}, **base), logs, topic_spec("auto_cryptotrade_executor")
+    )
+    assert legend not in bare

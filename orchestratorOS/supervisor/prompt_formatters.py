@@ -965,6 +965,15 @@ def build_supervisor_prompt(
             "passes the profit and short-trend gates now; a larger one may need a lower price, named in its refusal): "
             + ", ".join(f"{sym} buy_pass_px={_fmt_plain_float(px)}" for sym, px in sorted(buy_pass_px.items()))
         )
+    if not is_pure_sre and any(
+        isinstance(pos, dict) and pos.get("sell_lots")
+        for pos in (getattr(sensors, "portfolio_summary", None) or {}).get("tradable_positions") or ()
+    ):
+        context_items.append(
+            "- SELL lots (`sell_lots` on a position are the buys a SELL of it may close, cheapest first: the book the "
+            "profit gate judges by. Where `sellable_usd` is shown only that much is in profit now and the next lot "
+            "sells from `next_pass_px`; a larger SELL is cut to it, your own stopped lots aside)."
+        )
     if not is_pure_sre:
         context_items.extend(
             _format_macro_and_news_section(
