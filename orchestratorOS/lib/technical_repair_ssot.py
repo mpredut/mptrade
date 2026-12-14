@@ -621,7 +621,9 @@ def audit_llm_model_catalog_and_binaries(
     return result
 
 
-_EXCLUDED_AUTO_MODEL_TOKENS: Tuple[str, ...] = ("orchestrator", "image", "lite", "gpt-oss", "tab_")
+# "hydrogen" is the family a lapsed subscription is left with: a catalog reduced to it means lost access, not a
+# retired model, so it is never an auto-migration target (config.env stays, the missing-model alert fires).
+_EXCLUDED_AUTO_MODEL_TOKENS: Tuple[str, ...] = ("orchestrator", "image", "lite", "gpt-oss", "tab_", "hydrogen")
 
 
 def _extract_effort_suffix(model_name: str) -> str:
@@ -672,13 +674,11 @@ def compute_recommended_llm_config_updates(
         return not any(tok in fam for tok in _EXCLUDED_AUTO_MODEL_TOKENS)
 
     def _paid_gemini_rank(fam: str) -> tuple[int, int]:
-        # Strictly prioritize top-tier Neon and Carbon families over secondary tiers (e.g. hydrogen).
+        # Strictly prioritize top-tier Neon and Carbon families over any other paid family.
         if "neon" in fam:
             tier = 0
         elif "carbon" in fam:
             tier = 1
-        elif "hydrogen" in fam:
-            tier = 3
         else:
             tier = 2
         return (tier, 0 if fam in new_fams else 1)

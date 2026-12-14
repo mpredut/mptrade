@@ -586,6 +586,19 @@ def test_auto_technical_repair_opus_fallback_and_claude_readonly_tools(dual_tran
     assert neon_carbon_updates["LLM_HIGH_STAKE_MODEL"] == "gemini-4-carbon-high"
     assert neon_carbon_updates["LLM_COMPACT_MODEL"] == "gemini-4-carbon-low"
     assert all("flash" not in v and "hydrogen" not in v for v in neon_carbon_updates.values())
+    # A lapsed subscription leaves only Hydrogen in the catalog: config.env is never downgraded onto it.
+    assert compute_recommended_llm_config_updates(
+        ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"],
+        {
+            "LLM_DEFAULT_MODEL": "gemini-4-neon-medium",
+            "LLM_HIGH_STAKE_MODEL": "gemini-4-neon-high",
+            "LLM_LOW_STAKE_MODEL": "gemini-4-neon-low",
+            "LLM_COMPACT_MODEL": "gemini-4-neon-low",
+            "LLM_FALLBACK_MODELS": "gemini-4-neon-medium,gemini-4-carbon-medium,claude-sonnet-5-5-medium",
+            "LLM_TOPIC_MODEL_AUTO_TECHNICAL_REPAIR": "gemini-4-neon-xhigh",
+            "LLM_TOPIC_FALLBACK_MODELS_AUTO_TECHNICAL_REPAIR": "claude-opus-5-5-high,gemini-4-carbon-high",
+        },
+    ) == {}
 
 
 def test_claude_code_primary_opus_regular_fable_extreme_and_fallback_chain(dual_transport_env, tmp_path, monkeypatch):

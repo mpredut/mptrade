@@ -20095,12 +20095,13 @@ def test_qwen_cli_runner_and_variant3_fallback(tmp_path, monkeypatch):
         allow_cli_fallback=True,
     )
     assert res_agy_fb == {"summary": "via_agy_fallback", "market_trading_decisions": []}
-    # The variant-3 agy fallback resolves to the live configured default medium; derive it from config so
-    # the assertion survives the self-heal's model-family rotation (the agy catalog is family-specific).
+    # The variant-3 agy fallback is one call to a configured agy model (the default medium or one of
+    # LLM_FALLBACK_MODELS, chosen by quota health); derive the set from config so it follows config.env.
     from botcore import load_key_value_conf
     _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    _agy_med = load_key_value_conf(_repo_root, root_dir=_repo_root).get("llm_default_model")
-    assert agy_calls == [_agy_med]
+    _cfg_agy = load_key_value_conf(_repo_root, root_dir=_repo_root)
+    _agy_models = {_cfg_agy.get("llm_default_model"), *_cfg_agy.get("llm_fallback_models").split(",")}
+    assert len(agy_calls) == 1 and agy_calls[0] in _agy_models
     # Must NOT loop back into Qwen CLI step 3b after Qwen already failed in step 1a
     assert [c[3] for c in qwen_calls] == ["qwen4-max", "qwen3.8-max"]
 
