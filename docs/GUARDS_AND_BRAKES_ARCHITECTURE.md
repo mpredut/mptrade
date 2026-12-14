@@ -211,6 +211,36 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
 
 Equities and SELL-only tokenized xStocks keep their own policy. `0` in either key disables that part.
 
+### Campaign anchor policy for AssetGuardian BUY ladders (owner, 14 Dec 2026)
+
+Motivation: on 11 Dec 2026 neither TAO V-bottom (140.9 @09:50, 139.75 @17:00 EET) was bought. Two independent
+blocks: the ~7% tier was already completed by the 4/5 Dec fills and campaigns only re-arm within
+`AG_RECOVERY_RESET_PCT` of the peak; and the trigger drawdown used the **rolling 24h max**, which had slid
+153.9 -> 149.3 by 17:00, so the same bottom read -6.4% instead of -9.2% and never crossed a tier. A rolling
+reference also blinds the ladder in monotone declines: it follows the price down, so deep tiers never cross.
+
+Policy (general, all symbols/venues): the BUY trigger measures drawdown from the campaign **high-water peak**
+(`peak_price`, updates up only, stored per campaign); the recovery **reset keeps the rolling window max**
+(`AG_REFERENCE_MINUTES_BACK`), so reset cadence is unchanged. The falling-knife brake re-arms the anchor to the
+rolling max **without refilling budget or clearing completed tiers** once the campaign is older than
+`AG_ANCHOR_MAX_AGE_SEC` (172800 = 48h) or the rolling max sits `AG_ANCHOR_DECAY_PCT` (10%) below the anchor
+(`_rearm_campaign_anchor`). `AG_TIER_BAND_PCT` adds a one-sided tolerance band (pp) to tier triggers, floored at
+`AG_RECOVERY_RESET_PCT + 0.5`; it ships at 0 (hard thresholds).
+
+Evidence (`offline/research/assetguardian_campaigns/replay_campaigns.py`, 1-minute bars of TAOUSDC/BTCUSDC/
+ARBUSDC/HYPEUSDC from the PROD 365d archive plus BTCUSDT/TAOUSDT 2021-2026 incl. the 2022 bear): the hybrid
+anchor adds ~10% realized profit and one more caught dip episode vs the rolling reference, at ~10% more cash
+deployed (owner chose depth aggression over capital aggression). Both brakes were inert on all six series
+(campaigns reset via local recoveries first); they bind only in a monotone decline without local recoveries,
+which is exactly the tail they cap. A 1pp band spent ~60-80% more cash EARLIER in the same decline (shallower
+entries, more stuck lots) and missed the deeper V-bottom, so it stays off. Entry guards are unchanged: every
+tier still passes `respect_guard=True` (profit gate, cascade/whale brake, LLM vetting).
+
+Known limitation, deliberate: a second V inside one campaign finds only the deeper uncompleted tiers, because
+the first V consumes every crossed fresh tier within consecutive cycles. Re-arming per episode (vsignal-style
+retrace refill) would catch it but multiplies deployed capital in chop; the owner rejected that direction, so
+episode refill is not implemented.
+
 ### Hold Bias for `by=AI` Sales (owner, 10 Dec 2026)
 
 On the symbols of `autonomous_trading_hold_bias_symbols` (HYPE, SPCX) a `by=AI` `SELL` that is in profit must

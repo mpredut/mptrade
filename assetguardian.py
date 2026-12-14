@@ -95,6 +95,7 @@ REQUIRED_CONFIG_KEYS = (
     "AG_PORTFOLIO_SELL_MAX_DISCOUNT", "AG_RTRADE_BLOCK_CANCEL_SEC", "AG_P3B_MAX_AGE_SEC",
     "AG_P3B_SELL_DEFENSIVE_MAX_DISCOUNT", "AG_P3B_SELL_TRIM_MAX_DISCOUNT",
     "AG_P3B_BUY_ACCUMULATE_MAX_DISCOUNT", "AG_P3B_BUY_DEFENSIVE_MAX_PENALTY",
+    "AG_ANCHOR_MAX_AGE_SEC", "AG_ANCHOR_DECAY_PCT", "AG_TIER_BAND_PCT",
 )
 
 
@@ -121,6 +122,11 @@ P3B_SELL_DEFENSIVE_MAX_DISCOUNT = required_float_env("AG_P3B_SELL_DEFENSIVE_MAX_
 P3B_SELL_TRIM_MAX_DISCOUNT = required_float_env("AG_P3B_SELL_TRIM_MAX_DISCOUNT")
 P3B_BUY_ACCUMULATE_MAX_DISCOUNT = required_float_env("AG_P3B_BUY_ACCUMULATE_MAX_DISCOUNT")
 P3B_BUY_DEFENSIVE_MAX_PENALTY = required_float_env("AG_P3B_BUY_DEFENSIVE_MAX_PENALTY")
+# Campaign anchor policy: the BUY trigger measures drawdown from the campaign high-water peak while
+# the reset keeps using the rolling window max; the anchor re-arms (no refill) on age or decay below.
+ANCHOR_MAX_AGE_SECONDS = required_float_env("AG_ANCHOR_MAX_AGE_SEC")
+ANCHOR_DECAY_PERCENT = required_float_env("AG_ANCHOR_DECAY_PCT")
+TIER_BAND_PCT = required_float_env("AG_TIER_BAND_PCT")
 
 
 def _progressive_tier_allocations(count, initial_allocation, *, mode="convex"):
@@ -280,6 +286,13 @@ for _ag_val, _ag_name in (
 ):
     if _ag_val <= 0:
         raise ValueError(f"{_ag_name} must be finite and > 0")
+for _ag_val, _ag_name in (
+    (ANCHOR_MAX_AGE_SECONDS, "AG_ANCHOR_MAX_AGE_SEC"),
+    (ANCHOR_DECAY_PERCENT, "AG_ANCHOR_DECAY_PCT"),
+    (TIER_BAND_PCT, "AG_TIER_BAND_PCT"),
+):
+    if _ag_val < 0:
+        raise ValueError(f"{_ag_name} must be finite and >= 0 (0 disables the policy)")
 for _ag_val, _ag_hi, _ag_name in (
     (PORTFOLIO_SELL_ALLOCATION, 1.0, "AG_PORTFOLIO_SELL_ALLOCATION"),
     (PORTFOLIO_SELL_MAX_DISCOUNT, 0.50, "AG_PORTFOLIO_SELL_MAX_DISCOUNT"),
@@ -910,7 +923,7 @@ def _trigger_threshold_for_buy_tier(
     thr = safe_pos_float(canonical_threshold, default=default_buy_thr) or default_buy_thr
     bm = safe_pos_float(buy_mult, default=1.0)
     vm = _clamp_volatility_mult(volatility_mult)
-    return max(RECOVERY_RESET_PERCENT + 0.5, thr * bm * vm)
+    return max(RECOVERY_RESET_PERCENT + 0.5, thr * bm * vm - TIER_BAND_PCT)
 
 
 _LAST_SUBMIT_OUTCOME: dict = {}
@@ -1308,9 +1321,47 @@ def _reconcile_campaign_initial_amount(
     return state
 
 
+def _rearm_campaign_anchor(symbol, campaign, maximum_row, now_ts):
+    """Age/decay brake: re-anchor a BUY campaign to the rolling max WITHOUT refilling it.
+
+    Completed tiers, spent budget and initial_cash are preserved, so the brake caps how long a
+    static high-water peak can keep crossing deeper tiers in a monotone decline without re-arming
+    capital. A missing created_at (campaigns persisted before this policy) migrates to now.
+    """
+    if not campaign or _has_pending_campaign(campaign):
+        return campaign
+    stored_peak = _finite_float(campaign.get("peak_price"), positive=True)
+    window_peak = _finite_float(maximum_row.get("price"), positive=True)
+    if stored_peak is None or window_peak is None:
+        return campaign
+    # Campaigns persisted before this policy have no created_at: their age counts from this cycle,
+    # in memory only, so the brake adds no write to the normal cycle path.
+    created = _finite_float(campaign.get("created_at"), positive=True) or now_ts
+    aged = ANCHOR_MAX_AGE_SECONDS > 0 and now_ts - created > ANCHOR_MAX_AGE_SECONDS
+    decayed = ANCHOR_DECAY_PERCENT > 0 and window_peak < stored_peak * (1.0 - ANCHOR_DECAY_PERCENT / 100.0)
+    if not aged and not decayed:
+        return campaign
+    print(
+        f"[{symbol}] BUY campaign anchor re-armed ({'age' if aged else 'decay'} brake): "
+        f"peak {stored_peak:.8f} -> {window_peak:.8f}; completed tiers and budget preserved."
+    )
+    campaign = {
+        **campaign,
+        "peak_price": window_peak,
+        "peak_ts": maximum_row.get("timestamp"),
+        "created_at": now_ts,
+    }
+    _save_symbol_campaign(symbol, "buy", campaign)
+    return campaign
+
+
 def _campaign_tier(symbol, drawdown_abs, maximum_row, free_cash,
-                   p3b_assessment=None):
-    """Select one crossed, incomplete BUY tier for one symbol campaign."""
+                   p3b_assessment=None, trigger_drawdown_abs=None):
+    """Select one crossed, incomplete BUY tier for one symbol campaign.
+
+    ``drawdown_abs`` is the rolling-window drawdown and drives only the recovery reset;
+    ``trigger_drawdown_abs`` (the campaign high-water anchor drawdown) drives tier crossing.
+    """
     state = _symbol_campaign(symbol, "buy")
     if drawdown_abs < RECOVERY_RESET_PERCENT:
         if state:
@@ -1340,6 +1391,7 @@ def _campaign_tier(symbol, drawdown_abs, maximum_row, free_cash,
         state = {
             "peak_price": peak_price,
             "peak_ts": peak_ts,
+            "created_at": time.time(),
             "initial_cash": free_cash,
             "completed_tiers": [],
             "spent_quote_by_tier": {},
@@ -1367,7 +1419,8 @@ def _campaign_tier(symbol, drawdown_abs, maximum_row, free_cash,
     # guard were never attempted. Per-tier budgets are unchanged by the order.
     _, buy_mult, _ = _p3b_threshold_multipliers(p3b_assessment, provider_name=_provider_name_for(symbol))
     vol_mult = _symbol_volatility_mult(symbol)
-    return _first_due_buy_tier(drawdown_abs, _completed_tier_values(state), buy_mult, vol_mult), state
+    trigger_abs = drawdown_abs if trigger_drawdown_abs is None else trigger_drawdown_abs
+    return _first_due_buy_tier(trigger_abs, _completed_tier_values(state), buy_mult, vol_mult), state
 
 
 def _first_due_buy_tier(drawdown_abs: float | None, completed: set, buy_mult: float = 1.0, vol_mult: float = 1.0):
@@ -2098,7 +2151,9 @@ def _next_check_seconds():
     for symbol, evaluation in _last_evaluation.items():
         sell_mult, buy_mult, _ = _p3b_threshold_multipliers(provider_name=_provider_name_for(symbol))
         vol_mult = _symbol_volatility_mult(symbol)
-        drawdown = evaluation.get("drawdown")
+        drawdown = evaluation.get("anchor_drawdown")
+        if drawdown is None:
+            drawdown = evaluation.get("drawdown")
         row = casefold_get(root["symbols"], symbol, {})
         buy_completed = _completed_tier_values(row.get("buy", {}))
         buy_next = next(
@@ -2204,6 +2259,7 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
     if drawdown_percent > -RECOVERY_RESET_PERCENT and existing_buy_campaign:
         print(f"[{symbol}] Drawdown recovered below {RECOVERY_RESET_PERCENT:.2f}%; rearm BUY campaign.")
         _save_symbol_campaign(symbol, "buy", {})
+        existing_buy_campaign = {}
 
     pname = _provider_name_for(symbol)
     provider = mkt.provider_by_name(pname)
@@ -2291,11 +2347,24 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
             _finalize_preempt_submit_failure(sell_tx, symbol, "sell")
             return False
 
+    existing_buy_campaign = _rearm_campaign_anchor(symbol, existing_buy_campaign, maximum_row, eval_now_ts)
+    anchor_price = (
+        _finite_float(existing_buy_campaign.get("peak_price"), positive=True)
+        if existing_buy_campaign else None
+    )
+    trigger_drawdown_percent = (
+        ((current_price - anchor_price) / anchor_price) * 100.0
+        if anchor_price is not None else drawdown_percent
+    )
+    evaluation["anchor_drawdown"] = trigger_drawdown_percent
     first_buy_trigger = _trigger_threshold_for_buy_tier(BUY_TIERS[0][0], buy_mult, volatility_mult=vol_mult)
-    if drawdown_percent > -first_buy_trigger:
+    if trigger_drawdown_percent > -first_buy_trigger:
         _clear_campaign_trend_defer(symbol, "buy", _symbol_campaign(symbol, "buy"))
         return False
-    print(f"[{symbol}] Drawdown threshold reached ({drawdown_percent:.4f}% <= -{first_buy_trigger:.4f}%). Checking staged BUY...")
+    print(
+        f"[{symbol}] Drawdown threshold reached (anchor {trigger_drawdown_percent:.4f}%, "
+        f"rolling {drawdown_percent:.4f}% <= -{first_buy_trigger:.4f}%). Checking staged BUY..."
+    )
     _, quote_asset = resolve_assets(symbol)
     try:
         free_cash = _finite_float(provider.free_balance(quote_asset), positive=True) if provider else None
@@ -2310,7 +2379,7 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
         if provider is not None:
             existing_buy = _symbol_campaign(symbol, "buy")
             due_buy_tier = _first_due_buy_tier(
-                abs(drawdown_percent), _completed_tier_values(existing_buy), buy_mult, vol_mult
+                abs(trigger_drawdown_percent), _completed_tier_values(existing_buy), buy_mult, vol_mult
             )
             due_rem_cash = (
                 _buy_remaining_cash(existing_buy, due_buy_tier[0], due_buy_tier[1])[0]
@@ -2356,7 +2425,10 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
         if free_cash is None:
             buy_tx.set_reason("assetguardian_buy_no_cash")
             return _log_symbol_and_return(symbol, f"No valid {quote_asset} balance for staged BUY.")
-        tier, campaign = _campaign_tier(symbol, abs(drawdown_percent), maximum_row, free_cash, p3b_assessment=p3b_assessment)
+        tier, campaign = _campaign_tier(
+            symbol, abs(drawdown_percent), maximum_row, free_cash,
+            p3b_assessment=p3b_assessment, trigger_drawdown_abs=abs(trigger_drawdown_percent),
+        )
         if tier is None:
             buy_tx.set_reason("assetguardian_buy_no_tier")
             return _log_symbol_and_return(symbol, "No uncompleted BUY tier at current drawdown.")

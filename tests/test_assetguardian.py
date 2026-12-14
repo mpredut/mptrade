@@ -94,6 +94,9 @@ class AssetGuardianTest(unittest.TestCase):
                     "AG_P3B_SELL_TRIM_MAX_DISCOUNT",
                     "AG_P3B_BUY_ACCUMULATE_MAX_DISCOUNT",
                     "AG_P3B_BUY_DEFENSIVE_MAX_PENALTY",
+                    "AG_ANCHOR_MAX_AGE_SEC",
+                    "AG_ANCHOR_DECAY_PCT",
+                    "AG_TIER_BAND_PCT",
                 },
             )
 
@@ -2061,6 +2064,102 @@ def test_audit_preemption_rollback_blocked_on_accepted_or_exception_submit(monke
     assert ag.evaluate_symbol("BTCUSDC") is False
     assert preempted_flag[0] is True
     assert len(restored) == 1 and restored[0][2] == "assetguardian_sell_refused"
+
+
+def test_anchor_trigger_uses_campaign_peak_not_rolling_max():
+    now = time.time()
+    state = MemoryState({
+        "version": 2,
+        "symbols": {"TAOUSDC": {
+            "peak_price": 242.0, "peak_ts": 2, "created_at": now, "initial_cash": 1000,
+            "completed_tiers": [7.0],
+        }},
+    })
+    maximum = {"timestamp": 3, "price": 230.0}
+    with patch.object(ag, "STATE", state):
+        deep, camp = ag._campaign_tier("TAOUSDC", 5.2, maximum, 650, trigger_drawdown_abs=10.5)
+        shallow, _ = ag._campaign_tier("TAOUSDC", 5.2, maximum, 650, trigger_drawdown_abs=5.2)
+    assert deep == (10.0, 0.30)
+    assert shallow is None
+    assert camp["peak_price"] == 242.0
+
+
+def test_rolling_recovery_reset_unchanged_by_anchor():
+    now = time.time()
+    state = MemoryState({
+        "version": 2,
+        "symbols": {"TAOUSDC": {
+            "peak_price": 242.0, "peak_ts": 2, "created_at": now, "initial_cash": 1000,
+            "completed_tiers": [7.0],
+        }},
+    })
+    with patch.object(ag, "STATE", state):
+        tier, camp = ag._campaign_tier(
+            "TAOUSDC", 2.0, {"timestamp": 3, "price": 242.0}, 650, trigger_drawdown_abs=12.0
+        )
+        root = ag._load_state_root()
+    assert tier is None
+    assert camp == {}
+    assert root["symbols"].get("TAOUSDC", {}).get("buy", {}) == {}
+
+
+def test_age_brake_reanchors_without_refill(monkeypatch):
+    monkeypatch.setattr(ag, "ANCHOR_MAX_AGE_SECONDS", 100.0)
+    monkeypatch.setattr(ag, "ANCHOR_DECAY_PERCENT", 0.0)
+    now = time.time()
+    camp = {
+        "peak_price": 242.0, "peak_ts": 2, "created_at": now - 1000, "initial_cash": 1000,
+        "completed_tiers": [7.0], "spent_quote_by_tier": {"7": 200.0},
+    }
+    state = MemoryState({"version": 2, "symbols": {"TAOUSDC": {"buy": dict(camp)}}})
+    with patch.object(ag, "STATE", state):
+        out = ag._rearm_campaign_anchor("TAOUSDC", dict(camp), {"timestamp": now, "price": 230.0}, now)
+        root = ag._load_state_root()
+    assert out["peak_price"] == 230.0
+    assert out["created_at"] == now
+    assert out["completed_tiers"] == [7.0]
+    assert out["initial_cash"] == 1000
+    assert out["spent_quote_by_tier"] == {"7": 200.0}
+    assert root["symbols"]["TAOUSDC"]["buy"]["peak_price"] == 230.0
+
+
+def test_decay_brake_reanchors_only_below_the_decay_band(monkeypatch):
+    monkeypatch.setattr(ag, "ANCHOR_MAX_AGE_SECONDS", 0.0)
+    monkeypatch.setattr(ag, "ANCHOR_DECAY_PERCENT", 10.0)
+    now = time.time()
+    camp = {
+        "peak_price": 242.0, "peak_ts": 2, "created_at": now, "initial_cash": 1000,
+        "completed_tiers": [7.0],
+    }
+    state = MemoryState({"version": 2, "symbols": {"TAOUSDC": {"buy": dict(camp)}}})
+    with patch.object(ag, "STATE", state):
+        held = ag._rearm_campaign_anchor("TAOUSDC", dict(camp), {"timestamp": now, "price": 230.0}, now)
+        rearmed = ag._rearm_campaign_anchor("TAOUSDC", dict(camp), {"timestamp": now, "price": 210.0}, now)
+    assert held["peak_price"] == 242.0
+    assert rearmed["peak_price"] == 210.0
+    assert rearmed["completed_tiers"] == [7.0]
+
+
+def test_legacy_campaign_without_created_at_adds_no_cycle_write(monkeypatch):
+    monkeypatch.setattr(ag, "ANCHOR_MAX_AGE_SECONDS", 172800.0)
+    monkeypatch.setattr(ag, "ANCHOR_DECAY_PERCENT", 10.0)
+    now = time.time()
+    camp = {"peak_price": 242.0, "peak_ts": 2, "initial_cash": 1000, "completed_tiers": []}
+    state = MemoryState({"version": 2, "symbols": {"TAOUSDC": {"buy": dict(camp)}}})
+    with patch.object(ag, "STATE", state), patch.object(ag, "_save_symbol_campaign") as save:
+        out = ag._rearm_campaign_anchor("TAOUSDC", dict(camp), {"timestamp": now, "price": 240.0}, now)
+    save.assert_not_called()
+    assert out["peak_price"] == 242.0
+    assert "created_at" not in out
+
+
+def test_tier_band_is_one_sided_and_floored(monkeypatch):
+    monkeypatch.setattr(ag, "TIER_BAND_PCT", 0.0)
+    assert ag._trigger_threshold_for_buy_tier(7.0, 1.0, 1.0) == 7.0
+    monkeypatch.setattr(ag, "TIER_BAND_PCT", 1.0)
+    assert ag._trigger_threshold_for_buy_tier(10.0, 1.0, 1.0) == 9.0
+    monkeypatch.setattr(ag, "TIER_BAND_PCT", 5.0)
+    assert ag._trigger_threshold_for_buy_tier(7.0, 1.0, 1.0) == ag.RECOVERY_RESET_PERCENT + 0.5
 
 
 
