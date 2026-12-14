@@ -41,8 +41,8 @@ def _make_rich_sensors(ts: float, *, anchor_ts: float | None = None) -> Telemetr
         "exchange_flow_state": "ELEVATED",
         "filters": {
             "exchange_flow": {"metrics": {"netflow_trailing_btc": 19827.44, "trailing_days": 3, "latest_daily_date": "2026-11-25"}},
-            "onchain_context": {"metrics": {"mvrv": 1.1158}},
         },
+        "mvrv": 1.1158,
     }
     snap.market_breadth = {
         "advance_ratio": 0.4138,

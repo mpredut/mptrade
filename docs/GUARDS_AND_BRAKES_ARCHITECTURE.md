@@ -182,6 +182,19 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   7.0% of the time against 4.1%; the brake pays where capital is recycled through loss sales, which is how the AI
   trades (25 Oct - 9 Dec: 45 sales at +2.85%, 52 at -7.76%, every buy made while the supply was shrinking), and is
   neutral for bots that never sell at a loss.
+- **Value zone (`GI_ONCHAIN`, bots and AI, 14 Dec 2026):** neither leg sizes a `BUY` while BTC MVRV (`mvrv` in
+  `onchain_flow_eval.json`, the last CoinMetrics daily row that has it, dropped 72h after that day) is below
+  `onchain_value_zone_mvrv`; the guard allows with reason `onchain_value_zone` and names the brake it waived.
+  Reason: on BTC daily closes 2011-2026 (7 separate periods below 1, 781 days) a lot bought below 1 reached +9%
+  within 180 days in 97% of cases and within a year in every case, against 81% and 87% above 1, and 99% against
+  80% while the stablecoin supply was shrinking; on 35 other coins, by the BTC reading, 92% against 80%. A buyer
+  with a stop (+2.85% / -7.76%, BTC hourly 2017-2026) made +1.35% a trade below 1 under a shrinking supply and
+  -0.34% above 1. It is not a timing signal (the price fell a further 29-58% after the first day below 1 in four
+  of the seven periods) and it adds no size: it only stops halving buys in the one state where the brakes were
+  wrong. Scripts: DEV `~/exp/onchain/an_buy_signals*.py`. Tested and left out: sustained exchange outflows
+  (z <= -0.8), which change neither the forward return since 2022 nor how long a lot stays open. The composite
+  on-chain score (weights 0.60 / 0.27 / 0.13, risk level, `action_bias`, `max_position_multiplier`) was removed
+  the same day: nothing had read it since the guard went live.
 - **Risk budget:** `compute_symbol_risk_budget` ([`order_guard.py`](file:///home/predut/mptrade/order_guard.py)) caps a
   `BUY` at `autonomous_trading_risk_budget_nav_pct` of unified NAV per symbol per 24h, counting every buyer's fills
   plus resting bids. It binds when the position is underwater (price below the 24h volume-weighted buy price) or the

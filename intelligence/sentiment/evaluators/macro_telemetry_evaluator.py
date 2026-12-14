@@ -1757,7 +1757,7 @@ def format_onchain_flow_summary_line(data: Any) -> str:
         f"exch_netflow_{days}d={fmt_signed(netflow / 1000.0, 1)}K BTC "
         f"(z={fmt_signed(z)} {data.get('exchange_flow_state')}, as_of={ef.get('latest_daily_date')})"
     )
-    mvrv = safe_pos_float(_metrics("onchain_context").get("mvrv"), default=None)
+    mvrv = safe_pos_float(data.get("mvrv"), default=None)
     if mvrv is not None:
         line = f"{line} | MVRV={mvrv:.2f}"
     stable_pct = safe_float(data.get("stablecoin_d7d_pct"), default=None)

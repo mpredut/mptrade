@@ -15884,8 +15884,8 @@ def test_faza3b_spot_etf_flows_collector_parser_pretrade_and_prompt(tmp_path, mo
             "exchange_flow_state": "FAVORABLE_OUTFLOW",
             "filters": {
                 "exchange_flow": {"metrics": {"netflow_trailing_btc": -41300.0, "trailing_days": 3, "latest_daily_date": "2026-11-25"}},
-                "onchain_context": {"metrics": {"mvrv": 0.9231}},
             },
+            "mvrv": 0.9231,
         },
     )
     captured_prompts = []

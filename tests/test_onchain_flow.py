@@ -93,8 +93,7 @@ def test_ssot_config_and_guard_registry():
     cfg = load_onchain_flow_ssot_config()
     assert cfg.interval_sec == 600.0
     assert cfg.max_stale_sec == 1800.0
-    assert set(cfg.weights) == {"exchange_flow", "stablecoin_liquidity", "onchain_context"}
-    assert abs(sum(cfg.weights.values()) - 1.0) < 1e-6
+    assert make_test_margins()["onchain_value_zone_mvrv"] == 1.0
     assert "GI_ONCHAIN" in GUARD_REGISTRY
     assert isinstance(GUARD_REGISTRY["GI_ONCHAIN"], IntelligenceGuard)
 
@@ -184,6 +183,39 @@ def test_stablecoin_supply_leg_scales_buy_only_while_the_supply_shrinks(tmp_path
     assert probe["overall"] == "SCALE" and abs(probe["suggested_scale"] - 0.40) < 1e-6
     assert format_onchain_flow_summary_line(ev_shrink.to_dict()).endswith(" | MVRV=1.20 | stablecoin_supply_7d=-0.50%")
     assert make_test_margins()["onchain_stable_shrink_scale"] == 0.50 and make_test_margins()["onchain_stable_shrink_pct"] == 0.0
+
+
+def test_value_zone_lifts_both_brakes_while_btc_mvrv_is_below_the_threshold(tmp_path):
+    """BTC MVRV under onchain_value_zone_mvrv: neither the inflow tier nor the stablecoin leg sizes a BUY."""
+    flows = _synthetic_daily_flows(tail_nf=HIGH_NF)
+    low_flows = [{**r, "mvrv": 0.94} for r in flows]
+    ev_norm, ev_low = (_evaluate(f, stable_d7d_usd=-1.4e9) for f in (flows, low_flows))
+    assert ev_norm.mvrv == 1.2 and ev_low.mvrv == 0.94 and OnChainFlowEvalSnapshot.from_dict(ev_low.to_dict()) == ev_low
+    legs = {"inflow_elevated_scale": 0.50, "inflow_high_scale": 0.25, "stable_shrink_pct": 0.0, "stable_shrink_scale": 0.40}
+    guard = OnChainFlowGuard(value_zone_mvrv=1.0, **legs)
+    dec = guard.check("BTCUSDC", "BUY", snapshot=ev_low, now=NOW_TS)
+    assert dec.allowed and dec.brake_action == BrakeAction.NONE and dec.suggested_scale == 1.0
+    assert dec.reason.startswith("onchain_value_zone (mvrv=0.94; waived: high_btc_exchange_net_inflow")
+    assert guard.check("BTCUSDC", "BUY", snapshot=ev_norm, now=NOW_TS).suggested_scale == 0.25
+    # With nothing to waive the guard answers as before; at the threshold itself the brakes stay
+    assert guard.check("BTCUSDC", "BUY", snapshot=_evaluate([{**r, "mvrv": 0.94} for r in _synthetic_daily_flows()]), now=NOW_TS).reason.startswith("onchain_clear")
+    assert guard.check("BTCUSDC", "BUY", snapshot=_evaluate([{**r, "mvrv": 1.0} for r in flows]), now=NOW_TS).suggested_scale == 0.25
+    # Off without a threshold or at 0
+    for off in (OnChainFlowGuard(**legs), OnChainFlowGuard(value_zone_mvrv=0.0, **legs)):
+        assert off.check("BTCUSDC", "BUY", snapshot=ev_low, now=NOW_TS).suggested_scale == 0.25
+    # An MVRV last published more than 72h ago is dropped, and the brakes act again
+    old_mvrv = [{**r, "mvrv": None} if i >= len(low_flows) - 5 else r for i, r in enumerate(low_flows)]
+    ev_old = _evaluate(old_mvrv, stable_d7d_usd=-1.4e9)
+    assert ev_old.mvrv is None and guard.check("BTCUSDC", "BUY", snapshot=ev_old, now=NOW_TS).suggested_scale == 0.25
+
+    # order_guard.conf carries the threshold into the order path
+    col = OnChainFlowCollector(start_sync=False, cachedb_dir=str(tmp_path))
+    atomic_write_json(col.eval_path, ev_low.to_dict())
+    with patch.object(external_order_guard, "get_onchain_flow_collector", return_value=col):
+        for zone, expected in ((1.0, 1.0), (0.0, 0.25)):
+            margins = _enforce_margins(onchain_stable_shrink_pct=0.0, onchain_value_zone_mvrv=zone)
+            scale = external_order_guard.check_external_order_guards("ARBUSDC", "BUY", 0.5, margins=margins, now=NOW_TS)[2]
+            assert abs(scale - expected) < 1e-6
 
 
 def test_external_order_guard_wiring_shadow_and_enforce():
@@ -368,8 +400,6 @@ def test_guard_probe_parity_equity_skip_and_stale_fail_open(tmp_path):
 
 def test_freshness_contract_and_stale_daily_series():
     """Every stale shape fails open: old snapshot, marked-stale dict, old collected_ts, stale CoinMetrics series."""
-    from intelligence.external.evaluators.onchain_flow_evaluator import _clamp_score
-
     cfg = load_onchain_flow_ssot_config()
     ev_high = _evaluate(_synthetic_daily_flows(tail_nf=HIGH_NF))
     guard = OnChainFlowGuard(max_stale_sec=cfg.max_stale_sec)
@@ -378,7 +408,7 @@ def test_freshness_contract_and_stale_daily_series():
     # 1. A 2-day-old snapshot, a dict marked is_stale and a dict with an old collected_ts all fail open
     for snap, now in (
         (ev_high, NOW_TS + 2 * 86400.0),
-        ({"decision_gate": {"is_stale": True}, "exchange_flow_zscore": 3.0}, NOW_TS),
+        ({"is_stale": True, "exchange_flow_zscore": 3.0}, NOW_TS),
         ({"collected_ts": 1000.0, "exchange_flow_zscore": 3.0}, 100000.0),
     ):
         dec = guard.check("BTCUSDC", "BUY", snapshot=snap, now=now)
@@ -398,7 +428,6 @@ def test_freshness_contract_and_stale_daily_series():
     assert guard.check("BTCUSDC", "BUY", snapshot=ev_stale_cm, now=NOW_TS).suggested_scale == 1.0
     # ... and the prompt line disappears instead of showing an undated MVRV
     assert format_onchain_flow_summary_line(ev_stale_cm.to_dict()) == ""
-    assert _clamp_score(0.0) == 0.0
 
 
 def test_guard_cache_key_and_probe_sibling_guards():

@@ -516,7 +516,7 @@ _REQUIRED_ORDER_GUARD_KEYS = frozenset(
         "funding_min_short_rate", "funding_crowding_policy", "funding_crowded_scale",
         "onchain_flow_guard_mode", "onchain_inflow_elevated_z", "onchain_inflow_high_z",
         "onchain_inflow_elevated_scale", "onchain_inflow_high_scale",
-        "onchain_stable_shrink_pct", "onchain_stable_shrink_scale",
+        "onchain_stable_shrink_pct", "onchain_stable_shrink_scale", "onchain_value_zone_mvrv",
         "profit_release_diff_mult", "profit_release_scale",
         # Pillar 2 Sub-Module: Smart Stop-Loss
         "smart_sl_mode", "smart_sl_max_threshold_pct", "smart_sl_grace_seconds",

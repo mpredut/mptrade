@@ -1873,8 +1873,8 @@ def test_stale_http_fallbacks_preserve_disk_ts_and_section3b_and_domain_ages_ren
             "exchange_flow_state": "FAVORABLE_OUTFLOW",
             "filters": {
                 "exchange_flow": {"metrics": {"netflow_trailing_btc": -41300.0, "trailing_days": 3, "latest_daily_date": "2026-11-25"}},
-                "onchain_context": {"metrics": {"mvrv": 0.9231}},
             },
+            "mvrv": 0.9231,
         },
     )
 

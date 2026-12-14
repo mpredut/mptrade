@@ -123,14 +123,6 @@ def load_onchain_flow_ssot_config(
     interval_sec = anchor * _parse_ratio_val(_req_str(cfg, "intervals", "onchain_flow_interval_mult"))
     max_stale_sec = anchor * _parse_ratio_val(_req_str(cfg, "intervals", "onchain_flow_stale_mult"))
 
-    weights = {
-        "exchange_flow": _req_pos_float(cfg, "onchain_flow", "weight_exchange_flow"),
-        "stablecoin_liquidity": _req_pos_float(cfg, "onchain_flow", "weight_stablecoin_liquidity"),
-        "onchain_context": _req_pos_float(cfg, "onchain_flow", "weight_onchain_context"),
-    }
-    if abs(sum(weights.values()) - 1.0) > 1e-6:
-        raise ValueError(f"[onchain_flow] weights must sum to 1.00, got {sum(weights.values()):.6f}")
-
     m: Mapping[str, Any]
     if isinstance(margins, Mapping):
         m = margins
@@ -151,25 +143,10 @@ def load_onchain_flow_ssot_config(
         max_stale_sec=max_stale_sec,
         clean_min_days=_req_pos_int(cfg, "onchain_flow", "exchange_flow_clean_min_days"),
         trailing_days=_req_pos_int(cfg, "onchain_flow", "exchange_flow_trailing_days"),
-        zscore_cap=_req_pos_float(cfg, "onchain_flow", "exchange_flow_zscore_cap"),
-        zscore_slope=_req_pos_float(cfg, "onchain_flow", "exchange_flow_zscore_slope"),
         favorable_z=_req_float(cfg, "onchain_flow", "exchange_flow_favorable_z"),
         mad_outlier_z=_req_pos_float(cfg, "onchain_flow", "exchange_flow_mad_outlier_z"),
-        stable_d24h_strong_usd=_req_pos_float(cfg, "onchain_flow", "stable_d24h_strong_usd"),
-        stable_d7d_strong_usd=_req_pos_float(cfg, "onchain_flow", "stable_d7d_strong_usd"),
-        mvrv_overheated=_req_pos_float(cfg, "onchain_flow", "mvrv_overheated"),
-        mvrv_undervalued=_req_pos_float(cfg, "onchain_flow", "mvrv_undervalued"),
-        weights=weights,
-        risk_low_max=_req_pos_float(cfg, "onchain_flow", "risk_low_max"),
-        risk_moderate_max=_req_pos_float(cfg, "onchain_flow", "risk_moderate_max"),
-        risk_elevated_max=_req_pos_float(cfg, "onchain_flow", "risk_elevated_max"),
-        risk_high_max=_req_pos_float(cfg, "onchain_flow", "risk_high_max"),
-        stale_fail_safe_scale=_req_pos_float(cfg, "onchain_flow", "stale_fail_safe_scale"),
-        min_confidence_full_scale=_req_pos_float(cfg, "onchain_flow", "min_confidence_full_scale"),
         inflow_elevated_z=safe_pos_float(m.get("onchain_inflow_elevated_z"), 1.0) or 1.0,
         inflow_high_z=safe_pos_float(m.get("onchain_inflow_high_z"), 2.0) or 2.0,
-        inflow_elevated_scale=safe_pos_float(m.get("onchain_inflow_elevated_scale"), 0.50) or 0.50,
-        inflow_high_scale=safe_pos_float(m.get("onchain_inflow_high_scale"), 0.50) or 0.50,
     )
 
 
@@ -425,9 +402,8 @@ class OnChainFlowCollector:
             self.MODULE_NAME,
             force=True,
             now=ts,
-            status={"status": status_lbl, "ts": ts, "regime": eval_snap.regime, "score": eval_snap.composite_score},
+            status={"status": status_lbl, "ts": ts, "exchange_flow_state": eval_snap.exchange_flow_state},
             intervals={"onchain_flow_sec": cfg.interval_sec, "max_stale_sec": cfg.max_stale_sec},
-            extra={"action_bias": eval_snap.action_bias, "confidence": eval_snap.confidence},
             path=hb_path,
         )
         return collect_doc, eval_snap
@@ -442,9 +418,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     single_instance("onchain_flow_collector")
     _, ev = collector.run_once()
     print(
-        f"[onchain_flow_collector] score={ev.composite_score:.2f} ({ev.risk_level}) "
-        f"regime={ev.regime} z={ev.exchange_flow_zscore} "
-        f"bias={ev.action_bias} mult={ev.max_position_multiplier}x conf={ev.confidence:.2f}"
+        f"[onchain_flow_collector] z={ev.exchange_flow_zscore} ({ev.exchange_flow_state}) "
+        f"stablecoin_7d={ev.stablecoin_d7d_pct}% mvrv={ev.mvrv}"
     )
     return 0
 

@@ -814,11 +814,11 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
             )
             if core_ok:
                 logger.debug(
-                    "On-chain flow updated: score=%.2f (%s) regime=%s z=%s",
-                    eval_snap.composite_score,
-                    eval_snap.risk_level,
-                    eval_snap.regime,
+                    "On-chain flow updated: z=%s (%s) stablecoin_7d=%s mvrv=%s",
                     eval_snap.exchange_flow_zscore,
+                    eval_snap.exchange_flow_state,
+                    eval_snap.stablecoin_d7d_pct,
+                    eval_snap.mvrv,
                 )
                 return True
         except Exception as exc:

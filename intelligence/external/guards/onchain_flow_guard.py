@@ -40,7 +40,8 @@ class OnChainFlowGuard(OrderGuardEvaluatorBase):
     Uses a single SSOT contract for both freshness (``max_stale_sec``, failing open on missing or stale
     snapshots) and numeric thresholds (the configured z thresholds govern when the z-score is present;
     the pre-computed state label is only a fallback when it is absent). The stablecoin leg is off until
-    ``stable_shrink_pct`` is given; when both legs fire, the strictest scale sizes the order.
+    ``stable_shrink_pct`` is given; when both legs fire, the strictest scale sizes the order. Neither leg
+    sizes an order while BTC MVRV is below ``value_zone_mvrv`` (off until given).
     """
 
     cls_name = "OnChainFlowGuard"
@@ -56,6 +57,7 @@ class OnChainFlowGuard(OrderGuardEvaluatorBase):
         inflow_high_scale: float = 0.50,
         stable_shrink_pct: Optional[float] = None,
         stable_shrink_scale: float = 0.50,
+        value_zone_mvrv: Optional[float] = None,
         max_stale_sec: Optional[float] = None,
     ) -> None:
         super().__init__(collector=collector)
@@ -65,6 +67,7 @@ class OnChainFlowGuard(OrderGuardEvaluatorBase):
         self.inflow_high_scale = clean_scale(inflow_high_scale, default=0.50, min_positive=True, allow_percent=True)
         self.stable_shrink_pct = safe_float(stable_shrink_pct, default=None)
         self.stable_shrink_scale = clean_scale(stable_shrink_scale, default=0.50, min_positive=True, allow_percent=True)
+        self.value_zone_mvrv = safe_pos_float(value_zone_mvrv, default=None)
         self.max_stale_sec = safe_pos_float(max_stale_sec, default=None) or resolve_onchain_flow_max_stale_sec()
 
     def check(
@@ -96,8 +99,7 @@ class OnChainFlowGuard(OrderGuardEvaluatorBase):
             or (not isinstance(snap, Mapping) and raw_ts is not None)
         )
         snap_ts = safe_float(raw_ts, default=None)
-        snap_gate = snap.get("decision_gate") if isinstance(snap, Mapping) and isinstance(snap.get("decision_gate"), Mapping) else {}
-        marked_stale = _parse_bool_flag(obj_attr(snap, "is_stale"), False) or _parse_bool_flag(snap_gate.get("is_stale"), False)
+        marked_stale = _parse_bool_flag(obj_attr(snap, "is_stale"), False)
         if marked_stale or (has_ts_key and not is_onchain_snapshot_fresh(snap, eff_now, self.max_stale_sec)):
             return GuardDecision.allow(
                 guard_name=self.cls_name,
@@ -130,6 +132,12 @@ class OnChainFlowGuard(OrderGuardEvaluatorBase):
                 break
         if self.stable_shrink_pct is not None and stable_pct is not None and stable_pct < self.stable_shrink_pct:
             hits.append((self.stable_shrink_scale, f"stablecoin_supply_shrinking (7d={fmt_signed(stable_pct)}%)"))
+        mvrv = safe_pos_float(obj_attr(snapshot, "mvrv"), default=None)
+        if hits and self.value_zone_mvrv is not None and mvrv is not None and mvrv < self.value_zone_mvrv:
+            waived = min(hits, key=lambda hit: hit[0])[1]
+            return GuardDecision.allow(
+                guard_name="OnChainFlowGuard", reason=f"onchain_value_zone (mvrv={mvrv:.2f}; waived: {waived})", mvrv=mvrv, **meta
+            )
         if hits:
             scale, reason = min(hits, key=lambda hit: hit[0])
             return GuardDecision.downscale(guard_name="OnChainFlowGuard", scale=scale, reason=reason, **meta)
@@ -151,6 +159,7 @@ def build_onchain_flow_guard(
         inflow_high_scale=clean_scale(margins.get("onchain_inflow_high_scale"), default=0.50, min_positive=True),
         stable_shrink_pct=safe_float(margins.get("onchain_stable_shrink_pct"), default=None),
         stable_shrink_scale=clean_scale(margins.get("onchain_stable_shrink_scale"), default=0.50, min_positive=True),
+        value_zone_mvrv=safe_pos_float(margins.get("onchain_value_zone_mvrv"), default=None),
         max_stale_sec=max_stale_sec,
     )
 
