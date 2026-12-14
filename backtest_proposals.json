@@ -1,1 +1,16 @@
-[]
+[
+  {
+    "ts": "2026-12-14T13:11:46+00:00",
+    "full_key": "BINANCE_ARB.mt.gain",
+    "section": "BINANCE_ARB",
+    "key": "mt.gain",
+    "symbol": "ARBUSDC",
+    "current_on_dev": 6.75,
+    "winner_value": 9.0,
+    "margin_vs_current": {
+      "half1": 7.63,
+      "half2": 143.09
+    },
+    "dev_commit": "39cdae9c"
+  }
+]
