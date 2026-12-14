@@ -555,72 +555,31 @@ def _aggregate_reference_prices(active_lots, valid_opp, side: str, mode: str, or
     return strict_ref
 
 
-def active_cycle_window_ref(opp_orders, same_orders=None, order_type="SELL", *, reference_mode=None, order_qty=None):
-    """Compute the window reference price from opposite-side fills, excluding earlier
-    cycles that were already closed by subsequent same-side fills within the window.
+def active_cycle_window_ref(
+    opp_orders, same_orders=None, order_type="SELL", *, margin_pct: float, reference_mode=None, order_qty=None,
+):
+    """The window reference of the price-reference modes, from the opposite-side fills the lot book still
+    holds open (``open_lots``: the one account of which fills later same-side fills have closed).
 
-    Each same-side fill closes the most recent opposite fills first. When every opposite fill has been
-    closed the reference falls back to all of them, so the result is not monotone in the window length:
-    a wider window can keep one old lot open and be the more permissive one. The dynamic mode therefore
-    nests its windows (``_nested_dynamic_window_ref``)."""
-    if not opp_orders:
-        return None
+    When every opposite fill has been closed all of them count again: while a window holds a sale, a BUY
+    answers to one. The result is therefore not monotone in the window length (a wider window can keep one old
+    lot open and be the more permissive one), and the dynamic mode nests its windows
+    (``_nested_dynamic_window_ref``)."""
     side = normalize_side(order_type)
     if side not in ("BUY", "SELL"):
         return None
     mode = validate_profit_guard_mode_cfg(reference_mode or "strict")
     if mode == "off":
         return None
-    valid_opp = []
-    for o in opp_orders:
-        ts, qty, px = _order_ts_qty_price(o)
-        if px > 0:
-            valid_opp.append((ts, qty, px))
-    if not valid_opp:
-        return None
-    default_lots = [(qty, px) for _, qty, px in valid_opp]
-    default_ref = _aggregate_reference_prices(default_lots, valid_opp, side, mode, order_qty)
-    if len(valid_opp) <= 1 or not same_orders:
-        return default_ref
-
-    valid_same = []
-    for o in same_orders:
-        ts, qty, px = _order_ts_qty_price(o)
-        if ts > 0 and qty > 0:
-            valid_same.append((ts, qty, px))
-    if not valid_same or not all(ts > 0 and qty > 0 for ts, qty, _ in valid_opp):
-        return default_ref
-
-    events = (
-        [(ts, 0, qty, px) for ts, qty, px in valid_opp]
-        + [(ts, 1, qty, px) for ts, qty, px in valid_same]
+    lots = open_lots(opp_orders, same_orders, side, margin_pct) or open_lots(opp_orders, (), side, margin_pct)
+    return _aggregate_reference_prices(
+        # A fill that names only its price still binds: it is no lot, but it is a reference.
+        [(lot[0], lot[1]) for lot in lots] or [(0.0, _order_ts_qty_price(o)[2]) for o in opp_orders or ()],
+        [(_order_ts_qty_price(lot[3])[0], lot[0], lot[1]) for lot in lots],
+        side,
+        mode,
+        order_qty,
     )
-    events.sort(key=lambda x: (x[0], x[1]))
-
-    lots = []  # list of [remaining_qty, initial_qty, price, ts]
-    for ts, is_same, qty, px in events:
-        if is_same == 0:
-            lots.append([qty, qty, px, ts])
-        else:
-            rem_to_consume = qty
-            while lots and rem_to_consume > 1e-12:
-                rem_lot, init_lot, _lot_px, _lot_ts = lots[-1]
-                if rem_lot <= rem_to_consume + 1e-12:
-                    rem_to_consume -= rem_lot
-                    lots.pop()
-                else:
-                    new_rem = rem_lot - rem_to_consume
-                    rem_to_consume = 0.0
-                    if new_rem <= init_lot * 0.02 + 1e-12:
-                        lots.pop()
-                    else:
-                        lots[-1][0] = new_rem
-
-    active_lots = [(lot[0], lot[2]) for lot in lots if lot[0] > lot[1] * 0.02 + 1e-12 and lot[2] > 0]
-    active_opp = [(lot[3], lot[0], lot[2]) for lot in lots if lot[0] > lot[1] * 0.02 + 1e-12 and lot[2] > 0]
-    if not active_lots:
-        return default_ref
-    return _aggregate_reference_prices(active_lots, active_opp, side, mode, order_qty)
 
 
 def held_base_qty(provider, symbol: str) -> Optional[tuple]:
@@ -743,6 +702,7 @@ def _resolve_window_ref_from_orders(
 ):
     """Compute window reference price from `recent` opposite-side orders and optional same-side orders."""
     lot_modes = ("average", "last", "hybrid", "dynamic")  # Modes that read the quantities of the open lots.
+    margin_pct = get_margin_cfg(normalize_venue_name(provider, default=""))  # The lot book closes by it.
     prices = [
         px
         for o in recent
@@ -760,12 +720,14 @@ def _resolve_window_ref_from_orders(
             same_orders = []
         if same_orders or eff_mode in lot_modes:
             active_ref = active_cycle_window_ref(
-                recent, same_orders, side, reference_mode=eff_mode, order_qty=order_qty
+                recent, same_orders, side, margin_pct=margin_pct, reference_mode=eff_mode, order_qty=order_qty
             )
             if active_ref is not None and active_ref > 0:
                 return active_ref
     if eff_mode in lot_modes:
-        return active_cycle_window_ref(recent, None, side, reference_mode=eff_mode, order_qty=order_qty)
+        return active_cycle_window_ref(
+            recent, None, side, margin_pct=margin_pct, reference_mode=eff_mode, order_qty=order_qty
+        )
     return select_extreme_reference(prices, side, strict=True)
 
 

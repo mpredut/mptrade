@@ -2134,7 +2134,9 @@ def test_order_guard_side_normalization_daily_limit_guard_weight_limit_and__read
     assert order_guard._read_cached_price_history("BTCUSDC", window_seconds=True, now=True) is None or isinstance(
         order_guard._read_cached_price_history("BTCUSDC", window_seconds=True, now=True), list
     )
-    assert order_guard.active_cycle_window_ref([{"price": 100.0, "qty": 1.0, "time": 1000}], order_type=True) is None
+    assert order_guard.active_cycle_window_ref(
+        [{"price": 100.0, "qty": 1.0, "time": 1000}], order_type=True, margin_pct=1.15
+    ) is None
 
 def test_order_guard_weight_limit_preserves_float_inf_for_auto_quantity_iter101_s5():
     """[ITER101 #5] order_guard.weight_limit preserves float('inf') for auto-quantity (requested_qty=None)."""

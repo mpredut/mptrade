@@ -358,16 +358,20 @@ class BuyReferenceSwitchTest(unittest.TestCase):
     def test_a_wider_dynamic_window_is_never_more_permissive_than_a_narrower_one(self):
         import time
         now_ms = time.time() * 1000.0
-        # The low sale 30h ago was bought back 10h ago; the high one 60h ago was not.
-        fills = [(60.0, "SELL", 120.0, 10.0), (30.0, "SELL", 95.0, 5.0), (10.0, "BUY", 105.0, 5.0)]
+        # The low sale 30h ago was bought back 10h ago by its own seller, above it (a buy closes the sales it
+        # bought back under first, then its owner's own); the operator's high sale 60h ago was not.
+        fills = [
+            (60.0, "SELL", 120.0, 10.0, "and_op1"), (30.0, "SELL", 95.0, 5.0, "TA_OR_1"),
+            (10.0, "BUY", 119.5, 5.0, "TA_OR_2"),
+        ]
 
         class _Fills:
             name = "binance"
 
             def get_orders(self, symbol, side, window_s):
                 return [
-                    {"side": s, "price": px, "quantity": qty, "timestamp": now_ms - age_h * 3600e3}
-                    for age_h, s, px, qty in fills if s == side and age_h * 3600.0 <= window_s
+                    {"side": s, "price": px, "quantity": qty, "timestamp": now_ms - age_h * 3600e3, "clientOrderId": cid}
+                    for age_h, s, px, qty, cid in fills if s == side and age_h * 3600.0 <= window_s
                 ]
 
         provider = _Fills()
@@ -496,10 +500,31 @@ class BuyReferenceSwitchTest(unittest.TestCase):
                 order_guard.profit_guard(provider, "HYPEUSD", "SELL", 100.0, 1.15, window_ref=ref)
             )
 
-    def test_active_cycle_window_ref_consumes_harvested_dip_lot_via_lifo(self):
-        """When a recent lower DCA tranche is harvested by a SELL while older higher BUY
-        tranches remain open, LIFO matching must consume the harvested dip lot rather than
-        the oldest higher lot so subsequent SELLs do not reference the already-sold dip price."""
+    def test_the_buy_reference_reads_the_lot_book(self):
+        """Which sales are still to be bought back is the lot book's account, as it is for a SELL: a buy closes
+        the sales it bought back under, dearest first, so the sale it did not buy back under stays the
+        reference. Until 14 Dec 2026 a buy closed the most recent sale whatever its price, and the dear one
+        left open let the next buy through (BTC on 3 Dec 2026: three AI buys at 51,810-53,100, -11% to -13%
+        three days later)."""
+        sells = [{"price": 120.0, "qty": 1.0, "timestamp": 1000.0}, {"price": 95.0, "qty": 1.0, "timestamp": 2000.0}]
+        buys = [{"price": 105.0, "qty": 1.0, "timestamp": 3000.0}]
+        ref = lambda mode, qty=None: order_guard.active_cycle_window_ref(
+            sells, buys, "BUY", margin_pct=1.15, reference_mode=mode, order_qty=qty
+        )
+        self.assertEqual([ref("strict"), ref("dynamic"), ref("dynamic", 0.5)], [95.0, 95.0, 95.0])
+        # Every sale bought back: all of them count again, so a BUY inside the window always answers to a sale,
+        # and a sized one to the dearest it can pair with.
+        buys.append({"price": 90.0, "qty": 1.0, "timestamp": 4000.0})
+        self.assertEqual([ref("strict"), ref("dynamic", 0.5), ref("dynamic", 1.5)], [95.0, 120.0, 95.0])
+        # A fill that names only its price is no lot but still binds.
+        self.assertEqual(
+            order_guard.active_cycle_window_ref([{"price": 216.28}], None, "BUY", margin_pct=1.15), 216.28
+        )
+
+    def test_active_cycle_window_ref_consumes_the_harvested_dip_lot(self):
+        """When a recent lower DCA tranche is harvested by a SELL while older higher BUY tranches remain open,
+        the lot book closes the dip lot the sale paid for, then the cheapest of the rest, so subsequent SELLs
+        do not reference the already-sold dip price."""
         opp_orders = [
             {"price": 240.5, "qty": 1.2515, "timestamp": 1000.0},
             {"price": 237.1, "qty": 2.1056, "timestamp": 2000.0},
@@ -510,10 +535,10 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             {"price": 224.7, "qty": 2.4503, "timestamp": 4000.0},
         ]
         ref_hybrid = order_guard.active_cycle_window_ref(
-            opp_orders, same_orders, "SELL", reference_mode="hybrid"
+            opp_orders, same_orders, "SELL", margin_pct=1.15, reference_mode="hybrid"
         )
         ref_last = order_guard.active_cycle_window_ref(
-            opp_orders, same_orders, "SELL", reference_mode="last"
+            opp_orders, same_orders, "SELL", margin_pct=1.15, reference_mode="last"
         )
         self.assertEqual(ref_hybrid, 237.1)
         self.assertEqual(ref_last, 237.1)

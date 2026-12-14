@@ -19,6 +19,10 @@ Nothing here is imported by the fleet. Both scripts are read-only over a workspa
   archive with the gate in front of its simulated broker, per window and with two exit models. It answers what
   `fills_replay.py` cannot: what the bot buys instead. About ten minutes per run on 145 days of BTC ticks.
 
+- `buy_engine_replay.py` - the BUY gate on the lot book of the SELL gate (`order_guard.open_lots`): every real
+  BUY fill, the BUY attempts the gate refused and rtrade's quotes, judged by the old walk (kept in the script),
+  by the gate as built and by the book read the way a SELL is. About six minutes.
+
 Run them on DEV from the repository root (data: the DEV copy of the PROD `cachedb`):
 
     python -m offline.research.profit_window.fills_replay --root ~/mptrade
@@ -79,3 +83,52 @@ the more permissive one: on 7 Dec at 15:07, with a bear read selecting 72h, a BT
 buys were refused by 48h and passed by 72h). Since that evening the dynamic windows are nested in
 `order_guard._nested_dynamic_window_ref`: a regime's reference is the strictest of its own window and of the
 shorter ones. Both scripts here still judge each window alone.
+
+
+## The BUY gate on the lot book (`results/buy_engine_replay_2026-12-14.txt`)
+
+Since 10 Dec 2026 a SELL is judged lot by lot on one book (`order_guard.open_lots`, `lot_reference`); the BUY
+gate still walked the fills its own way (later buys closed the most recent sales first, whatever their price).
+Question (owner, 14 Dec 2026): what changes if the BUY gate reads the same book, and can the old walk go?
+
+    python -m offline.research.profit_window.buy_engine_replay --root ~/mptrade --outcomes <folder>
+
+`<folder>` holds copies of the PROD `logger/order_outcomes_<date>.log` files (10-14 Dec 2026 for this run).
+846 real BUY fills of 20 USD or more (496,903 USD) and 149 distinct BUY attempts the gate refused.
+
+**Judged the way a SELL is, the gate is looser and what it adds loses.** There the order is cut to the quantity
+sold at least the margin dearer, and once every sale of the window is bought back there is no reference. Against
+the old walk, for an order with its quantity:
+
+| Regime | Buys added | USD | Sold at the margin, else at 72h | Held 72h |
+|---|---|---|---|---|
+| bull (8h) | 20 | 14,086 | -3.58% | -6.26% |
+| flat (8h, 48h) | 70 | 31,299 | -3.50% | -5.11% |
+| bear (8h, 48h, 72h) | 73 | 28,321 | -2.76% | -4.20% |
+
+In the last 60 days: 29 buys, 18,995 USD, -5.62% in the flat regime. For an order sized after the gate
+(tradeall) it adds 119 buys, 56,689 USD, -1.59% (-3.85% held). Of the 149 refused attempts it would have
+bought on 65 (bear) to 109 (bull), 25,143 to 71,893 USD at the median accepted size, 1.2% to 1.9% under water
+on 14 Dec. Each BUY rule carries part of it (flat regime, order with its quantity): with only "all the sales of
+a window count again once they are bought back" kept, 27 buys are still added (9,607 USD, -3.63%); with only
+"an order larger than what it clears is refused, not cut" kept, 49 (24,921 USD, -3.71%); with both, one.
+
+**With the two BUY rules kept, the book and the old walk agree.** Only the account of which sales are still open
+changes: a buy closes the sales it bought back under, dearest first, then its owner's own, then the rest.
+Eight of the 846 buys are judged differently in some regime: seven that had passed are refused (two TAO buys of
+14 Oct 2026, +1.15% reached, -1.7% held; five AI buys, BTC at 51,810 to 53,100 and ARB at 0.1157 on 3 Dec 2026,
+3.7% to 12.9% lower three days later, and BTC at 47,500 on 7 Dec in the bear regime only, +0.6%) and one that
+had been refused passes (ARB at 0.1172 on 3 Dec, -4.5% held). On 3 Dec the AI had sold lower and bought back;
+the old walk closed those recent cheap sales and kept an older dear one open as the reference. None of the 149
+refused attempts gets another verdict, in any regime.
+
+**rtrade.** Its own references read the same open fills (`rtrade_buy_reference = hybrid`: the higher of the
+average open sale and the last one). With the 180-day `binance_window_h` of 14 Dec 2026 the old walk kept old
+dear sales open, and the average lifted rtrade's entry reference: live, from 153.3 to 154.32 at the 15:10 deploy
+of that window, so quotes refused a minute earlier passed. On the book the 180-day reference is the last sale
+again, close to what the 14-day window gave: of the 576 quotes the live gate judged before that deploy the
+book returns its verdict on 551, the old walk with the 180-day window on 247. Against that old walk 368 of
+688 quotes go from pass to refused and none the other way.
+
+**Decision (14 Dec 2026).** `order_guard.active_cycle_window_ref` reads the lot book and its own walk is deleted;
+the two BUY rules stay. The fleet's BUY decisions are those of before on all but the cases above.

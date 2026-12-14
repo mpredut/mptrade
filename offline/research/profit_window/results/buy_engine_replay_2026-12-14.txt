@@ -1,0 +1,143 @@
+nested windows per regime (hours): {'bull': [8.0], 'flat': [8.0, 48.0], 'bear': [8.0, 48.0, 72.0]}
+== all history, an order with its quantity | walker vs built: 846 buys, 496903 USD
+  -- regime bull
+    both pass                                n  698    391189 USD | tp  -0.42% =   -1639 USD, reached  81% | h72  -0.03% =    -125 USD
+    walker passes, the other cuts            none
+    walker passes, the other refuses         n    4      3599 USD | tp  +1.15% =     +41 USD, reached 100% | h72 -10.64% =    -383 USD
+    walker refuses, the other passes         n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+    walker refuses, the other passes a part  none
+    both refuse                              n  143    101616 USD | tp  -2.16% =   -2199 USD, reached  79% | h72  -2.86% =   -2907 USD
+    => the other would not have bought       n    4      3599 USD | tp  +1.15% =     +41 USD, reached 100% | h72 -10.64% =    -383 USD
+    => the other would have bought           n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+  -- regime flat
+    both pass                                n  574    302783 USD | tp  -0.00% =      -2 USD, reached  84% | h72  +0.98% =   +2962 USD
+    walker passes, the other cuts            none
+    walker passes, the other refuses         n    6      4593 USD | tp  +1.15% =     +53 USD, reached 100% | h72  -8.71% =    -400 USD
+    walker refuses, the other passes         n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+    walker refuses, the other passes a part  none
+    both refuse                              n  265    189027 USD | tp  -2.04% =   -3847 USD, reached  75% | h72  -3.16% =   -5978 USD
+    => the other would not have bought       n    6      4593 USD | tp  +1.15% =     +53 USD, reached 100% | h72  -8.71% =    -400 USD
+    => the other would have bought           n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+  -- regime bear
+    both pass                                n  551    290724 USD | tp  +0.04% =    +117 USD, reached  84% | h72  +0.99% =   +2871 USD
+    walker passes, the other cuts            none
+    walker passes, the other refuses         n    7      5093 USD | tp  +1.15% =     +59 USD, reached 100% | h72  -7.79% =    -397 USD
+    walker refuses, the other passes         n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+    walker refuses, the other passes a part  none
+    both refuse                              n  287    200587 USD | tp  -1.98% =   -3972 USD, reached  75% | h72  -2.94% =   -5889 USD
+    => the other would not have bought       n    7      5093 USD | tp  +1.15% =     +59 USD, reached 100% | h72  -7.79% =    -397 USD
+    => the other would have bought           n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+== all history, an order sized after the gate (tradeall) | walker_unsized vs built_unsized: 846 buys, 496903 USD
+  -- regime bull
+    both pass                                n  681    383176 USD | tp  -0.45% =   -1731 USD, reached  81% | h72  +0.00% =     +10 USD
+    walker passes, the other cuts            none
+    walker passes, the other refuses         n    1       700 USD | tp  +1.15% =      +8 USD, reached 100% | h72 -11.13% =     -78 USD
+    walker refuses, the other passes         none
+    walker refuses, the other passes a part  none
+    both refuse                              n  164    113027 USD | tp  -1.83% =   -2068 USD, reached  81% | h72  -2.98% =   -3370 USD
+    => the other would not have bought       n    1       700 USD | tp  +1.15% =      +8 USD, reached 100% | h72 -11.13% =     -78 USD
+    => the other would have bought           none
+  -- regime flat
+    both pass                                n  527    278546 USD | tp  -0.07% =    -182 USD, reached  83% | h72  +1.22% =   +3403 USD
+    walker passes, the other cuts            none
+    walker passes, the other refuses         n    3      1694 USD | tp  +1.15% =     +19 USD, reached 100% | h72  -5.62% =     -95 USD
+    walker refuses, the other passes         none
+    walker refuses, the other passes a part  none
+    both refuse                              n  316    216662 USD | tp  -1.67% =   -3629 USD, reached  77% | h72  -3.11% =   -6747 USD
+    => the other would not have bought       n    3      1694 USD | tp  +1.15% =     +19 USD, reached 100% | h72  -5.62% =     -95 USD
+    => the other would have bought           none
+  -- regime bear
+    both pass                                n  488    256491 USD | tp  -0.06% =    -144 USD, reached  83% | h72  +1.14% =   +2923 USD
+    walker passes, the other cuts            none
+    walker passes, the other refuses         n    4      2194 USD | tp  +1.15% =     +25 USD, reached 100% | h72  -4.19% =     -92 USD
+    walker refuses, the other passes         none
+    walker refuses, the other passes a part  none
+    both refuse                              n  354    238218 USD | tp  -1.54% =   -3672 USD, reached  78% | h72  -2.63% =   -6269 USD
+    => the other would not have bought       n    4      2194 USD | tp  +1.15% =     +25 USD, reached 100% | h72  -4.19% =     -92 USD
+    => the other would have bought           none
+== last 60 days, an order with its quantity | walker vs built: 351 buys, 242645 USD
+  -- regime bull
+    => the other would not have bought       n    4      3599 USD | tp  +1.15% =     +41 USD, reached 100% | h72 -10.64% =    -383 USD
+    => the other would have bought           n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+  -- regime flat
+    => the other would not have bought       n    4      3599 USD | tp  +1.15% =     +41 USD, reached 100% | h72 -10.64% =    -383 USD
+    => the other would have bought           n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+  -- regime bear
+    => the other would not have bought       n    5      4099 USD | tp  +1.15% =     +47 USD, reached 100% | h72  -9.26% =    -380 USD
+    => the other would have bought           n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+== buys the walker and the gate as built judge differently in some regime
+    14 Oct 2026 12:30 UTC TAOUSDC   276.3         498 USD unspecified   tp +1.15% h72 -1.74% | flat: pass -> no; flat unsized: pass -> no; bear: pass -> no; bear unsized: pass -> no
+    14 Oct 2026 12:30 UTC TAOUSDC   276.3         497 USD unspecified   tp +1.15% h72 -1.74% | flat: pass -> no; flat unsized: pass -> no; bear: pass -> no; bear unsized: pass -> no
+    03 Dec 2026 14:42 UTC BTCUSDC   53100        1200 USD ai_executor   tp +1.15% h72 -12.86% | bull: pass -> no; flat: pass -> no; bear: pass -> no
+    03 Dec 2026 14:44 UTC BTCUSDC   52800        1000 USD ai_executor   tp +1.15% h72 -12.47% | bull: pass -> no; flat: pass -> no; bear: pass -> no
+    03 Dec 2026 18:08 UTC ARBUSDC   0.1172        499 USD ai_executor   tp +1.15% h72 -4.52% | bull: no -> pass; flat: no -> pass; bear: no -> pass
+    03 Dec 2026 18:55 UTC BTCUSDC   51810         700 USD ai_executor   tp +1.15% h72 -11.13% | bull: pass -> no; bull unsized: pass -> no; flat: pass -> no; flat unsized: pass -> no; bear: pass -> no; bear unsized: pass -> no
+    03 Dec 2026 19:27 UTC ARBUSDC   0.1157        700 USD ai_executor   tp +1.15% h72 -3.72% | bull: pass -> no; flat: pass -> no; bear: pass -> no
+    07 Dec 2026 10:36 UTC BTCUSDC   47500         500 USD ai_executor   tp +1.15% h72 +0.64% | bear: pass -> no; bear unsized: pass -> no
+== all history, an order with its quantity | walker vs SELL-style: 846 buys, 496903 USD
+  -- regime bull
+    => the other would not have bought       n    4      2447 USD | tp  +1.15% =     +28 USD, reached 100% | h72  -9.72% =    -238 USD
+    => the other would have bought           n   20     14086 USD | tp  -3.58% =    -504 USD, reached  64% | h72  -6.26% =    -881 USD
+  -- regime flat
+    => the other would not have bought       n    6      3441 USD | tp  +1.15% =     +40 USD, reached 100% | h72  -7.41% =    -255 USD
+    => the other would have bought           n   70     31299 USD | tp  -3.50% =   -1095 USD, reached  60% | h72  -5.11% =   -1598 USD
+  -- regime bear
+    => the other would not have bought       n    7      3563 USD | tp  +1.15% =     +41 USD, reached 100% | h72  -7.14% =    -254 USD
+    => the other would have bought           n   73     28321 USD | tp  -2.76% =    -782 USD, reached  71% | h72  -4.20% =   -1188 USD
+== all history, an order with its quantity | walker vs SELL-style, sales kept: 846 buys, 496903 USD
+  -- regime bull
+    => the other would not have bought       n    4      2447 USD | tp  +1.15% =     +28 USD, reached 100% | h72  -9.72% =    -238 USD
+    => the other would have bought           n    5      2681 USD | tp  -4.00% =    -107 USD, reached  61% | h72 -10.44% =    -280 USD
+  -- regime flat
+    => the other would not have bought       n    6      3441 USD | tp  +1.15% =     +40 USD, reached 100% | h72  -7.41% =    -255 USD
+    => the other would have bought           n   27      9607 USD | tp  -3.63% =    -349 USD, reached  50% | h72  -5.38% =    -517 USD
+  -- regime bear
+    => the other would not have bought       n    7      3563 USD | tp  +1.15% =     +41 USD, reached 100% | h72  -7.14% =    -254 USD
+    => the other would have bought           n   27      9712 USD | tp  -3.06% =    -297 USD, reached  64% | h72  -5.04% =    -490 USD
+== all history, an order with its quantity | walker vs SELL-style, whole orders: 846 buys, 496903 USD
+  -- regime bull
+    => the other would not have bought       n    4      3599 USD | tp  +1.15% =     +41 USD, reached 100% | h72 -10.64% =    -383 USD
+    => the other would have bought           n   19     13474 USD | tp  -3.79% =    -511 USD, reached  63% | h72  -6.02% =    -812 USD
+  -- regime flat
+    => the other would not have bought       n    6      4593 USD | tp  +1.15% =     +53 USD, reached 100% | h72  -8.71% =    -400 USD
+    => the other would have bought           n   49     24921 USD | tp  -3.71% =    -925 USD, reached  59% | h72  -5.21% =   -1297 USD
+  -- regime bear
+    => the other would not have bought       n    7      5093 USD | tp  +1.15% =     +59 USD, reached 100% | h72  -7.79% =    -397 USD
+    => the other would have bought           n   49     20694 USD | tp  -3.02% =    -625 USD, reached  72% | h72  -4.28% =    -886 USD
+== all history, an order with its quantity | walker vs SELL-style, sales kept, whole orders: 846 buys, 496903 USD
+  -- regime bull
+    => the other would not have bought       n    4      3599 USD | tp  +1.15% =     +41 USD, reached 100% | h72 -10.64% =    -383 USD
+    => the other would have bought           n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+  -- regime flat
+    => the other would not have bought       n    6      4593 USD | tp  +1.15% =     +53 USD, reached 100% | h72  -8.71% =    -400 USD
+    => the other would have bought           n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+  -- regime bear
+    => the other would not have bought       n    7      5093 USD | tp  +1.15% =     +59 USD, reached 100% | h72  -7.79% =    -397 USD
+    => the other would have bought           n    1       499 USD | tp  +1.15% =      +6 USD, reached 100% | h72  -4.52% =     -23 USD
+== all history, an order sized after the gate (tradeall) | walker_unsized vs SELL-style: 846 buys, 496903 USD
+  -- regime bull
+    => the other would not have bought       n    1       700 USD | tp  +1.15% =      +8 USD, reached 100% | h72 -11.13% =     -78 USD
+    => the other would have bought           n   39     23251 USD | tp  -1.71% =    -398 USD, reached  78% | h72  -4.99% =   -1161 USD
+  -- regime flat
+    => the other would not have bought       n    3      1694 USD | tp  +1.15% =     +19 USD, reached 100% | h72  -5.62% =     -95 USD
+    => the other would have bought           n  119     56689 USD | tp  -1.59% =    -902 USD, reached  74% | h72  -3.85% =   -2184 USD
+  -- regime bear
+    => the other would not have bought       n    4      1816 USD | tp  +1.15% =     +21 USD, reached 100% | h72  -5.20% =     -94 USD
+    => the other would have bought           n  138     63706 USD | tp  -0.80% =    -507 USD, reached  83% | h72  -2.17% =   -1385 USD
+== last 60 days, an order with its quantity | walker vs SELL-style: 351 buys, 242645 USD
+  -- regime bull
+    => the other would not have bought       n    4      2447 USD | tp  +1.15% =     +28 USD, reached 100% | h72  -9.72% =    -238 USD
+    => the other would have bought           n   15     10826 USD | tp  -5.00% =    -541 USD, reached  54% | h72  -8.84% =    -958 USD
+  -- regime flat
+    => the other would not have bought       n    4      2447 USD | tp  +1.15% =     +28 USD, reached 100% | h72  -9.72% =    -238 USD
+    => the other would have bought           n   29     18995 USD | tp  -5.62% =   -1067 USD, reached  41% | h72  -6.60% =   -1253 USD
+  -- regime bear
+    => the other would not have bought       n    5      2568 USD | tp  +1.15% =     +30 USD, reached 100% | h72  -9.23% =    -237 USD
+    => the other would have bought           n   27     14180 USD | tp  -5.46% =    -775 USD, reached  52% | h72  -6.92% =    -981 USD
+== BUY attempts the profit gate refused: 149, one per symbol and hour; judged at the median accepted size (ARBUSDC 520 USD, BTCUSDC 994 USD, HYPEUSDC 411 USD, TAOUSDC 114 USD)
+  -- regime bull: without a quantity the walker refuses 49 and the gate as built 49 (different verdicts: 0); SELL-style would have bought on 109, 71893 USD, now -1.87% = -1348 USD
+  -- regime flat: without a quantity the walker refuses 134 and the gate as built 134 (different verdicts: 0); SELL-style would have bought on 69, 33782 USD, now -1.18% = -399 USD
+  -- regime bear: without a quantity the walker refuses 149 and the gate as built 149 (different verdicts: 0); SELL-style would have bought on 65, 25143 USD, now -1.39% = -349 USD
+== rtrade quotes (689, one per symbol, side and ten minutes): its reference by the walker and as built
+    TAOUSDC BUY  mode hybrid  window   4320h:  688 quotes, reference differs on 668 (largest gap 8.58%), pass -> refused on 368, refused -> pass on 0; of 576 quotes the live gate judged on its 14-day window the walker returns its verdict on 247, the gate as built on 551
+    TAOUSDC SELL mode last    window   4320h:    1 quotes, reference differs on 0 (largest gap 0.00%), pass -> refused on 0, refused -> pass on 0; of 0 quotes the live gate judged on its 14-day window the walker returns its verdict on 0, the gate as built on 0
