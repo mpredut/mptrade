@@ -1555,8 +1555,7 @@ class CacheManagerInterface(ABC):
             len(new_items) if isinstance(new_items, (list, tuple, dict)) else 1
         )
         emit_info = self._should_emit_throttled_info_log(symbol)
-        if emit_info:
-            print(f"[{self.cls_name}][Info] {symbol}: new_items {_compact_items_preview(new_items)}")
+        preview = _compact_items_preview(new_items) if emit_info else ""
 
         kept_count: Optional[int] = None
         added_count = 0
@@ -1582,12 +1581,12 @@ class CacheManagerInterface(ABC):
                 added_count = len(stored_items)
                 self._advance_symbol_fetchtime_locked(symbol, current_time)
 
-        if emit_info and kept_count is not None:
-            print(f"[{self.cls_name}][Info] {symbol}: kept {kept_count}/{count_new_items} items")
-        if not added_count:
-            return
         if emit_info:
-            print(f"[{self.cls_name}][Info] {symbol}: Added {added_count} new items.")
+            # One line per update, not three: what was stored, what passed the duplicate filter, the input.
+            # "<SYM>: Added N new items" stays the start of the line; technical_repair_ssot reads it as a healthy cycle.
+            kept = "" if kept_count is None else f" (kept {kept_count}/{count_new_items})"
+            outcome = f"Added {added_count} new items" if added_count else "No new items"
+            print(f"[{self.cls_name}][Info] {symbol}: {outcome}{kept} from {preview}")
 
     def _persist_items(self, symbol, new_items):
         """Persist one symbol to the cache by default."""

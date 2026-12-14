@@ -3856,7 +3856,13 @@ def test_high_freq_tick_logging_unlocked_and_post_stage_snapshot_freshness(tmp_p
         cpm.on_items_update("BTCUSDC", [[now_ms - 300, 71050.0]])
         cpm.on_items_update("BTCUSDC", [[now_ms - 100, 71100.0]])
 
-    assert len(print_calls) == 2  # First tick logs new_items + Added; next 2 ticks within 30s are throttled
+    # The first tick logs one line (what was stored and from which input); the next 2 ticks within 30s are throttled.
+    assert len(print_calls) == 1
+    assert print_calls[0].startswith("[CacheCurrentPriceManager][Info] BTCUSDC: Added 1 new items from ")
+    assert "71000.0" in print_calls[0]
+    # The repair tooling reads this line as a healthy cycle: its start is a contract with technical_repair_ssot.
+    from orchestratorOS.lib.technical_repair_ssot import _is_log_line_recovered
+    assert _is_log_line_recovered(print_calls[0])
     assert all(lock_free_during_print)
 
     # 2. Seed initial file on disk, then verify ticks arriving during slow .previous staging land in the committed file
