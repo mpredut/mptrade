@@ -853,7 +853,7 @@ def get_weight_for_cash_permission_at_quant_time(
     ):
         cached_w = last_w.get(memo_key)
         if cached_w is not None and len(cached_w) > 0 and (cached_w0 := safe_float(cached_w[0], default=None)) is not None:
-            print(f"not new timestamp (age={cache_age:.1f}s), use weight from mem cache.")
+            print(f"[{symbol}] not new timestamp (age={cache_age:.1f}s), use weight from mem cache.")
             return cached_w0
 
     if isinstance(est, dict):
@@ -862,9 +862,8 @@ def get_weight_for_cash_permission_at_quant_time(
             f"(n={est.get('n')} episodes, w_empirical={est.get('w')}, "
             f"median={est.get('median_d')}d, P90={est.get('p90_d')}d)"
         )
-    print(f"Trend read from the cache manager for symbol {symbol}: {trend}")
-    print(f"   Start trend:     {format_timestamp(start_ts_val)}")
-    print(f"   Duration:        {format_duration(dur_sec)} ({duration_days:.1f} days)")
+    print(f"Trend read from the cache manager for symbol {symbol}: {trend}; start {format_timestamp(start_ts_val)}, "
+          f"duration {format_duration(dur_sec)} ({duration_days:.1f} days)")
 
     trend_len_quanta = dur_sec / quant_sec_f
     if safe_pos_float(trend_len_quanta, default=None) is None:
@@ -891,8 +890,7 @@ def get_weight_for_cash_permission_at_quant_time(
     if current_weight is None or current_weight <= 0:
         return _log_none(f"[{symbol}] Invalid weight: {w[0]}, returning None")
 
-    print(f"[{symbol}] first 5 weights: {w[:5]}")
-    print(f"Sum of all {len(w)} weights = {w.sum():.4f}")
+    print(f"[{symbol}] first 5 weights: {w[:5]}; sum of all {len(w)} weights = {w.sum():.4f}")
 
     if _parse_bool_flag(draw, False):
         import matplotlib.pyplot as plt

@@ -1546,7 +1546,7 @@ def evaluate_math_profit_reference(
             print(
                 f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
                 f"found recent {opp_side.lower()} ref {pos_window_ref}, price {px_val}, diff {diff:.2f}%, threshold {prof_pct}%\n"
-                f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED."
+                f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} {symbol} order is BLOCKED."
             )
             return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct, reason="profit_guard")
         print(f"[GUARD] {side} {symbol}: dynamic mode ({dyn_hours:.1f}h window, trend='{trend}') "
@@ -1575,7 +1575,7 @@ def evaluate_math_profit_reference(
               f"price {px_val}, diff {diff:.2f}%, threshold {prof_pct}%"
               + (f", in profit only qty {qty_cap:.8g}" if qty_cap is not None else ""))
         if diff < prof_pct:
-            print(f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED.")
+            print(f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} {symbol} order is BLOCKED.")
             return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct, reason="profit_guard")
         return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct, qty_cap=qty_cap)
 
@@ -1609,7 +1609,7 @@ def evaluate_math_profit_reference(
     print(f"[GUARD] {side} {symbol} (mode={mode}): ref {ref} ({src}), price {px_val}, "
           f"diff {diff:.2f}%, threshold {prof_pct}%")
     if diff < prof_pct:
-        print(f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} order is BLOCKED.")
+        print(f"Percentage difference ({diff:.2f}%) below threshold {prof_pct}%. The {side} {symbol} order is BLOCKED.")
         return ProfitRefVerdict(False, diff_pct=diff, threshold_pct=prof_pct, reason="profit_guard")
     return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
 
