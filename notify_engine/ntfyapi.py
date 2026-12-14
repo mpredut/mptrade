@@ -596,7 +596,7 @@ def _get_notification_dispatcher() -> Any:
             "ntfydispatcher",
             module_key="notify_engine.ntfydispatcher",
         )
-        _NOTIFICATION_DISPATCHER_CLS = getattr(disp_mod, "NtfyDispatcher", None)
+        _NOTIFICATION_DISPATCHER_CLS = disp_mod.NtfyDispatcher
     return _NOTIFICATION_DISPATCHER_CLS()
 
 

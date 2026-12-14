@@ -33,12 +33,11 @@ FROZEN_PROBES: dict[str, dict[str, int]] = {
     "intelligence/sentiment/llm_client.py": {"mock": 13},
     "intelligence/sentiment/llm_quota_router.py": {"mock": 2},
     "kraken/kraken_client.py": {"constant": 1},
-    "notify_engine/ntfyapi.py": {"module": 2},
+    "notify_engine/ntfyapi.py": {"module": 1},
     "orchestratorOS/admin/agy_store_fix.py": {"constant": 1},
     "providers/binance_provider.py": {"constant": 2, "module": 2},
     "providers/kraken_provider.py": {"constant": 1},
     "providers/ssot_bridge.py": {"module": 3},
-    "strategies/state_store.py": {"constant": 1},
 }
 
 

@@ -48,10 +48,13 @@ class SpotParamsMixin:
                 b_def = True if f.name == "enable_takeprofit" else f.default
                 setattr(self, f.name, _parse_bool_flag(getattr(self, f.name, b_def), b_def))
 
+    _DEFAULT_DICT_FIELDS = {}  # What ``from_dict`` fills in for a missing key; a venue's StratParams sets its own.
+
     @classmethod
     def from_dict(cls, values: dict, *, defaults: dict | None = None, warn_dropped: bool = False):
         """Build StratParams from a dict (e.g. a stored baseline report), ignoring removed fields."""
-        return build_dataclass_from_dict(cls, values, defaults=defaults, warn_dropped=warn_dropped)
+        merged_defaults = {**cls._DEFAULT_DICT_FIELDS, **(defaults if isinstance(defaults, dict) else {})}
+        return build_dataclass_from_dict(cls, values, defaults=merged_defaults, warn_dropped=warn_dropped)
 
     def pct_sizing_on(self) -> bool:
         return (safe_pos_float(getattr(self, "total_budget", 0.0), default=0.0) or 0.0) > 0.0

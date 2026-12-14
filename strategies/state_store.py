@@ -103,11 +103,8 @@ def build_dataclass_from_dict(
     defaults: dict | None = None,
     warn_dropped: bool = False,
 ):
-    """Build a dataclass instance from a dict, merging class ``_DEFAULT_DICT_FIELDS`` and ignoring removed fields."""
-    base_defaults = dict(getattr(cls, "_DEFAULT_DICT_FIELDS", {}) or {})
-    if isinstance(defaults, dict):
-        base_defaults.update(defaults)
-    merged = {**base_defaults, **(dict(values) if isinstance(values, dict) else {})}
+    """Build a dataclass instance from ``values`` over ``defaults``, ignoring removed fields."""
+    merged = {**(defaults or {}), **(dict(values) if isinstance(values, dict) else {})}
     valid = {f.name for f in fields(cls) if f.init}
     if _parse_bool_flag(warn_dropped, False):
         dropped = sorted(set(merged) - valid)
