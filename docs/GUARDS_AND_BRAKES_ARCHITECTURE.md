@@ -207,6 +207,15 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   (`_is_sell_lot_scope`): Binance, Hyperliquid, and Kraken, whose tokenized shares can only be sold through the
   API and are therefore all lots the operator bought (`kraken_window_h` remembers them for 180 days). Before this rule the AI stop-loss lane closed any lot; since 6 Dec 95% of what
   it sold at a loss had been bought by bots or the operator, within minutes of a local low.
+  **Window extension 14d -> 180d on Binance/HL (14 Dec 2026, lot-rule audit #3, owner decision):** the default
+  14d window (`default_window_h=336`) dropped old operator/bot buy&hold lots from the lot book, so a SELL with no
+  lot in window passed unjudged at any price (91 real SELLs). `binance_window_h`/`hyperliquid_window_h` are now
+  4320h (180d, aligning Kraken), keeping old lots judged profit-only. 180d is the knee of a real-fill window sweep
+  (240/365/730d add ~nothing; 30d captures ~73% of the protection with minimal clamping). The counterfactual net
+  P&L is marginal (+$781, dominated by held buy&hold bag marks) with ~-$2139 realized profit (BTC worse, TAO
+  better): the owner chose the protection principle (the operator's no-loss-sale rule) over the marginal realized
+  cost. T212 keeps `default_window_h` (strict reference, stop-loss policy, not backtested here). Evidence:
+  `offline/research/profit_window/sell_window_{replay,sweep,counterfactual}.py`.
 - **Stop-loss deferral** (`evaluate_ai_stop_loss_deferral`): a by=AI stop-loss is rejected for the cycle in the
   first minutes after the US cash open and while the producer's 5-minute velocity shows a fall of at least one
   profit margin per window. On 2021-2026 one-minute data (BTC, ETH, SOL, TAO, ARB; `offline/research/v_patterns`

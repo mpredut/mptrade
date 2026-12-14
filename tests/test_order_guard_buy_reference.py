@@ -413,9 +413,10 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         self.assertEqual(order_guard._load_margins()["dynamic_window_ai_bias_mode"], "enforce")
 
     def test_sell_orders_never_use_short_dynamic_window(self):
-        # On SELL with a static mode, get_window_cfg returns the full venue window (336h; 4320h on Kraken)
+        # On SELL with a static mode, get_window_cfg returns the full venue window (4320h=180d on Binance/HL/Kraken
+        # since 14 Dec 2026, lot-rule audit #3; default_window_h=336 still applies to T212), never the short dynamic one.
         with patch.object(order_guard, "_symbol_trend", return_value="bull"):
-            self.assertEqual(order_guard.get_window_cfg("binance", "TAOUSDC", "SELL"), 336.0 * 3600.0)
+            self.assertEqual(order_guard.get_window_cfg("binance", "TAOUSDC", "SELL"), 4320.0 * 3600.0)
             self.assertEqual(order_guard.get_window_cfg("kraken", "HYPEUSD", "SELL"), 4320.0 * 3600.0)
 
         # On SELL, profit guard NEVER allows selling below buy price + margin
@@ -945,7 +946,9 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             self.assertEqual(order_guard.get_profit_guard_mode_cfg("kraken", "SELL"), "lots")
             self.assertEqual(order_guard.get_profit_guard_mode_cfg("kraken", "BUY"), "strict")
             self.assertEqual(order_guard.get_window_cfg("kraken", "SPCXxUSD", "SELL"), 4320 * 3600.0)
-            self.assertEqual(order_guard.get_window_cfg("binance", "TAOUSDC", "SELL"), 336 * 3600.0)
+            # Binance/HL SELL lot memory extended 14d -> 180d (14 Dec 2026, lot-rule audit #3, owner decision)
+            self.assertEqual(order_guard.get_window_cfg("binance", "TAOUSDC", "SELL"), 4320 * 3600.0)
+            self.assertEqual(order_guard.get_window_cfg("hyperliquid", "HYPEUSDC", "SELL"), 4320 * 3600.0)
 
     def test_resolve_caller_module_preserves_lineage_across_outbox_and_repricer(self):
         """Ensure outbox retries (TA_OR) and monitororder repricing (MO_TA_) retain module identity."""
