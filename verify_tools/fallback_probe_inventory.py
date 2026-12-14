@@ -25,7 +25,6 @@ FROZEN_PROBES: dict[str, dict[str, int]] = {
     "core/heartbeat_runtime.py": {"module": 1},
     "core/time_market.py": {"constant": 1},
     "hyperliquid/shadow_longterm.py": {"module": 1},
-    "instrument.py": {"mock": 2},
     "instrument_registry.py": {"module": 2},
     "intelligence/cli.py": {"mock": 1},
     "intelligence/internal/state/survival.py": {"module": 1},

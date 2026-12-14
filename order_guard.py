@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from functools import partial
 import math
 import statistics
-import threading
 from botcore import (
     _parse_bool_flag,
     clean_scalar_str,
@@ -1710,19 +1709,6 @@ def unpack_daily_limit_result(
     return (True, None) if allowed else (False, default_reason)
 
 
-_PROFIT_GUARD_LOCAL = threading.local()
-
-
-def clear_last_profit_guard_block_reason() -> None:
-    """Clear the thread-local refusal reason recorded by the legacy boolean ``profit_guard`` wrapper."""
-    _PROFIT_GUARD_LOCAL.last_block_reason = None
-
-
-def get_last_profit_guard_block_reason(default: str = "profit_guard") -> str:
-    """Return the refusal reason recorded by the most recent ``profit_guard`` call on this thread."""
-    return clean_scalar_str(getattr(_PROFIT_GUARD_LOCAL, "last_block_reason", None)) or default
-
-
 def evaluate_profit_guard(
     provider,
     symbol,
@@ -1822,9 +1808,8 @@ def profit_guard(
     reference_mode: Optional[str] = None,
     module: Optional[str] = None,
 ):
-    """Boolean compatibility wrapper around ``evaluate_profit_guard``."""
-    _PROFIT_GUARD_LOCAL.last_block_reason = None
-    verdict = evaluate_profit_guard(
+    """Boolean form of ``evaluate_profit_guard``."""
+    return evaluate_profit_guard(
         provider,
         symbol,
         order_type,
@@ -1838,11 +1823,7 @@ def profit_guard(
         bypass_guards=bypass_guards,
         reference_mode=reference_mode,
         module=module,
-    )
-    if not verdict.allowed:
-        _PROFIT_GUARD_LOCAL.last_block_reason = verdict.reason or "profit_guard"
-        return False
-    return True
+    ).allowed
 
 
 from intelligence.internal.guards.guard_decision import (

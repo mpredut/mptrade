@@ -12,7 +12,7 @@ from binance_api import bapi_placeorder as placeorder
 from instrument import Instrument
 from providers.base import MarketDataProvider
 from providers.strategy_executor import SubmissionRefused
-from tests.conftest import SingleProviderApi as _Api, TempDirTestCase, make_transient_complete_claim
+from tests.conftest import SingleProviderApi as _Api, TempDirTestCase, make_transient_complete_claim, patched_profit_gate
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -220,7 +220,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
         with (
             patch.object(
                 order_guard, "daily_limit_guard", return_value=(True, None)),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
         ):
             result = instrument.place(
@@ -251,7 +251,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
         with (
             patch.object(
                 order_guard, "daily_limit_guard", side_effect=daily_guard),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
         ):
             result = instrument.place(
@@ -289,7 +289,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
                     patch.object(
                         order_guard, "daily_limit_guard",
                         return_value=(True, None)),
-                    patch.object(order_guard, "profit_guard", return_value=True),
+                    patched_profit_gate(True),
                     patch.object(order_guard, "get_margin_cfg", return_value=0.01),
                     patch.object(
                         pa,
@@ -321,7 +321,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
             patch.object(
                 order_guard, "daily_limit_guard",
                 return_value=(True, None)),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
             patch.object(
                 pa,
@@ -387,7 +387,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
         with (
             patch.object(
                 order_guard, "daily_limit_guard", return_value=(True, None)),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
             patch.object(
                 pa,
@@ -442,7 +442,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
                 side_effect=lambda _symbol: next(market_prices)),
             patch.object(
                 order_guard, "daily_limit_guard", return_value=(True, None)),
-            patch.object(order_guard, "profit_guard", side_effect=profit_guard),
+            patched_profit_gate(side_effect=profit_guard),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
         ):
             result = instrument.place(
@@ -472,7 +472,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
                 side_effect=lambda _symbol: next(market_prices)),
             patch.object(
                 order_guard, "daily_limit_guard", return_value=(True, None)),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
         ):
             result = instrument.place(
@@ -493,7 +493,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
         with (
             patch.object(
                 order_guard, "daily_limit_guard", return_value=(True, None)),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
             patch.object(
                 order_retry, "begin_claimed_submit", return_value=None),
@@ -520,7 +520,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
         with (
             patch.object(
                 order_guard, "daily_limit_guard", return_value=(True, None)),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
             patch.object(
                 order_retry, "begin_claimed_submit",
@@ -548,7 +548,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
         with (
             patch.object(
                 order_guard, "daily_limit_guard", return_value=(True, None)),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
             patch.object(
                 order_retry, "complete_claim",
@@ -579,7 +579,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
         with (
             patch.object(
                 order_guard, "daily_limit_guard", return_value=(True, None)),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
             patch.object(
                 order_retry, "complete_claim", return_value=False) as complete,
@@ -678,7 +678,7 @@ class InstrumentCachePreflightTest(TempDirTestCase):
         with (
             patch.object(
                 order_guard, "daily_limit_guard", return_value=(True, None)),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
             patch.object(provider, "place_order", side_effect=blocked_place),
             patch.object(

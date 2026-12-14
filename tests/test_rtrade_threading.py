@@ -18,7 +18,7 @@ from providers.strategy_executor import (
     SubmissionRefused,
 )
 from rtrade_pair_store import RTradePairStore, rtrade_client_order_id
-from tests.conftest import TempDirTestCase
+from tests.conftest import TempDirTestCase, patched_profit_gate
 
 _UNSET = object()
 
@@ -1368,8 +1368,7 @@ class RTradeThreadingTest(TempDirTestCase):
         outcome_ctx = {}
         with patch.object(inst_mod.order_guard, "get_profit_guard_mode_cfg", return_value="off"), \
              patch.object(inst_mod.order_guard, "get_margin_cfg", return_value=0.01), \
-             patch.object(inst_mod.order_guard, "check_math_profit_reference", return_value=True), \
-             patch.object(inst_mod.order_guard, "profit_guard", side_effect=AssertionError("Stage 3 profit_guard must not run after early abort")) as pg_mock, \
+             patched_profit_gate(side_effect=AssertionError("Stage 3 profit guard must not run after early abort")) as pg_mock, \
              patch.object(rtrade.mkt, "place", side_effect=lambda sym, side, px, qty, **kw: instrument.place(side, px, qty, **kw)):
             res = bot._place_legacy_side_order(
                 "SELL", False, lambda: False, 250.0, 1.0, 5.0, None, outcome_ctx,

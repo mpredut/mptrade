@@ -28,7 +28,7 @@ from intelligence.sentiment.guards.post_stop_reentry_guard import (
 )
 import monitortrades as mt
 from providers.quantity import QuantityDecision
-from tests.conftest import DummyLlmClient as FakeLlmClient
+from tests.conftest import DummyLlmClient as FakeLlmClient, patched_profit_gate
 
 
 def test_disabled_mode_allows():
@@ -542,7 +542,7 @@ def test_monitortrades_post_stop_ai_downscale_does_not_double_scale_in_instrumen
          patch.object(mt, "_is_trend_gate_deferred", return_value=False), \
          patch("intelligence.sentiment.guards.post_stop_reentry_guard.get_post_stop_reentry_guard", return_value=fake_ai_guard), \
          patch("order_guard.check_intelligence_guards", return_value=(True, "Geopolitical Risk Index elevated", 0.5)), \
-         patch("order_guard.profit_guard", side_effect=fake_profit_guard), \
+         patched_profit_gate(side_effect=fake_profit_guard), \
          patch("order_guard.daily_limit_guard", return_value=(True, None)), \
          patch.object(mt, "get_position_stats", return_value={"average_buy_price": 0.0, "average_sell_price": 0.1884, "net_qty": 0.0}), \
          patch.object(mt, "get_exit_manager", return_value=exit_mgr), \

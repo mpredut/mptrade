@@ -15,7 +15,7 @@ from providers.kraken_provider import KrakenProvider
 from providers.market_api import MarketApi
 from providers.strategy_executor import OrderReconciliationCapabilities, OrderStatus
 from state_io import stage_previous_generation
-from tests.conftest import DummySpotExecutionProvider, TempDirTestCase
+from tests.conftest import DummySpotExecutionProvider, TempDirTestCase, patched_profit_gate
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -212,7 +212,7 @@ class ProcessOnceTest(TempDirTestCase):
                     "instrument.order_guard.daily_limit_guard",
                     return_value=(True, None)),
                 patch("instrument.order_guard.get_margin_cfg", return_value=0.01),
-                patch("instrument.order_guard.profit_guard", return_value=True),
+                patched_profit_gate(True),
             ):
                 stats = worker.process_once(market, now=1400.0)
 

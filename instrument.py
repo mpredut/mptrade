@@ -1193,11 +1193,7 @@ class Instrument:
                         f"[GUARD] {ctx.side_u} {self.symbol}: the historical price reference "
                         "was explicitly bypassed; the quantity/weight guard remains active"
                     )
-            elif (
-                not ctx.bypass_all
-                and not hasattr(order_guard.profit_guard, "_mock_name")
-                and getattr(order_guard.profit_guard, "__name__", "") == "profit_guard"
-            ):
+            elif not ctx.bypass_all:
                 guard_px_stage1 = ctx.quantity_price if ctx.is_market else ctx.price
                 # The requested quantity: sizing only lowers it, and the post-sizing stage judges the final one.
                 cm_kwargs = self._build_profit_guard_kwargs(
@@ -1396,41 +1392,25 @@ class Instrument:
     ) -> tuple[bool, Optional[str], Optional[float]]:
         """Evaluate Stage-1+2 profit guard returning ``(allowed, refusal_reason, explicit_scale)``.
 
-        Uses ``order_guard.evaluate_profit_guard`` directly so ``suggested_scale`` is propagated explicitly even
-        when ``regime_context`` is None, while remaining compatible with unit tests patching ``order_guard.profit_guard``.
+        The verdict of ``order_guard.evaluate_profit_guard`` carries ``suggested_scale`` explicitly, also when
+        ``regime_context`` is None.
         """
-        if (
-            not hasattr(order_guard.profit_guard, "_mock_name")
-            and getattr(order_guard.profit_guard, "__name__", "") == "profit_guard"
-            and callable(getattr(order_guard, "evaluate_profit_guard", None))
-        ):
-            verdict = order_guard.evaluate_profit_guard(
-                self._provider,
-                self.symbol,
-                ctx.side_u,
-                guard_price,
-                ctx.profit_margin,
-                **pg_kwargs,
-            )
-            scale = verdict.suggested_scale
-            if verdict.allowed and verdict.qty_cap is not None and ctx.qty > verdict.qty_cap:
-                # The order may close only the lots it is in profit against: it is cut to their quantity through
-                # the late scale. A monitor replacement keeps its quantity, so it is refused instead.
-                if ctx.is_monitor_replace:
-                    return False, "profit_guard", None
-                scale = min(scale, (safe_pos_float(ctx.applied_scale, default=None) or 1.0) * verdict.qty_cap / ctx.qty)
-            return verdict.allowed, (None if verdict.allowed else (verdict.reason or "profit_guard")), scale
-        order_guard.clear_last_profit_guard_block_reason()
-        if not order_guard.profit_guard(
+        verdict = order_guard.evaluate_profit_guard(
             self._provider,
             self.symbol,
             ctx.side_u,
             guard_price,
             ctx.profit_margin,
             **pg_kwargs,
-        ):
-            return False, order_guard.get_last_profit_guard_block_reason(), None
-        return True, None, None
+        )
+        scale = verdict.suggested_scale
+        if verdict.allowed and verdict.qty_cap is not None and ctx.qty > verdict.qty_cap:
+            # The order may close only the lots it is in profit against: it is cut to their quantity through
+            # the late scale. A monitor replacement keeps its quantity, so it is refused instead.
+            if ctx.is_monitor_replace:
+                return False, "profit_guard", None
+            scale = min(scale, (safe_pos_float(ctx.applied_scale, default=None) or 1.0) * verdict.qty_cap / ctx.qty)
+        return verdict.allowed, (None if verdict.allowed else (verdict.reason or "profit_guard")), scale
 
     def _run_post_sizing_guards(self, ctx: _PlaceContext) -> bool:
         # Stage 3: Post-sizing Profit & Intelligence Guards.

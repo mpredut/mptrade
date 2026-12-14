@@ -30,7 +30,7 @@ from providers.hyperliquid_provider import HyperliquidProvider
 from providers.kraken_provider import KrakenProvider
 from providers.market_api import MarketApi
 from state_io import atomic_write_text
-from tests.conftest import DummySpotExecutionProvider, SingleProviderApi, TempDirTestCase
+from tests.conftest import DummySpotExecutionProvider, SingleProviderApi, TempDirTestCase, set_profit_gate
 from types import SimpleNamespace
 from verify_tools.ownership_inventory import _fleet_role_instruments
 
@@ -849,11 +849,7 @@ def test_marketapi_place_inherits_instrument_params_from_instrument_registry_boo
     orig_margins = dict(order_guard._load_margins())
     monkeypatch.setattr(order_guard, "_load_margins", lambda: orig_margins)
     monkeypatch.setattr(order_guard, "daily_limit_guard", lambda *a, **k: (True, None))
-    monkeypatch.setattr(
-        order_guard,
-        "profit_guard",
-        lambda *a, **k: (captured_bypasses.append(set(k.get("bypass_guards") or set())) or True),
-    )
+    set_profit_gate(monkeypatch, lambda *a, **k: (captured_bypasses.append(set(k.get("bypass_guards") or set())) or True))
     monkeypatch.setattr(
         registry,
         "select_instruments",

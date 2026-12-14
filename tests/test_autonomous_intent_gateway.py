@@ -21,6 +21,7 @@ from intelligence.sentiment.evaluators.price_series_evaluator import apply_short
 from intelligence.sentiment.guards.high_stake_guard import collect_pretrade_telemetry
 import order_retry
 from orchestratorOS.agy.topics import condense_decision, topic_spec
+from tests.conftest import patched_profit_gate
 from orchestratorOS.lib.technical_repair_ssot import LogEventSummary
 from orchestratorOS.supervisor.autonomous_ai_reconciler import (
     AutonomousAIReconciler,
@@ -251,7 +252,7 @@ def test_process_intent_symmetric_buy_and_sell_bypass_all_profit_guards(temp_wor
     }
 
     #Neither profit_guard nor daily_limit_guard may ever block autonomous AI orders on BUY or SELL.
-    with patch("order_guard.profit_guard", side_effect=AssertionError("profit_guard must not be called")), \
+    with patched_profit_gate(side_effect=AssertionError("the profit guard must not be called")), \
          patch("order_guard.daily_limit_guard", side_effect=AssertionError("daily_limit_guard must not be called")), \
          patch.object(gw, "_dispatch_notify", return_value=True) as mock_notify:
         processed = gw.process_intent(intent, instruments_map={"BTC": mock_inst})

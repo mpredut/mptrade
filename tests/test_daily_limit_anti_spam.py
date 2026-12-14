@@ -1,7 +1,7 @@
 """Unit tests for symmetric GO1 (30 filled orders / 24h) and Kraken multi-fill aggregation."""
 
 import json
-from tests.conftest import TempDirTestCase
+from tests.conftest import TempDirTestCase, patched_profit_gate
 import order_guard
 import order_retry
 import os
@@ -230,7 +230,7 @@ class TestSymmetricDailyLimitGuard(TempDirTestCase):
         lfile = os.path.join(self.tmp, "order_retry.lock")
         with patch.object(order_retry, "QUEUE_FILE", qfile), \
              patch.object(order_retry, "LOCK_FILE", lfile), \
-             patch.object(order_guard, "profit_guard", return_value=True):
+             patched_profit_gate(True):
             res = inst.place("SELL", 100.0, 1.0, bypass_guards={"all"}, kind="STOP")
             self.assertIsNotNone(res)
 
@@ -322,7 +322,7 @@ class TestSymmetricDailyLimitGuard(TempDirTestCase):
         lfile = os.path.join(self.tmp, "order_retry.lock")
         with patch.object(order_retry, "QUEUE_FILE", qfile), \
              patch.object(order_retry, "LOCK_FILE", lfile), \
-             patch.object(order_guard, "profit_guard", return_value=True):
+             patched_profit_gate(True):
             # $15 notional BUY (price=15, qty=1.0) with enforce_business_minimum=False must succeed
             res = inst.place(
                 "BUY",

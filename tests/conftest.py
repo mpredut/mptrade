@@ -288,6 +288,50 @@ def _isolate_llm_soft_timeout_flag():
     _llm_client_init.LlmClient._JSON_MODE_LOCAL.exceeded_soft_timeout = False
 
 
+def profit_gate_verdict(result=True):
+    """The ``ProfitGuardVerdict`` a test hands to ``Instrument.place``: ``result`` is whether the order passes
+    (a verdict is passed through)."""
+    import order_guard
+
+    if isinstance(result, order_guard.ProfitGuardVerdict):
+        return result
+    return order_guard.ProfitGuardVerdict(allowed=bool(result), reason=None if result else "profit_guard")
+
+
+def set_profit_gate(monkeypatch, decide=True):
+    """The ``monkeypatch`` form of ``patched_profit_gate``: ``decide`` is whether the order passes, or a
+    callable with the guard's own arguments that answers it (a bool or a ``ProfitGuardVerdict``)."""
+    import order_guard
+
+    monkeypatch.setattr(order_guard, "check_math_profit_reference", lambda *a, **k: True)
+    monkeypatch.setattr(
+        order_guard,
+        "evaluate_profit_guard",
+        lambda *a, **k: profit_gate_verdict(decide(*a, **k) if callable(decide) else decide),
+    )
+
+
+@contextlib.contextmanager
+def patched_profit_gate(allowed=True, *, side_effect=None):
+    """Decide the profit gate of ``Instrument.place`` in a test.
+
+    The stage-1 reference check passes and the verdict of the sized order is ``allowed``, or what the function
+    ``side_effect`` answers for the guard's own arguments (a bool or a ``ProfitGuardVerdict``); an exception
+    given as ``side_effect`` is raised. Yields the mock standing in for ``order_guard.evaluate_profit_guard``.
+    """
+    import order_guard
+
+    if side_effect is None:
+        verdict_kw = {"return_value": profit_gate_verdict(allowed)}
+    elif callable(side_effect) and not isinstance(side_effect, type):
+        verdict_kw = {"side_effect": lambda *a, **k: profit_gate_verdict(side_effect(*a, **k))}
+    else:
+        verdict_kw = {"side_effect": side_effect}
+    with unittest.mock.patch.object(order_guard, "check_math_profit_reference", return_value=True), \
+         unittest.mock.patch.object(order_guard, "evaluate_profit_guard", **verdict_kw) as verdict_mock:
+        yield verdict_mock
+
+
 @contextlib.contextmanager
 def stop_poll_loop_after_publish(stop_event):
     """Set ``stop_event`` once an account poll loop's sync has published its fills.

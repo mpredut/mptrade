@@ -45,7 +45,7 @@ from providers.strategy_executor import (
     ProviderError,
     StrategyExecutor,
 )
-from tests.conftest import TempDirTestCase, load_venue_modules
+from tests.conftest import TempDirTestCase, load_venue_modules, patched_profit_gate
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -417,7 +417,7 @@ class HLExecutorContractTest(unittest.TestCase):
             patch.object(order_guard, "daily_limit_guard",
                          return_value=(True, None)),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch.object(self.p, "policy_cap_quantity",
                          side_effect=lambda _s, _o, _p, qty, _a, **_k: qty),
             patch.object(self.p, "fee_cap_quantity",

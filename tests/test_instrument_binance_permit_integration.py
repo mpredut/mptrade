@@ -11,7 +11,7 @@ from binance_api import bapi_placeorder as placeorder
 from instrument import Instrument
 from providers import market_api
 from providers.market_api import BinanceProvider, MarketApi
-from tests.conftest import TempDirTestCase
+from tests.conftest import TempDirTestCase, patched_profit_gate
 from unittest.mock import Mock, patch
 
 
@@ -142,7 +142,7 @@ class InstrumentBinancePermitIntegrationTest(TempDirTestCase):
                                    available_qty: available_qty),
             patch.object(order_guard, "daily_limit_guard", return_value=(True, None)),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
-            patch.object(order_guard, "profit_guard", side_effect=profit_guard_fn),
+            patched_profit_gate(side_effect=profit_guard_fn),
             patch.object(instrument_module.order_lifecycle, "log_order_outcome"),
         ):
             yield client, provider, instrument
@@ -208,7 +208,7 @@ class InstrumentBinancePermitIntegrationTest(TempDirTestCase):
             patch.object(
                 order_guard, "daily_limit_guard", return_value=(True, None)),
             patch.object(order_guard, "get_margin_cfg", return_value=0.01),
-            patch.object(order_guard, "profit_guard", return_value=True),
+            patched_profit_gate(True),
             patch("cacheManager.get_short_trend_manager",
                   return_value=Mock(should_wait=Mock(return_value=False))),
             patch.object(

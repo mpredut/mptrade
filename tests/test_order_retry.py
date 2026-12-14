@@ -25,7 +25,7 @@ from providers.strategy_executor import (
     SubmissionOutcome,
 )
 from cachetrend import KalmanStateTracker
-from tests.conftest import DummySpotExecutionProvider, TempDirTestCase
+from tests.conftest import DummySpotExecutionProvider, TempDirTestCase, set_profit_gate
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -1813,8 +1813,7 @@ def test_instrument__parse_bool_flag_side_aliases_bid_ask_decimal_free_balance_i
     assert inst.param("mt", "flag", default=True, cast=bool) is True
 
     monkeypatch.setattr(inst_mod.order_guard, "daily_limit_guard", lambda *a, **kw: (True, None))
-    monkeypatch.setattr(inst_mod.order_guard, "check_math_profit_reference", lambda *a, **kw: True)
-    monkeypatch.setattr(inst_mod.order_guard, "profit_guard", lambda *a, **kw: True)
+    set_profit_gate(monkeypatch, True)
     monkeypatch.setattr(inst_mod.order_lifecycle, "log_order_outcome", lambda *a, **kw: None)
 
     outcome = {}

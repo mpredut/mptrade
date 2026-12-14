@@ -2283,7 +2283,7 @@ def test_pass34_math_profit_ref_fails_closed_on_provider_error_and_margins_reloa
     """Pass #34 pure invariants + dependent cross-checks:
     1. check_math_profit_reference fails closed (False) when window_reference raises ProviderError
        instead of swallowing the error and failing open when last_opposite_fill is absent.
-    2. Dependent cross-check: profit_guard propagates the fail-closed block and sets last_block_reason='profit_guard'.
+    2. Dependent cross-check: profit_guard propagates the fail-closed block.
     3. guard_hierarchy._load_margins does not advance _MARGINS_LAST_CHECK on failed hot-reload validation,
        so fixing order_guard.conf reloads immediately on the next call.
     """
@@ -2312,7 +2312,6 @@ def test_pass34_math_profit_ref_fails_closed_on_provider_error_and_margins_reloa
         reference_mode="average",
         evaluate_intelligence=False,
     ) is False
-    assert order_guard.get_last_profit_guard_block_reason() == "profit_guard"
 
     # 2. Pure invariant: failed _load_margins hot-reload does not suppress immediate retry for 5s
     orig_conf = Path(order_guard.__file__).resolve().parent / "order_guard.conf"

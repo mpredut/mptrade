@@ -63,7 +63,9 @@ from providers.market_api import BinanceProvider, MarketApi
 from providers.quantity import QuantityDecision, decide_quantity
 from providers.strategy_executor import OrderReconciliationCapabilities, OrderStatus, ProviderError
 from qlimit_order_guard import check_qlimit2_order_guards
-from tests.conftest import DummyLlmClient, DummySpotExecutionProvider, make_test_margins, make_test_regime_context
+from tests.conftest import (
+    DummyLlmClient, DummySpotExecutionProvider, make_test_margins, make_test_regime_context, set_profit_gate,
+)
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -132,7 +134,7 @@ def _setup_late_scale_place_and_profit_guard(monkeypatch, provider, *, scale: fl
             object.__setattr__(regime_context, "suggested_scale", scale)
         return True
 
-    monkeypatch.setattr(order_guard, "profit_guard", _late_scale_profit_guard)
+    set_profit_gate(monkeypatch, _late_scale_profit_guard)
     return placed_calls
 
 
@@ -1811,7 +1813,7 @@ class TestBatch6IntelligenceAndRoutingFixes:
         mock_api.market_regime_context.return_value = bull_ctx
 
         monkeypatch.setattr(order_guard, "daily_limit_guard", lambda *a, **k: (True, None))
-        monkeypatch.setattr(order_guard, "profit_guard", lambda *a, **k: True)
+        set_profit_gate(monkeypatch, True)
 
         inst_obj = Instrument("sol_krk", "SOLUSD", "kraken", base="SOL", quote="USD", api=mock_api)
         placed_sell = inst_obj.place(

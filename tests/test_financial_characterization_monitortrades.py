@@ -34,7 +34,7 @@ from providers.execution_audit import ExecutionAudit
 from providers.quantity import QuantityDecision
 from strategies.mt_position_accounting import _infer_mt_exit_kind, _update_mt_reentry_state
 from strategies.position_exit_manager import ExitAction, ExitDecision, PositionSnapshot
-from tests.conftest import TempDirTestCase, DummySpotExecutionProvider
+from tests.conftest import TempDirTestCase, DummySpotExecutionProvider, set_profit_gate
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -1970,11 +1970,7 @@ def test_monitortrades__load_mt_state_re_anchors_clock_skewed_future_timestamps_
         lambda: {**orig_margins, "kraken_bypass_guards": {"GLLM3"}, "binance_bypass_guards": {"GI_WHALE"}},
     )
     monkeypatch.setattr(order_guard, "daily_limit_guard", lambda *a, **k: (True, None))
-    monkeypatch.setattr(
-        order_guard,
-        "profit_guard",
-        lambda *a, **k: (pg_bypasses.append(set(k.get("bypass_guards") or set())) or True),
-    )
+    set_profit_gate(monkeypatch, lambda *a, **k: (pg_bypasses.append(set(k.get("bypass_guards") or set())) or True))
     fake_api = MagicMock()
     fake_api.provider_by_name.return_value = FakeKrakenProvider()
     fake_api.market_regime_context.return_value = None

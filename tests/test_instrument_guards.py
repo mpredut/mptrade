@@ -52,6 +52,8 @@ from tests.conftest import (
     DummySpotExecutionProvider,
     TempDirTestCase,
     make_test_regime_context as _build_test_context,
+    patched_profit_gate,
+    set_profit_gate,
 )
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, patch
@@ -857,7 +859,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
 
         with patch.object(inst._api, "market_regime_context", return_value=ctx) as mock_ctx, \
                 patch.object(p, "profit_guard_window_ref", return_value=None) as mock_window_ref, \
-                patch("order_guard.profit_guard", return_value=True) as mock_profit_guard:
+                patched_profit_gate(True) as mock_profit_guard:
             order = inst.place("BUY", 100.0, 1.0, smart=False, wait_for_trend=False)
 
         self.assertIsNotNone(order)
@@ -884,12 +886,12 @@ class InstrumentGuardsTestCase(TempDirTestCase):
                 self._clear_state()
                 provider = _FakeProvider(price=100.0)
                 inst = self._inst(provider)
+                verdicts = iter((True, final_allowed))
                 with patch.object(
                         inst._api, "market_regime_context", return_value=ctx) as resolve, \
                         patch.object(
                             provider, "profit_guard_window_ref", return_value=None) as window, \
-                        patch("order_guard.profit_guard",
-                              side_effect=[True, final_allowed]) as guard:
+                        patched_profit_gate(side_effect=lambda *a, **k: next(verdicts)) as guard:
                     result = inst.place(
                         "BUY", 100.0, 1.0, smart=False, wait_for_trend=False,
                         force=True, caller_owns_retry=True)
@@ -908,7 +910,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         self._clear_state()
         provider = _ZeroPolicyProvider(price=100.0)
         inst = self._inst(provider)
-        with patch("order_guard.profit_guard", return_value=True) as guard:
+        with patched_profit_gate(True) as guard:
             result = inst.place("BUY", 100.0, 10.0, smart=False, wait_for_trend=False, caller_owns_retry=True)
         self.assertIsNone(result)
         guard.assert_not_called()
@@ -984,7 +986,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
                 provider = _FakeProvider()
                 inst = self._inst(provider)
                 with patch.object(inst._api, "market_regime_context") as resolve, \
-                        patch("order_guard.profit_guard", return_value=accepted) as guard:
+                        patched_profit_gate(accepted) as guard:
                     result = inst.place(
                         "BUY", 100.0, 1.0, smart=False, wait_for_trend=False,
                         regime_context=old)
@@ -999,7 +1001,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
                     with patch.object(
                             inst._api, "market_regime_context", return_value=new) as resolve, \
                             patch.object(provider, "profit_guard_window_ref") as window, \
-                            patch("order_guard.profit_guard", return_value=True) as guard:
+                            patched_profit_gate(True) as guard:
                         stats = worker.process_once(inst._api, now=time.time() + 1000.0)
                     self.assertEqual(stats["attempted"], 1)
                     self.assertEqual(stats["succeeded"], 1)
@@ -1018,14 +1020,14 @@ class InstrumentGuardsTestCase(TempDirTestCase):
 
         # 1. Kwargs priority
         inst = self._inst(provider, params={"bypass_guards": "math_reference"})
-        with patch("order_guard.profit_guard", return_value=True) as guard:
+        with patched_profit_gate(True) as guard:
             inst.place("BUY", 100.0, 1.0, smart=False, wait_for_trend=False, bypass_guards="GO1")
             self.assertIn("bypass_guards", guard.call_args.kwargs)
             self.assertIn("daily_limit", guard.call_args.kwargs["bypass_guards"])
 
         # 2. Instrument params fallback
         inst_params = self._inst(provider, params={"bypass_guards": "G_QLIMIT2,GI_OBOOK"})
-        with patch("order_guard.profit_guard", return_value=True) as guard:
+        with patched_profit_gate(True) as guard:
             inst_params.place("BUY", 100.0, 1.0, smart=False, wait_for_trend=False)
             self.assertIn("bypass_guards", guard.call_args.kwargs)
             self.assertIn("g_qlimit2", guard.call_args.kwargs["bypass_guards"])
@@ -1034,7 +1036,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         # 3. order_guard.conf venue fallback
         inst_conf = self._inst(provider, params={})
         with patch.dict(order_guard._load_margins(), {"fakevenue_bypass_guards": "GLLM1"}):
-            with patch("order_guard.profit_guard", return_value=True) as guard:
+            with patched_profit_gate(True) as guard:
                 inst_conf.place("BUY", 100.0, 1.0, smart=False, wait_for_trend=False)
                 self.assertIn("bypass_guards", guard.call_args.kwargs)
                 self.assertIn("gllm1", guard.call_args.kwargs["bypass_guards"])
@@ -1046,18 +1048,18 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         inst = self._inst(provider)
 
         # 1. Custom profit_margin passed to place()
-        with patch("order_guard.profit_guard", return_value=True) as guard:
+        with patched_profit_gate(True) as guard:
             inst.place("SELL", 100.0, 1.0, smart=False, wait_for_trend=False, profit_margin=0.15)
             # The 5th positional argument to profit_guard is profit_margin
             self.assertEqual(guard.call_args[0][4], 0.15)
 
         # 2. Standard SELL with math_reference bypass is discarded without permission
-        with patch("order_guard.profit_guard", return_value=True) as guard:
+        with patched_profit_gate(True) as guard:
             inst.place("SELL", 100.0, 1.0, smart=False, wait_for_trend=False, bypass_guards=["math_reference"])
             self.assertNotIn("math_reference", guard.call_args.kwargs.get("bypass_guards", set()))
 
         # 3. SELL with allow_math_reference_sell=True retains math_reference in bypass_guards
-        with patch("order_guard.profit_guard", return_value=True) as guard:
+        with patched_profit_gate(True) as guard:
             inst.place(
                 "SELL", 100.0, 1.0, smart=False, wait_for_trend=False,
                 bypass_guards=["math_reference"], allow_math_reference_sell=True,
@@ -1069,7 +1071,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         self._clear_state()
         provider = _FakeProvider(name="FakeVenue")
         inst = self._inst(provider)
-        with patch("order_guard.profit_guard", return_value=True) as guard:
+        with patched_profit_gate(True) as guard:
             inst.place(
                 "SELL", 100.0, 1.0, smart=False, wait_for_trend=False,
                 profit_margin=-5.0, bypass_guards=["G_QLIMIT1"],
@@ -1096,7 +1098,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         inst = self._inst(prov)
 
         with patch("order_guard.daily_limit_guard", return_value=(True, "ok")), \
-             patch("order_guard.profit_guard", return_value=True):
+             patched_profit_gate(True):
             res_buy = inst.place("BUY", 100.0, 1.0, smart=False, wait_for_trend=False)
             self.assertIsNotNone(res_buy)
 
@@ -1198,7 +1200,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         inst = self._inst(prov)
 
         with patch("order_guard.daily_limit_guard", return_value=(True, None)) as mock_daily, \
-             patch("order_guard.profit_guard", return_value=True) as mock_profit:
+             patched_profit_gate(True) as mock_profit:
 
             # 7a. Default: both daily_limit and profit_guard are called
             inst.place("BUY", 100.0, 1.0, smart=False, wait_for_trend=False)
@@ -1206,7 +1208,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             mock_profit.assert_called()
 
         with patch("order_guard.daily_limit_guard", return_value=(True, None)) as mock_daily, \
-             patch("order_guard.profit_guard", return_value=True) as mock_profit:
+             patched_profit_gate(True) as mock_profit:
 
             # 7b. Bypassing only GO1 (daily_limit): daily_limit is NOT called, profit_guard IS called
             inst.place("BUY", 100.0, 1.0, smart=False, wait_for_trend=False, bypass_guards={"GO1"})
@@ -1296,7 +1298,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         inst = self._inst(prov)
 
         with patch("order_guard.daily_limit_guard", return_value=(True, None)), \
-             patch("order_guard.profit_guard", return_value=True):
+             patched_profit_gate(True):
 
             # 1. Action = 'defer' on BUY during bear: returns None with reason 'medium_trend_deferred'
             res = inst.place(
@@ -1346,7 +1348,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
         inst = self._inst(prov)
 
         with patch("order_guard.daily_limit_guard", return_value=(True, None)), \
-             patch("order_guard.profit_guard", return_value=True):
+             patched_profit_gate(True):
             # 1. abort_if triggers on first check (before prequeued_claim) -> never enqueued
             oq.rewrite([])
             out1 = {}
@@ -1385,7 +1387,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
 
         # 4. Pre-claim fallback enqueue forwards ttl_sec
         with patch("order_guard.daily_limit_guard", return_value=(True, None)), \
-             patch("order_guard.profit_guard", return_value=False):
+             patched_profit_gate(False):
             oq.rewrite([])
             res4 = inst.place(
                 "BUY", 100.0, 1.0, smart=False, wait_for_trend=False,
@@ -1439,7 +1441,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
 
         with patch("cacheManager.get_short_trend_manager", return_value=fake_stm), \
              patch("order_guard.daily_limit_guard", return_value=(True, None)), \
-             patch("order_guard.profit_guard", return_value=True):
+             patched_profit_gate(True):
             self.assertEqual(_reason("BUY", shallow), "trend_deferred")
             self.assertNotEqual(_reason("BUY", deep), "trend_deferred")
             # SELL bypasses GT_S by default (GT_S_ENFORCE_SELL=false), and defers when enabled.
@@ -1614,7 +1616,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
 
         with patch("cacheManager.get_short_trend_manager", return_value=fake_stm), \
              patch("order_guard.daily_limit_guard", return_value=(True, None)), \
-             patch("order_guard.profit_guard", return_value=True):
+             patched_profit_gate(True):
             # 1. Caller requests bypass_guards={"GT_S"} or {"all"} -> bypasses GT_S cleanly.
             out_buy = {}
             res_buy = inst.place(
@@ -1831,8 +1833,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
                 return True
 
             ctx_perm = {}
-            with patch("order_guard.check_math_profit_reference", return_value=True), \
-                 patch("order_guard.profit_guard", side_effect=_profit_guard_mutating_regime):
+            with patched_profit_gate(side_effect=_profit_guard_mutating_regime):
                 res_perm = inst_perm.place(
                     "BUY", 100.0, 10.0,
                     market=True,
@@ -1915,7 +1916,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
 
             # 5a. orig_qty=None -> sized to 20.0, GT_M scales to 10.0 (scale=0.5), then profit_guard refuses
             with patch("order_guard.check_math_profit_reference", return_value=True), \
-                 patch("order_guard.profit_guard", return_value=False):
+                 patched_profit_gate(False):
                 res_none_qty = inst_cap.place(
                     "BUY", 100.0, None,
                     smart=False, wait_for_trend=False, regime_context=bear_regime,
@@ -1929,7 +1930,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             # 5b. orig_qty=20.0 -> GT_M scales to 10.0, then profit_guard refuses -> enqueues original 20.0 without applied_scale
             clear_all()
             with patch("order_guard.check_math_profit_reference", return_value=True), \
-                 patch("order_guard.profit_guard", return_value=False):
+                 patched_profit_gate(False):
                 res_expl_qty = inst_cap.place(
                     "BUY", 100.0, 20.0,
                     smart=False, wait_for_trend=False, regime_context=bear_regime,
@@ -2565,7 +2566,7 @@ def test_category_token_revocation_on_sell_g_prof_and_buy_iter5_s1(monkeypatch):
         captured_bypasses.append((side, normalize_bypassed_guards(bypass_guards=kw.get("bypass_guards"))))
         return False
 
-    monkeypatch.setattr(order_guard, "profit_guard", fake_profit_guard)
+    set_profit_gate(monkeypatch, fake_profit_guard)
     monkeypatch.setattr(order_guard, "daily_limit_guard", lambda *a, **k: (True, None))
 
     mock_api = MagicMock()
@@ -2614,7 +2615,7 @@ def test_gt_m_medium_trend_action_scale_idempotency_when_applied_scale_is_alread
         computed_at=time.time(),
         decisions={},
     )
-    monkeypatch.setattr(order_guard, "profit_guard", lambda *a, **k: True)
+    set_profit_gate(monkeypatch, True)
     monkeypatch.setattr(order_guard, "daily_limit_guard", lambda *a, **k: (True, None))
 
     mock_api = MagicMock()
@@ -2659,11 +2660,7 @@ def test_instrument_place_preserves_g_qlimit2_when_revoking_g_qlimit1_from_iter2
     pg_bypasses = []
 
     monkeypatch.setattr(order_guard, "daily_limit_guard", lambda *a, **k: (True, None))
-    monkeypatch.setattr(
-        order_guard,
-        "profit_guard",
-        lambda *a, **k: (pg_bypasses.append(set(k.get("bypass_guards") or set())) or True),
-    )
+    set_profit_gate(monkeypatch, lambda *a, **k: (pg_bypasses.append(set(k.get("bypass_guards") or set())) or True))
 
     fake_prov = DummySpotExecutionProvider(order_id="ord-21")
     fake_prov.profit_guard_window_ref = lambda *a, **k: (
@@ -3070,7 +3067,7 @@ def test_pass35_ledger_dedup_lru_threadsafe_and_pricewindow_vol_memo_lock():
 
         with patch("instrument.get_default_ledger_writer", return_value=fake_writer), \
              patch("order_guard.check_math_profit_reference", return_value=False), \
-             patch("order_guard.profit_guard", return_value=False):
+             patched_profit_gate(False):
             # First blocked call inserts key #513 -> evicts only oldest ('old_0'), preserves 'old_511'
             assert inst.place(
                 "BUY", 100.0, 1.0,
