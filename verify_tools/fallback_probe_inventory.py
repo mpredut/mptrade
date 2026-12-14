@@ -19,7 +19,6 @@ PROBE_KINDS = ("constant", "module", "mock")
 _MODULE_NAME_SUFFIXES = ("_mod", "_module")
 
 FROZEN_PROBES: dict[str, dict[str, int]] = {
-    "assetguardian.py": {"mock": 1},
     "binance_api/bapi_client.py": {"constant": 3},
     "cacheInterface.py": {"module": 6},
     "cacheManager.py": {"constant": 3},
@@ -41,23 +40,19 @@ FROZEN_PROBES: dict[str, dict[str, int]] = {
     "kraken/kraken_client.py": {"constant": 1},
     "market_monitor/newcoinsdiscovery.py": {"constant": 8},
     "market_monitor/priceplatforms.py": {"constant": 4},
-    "monitortrades.py": {"mock": 1},
     "notify_engine/ntfyapi.py": {"module": 2},
     "orchestratorOS/admin/agy_store_fix.py": {"constant": 1},
-    "order_lifecycle.py": {"module": 2, "mock": 5},
-    "order_retry.py": {"mock": 2},
+    "order_lifecycle.py": {"module": 2},
     "providers/binance_provider.py": {"constant": 2, "module": 5},
-    "providers/execution_audit.py": {"mock": 1},
     "providers/kraken_provider.py": {"constant": 1},
     "providers/order_id_context.py": {"constant": 3},
-    "providers/order_ohlc_utils.py": {"module": 1, "mock": 1},
+    "providers/order_ohlc_utils.py": {"module": 1},
     "providers/price_poller.py": {"constant": 1},
-    "providers/quantity.py": {"constant": 2, "mock": 2},
-    "providers/ssot_bridge.py": {"module": 3, "mock": 2},
+    "providers/quantity.py": {"constant": 2},
+    "providers/ssot_bridge.py": {"module": 3},
     "strategies/state_store.py": {"constant": 1},
-    "t212/t212_broker_lifecycle.py": {"mock": 2},
-    "tradeall.py": {"constant": 2, "mock": 4},
-    "trailing_core.py": {"constant": 1, "mock": 1},
+    "tradeall.py": {"constant": 2},
+    "trailing_core.py": {"constant": 1},
 }
 
 

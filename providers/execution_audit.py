@@ -609,7 +609,7 @@ def find_order_audit_record(
     target_sym = canonical_symbol_key(symbol) if symbol and not isinstance(symbol, bool) else ""
     target_venue = (
         ""
-        if venue is None or isinstance(venue, bool) or hasattr(venue, "_mock_name")
+        if venue is None or isinstance(venue, bool)
         else normalize_venue_name(clean_scalar_str(venue), default="")
     )
     ref_ts = safe_pos_float(event_ts_s, default=None)

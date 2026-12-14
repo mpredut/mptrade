@@ -96,7 +96,7 @@ def invoke_resolve_accepted_order(
         return None
     prov = (
         None
-        if provider_name is None or isinstance(provider_name, bool) or hasattr(provider_name, "_mock_name")
+        if provider_name is None or isinstance(provider_name, bool)
         else clean_scalar_str(provider_name)
     )
     if prov is not None:
@@ -408,7 +408,7 @@ class ProviderSsotBridgeMixin:
         """Return accepted retry-outbox owner map via bound ``order_retry`` hook (venue-scoped when given)."""
         prov = (
             None
-            if provider_name is None or isinstance(provider_name, bool) or hasattr(provider_name, "_mock_name")
+            if provider_name is None or isinstance(provider_name, bool)
             else clean_scalar_str(provider_name)
         )
 

@@ -212,9 +212,7 @@ def check_and_notify_executed_trades(maxage_trade_s=4 * 24 * 3600, symbols_list=
                     p_fn = getattr(apitrades, "provider_name_for", None)
                     if callable(p_fn):
                         try:
-                            raw_p = p_fn(sym_name)
-                            if not hasattr(raw_p, "_mock_name"):
-                                trade_venue = clean_scalar_str(raw_p)
+                            trade_venue = clean_scalar_str(p_fn(sym_name))
                         except Exception:
                             trade_venue = None
                 try:

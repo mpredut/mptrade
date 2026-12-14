@@ -1030,7 +1030,7 @@ def resolve_tracked_order_owner(
     cid_str = clean_order_id(client_order_id) or ""
     want_prov = (
         ""
-        if provider_name is None or isinstance(provider_name, bool) or hasattr(provider_name, "_mock_name")
+        if provider_name is None or isinstance(provider_name, bool)
         else normalize_venue_name(clean_scalar_str(provider_name), default="")
     )
     owner = "unspecified"
@@ -1443,7 +1443,7 @@ def compute_replacement_qty(original_qty, status) -> float | None:
     """Return remaining replacement quantity after a confirmed cancel, or ``None`` if invalid."""
     orig_f = safe_pos_float(original_qty, default=None)
     raw_filled = getattr(status, "filled_qty", None)
-    filled_f = 0.0 if (raw_filled is None or hasattr(raw_filled, "_mock_name")) else safe_nonneg_float(raw_filled, default=None)
+    filled_f = 0.0 if raw_filled is None else safe_nonneg_float(raw_filled, default=None)
     if orig_f is None or filled_f is None:
         return None
     return max(0.0, orig_f - filled_f)

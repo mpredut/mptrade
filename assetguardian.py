@@ -995,7 +995,7 @@ def _prepare_and_place_ag_order(
 ):
     """Resolve near-market crossing price, build AssetGuardian intent kwargs, and submit via ``mkt.place``."""
     try:
-        skip_tick = hasattr(mkt.place, "_mock_name") or not callable(getattr(provider, "price_tick_size", None))
+        skip_tick = not callable(getattr(provider, "price_tick_size", None))
         use_crossing, submit_price = resolve_near_market_execution_price(
             venue, symbol, side, ref_price, market_api=mkt, skip_live_tick_lookup=skip_tick,
             crossing_fn=allows_near_market_crossing, bounds_fn=resolve_dynamic_reprice_bounds,

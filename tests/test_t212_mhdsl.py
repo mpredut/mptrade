@@ -460,6 +460,8 @@ class T212MHDSLTest(_T212BaseTest):
             orders=[], qty=10.0, realized_pnl_usd=15.0,
             realized_net_usd=14.5, fees_usd=0.5, last_sell_price=105.0,
         )
+        strat.reconcile(105.0)  # A zero quantity with no fill in the history waits one poll for confirmation.
+        self.assertEqual(strat.s["cycle"], 1)
         strat.reconcile(105.0)
         self.assertEqual(strat.s["cycle"], 2)
         self.assertNotIn("TEST_US_EQ", strat.exit_manager.sl_bounce_state)

@@ -355,7 +355,7 @@ class QuantityDecision:
 
 
 def _clean_asset_arg(val: Any) -> Optional[str]:
-    if not val or isinstance(val, (bool, dict, list, tuple, set, frozenset)) or hasattr(val, "_mock_name"):
+    if not val or isinstance(val, (bool, dict, list, tuple, set, frozenset)):
         return None
     if isinstance(val, float) and not math.isfinite(val):
         return None
@@ -614,7 +614,7 @@ def clamp_notional_to_wallet_balance(
         logger.debug("Wallet free_balance(%s) check skipped: %s", target_asset, exc)
         return True, desired_usd, "Wallet balance check unavailable"
 
-    if raw_bal is None or isinstance(raw_bal, bool) or hasattr(raw_bal, "_mock_name"):
+    if raw_bal is None or isinstance(raw_bal, bool):
         return True, desired_usd, "Wallet balance check skipped (non-numeric)"
     bal = safe_float(raw_bal, None)
     if bal is None:

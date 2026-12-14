@@ -411,7 +411,6 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
         curr_f if curr_f is not None else 0.0,
         market_api=mkt,
         tick_cache=_SYMBOL_TICK_SIZE_CACHE,
-        skip_live_tick_lookup=hasattr(_fire_order, "_mock_name"),
     )
     num_orders, price_step = 1, eff_min_proc
     if prop_f is None or curr_f is None or action not in ("BUY", "SELL"):
@@ -433,30 +432,25 @@ def track_and_place_order(action, symbol, count, proposed_price, current_price, 
     # signal (invalid parameters, not in TRADEALL_FIRE_SYMBOLS, or blocked by
     # the Kalman gate), delegate directly to _fire_order for logging/journaling
     # and return [] without canceling existing live orders on the venue.
-    if not hasattr(_fire_order, "_mock_name"):
-        if (
-            action not in {"BUY", "SELL"}
-            or safe_pos_float(base_price, default=None) is None
-            or symbol not in TRADEALL_FIRE_SYMBOLS
-            or _kalman_gate_blocks(symbol, action, reason=reason)[0]
-        ):
-            _fire_order(symbol, action, base_price, reason, **kwargs)
-            return []
+    if (
+        action not in {"BUY", "SELL"}
+        or safe_pos_float(base_price, default=None) is None
+        or symbol not in TRADEALL_FIRE_SYMBOLS
+        or _kalman_gate_blocks(symbol, action, reason=reason)[0]
+    ):
+        _fire_order(symbol, action, base_price, reason, **kwargs)
+        return []
 
     # Cancel any existing active orders from previous iterations (including outbox-accepted orders)
     outbox_order_ids = []
     try:
-        if (
-            not hasattr(_fire_order, "_mock_name")
-            or hasattr(order_retry.get_accepted_order_ids_for_owner, "_mock_name")
-        ):
-            p_name = _provider_kw(symbol).get("provider_name")
-            try:
-                outbox_order_ids = order_retry.get_accepted_order_ids_for_owner(
-                    symbol, "tradeall", provider_name=p_name
-                )
-            except TypeError:
-                outbox_order_ids = order_retry.get_accepted_order_ids_for_owner(symbol, "tradeall")
+        p_name = _provider_kw(symbol).get("provider_name")
+        try:
+            outbox_order_ids = order_retry.get_accepted_order_ids_for_owner(
+                symbol, "tradeall", provider_name=p_name
+            )
+        except TypeError:
+            outbox_order_ids = order_retry.get_accepted_order_ids_for_owner(symbol, "tradeall")
     except Exception:
         outbox_order_ids = []
 

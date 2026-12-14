@@ -303,7 +303,7 @@ def merge_cancel_response_into_order_snapshot(
 ) -> dict[str, Any]:
     """Overlay confirmed fill/remaining quantities from a venue cancel response onto an open-order snapshot."""
     snap = dict(raw_order)
-    if not isinstance(cancel_response, dict) or hasattr(cancel_response, "_mock_name"):
+    if not isinstance(cancel_response, dict):
         return snap
     prior_rem = extract_remaining_qty(snap, default=0.0) or 0.0
     prior_orig = extract_orig_qty(snap, default=0.0) or 0.0

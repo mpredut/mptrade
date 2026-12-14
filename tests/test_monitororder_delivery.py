@@ -1016,6 +1016,7 @@ def test_monitororder_expires_ai_executor_orders_by_ttl_without_repricing():
         patch.object(monitororder.mkt, "get_current_price", return_value=40.50),
         patch.object(monitororder.mkt, "cancel_order", side_effect=lambda sym, oid: (canceled.append((sym, oid)), True)[1]),
         patch.object(monitororder.mkt, "place", side_effect=lambda *a, **kw: placed.append((a, kw))),
+        patch.object(monitororder.mkt, "price_tick_size", return_value=0.01),
         patch.object(monitororder, "_resolve_provider_name", return_value="hyperliquid"),
         patch.object(monitororder, "_accepted_order_maps", return_value=(
             {"900123": 240.0, "900124": 3600.0},

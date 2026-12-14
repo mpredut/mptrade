@@ -1100,6 +1100,18 @@ class TestTrendCoordinator(TempDirTestCase):
 class TestTrackAndPlaceOrder(unittest.TestCase):
     def setUp(self):
         ta._symbol_order_ids.clear()
+        ta._SYMBOL_TICK_SIZE_CACHE.clear()
+        self.addCleanup(ta._SYMBOL_TICK_SIZE_CACHE.clear)
+        # A signal is placed only for a fire symbol the Kalman gate lets through, at an offset scaled by the
+        # venue tick (a network read): the tests stand on that path with a known gate and a zero tick.
+        for target, name, value in (
+            (ta, "TRADEALL_FIRE_SYMBOLS", {"BTCUSDT", "TAOUSDC", "HYPEUSD", "ARBUSDC"}),
+            (ta, "_kalman_gate_blocks", MagicMock(return_value=(False, "off", None))),
+            (ta.mkt, "price_tick_size", MagicMock(return_value=0.0)),
+        ):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_buy_cancels_expired_applies_discount_and_tracks_order(self):
         with patch.object(ta.api, "cancel_expired_orders") as mock_exp, \

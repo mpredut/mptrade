@@ -691,7 +691,7 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
                     f"({position_delta:.4f}) - using portfolio fallback"
                 )
             hist_fn = getattr(self.client, "latest_filled_order_for_ticker", None)
-            if callable(hist_fn) and not hasattr(hist_fn, "_mock_name"):
+            if callable(hist_fn):
                 latest = hist_fn(self.ticker, side=side, refresh=True)
                 if isinstance(latest, dict):
                     now_h = self._now()
@@ -845,7 +845,6 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
                 and exact_price is None
                 and not has_tracked_sell
                 and callable(hist_fn)
-                and not hasattr(hist_fn, "_mock_name")
                 and zero_polls < 1
             ):
                 self._unconfirmed_zero_polls = zero_polls + 1

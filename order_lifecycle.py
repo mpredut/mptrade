@@ -1065,7 +1065,7 @@ def _collect_preemptible_open_orders(
     ):
         try:
             import order_retry as _oq
-            prov_arg = None if prov_v is None or isinstance(prov_v, bool) or hasattr(prov_v, "_mock_name") else clean_scalar_str(prov_v)
+            prov_arg = None if prov_v is None or isinstance(prov_v, bool) else clean_scalar_str(prov_v)
             if prov_arg is not None:
                 try:
                     eff_owner_map = _oq.get_accepted_order_owner_map(provider_name=prov_arg)
@@ -1223,29 +1223,16 @@ def resolve_dynamic_reprice_bounds(
     skip_live = _parse_bool_flag(skip_live_tick_lookup, False)
     if tick_size is None and market_api is not None:
         tick_fn = getattr(market_api, "price_tick_size", None)
-        place_fn = getattr(market_api, "place", None)
-        if callable(tick_fn) and (
-            hasattr(tick_fn, "_mock_name")
-            or (not skip_live and not hasattr(place_fn, "_mock_name"))
-        ):
+        if callable(tick_fn) and not skip_live:
             sym_key = clean_upper_scalar(symbol) or ""
-            cached_tick = (
-                tick_cache.get(sym_key)
-                if (isinstance(tick_cache, dict) and not hasattr(tick_fn, "_mock_name"))
-                else None
-            )
+            cached_tick = tick_cache.get(sym_key) if isinstance(tick_cache, dict) else None
             if cached_tick is not None:
                 tick_size = cached_tick
             else:
                 try:
                     resolved = safe_nonneg_float(tick_fn(symbol, reference_price=px_f), default=0.0)
                     tick_size = resolved
-                    if (
-                        isinstance(tick_cache, dict)
-                        and sym_key
-                        and resolved > 0.0
-                        and not hasattr(tick_fn, "_mock_name")
-                    ):
+                    if isinstance(tick_cache, dict) and sym_key and resolved > 0.0:
                         tick_cache[sym_key] = resolved
                 except Exception:
                     tick_size = 0.0

@@ -1728,7 +1728,7 @@ class StrategyExecutorTrailingAdapter(TrailingAdapterBase):
             return _refuse_intent("invalid_price")
         if side_u == "BUY" and price_f is not None and price_f > 0.0:
             free_fn = getattr(exec_api, "free_balance", None)
-            if callable(free_fn) and not hasattr(free_fn, "_mock_name"):
+            if callable(free_fn):
                 _, quote_asset = split_symbol_assets(pair)
                 if quote_asset:
                     try:

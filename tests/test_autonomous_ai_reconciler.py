@@ -4586,8 +4586,8 @@ def test_iteration27_position_enrichment_and_audit_quote_isolation(tmp_path):
 
 def test_iteration28_pretrade_telemetry_quote_isolation_and_mock_base_quote_derivation(tmp_path):
 
-    # 1. harvest_tradable_positions_and_orders derives clean base/quote when inst.base/inst.quote are unset MagicMocks
-    mock_inst = MagicMock(symbol="SOLUSD", provider_name="kraken", params={})
+    # 1. harvest_tradable_positions_and_orders derives clean base/quote when the instrument names neither
+    mock_inst = MagicMock(symbol="SOLUSD", provider_name="kraken", params={}, base=None, quote=None)
     mock_inst._provider.free_balance.side_effect = lambda a: 2.0 if a == "SOL" else 500.0
     mock_inst.open_orders.return_value = []
     positions, _, cash_map, _ = harvest_tradable_positions_and_orders(
@@ -4865,10 +4865,10 @@ def test_iteration31_binance_lookup_orderbook_quote_isolation_and_audit_dedup(tm
 
 def test_iteration32_resolve_assets_usdt_and_prompt_formatters_max_usd_and_eur_3b():
 
-    # 1. resolve_assets and clamp_notional_to_wallet_balance support USDT pairs and unset MagicMock base/quote
+    # 1. resolve_assets and clamp_notional_to_wallet_balance support USDT pairs with no base/quote named
     assert resolve_assets("BTCUSDT") == ("BTC", "USDT")
-    assert resolve_assets("HYPEUSDT", MagicMock(), MagicMock()) == ("HYPE", "USDT")
-    mock_usdt_inst = MagicMock(symbol="BTCUSDT", provider_name="binance")
+    assert resolve_assets("HYPEUSDT", None, None) == ("HYPE", "USDT")
+    mock_usdt_inst = MagicMock(symbol="BTCUSDT", provider_name="binance", base=None, quote=None)
     mock_usdt_inst._provider.free_balance.side_effect = lambda a: 500.0 if a == "USDT" else 0.0
     ok, clamped_usd, _ = clamp_notional_to_wallet_balance(mock_usdt_inst, "BUY", 82000.0, 1000.0)
     assert ok is True
