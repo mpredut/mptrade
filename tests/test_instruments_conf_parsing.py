@@ -29,6 +29,7 @@ from providers.base import MarketDataProvider, live_price_fetch_context
 from providers.hyperliquid_provider import HyperliquidProvider
 from providers.kraken_provider import KrakenProvider
 from providers.market_api import MarketApi
+from state_io import atomic_write_text
 from tests.conftest import DummySpotExecutionProvider, SingleProviderApi, TempDirTestCase
 from types import SimpleNamespace
 from verify_tools.ownership_inventory import _fleet_role_instruments
@@ -60,7 +61,9 @@ class TestInstrumentRegistry(TempDirTestCase):
         self.registry = self.tmp / "instruments.conf"
 
     def _write(self, content):
-        self.registry.write_text(content, encoding="utf-8")
+        # A new inode per rewrite: the INI cache keys on (mtime, size, inode), and both hosts stamp two
+        # quick writes with the same mtime, so an in-place rewrite of the same length kept the old parse.
+        atomic_write_text(str(self.registry), content)
         return str(self.registry)
 
     def _valid_section(self, *, name="ONE", symbol="BTCUSD", extra=""):
