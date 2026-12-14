@@ -173,6 +173,11 @@ _ANTI_PANIC_POS52W_COMPACT_CLAUSE: str = (
 _EQUITY_STRUCTURAL_INVALIDATION_CLAUSE: str = (
     "`invalidation_px` on 4h/1d structure (~1x `atr(4h)` or wider, no tight -0.5%..-1% noise stops)"
 )
+# Shared by crypto and equities: a yearly low is a level to lose, not a floor to buy or hold against.
+_ANNUAL_LOW_NOT_SUPPORT_CLAUSE: str = (
+    "The 52-week low is not support: its break, or a break of the 4h/1d swing low, on volume is an exit signal, "
+    "not a reason to hold or add."
+)
 
 
 def _format_crypto_entry_playbook_clauses(
@@ -282,9 +287,17 @@ def _format_equity_supervisor_rules(
         priorities_falling_sfx=" or deteriorating macro/earnings tape",
         priorities_flow_lbl="RTH flow/volume",
         regime_classify="Classify each ticker from `long_trend`, 4h/1d structure, `7d`, US macro (`SPY`/`QQQ`/`VIX`/`Futures_Lead`) and `ExtVsRTH` gap first.",
-        regime_base_flow="constructive RTH volume/flow: `rvol_1h`, `cvd_15m`/`taker_ratio`, `session_vwap` hold",
+        regime_base_flow=(
+            "a 1h close above the prior swing high on constructive RTH volume/flow: "
+            "`rvol_1h`, `cvd_15m`/`taker_ratio`, `session_vwap` hold"
+        ),
         regime_range_buy=" (`VAL`, `session_vwap`, prior swing low)",
-        regime_tail="Weigh overnight gap/earnings risk and 24/7 Kraken `SPCXxUSD` sibling context for `SPCX_US_EQ`.",
+        regime_tail=(
+            f"{_ANNUAL_LOW_NOT_SUPPORT_CLAUSE} "
+            "US shares now trade almost around the clock Mon-Fri while your orders fill in RTH only: `ExtVsRTH` is a real, "
+            "thin-volume move, not a stale quote; weigh that gap, earnings risk and "
+            "24/7 Kraken `SPCXxUSD` sibling context for `SPCX_US_EQ`."
+        ),
         exits_hdr="EXITS",
         exits_stop_intro="every position carries",
         stop_clause=_EQUITY_STRUCTURAL_INVALIDATION_CLAUSE,
@@ -311,7 +324,7 @@ def _format_equity_supervisor_rules(
             "use 15m/1h/4h structure, `session_vwap`, `spot_vol_1h`, `rvol_1h`, `bottom_6h` (when present) and RTH CLV flow (`cvd_15m`, `taker_ratio`)."
         ),
         confidence_scorecard_sfx=" (48h advisory BUY cooldown on loss streaks)",
-        compact_regime="DOWN on 4h/1d (or weak `SPY`/`QQQ` + negative `ExtVsRTH` gap) = no BUY without a completed 1h/4h base + constructive RTH flow (`rvol_1h`/`cvd_15m`/`session_vwap`)",
+        compact_regime="DOWN on 4h/1d (or weak `SPY`/`QQQ` + negative `ExtVsRTH` gap) = no BUY without a completed base (1h/4h higher low + 1h close above prior swing high on constructive RTH flow: `rvol_1h`/`cvd_15m`/`session_vwap`); a 52w-low break on volume is an exit",
         compact_exits_extra=f"check `Pos52w`/12m chart (`Pos52w<={annual_low_pos52w_pct:g}%` loss SELL needs `conf>={annual_low_min_conf:g}`+HIGH); ",
         compact_tp="TP into resistance/15m-1h fade",
         compact_orders="Orders: `t212_bot` is observe-only (AI owns entries/exits); manage `by=AI` `DAY` limits, avoid cancelling `by=MANUAL`",
@@ -357,7 +370,7 @@ def _format_crypto_supervisor_rules(
             "a 1h close above the prior swing high on positive 1h flow: then trade it as RANGE/UP despite `7d`/macro"
         ),
         regime_range_buy="",
-        regime_tail="The 52-week low is not support: its break, or a break of the 4h/1d swing low, on volume is an exit signal, not a reason to hold or add.",
+        regime_tail=_ANNUAL_LOW_NOT_SUPPORT_CLAUSE,
         exits_hdr="EXITS (your main job)",
         exits_stop_intro="every position you open carries",
         stop_clause=_CRYPTO_STRUCTURAL_INVALIDATION_CLAUSE,
