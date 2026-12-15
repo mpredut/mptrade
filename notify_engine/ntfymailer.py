@@ -40,6 +40,7 @@ from notify_engine.ntfyapi import (
 from notify_engine.ntfypolicy import (
     _GATE_ACCEPTED_REASONS,
     pass_common_gate,
+    similar_alert_window_sec,
     sanitize_single_line,
 )
 
@@ -87,6 +88,15 @@ def _smtp_send(msg: MIMEText, cfg: dict) -> None:
         smtp.sendmail(cfg["username"], [cfg["to"]], msg.as_string())
 
 
+def _email_identity(subject: str, body: str) -> list[dict]:
+    return [{"type": "email", "name": subject, "body": body, "source": "mailer"}]
+
+
+def email_repeat_window_sec(subject: str) -> int:
+    """Seconds during which ``send_email`` drops a second email whose subject differs only in its numbers."""
+    return similar_alert_window_sec(_email_identity(sanitize_single_line(subject, "Alert"), ""), True)
+
+
 def send_email(subject: str, body: str, *, dedup: bool = True) -> bool:
     """Send one email. Returns True on SMTP acceptance (or a suppressed duplicate)."""
     global _LAST_ERROR_IS_AUTH
@@ -106,9 +116,8 @@ def send_email(subject: str, body: str, *, dedup: bool = True) -> bool:
     else:
         dedup_flag = _parse_bool_flag(dedup, True)
     if dedup_flag:
-        identity = [{"type": "email", "name": subject, "body": body, "source": "mailer"}]
         allowed, reason, _, out_payload = pass_common_gate(
-            "email", subject, body, "high", "email", identity, urgent=True,
+            "email", subject, body, "high", "email", _email_identity(subject, body), urgent=True,
         )
         if not allowed:
             logging.info(f"Email gated by common delivery policy ({reason}): {subject}")

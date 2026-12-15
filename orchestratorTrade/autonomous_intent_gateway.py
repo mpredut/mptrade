@@ -95,6 +95,7 @@ from intelligence.sentiment.collectors.guard_probe_collector import (
     probe_deterministic_guards,
 )
 import notify_engine.ntfyapi as _ntfyapi
+from notify_engine.ntfymailer import email_repeat_window_sec
 from external_order_guard import check_external_order_guards
 from order_guard import compute_symbol_risk_budget, get_margin_cfg, get_profit_guard_mode_cfg
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
@@ -142,6 +143,7 @@ from providers.ai_survival_guard import (
     evaluate_ai_tokenized_equity_sell_guard,
     evaluate_manual_buy_alert,
     extract_live_prices_from_cache_payload,
+    is_manual_buy_alert_rearmed,
     resolve_ai_gate_reprice,
 )
 from providers.venue_metadata import ProviderVenueMetadataMixin
@@ -1388,26 +1390,37 @@ class AutonomousIntentGateway:
         """Email the owner every buy-back alert the SELL-only positions of a portfolio snapshot owe; returns the titles.
 
         ``evaluate_manual_buy_alert`` decides per position from the snapshot alone (no venue call). The last
-        alert of each position is kept in ``manual_buy_alert_state.json``, so the next cycles stay silent until
-        the price falls a further venue profit margin or a newer sale replaces the reference. The state is
-        read only while a position trades under the first line of its sale.
+        alert of each position is kept in ``manual_buy_alert_state.json``: the next cycles stay silent until the
+        price falls a further venue profit margin, a newer sale replaces the reference, or the price climbs back
+        over the sale (the next fall then starts over). Two alerts of a position are never closer than the window
+        in which the mail gate drops a repeat, so no step loses its email to that gate.
         """
         summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
         if not self.notify_enabled:
             return []
         recent_orders = summary.get("recent_orders") if isinstance(summary.get("recent_orders"), Mapping) else {}
-        under_sale: List[Tuple[str, Mapping[str, Any], float]] = []
+        rows: Dict[str, Tuple[str, Mapping[str, Any], float]] = {}
         for pos in summary.get("tradable_positions") or ():
             venue = normalize_venue_name(clean_scalar_str(pos.get("venue")) or "") if isinstance(pos, Mapping) else ""
-            if venue and evaluate_manual_buy_alert(pos, margin_pct=(margin_pct := get_margin_cfg(venue))) is not None:
-                under_sale.append((venue, pos, margin_pct))
+            if venue and (symbol := clean_scalar_str(pos.get("symbol"))):
+                rows[f"{venue}:{symbol}"] = (venue, pos, get_margin_cfg(venue))
+        # The state is opened only when it can matter: a position under the first line of its sale, or alerts kept.
+        if not any(
+            evaluate_manual_buy_alert(pos, margin_pct=margin_pct) is not None for _, pos, margin_pct in rows.values()
+        ) and not ManualBuyAlertStateStore.has_disk_file(ManualBuyAlertStateStore.resolve_path(self.cache_dir)):
+            return []
+        repeat_sec = email_repeat_window_sec("MANUAL BUY")
         titles: List[str] = []
 
         def _email_due_alerts(alerts: Dict[str, Any]) -> None:
-            for venue, pos, margin_pct in under_sale:
-                symbol = clean_scalar_str(pos.get("symbol")) or ""
-                key = f"{venue}:{symbol}"
-                alert = evaluate_manual_buy_alert(pos, margin_pct=margin_pct, prior_alert=alerts.get(key))
+            for key, (venue, pos, margin_pct) in rows.items():
+                symbol = key.partition(":")[2]
+                prior = alerts.get(key)
+                if is_manual_buy_alert_rearmed(pos, prior):
+                    prior = alerts[key] = {"alert_ts": prior.get("alert_ts")}
+                alert = evaluate_manual_buy_alert(
+                    pos, margin_pct=margin_pct, prior_alert=prior, now_ts=now_ts, min_repeat_sec=repeat_sec
+                )
                 if alert is None:
                     continue
                 fills = recent_orders.get(key) or recent_orders.get(symbol)
@@ -1439,6 +1452,7 @@ class AutonomousIntentGateway:
                 )
                 _ntfyapi.notify(title=title, body=body, source="llm_trader", symbol=symbol, email=True)
                 logger.info("[LLM TRADER] Manual BUY alert sent: %s | %s", title, body)
+                # Stamped after the send: the mail gate measures its repeat window from that moment.
                 alerts[key] = {
                     "sell_ts_ms": alert["sell_ts_ms"],
                     "sell_px": alert["sell_px"],
@@ -1447,8 +1461,7 @@ class AutonomousIntentGateway:
                 }
                 titles.append(title)
 
-        if under_sale:
-            ManualBuyAlertStateStore.update_locked(self.cache_dir, _email_due_alerts)
+        ManualBuyAlertStateStore.update_locked(self.cache_dir, _email_due_alerts)
         return titles
 
     @staticmethod

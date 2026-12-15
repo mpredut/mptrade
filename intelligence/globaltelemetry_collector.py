@@ -28,6 +28,7 @@ from botcore import (
     _parse_bool_flag,
     are_close,
     bool_env,
+    clone_process_env,
     is_cache_fresh,
     is_trade_enabled,
     load_dotenv,
@@ -1132,6 +1133,9 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
                         focus_csv,
                     ],
                     cwd=workspace_dir,
+                    # The child writes to a log file, not to the orchestrator's pipe: without this flag cleared
+                    # it prints its notifications there as orchestrator intents and nothing delivers them.
+                    env=clone_process_env({"MPTRADE_ORCHESTRATED": None}),
                     stdin=subprocess.DEVNULL,
                     stdout=out_fh,
                     stderr=subprocess.STDOUT,

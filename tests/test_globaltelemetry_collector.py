@@ -3341,7 +3341,12 @@ def test_ai_impulse_wakeup_host_guard_blocks_non_executor_hosts_and_disabled_tra
     cdb = tmp_path / "cachedb"
     cdb.mkdir(parents=True, exist_ok=True)
     popen_calls = []
-    monkeypatch.setattr(gtc_mod.subprocess, "Popen", lambda cmd, **kw: popen_calls.append(cmd) or SimpleNamespace(pid=42))
+    popen_kwargs = []
+    monkeypatch.setattr(
+        gtc_mod.subprocess,
+        "Popen",
+        lambda cmd, **kw: (popen_calls.append(cmd), popen_kwargs.append(kw)) and SimpleNamespace(pid=42),
+    )
     monkeypatch.setattr(gtc_mod.os.path, "isfile", lambda _p: True)
     monkeypatch.setattr(gtc_mod, "evaluate_kinematic_impulse_symbols", lambda *_a, **_k: ["HYPEUSDC"])
     monkeypatch.setattr(gtc_mod, "_filter_actionable_impulse_symbols", lambda syms, *_a, **_k: list(syms))
@@ -3365,8 +3370,14 @@ def test_ai_impulse_wakeup_host_guard_blocks_non_executor_hosts_and_disabled_tra
 
     # All 3 gates satisfied (PROD): allowed and spawns wakeup
     monkeypatch.setattr(gtc_mod, "is_trade_enabled", lambda: True)
+    monkeypatch.setenv("MPTRADE_ORCHESTRATED", "1")
     assert gtc.maybe_trigger_kinematic_ai_wakeup(now=mid_ts) == ["HYPEUSDC"]
     assert len(popen_calls) == 1
+    # The wakeup child logs to a file. With the fleet collector's orchestrated flag inherited it printed its
+    # notifications there as orchestrator intents and nothing delivered them (21 trade pushes lost, 10-15 Dec 2026).
+    child_env = popen_kwargs[0]["env"]
+    assert "MPTRADE_ORCHESTRATED" not in child_env
+    assert child_env["PATH"] == os.environ["PATH"]
 
 
 def test_kinematic_impulse_vol_scaling_and_tokenized_equity_exclusion():

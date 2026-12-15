@@ -609,6 +609,12 @@ def _gate_and_topic_bulk_seconds() -> tuple[int, int]:
     return _config_notification_int("NOTIFICATION_GATE_SECONDS", 180), topic_bulk
 
 
+def similar_alert_window_sec(alerts: list[Any], urgent: bool) -> int:
+    """Seconds during which ``pass_common_gate`` drops another alert of the same identity or number-masked title."""
+    gate_sec, topic_bulk_sec = _gate_and_topic_bulk_seconds()
+    return max(gate_sec, topic_bulk_sec, _dedup_seconds(alerts, urgent))
+
+
 def pass_common_gate(
     channel: str,
     title: str,
@@ -661,7 +667,7 @@ def pass_common_gate(
         sig_raw = f"{sig_raw}|esc={','.join(str(t) for t in esc_tiers)}"
     sim_key = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()
     gate_sec, topic_bulk_sec = _gate_and_topic_bulk_seconds()
-    sim_window = max(gate_sec, topic_bulk_sec, _dedup_seconds(alerts_list, urgent))
+    sim_window = similar_alert_window_sec(alerts_list, urgent)
 
     with _delivery_state_lock(path):
         state = _load_delivery_state(path, today)
