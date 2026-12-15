@@ -331,10 +331,14 @@ is pure; the gateway calls it before the lanes for every venue.
   `autonomous_trading_hold_bias_fall_adr_mult` (1.0) x `adr_7d_pct` under `high_2d`.
 - **Missing data:** an unknown cost or range lets the sale through, so an exit is never trapped.
 - The refusal names the price at which the sale passes, rounded up, as the lanes do. Bots keep their own exits.
+- **An order larger than the lots that clear the floor** is cut to them, as the lot rule cuts
+  (`_hold_bias_keep_usd`; the intent records `hold_bias_clamped`), and is refused only when less than the minimum
+  notional is left or the lots cannot be read. Until 15 Dec 2026 it was refused whole, because it answered to
+  the dearest lot it reached.
 - The prompt shows the same line: on a hold-bias symbol `attach_sell_lots` judges each lot of the position row
   with this guard as well (the lot itself as the cost inside the two-lane scope, the cost basis elsewhere), so
-  `sellable_usd` and `next_pass_px` are what the gateway lets through and the row marks a price the floor sets
-  with `(hold_bias floor)`. Before 15 Dec 2026 the row called a lot sellable from the 1.15% margin and the AI
+  `sellable_usd` and `next_pass_px` are what the gateway lets through (`_ai_sellable_lots` serves the row and
+  the cut) and the row marks a price the floor sets with `(hold_bias floor)`. Before 15 Dec 2026 the row called a lot sellable from the 1.15% margin and the AI
   learned the floor only from refusals (8 refused HYPE sales on 12-14 Dec).
 
 ---

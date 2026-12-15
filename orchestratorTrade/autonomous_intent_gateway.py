@@ -728,32 +728,57 @@ class AutonomousIntentGateway:
                 lots = None
             if not lots:
                 continue
-            pass_mult = 1.0 + get_margin_cfg(venue) / 100.0
-            lane = self._is_guard_lane_scope(symbol, venue)
-            hold_rec = basis = None
-            if clean_symbol_key(symbol) in self.hold_bias_symbols:
-                hold_rec = self._load_long_horizon_record(symbol) or {}
-                basis = None if lane else self._resolve_hold_bias_cost_px(inst, venue, symbol, px, resolve_now_ts())
-            # Per lot: the price, from the row's up, at which a by=AI SELL closes it, and whether the hold bias sets it.
-            lot_pass = []
-            for lot in lots:
-                lot_px, floor_set = max(px, lot[1] * pass_mult), False
-                if hold_rec is not None:
-                    hb_ok, _, hb = self._hold_bias_verdict(symbol, venue, lot_px, lot[1] if lane else basis, hold_rec)
-                    if not hb_ok:
-                        lot_px, floor_set = hb["hold_bias_pass_px"], True
-                lot_pass.append((lot_px, floor_set))
-            next_px, by_hold_bias = min((lp for lp in lot_pass if lp[0] > px), default=(None, False))
+            sellable_qty, next_px, by_hold_bias = self._ai_sellable_lots(inst, symbol, venue, lots, px)
             if next_px is not None:  # Six significant digits, rounded up: a SELL priced on the line must pass.
                 digits = 5 - math.floor(math.log10(next_px))
                 next_px = round(math.ceil(next_px * 10.0**digits) / 10.0**digits, digits)
             pos["sell_lots"] = {
                 # Rounded for the line: a venue's average fill price comes as 59.79600000000001.
                 "lots": [[round(lot[0], 8), round(lot[1], 8)] for lot in lots],
-                "sellable_usd": round(sum(lot[0] for lot, lp in zip(lots, lot_pass) if lp[0] <= px) * px, 2),
+                "sellable_usd": round(sellable_qty * px, 2),
                 "next_pass_px": next_px,
                 "hold_bias": by_hold_bias,
             }
+
+    def _ai_sellable_lots(
+        self, inst: Any, symbol: str, venue: str, lots: list, px: float
+    ) -> Tuple[float, Optional[float], bool]:
+        """What a by=AI SELL at ``px`` may close of ``lots`` (``Instrument.open_lots``): ``(that quantity, the
+        price from which the next lot sells or None, whether the hold bias sets that price)``.
+
+        The lot rule asks the venue margin over the lot. On a hold-bias symbol ``evaluate_ai_hold_bias_sell_guard``
+        judges the sale as well, with the cost the gateway judges a sale that reaches the lot by: the lot itself
+        inside the two-lane scope, the position's cost basis elsewhere. The position row and the cut of an
+        oversized SELL both read this, so the prompt and the gateway cannot disagree.
+        """
+        pass_mult = 1.0 + get_margin_cfg(venue) / 100.0
+        lane = self._is_guard_lane_scope(symbol, venue)
+        hold_rec = basis = None
+        if clean_symbol_key(symbol) in self.hold_bias_symbols:
+            hold_rec = self._load_long_horizon_record(symbol) or {}
+            basis = None if lane else self._resolve_hold_bias_cost_px(inst, venue, symbol, px, resolve_now_ts())
+        lot_pass = []  # Per lot: the price, from ``px`` up, at which the SELL closes it; True when the hold bias sets it.
+        for lot in lots:
+            lot_px, floor_set = max(px, lot[1] * pass_mult), False
+            if hold_rec is not None:
+                hb_ok, _, hb = self._hold_bias_verdict(symbol, venue, lot_px, lot[1] if lane else basis, hold_rec)
+                if not hb_ok:
+                    lot_px, floor_set = hb["hold_bias_pass_px"], True
+            lot_pass.append((lot_px, floor_set))
+        next_px, by_hold_bias = min((lp for lp in lot_pass if lp[0] > px), default=(None, False))
+        return sum(lot[0] for lot, lp in zip(lots, lot_pass) if lp[0] <= px), next_px, by_hold_bias
+
+    def _hold_bias_keep_usd(self, inst: Any, symbol: str, venue: str, exec_px: float, price: float) -> float:
+        """The notional at ``price`` of the lots a by=AI SELL executing at ``exec_px`` may close
+        (``_ai_sellable_lots``): what is left of an order the hold bias refused because it reached a lot under
+        the floor. 0 outside the lot scope or when the lots cannot be read: such an order stays refused."""
+        if not self._is_sell_lot_scope(symbol, venue):
+            return 0.0
+        try:
+            return self._ai_sellable_lots(inst, symbol, venue, inst.open_lots("SELL"), exec_px)[0] * price
+        except Exception as lots_err:
+            logger.warning("[LLM TRADER] Hold-bias lots unreadable on SELL %s: %s", symbol, lots_err)
+            return 0.0
 
     def _resolve_live_spot_px(self, inst: Any, price: float, is_limit: bool) -> float:
         """The live spot a LIMIT order is judged against; the order price when it is MARKET or the read fails."""
@@ -1880,7 +1905,16 @@ class AutonomousIntentGateway:
                 self._load_long_horizon_record(symbol) or {},
             )
             if not hb_allowed:
-                return _block(hb_reason, hb_metrics)
+                # The order reaches a lot under the floor: it is cut to the lots that clear it, as the lot rule
+                # cuts (the `sell_lots` legend of the prompt says so), and refused only when too little is left.
+                keep_usd = self._hold_bias_keep_usd(inst, symbol, venue, max(price, live_spot_px), price)
+                if keep_usd < self.min_notional_usd:
+                    return _block(hb_reason, hb_metrics)
+                logger.info(
+                    "[LLM TRADER] Clamped SELL %s notional from $%.2f to $%.2f (%s).",
+                    inst.symbol, effective_usd, keep_usd, hb_reason,
+                )
+                effective_usd, intent["hold_bias_clamped"] = min(effective_usd, keep_usd), hb_reason
 
         lanes_on = self._is_guard_lane_scope(symbol, venue)
         budget_on = self._is_risk_budget_enabled(decision, symbol, venue)

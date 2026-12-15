@@ -7247,6 +7247,20 @@ def test_hold_bias_asks_a_profit_sale_for_a_share_of_the_daily_range_and_leaves_
     inst.place.assert_not_called()
     assert inst.profit_reference_px.call_args.args == ("SELL", 50100.0)
     assert inst.profit_reference_px.call_args.kwargs["qty"] == pytest.approx(1000.0 / 50100.0)  # the order's own lots
+    # An order that reaches a lot under the floor is cut to the lots that clear it, as the lot rule cuts: the
+    # 0.012 BTC bought at 48,000 are +4.4% at 50,100, the 49,000 lot the order also reached is +2.24%.
+    inst.open_lots.return_value = [[0.012, 48000.0, "tradeall", {}], [0.02, 49000.0, "manual", {}]]
+    rec = _run(_lane_intent("SELL", conf=0.88, px=50100.0))
+    assert rec["status"] == "EXECUTED"
+    assert rec["hold_bias_clamped"].startswith("ai_hold_bias_sell(BTCUSDC@binance: +2.24% over the cost 49000")
+    assert inst.place.call_args.kwargs["qty"] == pytest.approx(0.012)
+    # With less than the minimum notional left, or a book that cannot be read, the order stays refused.
+    inst.open_lots.return_value = [[0.00001, 48000.0, "tradeall", {}], [0.02, 49000.0, "manual", {}]]
+    assert _run(_lane_intent("SELL", conf=0.88, px=50100.0))["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    inst.open_lots.side_effect = RuntimeError("history unavailable")
+    assert _run(_lane_intent("SELL", conf=0.88, px=50100.0))["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    inst.open_lots.side_effect = None
+    inst.open_lots.return_value = []
     # Over the floor it goes on to the lanes and is placed
     assert _run(_lane_intent("SELL", conf=0.88, px=50600.0))["status"] == "EXECUTED"
     # Another symbol is not held back
