@@ -424,7 +424,11 @@ def _reprice_clears_profit_reference(
     provider = _resolve_provider(symbol, provider_name)
     if provider is None:
         return True
-    margin = order_guard.get_margin_cfg(provider.name)
+    margin = (
+        order_guard.sell_margin_cfg(provider.name, symbol, new_price)
+        if order_guard.normalize_side(order_type) == "SELL"
+        else order_guard.get_margin_cfg(provider.name)
+    )
     mod = order_guard.resolve_caller_module(owner)
     try:
         return order_guard.check_math_profit_reference(

@@ -331,6 +331,10 @@ is pure; the gateway calls it before the lanes for every venue.
   `autonomous_trading_hold_bias_fall_adr_mult` (1.0) x `adr_7d_pct` under `high_2d`.
 - **Missing data:** an unknown cost or range lets the sale through, so an exit is never trapped.
 - The refusal names the price at which the sale passes, rounded up, as the lanes do. Bots keep their own exits.
+- **Every other seller** (bots, the operator's API orders) has a lower floor on the same symbols since 15 Dec
+  2026: `order_guard.sell_margin_cfg` raises the SELL profit margin to `hold_bias_seller_profit_adr_mult` (0.5) x
+  `adr_7d_pct`, with the same explosive-fall and unknown-range rules; a BUY keeps the venue margin. It is the
+  owner's preference; the study of that day found no profit gain in it.
 - **An order larger than the lots that clear the floor** is cut to them, as the lot rule cuts
   (`_hold_bias_keep_usd`; the intent records `hold_bias_clamped`), and is refused only when less than the minimum
   notional is left or the lots cannot be read. Until 15 Dec 2026 it was refused whole, because it answered to

@@ -1,3 +1,4 @@
+import pytest
 """The per-venue switch for the historical BUY reference in order_guard.profit_guard.
 
 With the reference on, a BUY must sit below the lowest sell of the window (minus the
@@ -1087,3 +1088,22 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             self.assertEqual(order_guard.resolve_caller_module(None, prefix="AG_OR"), "assetguardian")
             self.assertEqual(order_guard.resolve_caller_module(None, prefix="MT_OR"), "monitortrades")
             self.assertEqual(order_guard.resolve_caller_module(None, prefix="RT_OR"), "rtrade")
+
+
+def test_sell_margin_of_a_hold_bias_symbol_follows_its_daily_range():
+    """Every seller of a hold-bias symbol waits for a share of its daily range; a BUY and other symbols do not."""
+    from unittest.mock import patch
+
+    import order_guard as og
+
+    venue_margin = og.get_margin_cfg("hyperliquid")
+    rng = {"adr_7d_pct": 6.2, "high_2d": 63.4}
+    with patch.object(og, "load_long_horizon_record", return_value=rng):
+        assert og.sell_margin_cfg("hyperliquid", "HYPEUSDC", 61.0) == pytest.approx(3.1)  # 0.5 x 6.2%
+        assert og.sell_margin_cfg("binance", "BTCUSDC", 46000.0) == og.get_margin_cfg("binance")
+        # More than one daily range under the two-day high: the explosive fall lifts the raise.
+        assert og.sell_margin_cfg("hyperliquid", "HYPEUSDC", 59.4) == venue_margin
+    with patch.object(og, "load_long_horizon_record", return_value={"adr_7d_pct": 1.0, "high_2d": 63.4}):
+        assert og.sell_margin_cfg("hyperliquid", "HYPEUSDC", 63.0) == venue_margin  # never under the venue margin
+    with patch.object(og, "load_long_horizon_record", return_value=None):
+        assert og.sell_margin_cfg("hyperliquid", "HYPEUSDC", 61.0) == venue_margin  # unknown range

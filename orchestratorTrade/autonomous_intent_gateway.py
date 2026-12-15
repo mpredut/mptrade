@@ -96,7 +96,13 @@ from intelligence.sentiment.collectors.guard_probe_collector import (
 )
 import notify_engine.ntfyapi as _ntfyapi
 from external_order_guard import check_external_order_guards
-from order_guard import compute_symbol_risk_budget, get_margin_cfg, get_profit_guard_mode_cfg
+from order_guard import (
+    compute_symbol_risk_budget,
+    get_margin_cfg,
+    get_profit_guard_mode_cfg,
+    load_long_horizon_record,
+    sell_margin_cfg,
+)
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
 from providers.ai_circuit_breaker import (
     DEFAULT_ADVISORY_MODE,
@@ -752,7 +758,7 @@ class AutonomousIntentGateway:
         inside the two-lane scope, the position's cost basis elsewhere. The position row and the cut of an
         oversized SELL both read this, so the prompt and the gateway cannot disagree.
         """
-        pass_mult = 1.0 + get_margin_cfg(venue) / 100.0
+        pass_mult = 1.0 + sell_margin_cfg(venue, symbol, px) / 100.0  # The gate's line, the sellers' floor included.
         lane = self._is_guard_lane_scope(symbol, venue)
         hold_rec = basis = None
         if clean_symbol_key(symbol) in self.hold_bias_symbols:
@@ -1282,24 +1288,8 @@ class AutonomousIntentGateway:
         """The symbol's record of ``long_horizon_collect.json`` (52-week bounds, daily range); None when absent."""
         if not self.cache_dir:
             return None
-        lh_path = str(resolve_cachedb_filepath(os.path.join(self.cache_dir, CACHE_LONG_HORIZON_FILENAME)))
-        if not cachedb_exists(lh_path, include_previous=True):
-            return None
-        lh_doc = read_json_dict(lh_path, default={}, recover_previous=True)
-        items = lh_doc.get("items") if isinstance(lh_doc, dict) and isinstance(lh_doc.get("items"), dict) else {}
-        sym_raw = str(symbol or "").strip()
-        sym_u = sym_raw.upper()
-        sym_ck = clean_symbol_key(sym_raw) or sym_u
-        rec = items.get(sym_raw) or items.get(sym_u)
-        if not isinstance(rec, dict):
-            for k, v in items.items():
-                if not isinstance(v, dict):
-                    continue
-                ku = str(k).strip().upper()
-                if ku == sym_u or (clean_symbol_key(ku) or ku) == sym_ck:
-                    rec = v
-                    break
-        return rec if isinstance(rec, dict) else None
+        lh_path = resolve_cachedb_filepath(os.path.join(self.cache_dir, CACHE_LONG_HORIZON_FILENAME))
+        return load_long_horizon_record(symbol, str(lh_path))
 
     def _resolve_hold_bias_cost_px(
         self, inst: Any, venue: str, symbol: str, price: float, now_ts: float, notional_usd: Optional[float] = None

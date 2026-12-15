@@ -48,9 +48,14 @@ from botcore import (
 )
 from typing import Optional, Callable, Any, Tuple
 from cachepaths import (
+    CACHE_LONG_HORIZON_FILENAME,
+    cache_path,
+    clean_symbol_key,
     get_cachedb_dir,  # noqa: F401
     normalize_venue_name,
 )
+from core.math_coercion import split_csv
+from state_io import cachedb_exists, read_json_dict
 import guard_hierarchy as _gh
 from guard_hierarchy import (
     GUARD_REGISTRY,
@@ -334,6 +339,52 @@ def _symbol_trend(
 def get_margin_cfg(provider_name):
     """Return the venue's configured minimum profit percentage from order_guard.conf."""
     return _venue_cfg(provider_name)
+
+
+def load_long_horizon_record(symbol: str, path: Optional[str] = None) -> Optional[dict]:
+    """The symbol's record of ``long_horizon_collect.json`` (52-week bounds, daily range); None when absent."""
+    lh_path = path or cache_path(CACHE_LONG_HORIZON_FILENAME)
+    if not cachedb_exists(lh_path, include_previous=True):
+        return None
+    items = read_json_dict(lh_path, default={}, recover_previous=True).get("items")
+    items = items if isinstance(items, dict) else {}
+    sym_raw = str(symbol or "").strip()
+    sym_ck = clean_symbol_key(sym_raw) or sym_raw.upper()
+    rec = items.get(sym_raw) or items.get(sym_raw.upper())
+    if not isinstance(rec, dict):
+        rec = next(
+            (
+                v for k, v in items.items()
+                if isinstance(v, dict) and (clean_symbol_key(str(k)) or str(k).upper()) == sym_ck
+            ),
+            None,
+        )
+    return rec if isinstance(rec, dict) else None
+
+
+def sell_margin_cfg(provider_name, symbol: str, price: float) -> float:
+    """The profit a SELL of ``symbol`` at ``price`` must clear over a lot, in percent.
+
+    The venue margin, raised on a hold-bias symbol (``autonomous_trading_hold_bias_symbols``) to
+    ``hold_bias_seller_profit_adr_mult`` x its mean daily range (``adr_7d_pct``): every seller, the bots
+    included, waits for a share of the symbol's own movement, while a BUY keeps the venue margin. As for the
+    by=AI floor (``evaluate_ai_hold_bias_sell_guard``) the raise is lifted in an explosive fall and an unknown
+    range leaves the venue margin.
+    """
+    margin = get_margin_cfg(provider_name)
+    conf = _load_margins()
+    held = {clean_symbol_key(sym) for sym in split_csv(conf["autonomous_trading_hold_bias_symbols"])}
+    if clean_symbol_key(symbol) not in held:
+        return margin
+    rec = load_long_horizon_record(symbol) or {}
+    adr, high, px = (safe_pos_float(v, default=None) for v in (rec.get("adr_7d_pct"), rec.get("high_2d"), price))
+    if adr is None:
+        return margin
+    fall_mult = require_nonneg_float(conf["autonomous_trading_hold_bias_fall_adr_mult"], name="hold_bias_fall_adr_mult")
+    if high is not None and px is not None and px <= high * (1.0 - fall_mult * adr / 100.0):
+        return margin
+    adr_mult = require_nonneg_float(conf["hold_bias_seller_profit_adr_mult"], name="hold_bias_seller_profit_adr_mult")
+    return max(margin, adr_mult * adr)
 
 
 def is_resting_bid(provider_name, side: str, price: float, spot_price: Optional[float]) -> bool:

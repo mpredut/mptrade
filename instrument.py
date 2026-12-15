@@ -1171,7 +1171,7 @@ class Instrument:
             if ctx.regime_context is None:
                 ctx.regime_context = self._resolve_regime_context()
             if ctx.profit_margin is None:
-                ctx.profit_margin = order_guard.get_margin_cfg(self._provider.name)
+                ctx.profit_margin = self._profit_margin_pct(ctx.side_u, ctx.price)
             if not ctx.bypass_math_ref and eff_ref_mode != "off":
                 ctx.profit_window_ref = self._call_profit_guard_window_ref(
                     self.symbol,
@@ -1691,7 +1691,7 @@ class Instrument:
         px = safe_pos_float(price, default=None)
         if not side_u or px is None:
             return "invalid_order"
-        margin_pct = order_guard.get_margin_cfg(self._provider.name)
+        margin_pct = self._profit_margin_pct(side_u, px)
         resting = order_guard.is_resting_bid(self._provider.name, side_u, px, spot_price)
         if side_u == "BUY" and not resting and self._short_trend_defers(side_u):
             return "trend_deferred"
@@ -1722,6 +1722,13 @@ class Instrument:
             margin_pct,
             **self._build_profit_guard_kwargs(window_ref, regime_ctx, qty, None, None, None, include_qty=qty is not None),
         )
+
+    def _profit_margin_pct(self, side_u: str, price: float) -> float:
+        """The profit an order of ``side_u`` at ``price`` must clear: the venue margin, for a SELL the symbol's
+        own (``order_guard.sell_margin_cfg``: higher on a hold-bias symbol)."""
+        if side_u == "SELL":
+            return order_guard.sell_margin_cfg(self._provider.name, self.symbol, price)
+        return order_guard.get_margin_cfg(self._provider.name)
 
     def held_base_qty(self) -> Optional[tuple]:
         """``(free, locked)`` of the base asset in the venue wallet (``order_guard.held_base_qty``, read-only)."""
@@ -1769,7 +1776,7 @@ class Instrument:
             return None
         if order_guard.get_profit_guard_mode_cfg(self._provider.name, side_u) == "off":
             return None
-        verdict = self._entry_profit_verdict(side_u, px, order_guard.get_margin_cfg(self._provider.name), qty)
+        verdict = self._entry_profit_verdict(side_u, px, self._profit_margin_pct(side_u, px), qty)
         return verdict.qty_cap if verdict.allowed else None
 
     def profit_reference_px(self, side: str, price: float, qty: Optional[float] = None) -> Optional[float]:
@@ -1779,7 +1786,7 @@ class Instrument:
         side_u, px = normalize_side(side), safe_pos_float(price, default=None)
         if side_u not in ("BUY", "SELL") or px is None:
             return None
-        margin_pct = order_guard.get_margin_cfg(self._provider.name)
+        margin_pct = self._profit_margin_pct(side_u, px)
         return order_guard.profit_reference_price(side_u, px, self._entry_profit_verdict(side_u, px, margin_pct, qty))
 
     def entry_gate_pass_price(
@@ -1799,7 +1806,7 @@ class Instrument:
         side_u = normalize_side(side)
         if px is None or side_u not in ("BUY", "SELL"):
             return None
-        margin_pct = order_guard.get_margin_cfg(self._provider.name)
+        margin_pct = self._profit_margin_pct(side_u, px)
         if side_u == "SELL":
             if gate_reason not in ("profit_below_margin", "profit_guard"):
                 return None
