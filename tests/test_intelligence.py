@@ -336,7 +336,7 @@ from strategies.rtrade_pair import OrderSnapshot, OrderTicket, PairCoordinator, 
 from strategies.spot_engine import StratParams, Strategy
 from strategies.spot_rules import _iter_valid_shadow_prices
 from strategies.state_store import update_post_sell_anchors
-from tests.conftest import TempDirTestCase, DummyCachedHttpJsonCollector, DummyTrailingAdapter, load_venue_modules
+from tests.conftest import TempDirTestCase, DummyCachedHttpJsonCollector, DummyTrailingAdapter, llm_transport_doubles, load_venue_modules
 from trailing_core import TrailingAdapterBase, TrailingCore
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -1526,6 +1526,7 @@ def test_iter48_portfolio_locked_balances_ws_enqueue_threadsafe_and_bool_env_pat
     assert resolved.quote == "USDC"
 
 
+@llm_transport_doubles("rest")
 def test_iter49_lazy_sentiment_subpackages_gemini_quota_monkeypatch_and_evaluator_hardening(tmp_path, monkeypatch):
 
     # 1. Importing collectors/evaluators subpackages when numpy is blocked succeeds via PEP 562 lazy loading
@@ -5354,6 +5355,7 @@ def test_iter87_kalman_multiprocess_merge_execution_audit_cancel_ts_and_archive_
     assert isinstance(rem, float) and rem > 0.0
 
 
+@llm_transport_doubles("cli")
 def test_iter88_cachetrend_adapt_thresholds_compact_repo_rules_whale_delta_4dec_and_sidecar_migration(
     tmp_path, monkeypatch
 ):

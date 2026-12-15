@@ -25,6 +25,7 @@ from intelligence.sentiment.llm_quota_router import (
     should_suppress_agy_low_quota_alert,
 )
 from state_io import read_json_dict
+from tests.conftest import llm_transport_doubles
 from intelligence.sentiment.qwen_cli_runner import (
     QwenCliConfig,
     classify_qwen_cli_failure,
@@ -221,6 +222,7 @@ def test_runner_failure_sink_surfaces_auth_error():
     assert seen == [("qwen4-max", "session_changed")]
 
 
+@llm_transport_doubles("cli")
 def test_client_cooldown_skips_qwen_subprocess_and_recovers(qwen_primary_env, monkeypatch):
     client = LlmClient(
         cli_path="/bin/sh",
@@ -291,6 +293,7 @@ def test_client_cooldown_skips_qwen_subprocess_and_recovers(qwen_primary_env, mo
     assert _read_health() == {}
 
 
+@llm_transport_doubles("cli")
 def test_qwen_weekly_quota_exhaustion_skips_subprocess_with_parsed_reset(qwen_primary_env, monkeypatch):
     from intelligence.sentiment.llm_transport_base import parse_quota_reset_cooldown_sec
 

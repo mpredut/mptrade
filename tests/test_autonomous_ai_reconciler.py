@@ -187,7 +187,7 @@ from providers.t212_provider import T212Provider
 from state_io import save_json_state
 from strategies.rtrade_pair import OrderTicket, anchored_exit_price
 from strategies.spot_engine import StratParams, Strategy
-from tests.conftest import PEAK_MACRO_CALENDAR_TS, DummyLlmClient
+from tests.conftest import PEAK_MACRO_CALENDAR_TS, DummyLlmClient, llm_transport_doubles
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from verify_tools import (
@@ -9504,6 +9504,7 @@ def test_proposal3_static_first_prompt_compact_resume_and_hold_output_diet():
     assert "Lead SRE and Autonomous Technical Repair Supervisor" in p_sre_compact
 
 
+@llm_transport_doubles("cli")
 def test_proposal3_warm_resume_lifecycle_and_detached_rest_fallback_safety(tmp_path, monkeypatch):
     """Verify 3.2 uses compact resume_prompt ONLY on active uncompacted warm turns, and full prompt otherwise."""
     import sqlite3
@@ -9621,7 +9622,8 @@ def test_proposal3_warm_resume_lifecycle_and_detached_rest_fallback_safety(tmp_p
 
     with patch.object(gc.subprocess, "run", return_value=subprocess.CompletedProcess(["agy"], 1, stdout="", stderr="cli down")), \
          patch.object(gc, "prepare_topic_session", return_value=gc.TopicSession(cid, "", False)), \
-         patch.object(gc, "fetch_json_post", side_effect=_fake_rest):
+         patch.object(gc, "fetch_json_post", side_effect=_fake_rest), \
+         llm_transport_doubles("cli", "rest"):
         res_rest = client.query_json(full_prompt, topic_key=topic, resume_prompt=resume_prompt, timeout_sec=60.0)
     assert res_rest and res_rest["summary"] == "rest_ok"
     assert rest_seen and "FULL_POLICY_MARKER" in rest_seen[0]
@@ -9669,6 +9671,7 @@ def test_proposal3_warm_resume_lifecycle_and_detached_rest_fallback_safety(tmp_p
     assert has_pending_ui_turn(topic, cli_base=str(bot_base), ui_cli_base=str(ui_base)) is True
 
 
+@llm_transport_doubles("cli")
 def test_proposal3_delta_gate_and_dynamic_high_effort_escalation(tmp_path, monkeypatch):
     """Verify 3.4 Smart No-Op Delta-Gate skips quiet flat cycles (heartbeat-only) and escalates high-signal cycles."""
     from types import SimpleNamespace

@@ -208,7 +208,7 @@ from providers.order_ohlc_utils import (
 )
 from providers.quantity import extract_regime_buy_scale
 from state_io import write_meta_json
-from tests.conftest import DummyLlmClient, MockHttpResponse, load_venue_modules
+from tests.conftest import DummyLlmClient, MockHttpResponse, llm_doubles, llm_transport_doubles, load_venue_modules
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -942,6 +942,7 @@ class TestEnrichedPretradeTelemetry:
         mock_open = MagicMock(return_value=mock_resp)
 
         orig_urlopen = urllib.request.urlopen
+        monkeypatch.setattr(LlmClient, "transport_doubles", llm_doubles("rest"))
         try:
             urllib.request.urlopen = mock_open
             rest_client = LlmClient(
@@ -970,6 +971,7 @@ class TestEnrichedPretradeTelemetry:
 
         mock_run = MagicMock(side_effect=mock_subproc_run)
         orig_run = subprocess.run
+        monkeypatch.setattr(LlmClient, "transport_doubles", llm_doubles("cli"))
         try:
             subprocess.run = mock_run
             cli_client = LlmClient(
@@ -13764,6 +13766,7 @@ def test_audit_fixes_equity_post_rth_vwap_atr_and_ohlc_hlo_disk_fallback(tmp_pat
     assert m24_crypto["session_vwap_px"] == pytest.approx(102.0, abs=0.05)
 
 
+@llm_transport_doubles("cli", "rest")
 def test_openai_compat_rest_adapter_resilience_and_direct_ab_routing(monkeypatch):
     """Verify decoupled OpenAI-compatible REST adapter: URL/prefix normalization, reasoning strip, resilience fallback, and direct A/B routing."""
     from types import SimpleNamespace
@@ -17380,6 +17383,7 @@ def test_disabled_registry_symbols_xstock_longterm_cost_and_partial_24h_vp(tmp_p
     assert "session_vwap_px" in m24_partial or "poc_px" in m24_partial
 
 
+@llm_transport_doubles("cli", "rest")
 def test_openai_compat_soft_conserve_stateless_topics_reversible_fallback_and_memory(tmp_path, monkeypatch):
     """Verify <=25% stateless-topic GLM routing, auto_technical_repair exclusion, reversible agy fallback, and rolling_history continuity."""
     from types import SimpleNamespace
@@ -19934,6 +19938,7 @@ def test_cycle36_pretrade_closed_equity_parity_and_synthetic_whale_suppression(m
     assert "Buyer/Seller ratio: 1.45" in pre_live_oi.get("Whale Taker Flow", "")
 
 
+@llm_transport_doubles("cli")
 def test_qwen_cli_runner_and_variant3_fallback(tmp_path, monkeypatch):
     """Verify headless Qwen Code CLI adapter, JSON/error extraction, and Variant 3 agy fallback."""
     import subprocess
@@ -20319,6 +20324,7 @@ def test_monitor_llm_models_provider_status_schema_and_explicit_qwen_override(tm
     assert explicit_route.transport_ready is True
 
 
+@llm_transport_doubles("cli")
 def test_qwen_cli_all_topics_wildcard_and_agy_fallback_across_services(tmp_path, monkeypatch):
     """Verify QWEN_CLI_PRIMARY_TOPICS=all routes every TOPIC_SPECS service to Qwen CLI first with agy CLI fallback."""
     from core.llm_topics import TOPIC_SPECS, parse_topic_list
@@ -20521,6 +20527,7 @@ def test_llm_trace_archival_retention_and_repair_xhigh_agy_fallback(tmp_path, mo
         "intelligence.sentiment.llm_client.query_qwen_cli_chat",
         lambda prompt, cfg, **kw: ('{"summary": "qwen ok"}', "qwen_cli:qwen4-max"),
     )
+    monkeypatch.setattr(LlmClient, "transport_doubles", llm_doubles("qwen_cli"))
     for idx in range(3):
         out = client.query_text(f"crypto prompt #{idx}", topic_key="auto_cryptotrade_executor")
         assert out == '{"summary": "qwen ok"}'
@@ -20543,6 +20550,7 @@ def test_llm_trace_archival_retention_and_repair_xhigh_agy_fallback(tmp_path, mo
 
     # 2. auto_technical_repair: Qwen fails -> agy fallback automatically escalates to gemini-4-neon-xhigh and logs FALLBACK_OK trace
     agy_models_called = []
+    monkeypatch.setattr(LlmClient, "transport_doubles", llm_doubles("cli"))
     monkeypatch.setattr(
         "intelligence.sentiment.llm_client.query_qwen_cli_chat",
         lambda prompt, cfg, **kw: (None, None),

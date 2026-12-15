@@ -42,7 +42,7 @@ from orchestratorOS.agy.topics import (
 from orchestratorOS.agy.ui_mirror import mirror_topic_thread_to_ui
 from providers.hyperliquid_provider import HyperliquidProvider
 from providers.strategy_executor import SubmissionRefused
-from tests.conftest import setup_isolated_agy_stores
+from tests.conftest import llm_transport_doubles, setup_isolated_agy_stores
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -187,6 +187,7 @@ class TestTopics:
         with pytest.raises(KeyError):
             prepare_topic_session("not_a_topic", compact_steps=6)
 
+    @llm_transport_doubles("cli")
     def test_llm_client_compacts_after_prompt_preserving_json_decision(self, tmp_path):
         fake_bin = tmp_path / "agy-bot"
         fake_bin.write_text("#!/bin/sh\n")
@@ -374,6 +375,7 @@ class TestMirrorTopicThreadToUi:
         assert header.startswith(TOPIC_SPECS["guard_high_stake"].title)
         assert "ntfy-guard:" not in header
 
+    @llm_transport_doubles("cli")
     def test_llm_client_one_off_fallback_injects_rolling_topic_history(self, tmp_path, monkeypatch):
 
         cli_base = str(tmp_path / "cli")
@@ -522,6 +524,7 @@ class TestMirrorTopicThreadToUi:
         assert invoke_calls and invoke_calls[0][4]["is_market"] is True
         assert invoke_calls[0][4]["tif"] == "Ioc"
 
+    @llm_transport_doubles("cli")
     def test_query_json_falls_back_to_next_model_when_candidate_returns_non_json_prose(self, tmp_path, monkeypatch):
 
         fake_bin = tmp_path / "agy-bot"
@@ -879,6 +882,7 @@ def test_prune_llm_threads__parse_bool_flag_and_missing_db_path_with_string_flag
     assert prune_old_cli_threads(cli_base=str(tmp_path), dry_run="false", all_threads_in_project="false", exclude_cids="cid1, cid2") == (0, 0)
 
 
+@llm_transport_doubles("cli")
 def test_llm_client_escalated_high_timeout_steps_down_and_bounds_detached_budget(tmp_path, monkeypatch):
     cli_base = str(tmp_path / "cli")
     os.makedirs(os.path.join(cli_base, "conversations"), exist_ok=True)

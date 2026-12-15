@@ -42,6 +42,7 @@ from providers.nav_drawdown import append_nav_history_point, evaluate_nav_drawdo
 from providers.order_id_context import resolve_order_actor
 from providers.order_ledger import OrderEventType, OrderLedgerReader, OrderLedgerState, OrderLedgerWriter
 from state_io import StateReadError
+from tests.conftest import llm_transport_doubles
 
 
 def test_p1_cross_venue_order_id_collision_never_cancels_manual_binance_order():
@@ -1701,6 +1702,7 @@ def test_llm_soft_timeout_extends_without_kill_rotates_next_turn_demotes_and_4h_
     assert restored_order[0] == "gemini-4-neon-high"
 
 
+@llm_transport_doubles("cli")
 def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
     """Verify configurable LLM timeout SSOT and all 4 audit fixes:
     1. Dynamic env configurability for global, repair, and per-topic timeouts (default 240s).

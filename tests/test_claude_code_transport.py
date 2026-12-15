@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
@@ -33,6 +34,7 @@ from intelligence.sentiment.llm_quota_router import (
     parse_model_transport,
     resolve_claude_code_fallback_model,
 )
+from tests.conftest import llm_doubles, llm_transport_doubles
 
 
 def _make_bin(tmp_path, name):
@@ -117,6 +119,7 @@ def _wire_client(monkeypatch, *, qwen="ok", claude="ok", agy="ok"):
         return SimpleNamespace(returncode=0, stdout=json.dumps({"response": '{"ok":"agy"}'}), stderr="")
 
     monkeypatch.setattr(client, "_execute_cli", _fake_execute_cli)
+    monkeypatch.setattr(LlmClient, "transport_doubles", llm_doubles("cli"))
     return client, calls, behavior
 
 
@@ -277,6 +280,35 @@ def test_unconfigured_claude_keeps_legacy_chain(dual_transport_env, monkeypatch)
     assert calls["agy"] == ["gemini-4-neon-medium"]
 
 
+def test_a_replaced_transport_runs_only_once_the_test_declares_it(dual_transport_env, monkeypatch):
+    """Replacing a transport opens nothing by itself: a query runs only through the declared doubles."""
+    client, calls, _ = _wire_client(monkeypatch, qwen="fail", claude="fail")
+    monkeypatch.setattr(LlmClient, "transport_doubles", frozenset())
+    assert client.query_text("crypto prompt", topic_key="auto_cryptotrade_executor") is None
+    assert calls == {"qwen": [], "claude": [], "agy": []}
+
+    with llm_transport_doubles("qwen_cli"):
+        assert client.query_text("crypto prompt", topic_key="auto_cryptotrade_executor") is None
+    assert len(calls["qwen"]) == 1 and calls["claude"] == [] and calls["agy"] == []
+
+    with llm_transport_doubles("cli"):
+        assert client.query_text("crypto prompt", topic_key="auto_cryptotrade_executor") == '{"ok":"agy"}'
+    assert len(calls["claude"]) == 1 and calls["agy"] == ["gemini-4-neon-medium"]
+
+
+def test_an_installed_llm_client_cannot_be_started_from_a_test(tmp_path, monkeypatch):
+    """The suite refuses to start a program registered as a real LLM client and reports the attempt."""
+    guard = sys.modules["conftest"]  # The copy pytest loaded as a plugin owns the installed guard.
+    program = _make_bin(tmp_path, "claude")
+    assert subprocess.run([str(program)], check=False).returncode == 0
+    monkeypatch.setattr(guard, "_REAL_LLM_CLI_PATHS", {os.path.realpath(program)})
+    reported = len(guard._BLOCKED_NETWORK_ATTEMPTS)
+    with pytest.raises(guard.OutboundNetworkBlockedError):
+        subprocess.run([str(program)], check=False)
+    assert guard._BLOCKED_NETWORK_ATTEMPTS[reported].startswith("spawn ")
+    del guard._BLOCKED_NETWORK_ATTEMPTS[reported:]  # The refusal is what this test asks for.
+
+
 def test_claude_code_live_usage_probe_and_proactive_exhaustion_gating(dual_transport_env, tmp_path, monkeypatch):
     from cachepaths import LLM_QUOTA_STATUS_FILENAME, cache_path
     from intelligence.sentiment.claude_code_runner import ClaudeCodeTransport, probe_claude_code_quota
@@ -426,6 +458,7 @@ def test_agy_topic_override_not_hijacked_when_qwen_primary_all_is_exhausted(dual
     assert calls["qwen"] == []
 
 
+@llm_transport_doubles("cli")
 def test_auto_technical_repair_opus_fallback_and_claude_readonly_tools(dual_transport_env, tmp_path, monkeypatch):
     """auto_technical_repair uses Opus-tier AGY fallbacks, then Claude Code Opus-first with read-only tools, then Qwen4-Max read-only; trading topics stay Sonnet headless."""
     from intelligence.sentiment.claude_code_runner import (
@@ -1106,6 +1139,7 @@ def test_three_tier_effort_scaling_and_daily_repair_rotation(dual_transport_env,
     assert calls_fail["agy"] == ["gemini-4-neon-xhigh"]
 
 
+@llm_transport_doubles("cli")
 def test_long_running_30m_timeout_policy_across_topics_xhigh_and_transports(dual_transport_env, tmp_path, monkeypatch):
     """Verify 30m (1800s) timeouts for long-running topics and xhigh/max calls vs 240s for latency-critical paths."""
     from core.llm_topics import (
@@ -1451,6 +1485,7 @@ def test_all_models_exhausted_gates_transport_and_steps_to_qwen(dual_transport_e
     assert LlmClient.external_transport_failure_active("qwen_cli", now_ts=now + 60.0) is False
 
 
+@llm_transport_doubles("cli")
 def test_qwen_rescue_precedes_same_subscription_sonnet(dual_transport_env, monkeypatch):
     """opus quota failure -> cross-account qwen rescue BEFORE the same-subscription sonnet sibling."""
     monkeypatch.setenv("CLAUDE_CODE_MODELS", "opus,sonnet")

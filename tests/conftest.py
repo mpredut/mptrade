@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,7 +23,7 @@ import cacheManager as cm
 
 
 class OutboundNetworkBlockedError(RuntimeError):
-    """Raised when code under test opens a connection or DNS lookup towards a non-loopback host."""
+    """Raised when code under test opens a connection or DNS lookup towards a non-loopback host, or starts a real LLM client."""
 
 
 # Unit tests must never reach the internet: live HTTP made the suite slow and flaky. Loopback
@@ -72,10 +73,40 @@ def _guarded_getaddrinfo(host, *args, **kwargs):
     return _REAL_GETADDRINFO(host, *args, **kwargs)
 
 
+# The same rule for the LLM command-line clients: a real one talks to a paid subscription from its own
+# process, where the socket guard cannot see it. A test reaches such a client only through a stand-in.
+_REAL_POPEN = subprocess.Popen
+_REAL_LLM_CLI_PATHS: set[str] = set()
+
+
+def _program_path(program) -> str:
+    text = os.fsdecode(program)
+    return os.path.realpath(os.path.expanduser(shutil.which(text) or text))
+
+
+class _GuardedPopen(_REAL_POPEN):
+    """``subprocess.Popen`` that refuses to start an installed LLM command-line client."""
+
+    def __init__(self, args, *popen_args, **popen_kwargs):
+        argv = args.split() if isinstance(args, str) else [args] if isinstance(args, (bytes, os.PathLike)) else list(args)
+        if argv and _program_path(argv[0]) in _REAL_LLM_CLI_PATHS:
+            _block_outbound("spawn", argv[0])
+        super().__init__(args, *popen_args, **popen_kwargs)
+
+
 def pytest_configure(config):
+    _REAL_LLM_CLI_PATHS.update(
+        _program_path(program)
+        for program in (
+            *(_botcore_init.optional_env(key, "") for key in ("AGY_BOT_BIN", "QWEN_CLI_BIN", "CLAUDE_CODE_BIN")),
+            *(shutil.which(name) or "" for name in ("agy", "agy-bot", "qwen", "claude")),
+        )
+        if program
+    )
     guard = pytest.MonkeyPatch()
     guard.setattr(socket.socket, "connect", _guarded_connect)
     guard.setattr(socket, "getaddrinfo", _guarded_getaddrinfo)
+    guard.setattr(subprocess, "Popen", _GuardedPopen)
     config.add_cleanup(guard.undo)
 
 
@@ -86,7 +117,8 @@ def _fail_on_outbound_network():
     yield
     if blocked := _BLOCKED_NETWORK_ATTEMPTS[first_attempt:]:
         pytest.fail(
-            "outbound network access is blocked in tests; patch the network-bound step or fetcher:\n  "
+            "outbound network access and the real LLM clients are blocked in tests; patch the network-bound"
+            " step, the fetcher or the client:\n  "
             + "\n  ".join(blocked),
             pytrace=False,
         )
@@ -286,6 +318,32 @@ def _isolate_llm_soft_timeout_flag():
     it would inherit a flag an earlier test left set and skip the /compact turn (thread rotation instead)."""
     yield
     _llm_client_init.LlmClient._JSON_MODE_LOCAL.exceeded_soft_timeout = False
+
+
+def llm_doubles(*families):
+    """The transport names behind what a test replaced: ``"cli"`` is the process runner (agy and the transports
+    that shell out through it), ``"rest"`` the HTTP transport, and a transport name stands for itself."""
+    from intelligence.sentiment.claude_code_runner import ClaudeCodeTransport
+    from intelligence.sentiment.llm_quota_router import AGY_TRANSPORT_NAME, EXTERNAL_TRANSPORT_BY_NAME
+    from intelligence.sentiment.openai_compat_rest import OpenAiCompatTransport
+    from intelligence.sentiment.qwen_cli_runner import QwenCliTransport
+
+    groups = {
+        **{name: (name,) for name in (AGY_TRANSPORT_NAME, *EXTERNAL_TRANSPORT_BY_NAME)},
+        "cli": (AGY_TRANSPORT_NAME, QwenCliTransport.name, ClaudeCodeTransport.name),
+        "rest": (OpenAiCompatTransport.name,),
+    }
+    return frozenset(name for family in families for name in groups[family])
+
+
+def llm_transport_doubles(*families):
+    """Decorator or context manager that declares the LLM transports a test has replaced with stand-ins.
+
+    While it is active ``LlmClient`` lets a query run through those transports (``llm_doubles`` names the
+    families); without it a query is suppressed, whatever the test has patched."""
+    return unittest.mock.patch(
+        "intelligence.sentiment.llm_client.LlmClient.transport_doubles", llm_doubles(*families)
+    )
 
 
 def profit_gate_verdict(result=True):

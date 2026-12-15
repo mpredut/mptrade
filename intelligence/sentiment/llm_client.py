@@ -12,7 +12,6 @@ import subprocess
 import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
-import urllib.request
 
 from botcore import (
     FileLock,
@@ -42,6 +41,7 @@ from intelligence.sentiment.claude_code_runner import (
     query_claude_code_chat,
 )
 from intelligence.sentiment.llm_quota_router import (
+    AGY_TRANSPORT_NAME,
     EXTERNAL_TRANSPORT_BY_NAME,
     LOAD_ASSIST_API_URL,  # noqa: F401
     QUOTA_API_URL,  # noqa: F401
@@ -109,14 +109,10 @@ DEFAULT_FALLBACK_MODELS = split_csv(FALLBACK_MODELS_RAW)
 AGY_CLI_PATH = resolve_agy_bot_bin()
 
 _ORIG_SUBPROCESS_RUN = subprocess.run
-_ORIG_URLOPEN = urllib.request.urlopen
-_ORIG_FETCH_JSON_POST = fetch_json_post
 _ORIG_PREPARE_TOPIC_SESSION = prepare_topic_session
 _ORIG_RECORD_TOPIC_SLOW_ROTATION = record_topic_slow_rotation
 _ORIG_RECORD_TOPIC_TURN = record_topic_turn
 _ORIG_FORMAT_TOPIC_HISTORY_PREFIX = format_topic_history_prefix
-_ORIG_QUERY_QWEN_CLI_CHAT = query_qwen_cli_chat
-_ORIG_QUERY_CLAUDE_CODE_CHAT = query_claude_code_chat
 _ORIG_PROBE_LIVE_MODEL_QUOTA_FUNC = getattr(
     LlmQuotaRouterMixin.probe_live_model_quota, "__func__", LlmQuotaRouterMixin.probe_live_model_quota
 )
@@ -128,6 +124,9 @@ class LlmClient(LlmQuotaRouterMixin):
     _TOPIC_LOCKS: Dict[str, threading.Lock] = {}
     _TOPIC_LOCKS_GUARD = threading.Lock()
     _JSON_MODE_LOCAL = threading.local()
+    # Transports a test has replaced with stand-ins, by transport name (always empty in production). While
+    # unmocked queries are off a query may run only through these, and a stand-in agy CLI leaves the CLI store alone.
+    transport_doubles: frozenset[str] = frozenset()
 
     def __init__(
         self,
@@ -1646,33 +1645,11 @@ class LlmClient(LlmQuotaRouterMixin):
             return None
 
         allow_unmocked = is_unmocked_llm_query_allowed(getattr(self, "_allow_unmocked_queries", None))
-        cli_mocked = (
-            hasattr(subprocess.run, "_mock_name")
-            or subprocess.run is not _ORIG_SUBPROCESS_RUN
-            or hasattr(self._execute_cli, "_mock_name")
-            or "_execute_cli" in self.__dict__
-            or getattr(type(self), "_execute_cli", None) is not LlmClient._execute_cli
-        )
-        rest_mocked = (
-            hasattr(urllib.request.urlopen, "_mock_name")
-            or urllib.request.urlopen is not _ORIG_URLOPEN
-            or hasattr(fetch_json_post, "_mock_name")
-            or fetch_json_post is not _ORIG_FETCH_JSON_POST
-            or hasattr(query_openai_compat_chat, "_mock_name")
-        )
-        qwen_mocked = (
-            cli_mocked
-            or hasattr(query_qwen_cli_chat, "_mock_name")
-            or query_qwen_cli_chat is not _ORIG_QUERY_QWEN_CLI_CHAT
-        )
-        claude_mocked = (
-            cli_mocked
-            or hasattr(query_claude_code_chat, "_mock_name")
-            or query_claude_code_chat is not _ORIG_QUERY_CLAUDE_CODE_CHAT
-        )
-        if not allow_unmocked and not cli_mocked and not rest_mocked and not qwen_mocked and not claude_mocked:
+        doubles = self.transport_doubles
+        if not allow_unmocked and not doubles:
             logger.debug("%s", "Gemini LLM external query suppressed by runtime policy.")
             return None
+        cli_mocked = AGY_TRANSPORT_NAME in doubles
 
         initial_requested_model = selected_model
         trace_enabled = allow_unmocked or bool((optional_env("LLM_TRACE_DIR", "") or "").strip())
@@ -1710,11 +1687,7 @@ class LlmClient(LlmQuotaRouterMixin):
 
         # 1a. Unified direct external-transport routing (qwen_cli, claude_code, openai_compat)
         #     with automatic fallback chain (qwen_cli -> claude_code -> agy CLI when allow_cli_fallback=True).
-        can_run_external = {
-            "qwen_cli": allow_unmocked or qwen_mocked,
-            "claude_code": allow_unmocked or claude_mocked,
-            "openai_compat": allow_unmocked or rest_mocked,
-        }
+        can_run_external = {name: allow_unmocked or name in doubles for name in EXTERNAL_TRANSPORT_BY_NAME}
         def _resolve_ext_effort(t_name: str, model_id: str) -> str:
             if include_repo_rules:
                 ext_ex = resolve_transport_extreme_model(t_name)

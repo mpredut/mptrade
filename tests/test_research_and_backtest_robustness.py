@@ -291,7 +291,7 @@ from strategies.position_exit_manager import (
 from strategies.rtrade_pair import OrderTicket, PairCoordinator, PairPolicy, anchored_exit_price, quote_prices
 from strategies.spot_engine import StratParams, Strategy, _parse_tranches
 from strategies.spot_replay import align_spot_interval_params, make_spot_replay_adapter, prewarm_trend_series
-from tests.conftest import DummyLlmClient, DummySpotExecutionProvider, MockHttpResponse, load_venue_modules
+from tests.conftest import DummyLlmClient, DummySpotExecutionProvider, MockHttpResponse, llm_transport_doubles, load_venue_modules
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from verify_tools import (
@@ -3919,6 +3919,7 @@ def test_batch30_trigger_gate_common_grid_reports_and_monitortrades_pilot_harden
         sp._current_value("BINANCE_BTC", "mt.missing_key")
 
 
+@llm_transport_doubles("rest")
 def test_batch31_intelligence_macro_gemini_parabolic_and_verify_tools_hardening(tmp_path, monkeypatch):
 
     # 1. MacroAnalyzer.assess_market_advisor _fg_bool rejects NaN in is_extreme_fear / is_extreme_greed
