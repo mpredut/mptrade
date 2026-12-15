@@ -266,6 +266,7 @@ class AssetGuardianTest(unittest.TestCase):
         self.addCleanup(state_patch.stop)
         self.sell_provider = Mock()
         self.sell_provider.open_orders.return_value = []
+        self.sell_provider.order_filter_refusal.return_value = None  # the real hook: None, or the refusal text
         self._real_trend_defer_ready = ag._trend_defer_ready
         self._trend_patch = patch.object(
             ag, "_trend_defer_ready",
@@ -1245,6 +1246,88 @@ class AssetGuardianTest(unittest.TestCase):
 
             self.assertNotIn("pending", buy_state)
             self.assertEqual(buy_state.get("attempts_by_tier", {}).get("7", 0), 0)
+
+    def test_guard_scaled_sell_tier_rest_waits_for_full_guard_pass(self):
+        """A SELL tier the guards cut stays open; its rest sells only when the guards pass at full size."""
+        tiers = ((9.0, 0.2), (12.0, 0.3), (15.0, 0.5))
+        guard = Mock(return_value=(True, "moderate_taker_buying_pressure", 0.5))
+
+        def _campaign(**extra):
+            return {
+                "trough_price": 100.0, "trough_ts": 10.0, "initial_qty": 10.0, "created_at": 10.0,
+                "completed_tiers": [], "filled_qty_by_tier": {"9": 1.0}, "total_filled_qty": 1.0,
+                "attempts_by_tier": {}, "terminal_orders": [], **extra,
+            }
+
+        def _select(price):
+            return ag._sell_campaign_tier(
+                "TAOUSDC", price, {"timestamp": 10, "price": 100.0}, 9.0, self.sell_provider)[0]
+
+        def _completed():
+            return ag._completed_tier_values(ag._symbol_campaign("TAOUSDC", "sell"))
+
+        with patch.object(ag, "SELL_TIERS", tiers), \
+             patch.object(ag, "_trigger_threshold_for_sell_tier", side_effect=lambda thr, *a, **k: thr), \
+             patch.object(ag._og, "check_intelligence_guards", guard):
+            with self.subTest(msg="a reduced order that fills closes the tier unless the guards cut it"):
+                half = OrderStatus("closed", 1.0, 110.0, 0.1)
+                pending = {"threshold": 9.0, "allocation": 0.2, "order_id": "s1", "client_order_id": "AGS_1"}
+                base = {"initial_qty": 10.0, "completed_tiers": [], "pending": pending}
+                kept = ag._record_terminal_sell("TAOUSDC", {**base, "guard_scaled_tiers": [9.0]}, half)
+                self.assertEqual(ag._completed_tier_values(kept), set())
+                self.assertEqual(kept["filled_qty_by_tier"]["9"], 1.0)
+                self.assertEqual(ag._completed_tier_values(ag._record_terminal_sell("TAOUSDC", dict(base), half)), {9.0})
+                rest_sold = ag._record_terminal_sell("TAOUSDC", {**kept, "pending": pending}, half)
+                self.assertEqual(ag._completed_tier_values(rest_sold), {9.0})
+
+            with self.subTest(msg="the rest waits while the guards still cut or veto; higher tiers stay eligible"):
+                ag._save_symbol_campaign("TAOUSDC", "sell", _campaign(guard_scaled_tiers=[9.0]))
+                self.assertIsNone(_select(110.5))
+                self.assertEqual(guard.call_args.args[1:3], ("TAOUSDC", "SELL"))
+                self.assertEqual(guard.call_args.kwargs["qty"], 1.0)
+                self.assertEqual(_select(113.0), (12.0, 0.3, 3.0))
+                guard.return_value = (False, "DEFER_WAIT: severe_taker_buying_dominated", 0.0)
+                self.assertIsNone(_select(110.5))
+                self.assertEqual(_completed(), set())
+
+            with self.subTest(msg="a full-size guard pass sells the rest of the cut tier"):
+                guard.return_value = (True, "ok", 1.0)
+                self.assertEqual(_select(110.5), (9.0, 0.2, 1.0))
+
+            with self.subTest(msg="a tier nobody cut, or a cut order that never filled, does not ask the guards"):
+                guard.reset_mock()
+                guard.return_value = (True, "moderate_taker_buying_pressure", 0.5)
+                ag._save_symbol_campaign("TAOUSDC", "sell", _campaign())
+                self.assertEqual(_select(110.5), (9.0, 0.2, 1.0))
+                unfilled = _campaign(guard_scaled_tiers=[9.0], filled_qty_by_tier={}, total_filled_qty=0.0)
+                ag._save_symbol_campaign("TAOUSDC", "sell", unfilled)
+                self.assertEqual(_select(110.5)[:2], (9.0, 0.2))
+                guard.assert_not_called()
+                guard.return_value = (True, "ok", 1.0)
+
+            with self.subTest(msg="a rest under the venue minimum is dust and completes the tier"):
+                ag._save_symbol_campaign("TAOUSDC", "sell", _campaign(guard_scaled_tiers=[9.0]))
+                self.sell_provider.order_filter_refusal.return_value = "below_min_notional"
+                self.assertIsNone(_select(110.5))
+                self.assertEqual(_completed(), {9.0})
+                self.sell_provider.order_filter_refusal.return_value = None
+
+            for scale, expected in ((0.5, [9.0]), (None, None)):
+                with self.subTest(msg="an accepted order marks its tier only when the guards cut it", scale=scale):
+                    def _sell(*_a, _scale=scale, **_k):
+                        if _scale is not None:
+                            ag._LAST_SUBMIT_OUTCOME["guard_scale"] = _scale
+                        return {"orderId": 91, "status": "NEW", "origQty": "1"}
+
+                    campaign = _campaign(filled_qty_by_tier={}, total_filled_qty=0.0)
+                    ag._save_symbol_campaign("TAOUSDC", "sell", campaign)
+                    with patch.object(ag, "sell_asset", side_effect=_sell), \
+                         patch.object(ag.mkt, "order_status", return_value=OrderStatus("open", 0.0, 0.0, 0.0)):
+                        self.assertTrue(ag._submit_sell_tier(
+                            "TAOUSDC", current_price=110.5, tier=(9.0, 0.2, 2.0), state=campaign))
+                    saved = ag._symbol_campaign("TAOUSDC", "sell")
+                    self.assertEqual(saved["pending"]["order_id"], "91")
+                    self.assertEqual(saved.get("guard_scaled_tiers"), expected)
 
     def test_portfolio_growth_hybrid_sell_and_rtrade_preemption(self):
         with self.subTest(msg="test_portfolio_growth_triggers_4_1pct_price_notifier_aligned_sell_tier"):

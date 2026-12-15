@@ -41,7 +41,7 @@ from providers.venue_fee_maintenance import (
     compute_near_market_limit_price,
 )
 from order_retry import get_accepted_order_owner_map, resolve_accepted_order
-from providers.quantity import resolve_assets
+from providers.quantity import check_order_filter_refusal, resolve_assets
 from state_io import read_json_dict
 from guard_hierarchy import GUARD_REGISTRY
 from intelligence.macro_sentiment_ssot import load_cached_sentiment_advisor_eval, sentiment_buy_regime
@@ -1112,11 +1112,11 @@ def buy_with_all_cash(
     )
 
 
-def _completed_tier_values(state):
+def _completed_tier_values(state, key="completed_tiers"):
     completed = set()
     if not isinstance(state, dict):
         return completed
-    raw_tiers = state.get("completed_tiers", [])
+    raw_tiers = state.get(key, [])
     if not isinstance(raw_tiers, (list, tuple, set)):
         return completed
     for raw in raw_tiers:
@@ -1637,7 +1637,9 @@ def _finalize_terminal_campaign_state(
         and tier_accum > 0
         and (target_amount - tier_accum) <= max(min_tol, target_amount * 0.02)
     )
-    if (status.status == "closed" and filled_qty > 0) or is_dust_done:
+    # A tier the guards cut stays open after its reduced order fills: the rest sells at a full guard pass.
+    guard_scaled = threshold in _completed_tier_values(state, "guard_scaled_tiers")
+    if (status.status == "closed" and filled_qty > 0 and not guard_scaled) or is_dust_done:
         completed = _completed_tier_values(state)
         completed.add(threshold)
         state["completed_tiers"] = sorted(completed)
@@ -2125,6 +2127,21 @@ def _sell_campaign_tier(symbol, current_price, minimum_row, free_qty, provider,
     due_tier = _first_due_sell_tier(
         growth, completed, sell_mult, portfolio_growth_pct, vol_mult, active_tiers=active_tiers
     )
+    guard_scaled = _completed_tier_values(state, "guard_scaled_tiers")
+    if due_tier is not None and due_tier[0] in guard_scaled:
+        # After a fill, the rest of a tier the guards cut sells only at a full-size guard pass (same bypass as
+        # sell_asset); until then the tier is skipped and the higher tiers stay eligible.
+        due_filled = safe_nonneg_float(filled_by_tier.get(_tier_key(due_tier[0])), default=0.0)
+        rest_qty = (initial_qty or 0.0) * due_tier[1] - due_filled
+        if due_filled > 0.0 and rest_qty > 0.0:
+            guard_ok, _, guard_scale = _og.check_intelligence_guards(
+                provider, symbol, "SELL", current_price, qty=rest_qty, bypass_guards={"G_QLIMIT1"}
+            )
+            if not guard_ok or guard_scale < 1.0:
+                due_tier = _first_due_sell_tier(
+                    growth, completed | guard_scaled, sell_mult, portfolio_growth_pct, vol_mult,
+                    active_tiers=active_tiers,
+                )
     if due_tier is None:
         _rtrade_sell_block_since.pop(symbol, None)
         return None, ({} if new_campaign else state), growth
@@ -2170,7 +2187,10 @@ def _sell_campaign_tier(symbol, current_price, minimum_row, free_qty, provider,
     )
     unfilled_tier_qty = max(0.0, tier_target_qty - already_filled)
     remaining_qty = min(free_qty, unfilled_tier_qty)
-    if remaining_qty <= max(1e-12, tier_target_qty * 0.02):
+    # A rest the venue would refuse (below its minimum order) is dust too, or it would hold the tier open forever.
+    if remaining_qty <= max(1e-12, tier_target_qty * 0.02) or (
+        already_filled > 0 and check_order_filter_refusal(provider, symbol, "SELL", current_price, remaining_qty)
+    ):
         _complete_campaign_tier(symbol, "sell", state, due_threshold)
         return None, _symbol_campaign(symbol, "sell"), growth
     return (due_threshold, due_allocation, remaining_qty), state, growth
@@ -2223,6 +2243,13 @@ def _submit_campaign_tier(
         persist(None)
         _reuse_unaccepted_attempt(symbol, kind, box["state"], result.intent)
         return False
+    pending = box["state"].get("pending")
+    if kind == "sell" and pending and _LAST_SUBMIT_OUTCOME.get("guard_scale"):
+        # The guards cut this tier's order: remember the tier, so it stays open for the rest of its quantity.
+        box["state"]["guard_scaled_tiers"] = sorted(
+            _completed_tier_values(box["state"], "guard_scaled_tiers") | {require_pos_float(threshold, "threshold")}
+        )
+        persist(pending)
     # Known order ID means venue acceptance was observed.  An ambiguous response
     # remains pending and is recovered by client ID in a later evaluator cycle.
     return result.order_known

@@ -1404,6 +1404,9 @@ class Instrument:
             **pg_kwargs,
         )
         scale = verdict.suggested_scale
+        if ctx.outcome_context is not None and verdict.allowed and scale < 1.0:
+            # The guards cut this order (not the lot cap below): the producer may sell the rest at a full pass.
+            ctx.outcome_context["guard_scale"] = scale
         if verdict.allowed and verdict.qty_cap is not None and ctx.qty > verdict.qty_cap:
             # The order may close only the lots it is in profit against: it is cut to their quantity through
             # the late scale. A monitor replacement keeps its quantity, so it is refused instead.

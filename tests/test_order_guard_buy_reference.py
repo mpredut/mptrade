@@ -1025,11 +1025,28 @@ class BuyReferenceSwitchTest(unittest.TestCase):
                 name="TAOUSDC", provider="binance", symbol="TAOUSDC", base="TAO", quote="USDC", enabled=True,
                 api=SimpleNamespace(provider_by_name=lambda _n: provider),
             )
-            ctx = SimpleNamespace(side_u="SELL", profit_margin=1.15, qty=11.2001, applied_scale=1.0, is_monitor_replace=False)
+            outcome: dict = {}
+            ctx = SimpleNamespace(
+                side_u="SELL", profit_margin=1.15, qty=11.2001, applied_scale=1.0, is_monitor_replace=False,
+                outcome_context=outcome,
+            )
             kwargs = {"qty": 11.2001, "module": "tradeall", "evaluate_intelligence": False}
             ok, reason, scale = inst._evaluate_stage_profit_guard(ctx, 149.1, kwargs)
             self.assertEqual((ok, reason), (True, None))
             self.assertAlmostEqual(11.2001 * scale, 0.6344, places=4)
+            # The lot cap is not a guard cut: only a partial verdict of the guards is reported to the producer.
+            self.assertNotIn("guard_scale", outcome)
+            with patch.object(
+                order_guard, "evaluate_profit_guard", return_value=order_guard.ProfitGuardVerdict(True, suggested_scale=0.5)
+            ):
+                self.assertEqual(inst._evaluate_stage_profit_guard(ctx, 149.1, kwargs), (True, None, 0.5))
+            self.assertEqual(outcome.pop("guard_scale"), 0.5)
+            with patch.object(
+                order_guard, "evaluate_profit_guard",
+                return_value=order_guard.ProfitGuardVerdict(False, reason="defer_wait", suggested_scale=0.0),
+            ):
+                self.assertEqual(inst._evaluate_stage_profit_guard(ctx, 149.1, kwargs), (False, "defer_wait", 0.0))
+            self.assertNotIn("guard_scale", outcome)
             # An order a guard already halved is cut to the same quantity, not to half of it.
             ctx.applied_scale = 0.5
             self.assertAlmostEqual(11.2001 * inst._evaluate_stage_profit_guard(ctx, 149.1, kwargs)[2] / 0.5, 0.6344, places=4)
