@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import smtplib
 import sys
 from email.mime.text import MIMEText
@@ -45,6 +46,7 @@ from notify_engine.ntfypolicy import (
 )
 
 _SMTP_TIMEOUT_SEC = 15
+_VPN_SUBJECT_RE = re.compile(r"\b(?:PIA|VPN)\b", re.IGNORECASE)
 _LAST_ERROR_IS_AUTH = False
 
 
@@ -101,6 +103,17 @@ def _email_identity(subject: str, body: str) -> list[dict]:
     return [{"type": "email", "name": subject, "body": body, "source": "mailer"}]
 
 
+def _email_queue_priority(subject: str, identity: list[dict]) -> str:
+    """Rank of an email in the bounded batch queue: a full queue drops or evicts its lowest rank first.
+
+    A trade email (a manual BUY alert, a SELL on a tokenized pair) asks the owner to act and outranks everything;
+    VPN alerts come in storms that fill the queue and rank last; any other ops email stays in between.
+    """
+    if identity[0]["type"] == "trade_email":
+        return "urgent"
+    return "low" if _VPN_SUBJECT_RE.search(subject) else "high"
+
+
 def send_email(subject: str, body: str, *, dedup: bool = True) -> bool:
     """Send one email. Returns True on SMTP acceptance (or a suppressed duplicate)."""
     global _LAST_ERROR_IS_AUTH
@@ -120,8 +133,9 @@ def send_email(subject: str, body: str, *, dedup: bool = True) -> bool:
     else:
         dedup_flag = _parse_bool_flag(dedup, True)
     if dedup_flag:
+        identity = _email_identity(subject, body)
         allowed, reason, _, out_payload = pass_common_gate(
-            "email", subject, body, "high", "email", _email_identity(subject, body), urgent=True,
+            "email", subject, body, _email_queue_priority(subject, identity), "email", identity, urgent=True,
         )
         if not allowed:
             logging.info(f"Email gated by common delivery policy ({reason}): {subject}")

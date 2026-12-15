@@ -290,6 +290,46 @@ def test_every_step_reaches_the_inbox_and_a_close_one_waits_in_the_batch(gateway
     ]
 
 
+def test_trade_email_outranks_a_vpn_storm_in_a_full_batch_queue(tmp_path, monkeypatch):
+    """A full queue used to drop the newcomer of equal rank: ten VPN emails waiting would have cost the alert."""
+    from notify_engine.ntfydispatcher import NtfyDispatcher
+
+    sent = []
+    clock = {"t": 1796780000.0}
+    monkeypatch.setattr(time, "time", lambda: clock["t"])
+    env = {
+        "DISABLE_EXTERNAL_NOTIFICATIONS": "0",
+        "MPTRADE_ORCHESTRATED": "",
+        "NTFY_TOPIC_ERROR": "t-error",
+        "SMTP_USERNAME": "bot@example.com",
+        "SMTP_PASSWORD": "abcd efgh ijkl mnop",
+        "ALERT_TO_EMAIL": "owner@example.com",
+        "SMTP_SERVER": "smtp.gmail.com",
+        "NOTIFICATION_STATE_FILE": str(tmp_path / "notification_delivery_state.json"),
+        "NOTIFICATION_GATE_SECONDS": "200",
+        "NOTIFICATION_TOPIC_BULK_SECONDS": "320",
+        "NOTIFICATION_TOPIC_BULK_MAX_ITEMS": "3",
+    }
+    alert = "MANUAL BUY SPCX@133.60 ~802 $~ [kraken:auto_cryptotrade_executor]"
+    with patch.dict(os.environ, env, clear=False), patch.object(mailer, "_smtp_send", lambda msg, cfg: sent.append(msg)):
+        assert mailer.send_email("Fleet restarted (trading)", "opens the batch window") is True
+        for subject in ("PIA VPN: Attempting Reconnect", "PIA VPN: Dedicated IPs Failed", "High sustained process resource usage"):
+            clock["t"] += 5.0
+            assert mailer.send_email(subject, "queued") is True
+        clock["t"] += 5.0
+        assert mailer.send_email(alert, "1.26% under the last SELL at 135.30") is True  # evicts a VPN email
+        clock["t"] += 5.0
+        assert mailer.send_email("PIA: Delayed alert (trading)", "full queue, lowest rank") is True  # dropped
+        clock["t"] += 320.0
+        assert NtfyDispatcher().flush_pending_bulk() is True
+
+    assert len(sent) == 2
+    bulk = sent[1].get_payload(decode=True).decode("utf-8")
+    assert "MANUAL BUY SPCX@133.60" in sent[1]["Subject"] + bulk
+    assert "High sustained process resource usage" in bulk and "Delayed alert" not in bulk
+    assert ("Attempting Reconnect" in bulk) != ("Dedicated IPs Failed" in bulk)
+
+
 def test_ai_cycle_sends_the_alert_even_when_the_delta_gate_skips_the_llm(tmp_path, monkeypatch):
     """The alert is deterministic code in the executor cycle: it must not wait for an LLM turn."""
     import json
