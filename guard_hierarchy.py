@@ -503,6 +503,7 @@ _REQUIRED_ORDER_GUARD_KEYS = frozenset(
         "dynamic_window_favorable_h", "dynamic_window_flat_h", "dynamic_window_adverse_h",
         "dynamic_window_ai_bias_mode",
         "regime_context_max_age_sec",
+        "symbol_cap_nav_pct", "symbol_cap_exempt_modules",
         "autonomous_trading_hold_bias_symbols", "autonomous_trading_hold_bias_fall_adr_mult",
         "hold_bias_seller_profit_adr_mult",
         # Pillar 1: Internal Quantitative Mathematical Guards

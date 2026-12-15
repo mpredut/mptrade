@@ -474,6 +474,27 @@ def _ai_guard_lanes_off_by_default(_isolation_patch):
     _isolation_patch.setattr(gw_mod, "parse_intent_circuit_breaker_config", _parse_without_lanes)
 
 
+@pytest.fixture(autouse=True)
+def _symbol_cap_off_by_default(_isolation_patch):
+    """Placement tests drive mock providers and predate the per-symbol exposure cap, which reads the lot book
+    and the live NAV: every module buys outside it unless a test turns it on (``order_guard.symbol_cap_cfg``).
+    ``real_symbol_cap_cfg`` hands a test the function itself."""
+    import order_guard
+
+    def exempt(module):
+        return None
+
+    exempt.real = order_guard.symbol_cap_cfg
+    _isolation_patch.setattr(order_guard, "symbol_cap_cfg", exempt)
+
+
+@pytest.fixture
+def real_symbol_cap_cfg():
+    import order_guard
+
+    return order_guard.symbol_cap_cfg.real
+
+
 @pytest.fixture
 def no_kline_history(monkeypatch):
     """Serve empty kline history so estimate_T falls back to defaults instead of fetching candles over HTTP."""

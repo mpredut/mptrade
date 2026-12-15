@@ -56,6 +56,7 @@ from botcore import (
 )
 from providers.market_api import api as _default_api
 from providers.execution_audit import ExecutionAudit
+from providers.nav_history_store import load_live_nav_point
 from providers.order_ledger import OrderEventType, get_default_ledger_writer
 from providers.order_status_ssot import (
     STALE_ACCOUNT_CACHE_REASONS,
@@ -1235,6 +1236,28 @@ class Instrument:
                 return None
         return target_asset, allow_priority_preempt
 
+    def _apply_symbol_cap(self, ctx: _PlaceContext) -> bool:
+        """Cut a bot BUY to what the per-symbol exposure cap leaves (``order_guard.symbol_cap_qty``); False when
+        nothing tradable is left. A lot book or NAV that cannot be read raises, and ``place()`` fails closed."""
+        cap_pct = order_guard.symbol_cap_cfg(ctx.caller_module)
+        if cap_pct is None:
+            return True
+        nav_usd = (load_live_nav_point(os.path.dirname(os.path.abspath(__file__))) or {}).get("nav_usd")
+        capped = round_provider_qty(self._provider, self.symbol, order_guard.symbol_cap_qty(
+            self.open_lots("SELL"), ctx.quantity_price, ctx.qty, nav_usd, cap_pct))
+        if capped >= ctx.qty:
+            return True
+        print(f"[{self.symbol}] BUY symbol cap {cap_pct:g}% of NAV {nav_usd} ({ctx.caller_module}): "
+              f"qty {ctx.qty} -> {capped}")
+        if capped <= 0 or check_order_filter_refusal(
+            self._provider, self.symbol, "BUY", ctx.quantity_price, capped,
+            market=ctx.is_market, enforce_business_minimum=ctx.enforce_business_minimum,
+        ):
+            ctx.reason = "qty_zero_after_policy"
+            return False
+        ctx.qty = capped
+        return True
+
     def _resolve_weighted_quantity_and_trend_gates(
         self,
         ctx: _PlaceContext,
@@ -1305,6 +1328,8 @@ class Instrument:
                 f"{decision.refuse_reason} asset={decision.balance_asset}"
             )
             ctx.reason = decision.refuse_reason or "qty_zero_after_weight"
+            return False
+        if ctx.side_u == "BUY" and not self._apply_symbol_cap(ctx):
             return False
 
         if (

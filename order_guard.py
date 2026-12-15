@@ -990,6 +990,25 @@ def weight_limit(provider, symbol, order_type, price, required_qty, *, available
     return adjusted
 
 
+def symbol_cap_cfg(module) -> Optional[float]:
+    """``symbol_cap_nav_pct`` for a BUY of ``module``; None when the module buys outside the per-symbol exposure
+    cap (``symbol_cap_exempt_modules``)."""
+    conf = _load_margins()
+    if module in split_csv(conf["symbol_cap_exempt_modules"]):
+        return None
+    return require_nonneg_float(conf["symbol_cap_nav_pct"], "symbol_cap_nav_pct")
+
+
+def symbol_cap_qty(lots, price: float, qty: float, nav_usd, cap_nav_pct: float) -> float:
+    """Pure: the part of a BUY of ``qty`` at ``price`` the per-symbol exposure cap leaves.
+
+    The cost of the open ``lots`` (``open_lots`` for a SELL: what the account still holds of the symbol and what
+    it paid) plus the order stays within ``cap_nav_pct`` percent of ``nav_usd``. An unknown NAV raises: the
+    caller fails closed."""
+    cap_usd = require_nonneg_float(nav_usd, "nav_usd") * cap_nav_pct / 100.0
+    return max(0.0, min(qty, (cap_usd - sum(lot[0] * lot[1] for lot in lots)) / price))
+
+
 def compute_symbol_risk_budget(
     filled_buys, open_buys, price, nav_usd, budget_nav_pct, replaced_buys=()
 ) -> Optional[dict]:
