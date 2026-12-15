@@ -780,7 +780,8 @@ def evaluate_ai_target_ev_guard(
 
     Returns ``(allowed, reason, metrics)``.
     - Rejects any explicitly supplied malformed (``0``, negative, non-numeric) or geometrically invalid
-      ``target_px`` / ``invalidation_px`` on both BUY and non-HIGH SELL intents.
+      ``target_px`` / ``invalidation_px`` on a BUY. On a SELL such a level is ignored: the model often writes its
+      sale price as ``target_px``, and a mislabelled plan must not block an exit.
     - When ``require_buy_plan=True``, requires both valid numeric ``target_px`` and ``invalidation_px``
       on BUY entries so EV and R:R cannot be bypassed by omitting either field.
     - Bypasses only defensive ``SELL`` exits with ``urgency == 'HIGH'``; all ``BUY`` entries
@@ -807,13 +808,14 @@ def evaluate_ai_target_ev_guard(
     def _fmt_raw(val: Any) -> str:
         return f"{val:g}" if isinstance(val, (int, float)) and not isinstance(val, bool) else str(val)
 
-    if raw_tgt_px is not None and tgt_px is None:
+    # A SELL is an exit: a plan level on the wrong side of its price is dropped, never a reason to keep the position.
+    if side == "BUY" and raw_tgt_px is not None and tgt_px is None:
         return (
             False,
             f"ai_invalid_trade_plan({symbol}@{venue}:target={_fmt_raw(raw_tgt_px)} invalid for {side}@{eff_px:g})",
             {"target_px": raw_tgt_px, "entry_price": eff_px},
         )
-    if raw_inv_px is not None and inv_px is None:
+    if side == "BUY" and raw_inv_px is not None and inv_px is None:
         return (
             False,
             f"ai_invalid_trade_plan({symbol}@{venue}:invalidation={_fmt_raw(raw_inv_px)} invalid for {side}@{eff_px:g})",

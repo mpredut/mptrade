@@ -260,3 +260,30 @@ def test_is_resting_limit_skips_price_lookup_on_sell():
     ctx = SimpleNamespace(is_market=False, side_u="SELL", price=100.0)
     assert inst._is_resting_limit(ctx) is False
     inst.price.assert_not_called()
+
+
+def test_sell_with_misplaced_plan_levels_is_not_blocked_but_a_buy_still_is():
+    """A SELL whose plan levels sit on the wrong side of its price drops them; the same mistake still refuses a BUY.
+
+    The four SELL cases are the live refusals of 8-14 Dec 2026: the model wrote its sale price as ``target_px``
+    (or a BUY-style invalidation under the price) and each one cost an exit a cycle.
+    """
+    from providers.ai_survival_guard import evaluate_ai_target_ev_guard
+
+    for symbol, venue, px, plan in (
+        ("SPCX_US_EQ", "t212", 134.35, {"target_px": 134.35, "invalidation_px": 127.1}),
+        ("ARBUSDC", "binance", 0.1008, {"invalidation_px": 0.0975}),
+        ("BTCUSDC", "binance", 47380.0, {"target_px": 47380.0}),
+        ("TAOUSDC", "binance", 156.5, {"target_px": 156.5}),
+    ):
+        intent = {"decision": "SELL", "urgency": "NORMAL", "order_type": "LIMIT", "limit_price": px, **plan}
+        allowed, reason, _ = evaluate_ai_target_ev_guard(
+            intent, decision="SELL", symbol=symbol, venue=venue, price=px, require_buy_plan=True
+        )
+        assert allowed and reason == "", (symbol, reason)
+
+    buy = {"decision": "BUY", "order_type": "LIMIT", "limit_price": 47000.0, "target_px": 47000.0, "invalidation_px": 46000.0}
+    allowed, reason, _ = evaluate_ai_target_ev_guard(
+        buy, decision="BUY", symbol="BTCUSDC", venue="binance", price=47000.0, require_buy_plan=True
+    )
+    assert not allowed and reason.startswith("ai_invalid_trade_plan(")
