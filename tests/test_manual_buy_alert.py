@@ -97,26 +97,6 @@ def test_alert_repeats_a_further_margin_lower_and_restarts_on_a_newer_sale():
     assert again is not None and again["sell_px"] == 128.50 and again["drop_pct"] == 1.17
 
 
-def test_alert_waits_out_the_mail_gate_window_and_goes_out_at_the_price_of_that_moment():
-    t0 = 1796780000.0
-    prior = {"sell_ts_ms": SELL_TS_MS, "sell_px": SELL_PX, "alert_px": 133.74, "alert_ts": t0}
-    held = {"margin_pct": MARGIN_PCT, "prior_alert": prior, "min_repeat_sec": 1800.0}
-
-    # 132.00 is a further margin under the alerted 133.74, but the mail gate would drop an email this soon.
-    assert evaluate_manual_buy_alert(_position(132.00), now_ts=t0 + 1798.0, **held) is None
-    late = evaluate_manual_buy_alert(_position(131.20), now_ts=t0 + 1800.0, **held)
-    assert late is not None and late["price"] == 131.20 and late["drop_pct"] == 3.03
-
-    # The first alert of a newer sale waits too: the gate masks the prices of a subject, it does not know the sale.
-    newer_sale = _position(127.00, last_sell_px=128.50, last_sell_ts_ms=SELL_TS_MS + 600_000)
-    assert evaluate_manual_buy_alert(newer_sale, now_ts=t0 + 900.0, **held) is None
-    assert evaluate_manual_buy_alert(newer_sale, now_ts=t0 + 1800.0, **held) is not None
-
-    # No window given, or a stamp ahead of the clock: nothing is held.
-    assert evaluate_manual_buy_alert(_position(132.00), margin_pct=MARGIN_PCT, prior_alert=prior, now_ts=t0 + 10.0) is not None
-    assert evaluate_manual_buy_alert(_position(132.00), now_ts=t0 - 5.0, **held) is not None
-
-
 def test_price_back_over_the_sale_rearms_the_alert():
     prior = {"sell_ts_ms": SELL_TS_MS, "sell_px": SELL_PX, "alert_px": 131.90, "alert_ts": 1796780000.0}
     assert is_manual_buy_alert_rearmed(_position(135.31), prior) is True
@@ -183,22 +163,6 @@ def test_gateway_emails_once_per_price_step_and_remembers_it(gateway):
     assert os.sep.join(("statedb", "orders", "manual_buy_alert_state.json")) in _state_path(gateway)
 
 
-def test_gateway_holds_a_step_inside_the_mail_gate_window_then_sends_it(gateway):
-    t0 = 1796780000.0
-    with patch("orchestratorTrade.autonomous_intent_gateway._ntfyapi.notify") as notify:
-        assert len(gateway.dispatch_manual_buy_alerts(_summary(133.60), now_ts=t0)) == 1
-        # Ten minutes later the price is two margins lower; an email now would be dropped as a repeat.
-        assert gateway.dispatch_manual_buy_alerts(_summary(130.50), now_ts=t0 + 600.0) == []
-        assert notify.call_count == 1
-        kept = ManualBuyAlertStateStore.load_state_file(_state_path(gateway), fail_closed=False)
-        assert kept["kraken:SPCXxUSD"]["alert_px"] == 133.60 and kept["kraken:SPCXxUSD"]["alert_ts"] == t0
-
-        assert gateway.dispatch_manual_buy_alerts(_summary(130.20), now_ts=t0 + 1800.0) == [
-            "MANUAL BUY SPCX@130.20 ~781 $~ [kraken:auto_cryptotrade_executor]"
-        ]
-        assert "3.77% under the last SELL at 135.30" in notify.call_args.kwargs["body"]
-
-
 def test_gateway_starts_over_after_the_price_climbed_back_over_the_sale(gateway):
     t0 = 1796780000.0
     day = 86400.0
@@ -210,10 +174,9 @@ def test_gateway_starts_over_after_the_price_climbed_back_over_the_sale(gateway)
         assert gateway.dispatch_manual_buy_alerts(_summary(134.90), now_ts=t0 + day) == []
         assert gateway.dispatch_manual_buy_alerts(_summary(133.70), now_ts=t0 + day + 360.0) == []
 
-        # Back over the sale the buy-back window is closed; only the time of the last alert is kept.
+        # Back over the sale the buy-back window is closed and the kept alert goes with it.
         assert gateway.dispatch_manual_buy_alerts(_summary(136.00), now_ts=t0 + 2 * day) == []
-        state = ManualBuyAlertStateStore.load_state_file(_state_path(gateway), fail_closed=False)
-        assert state == {"kraken:SPCXxUSD": {"alert_ts": t0 + 7200.0}}
+        assert ManualBuyAlertStateStore.load_state_file(_state_path(gateway), fail_closed=False) == {}
 
         # The next fall starts at the first line again, above the 131.90 alerted before the rally.
         assert gateway.dispatch_manual_buy_alerts(_summary(133.70), now_ts=t0 + 3 * day) == [
@@ -261,8 +224,14 @@ def test_gateway_alert_reaches_the_owner_by_email(gateway, tmp_path):
     assert "under the last SELL at 135.30" in sent[0].get_payload(decode=True).decode("utf-8")
 
 
-def test_two_steps_half_an_hour_apart_both_reach_the_inbox(gateway, tmp_path, monkeypatch):
-    """10 Dec 2026: the second step came 29m58s after the first and the mail gate dropped its email as a duplicate."""
+def test_every_step_reaches_the_inbox_and_a_close_one_waits_in_the_batch(gateway, tmp_path, monkeypatch):
+    """10 Dec 2026: the second step came 29m58s after the first and the mail gate dropped its email as a repeat.
+
+    A trade email keeps the trade rule of the push channel: the gate may hold it a few minutes for the next
+    batch, it never drops it because an earlier one had the same subject with other numbers.
+    """
+    from notify_engine.ntfydispatcher import NtfyDispatcher
+
     sent = []
     clock = {"t": 1796780000.0}
     monkeypatch.setattr(time, "time", lambda: clock["t"])
@@ -277,22 +246,47 @@ def test_two_steps_half_an_hour_apart_both_reach_the_inbox(gateway, tmp_path, mo
         "ALERT_TO_EMAIL": "owner@example.com",
         "SMTP_SERVER": "smtp.gmail.com",
         "NOTIFICATION_STATE_FILE": str(tmp_path / "notification_delivery_state.json"),
+        # Batching windows like the live ones (180 s / 300 s); a test value equal to config.env counts as unset
+        # and the gate then runs without batching.
+        "NOTIFICATION_GATE_SECONDS": "200",
+        "NOTIFICATION_TOPIC_BULK_SECONDS": "320",
     }
     with (
         patch.dict(os.environ, env, clear=False),
         patch.object(mailer, "_smtp_send", lambda msg, cfg: sent.append(msg["Subject"])),
         patch("requests.post", return_value=SimpleNamespace(status_code=200, headers={}, text="", raise_for_status=lambda: None)),
     ):
-        assert mailer.email_repeat_window_sec("MANUAL BUY") == 1800
         assert len(gateway.dispatch_manual_buy_alerts(_summary(133.60))) == 1
-        clock["t"] += 1798.0
-        assert gateway.dispatch_manual_buy_alerts(_summary(131.90)) == []  # held, not sent into the gate
-        clock["t"] += 362.0  # the next 6-minute cycle
-        assert len(gateway.dispatch_manual_buy_alerts(_summary(131.70))) == 1
+        clock["t"] += 600.0  # ten minutes later, a further margin lower: sent at once
+        assert len(gateway.dispatch_manual_buy_alerts(_summary(131.90))) == 1
+        assert len(sent) == 2
+
+        clock["t"] += 120.0  # two minutes after an email the gate is closed: this one is queued, not dropped
+        assert len(gateway.dispatch_manual_buy_alerts(_summary(130.30))) == 1
+        assert len(sent) == 2
+        clock["t"] += 320.0
+        assert NtfyDispatcher().flush_pending_bulk() is True
+        assert len(sent) == 3
+
+        # An ops email still goes out once per repeat window, whatever numbers its subject carries.
+        clock["t"] += 600.0
+        assert mailer.send_email("PIA VPN Down -> Direct ISP Fallback (12s)", "first") is True
+        clock["t"] += 600.0
+        assert mailer.send_email("PIA VPN Down -> Direct ISP Fallback (47s)", "second") is True
+
+        # The copy of a SELL on the pair follows the trade rule too (8 Dec: re-anchored six minutes later, email lost).
+        clock["t"] += 600.0
+        assert mailer.send_email("PLACED SELL SPCX@136.90 ~821 $~ [kraken:auto_cryptotrade_executor]", "limit 136.90") is True
+        clock["t"] += 360.0
+        assert mailer.send_email("PLACED SELL SPCX@136.48 ~818 $~ [kraken:auto_cryptotrade_executor]", "limit 136.48") is True
 
     assert sent == [
         "MANUAL BUY SPCX@133.60 ~802 $~ [kraken:auto_cryptotrade_executor]",
-        "MANUAL BUY SPCX@131.70 ~790 $~ [kraken:auto_cryptotrade_executor]",
+        "MANUAL BUY SPCX@131.90 ~792 $~ [kraken:auto_cryptotrade_executor]",
+        "MANUAL BUY SPCX@130.30 ~782 $~ [kraken:auto_cryptotrade_executor]",
+        "PIA VPN Down -> Direct ISP Fallback (12s)",
+        "PLACED SELL SPCX@136.90 ~821 $~ [kraken:auto_cryptotrade_executor]",
+        "PLACED SELL SPCX@136.48 ~818 $~ [kraken:auto_cryptotrade_executor]",
     ]
 
 

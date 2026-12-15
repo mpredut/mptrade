@@ -95,7 +95,6 @@ from intelligence.sentiment.collectors.guard_probe_collector import (
     probe_deterministic_guards,
 )
 import notify_engine.ntfyapi as _ntfyapi
-from notify_engine.ntfymailer import email_repeat_window_sec
 from external_order_guard import check_external_order_guards
 from order_guard import compute_symbol_risk_budget, get_margin_cfg, get_profit_guard_mode_cfg
 from order_lifecycle import OrderPreemptionTransaction, restore_cancelled_instrument_orders
@@ -1392,8 +1391,7 @@ class AutonomousIntentGateway:
         ``evaluate_manual_buy_alert`` decides per position from the snapshot alone (no venue call). The last
         alert of each position is kept in ``manual_buy_alert_state.json``: the next cycles stay silent until the
         price falls a further venue profit margin, a newer sale replaces the reference, or the price climbs back
-        over the sale (the next fall then starts over). Two alerts of a position are never closer than the window
-        in which the mail gate drops a repeat, so no step loses its email to that gate.
+        over the sale (the kept alert is dropped and the next fall starts over).
         """
         summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
         if not self.notify_enabled:
@@ -1409,18 +1407,14 @@ class AutonomousIntentGateway:
             evaluate_manual_buy_alert(pos, margin_pct=margin_pct) is not None for _, pos, margin_pct in rows.values()
         ) and not ManualBuyAlertStateStore.has_disk_file(ManualBuyAlertStateStore.resolve_path(self.cache_dir)):
             return []
-        repeat_sec = email_repeat_window_sec("MANUAL BUY")
         titles: List[str] = []
 
         def _email_due_alerts(alerts: Dict[str, Any]) -> None:
             for key, (venue, pos, margin_pct) in rows.items():
                 symbol = key.partition(":")[2]
-                prior = alerts.get(key)
-                if is_manual_buy_alert_rearmed(pos, prior):
-                    prior = alerts[key] = {"alert_ts": prior.get("alert_ts")}
-                alert = evaluate_manual_buy_alert(
-                    pos, margin_pct=margin_pct, prior_alert=prior, now_ts=now_ts, min_repeat_sec=repeat_sec
-                )
+                if is_manual_buy_alert_rearmed(pos, alerts.get(key)):
+                    del alerts[key]
+                alert = evaluate_manual_buy_alert(pos, margin_pct=margin_pct, prior_alert=alerts.get(key))
                 if alert is None:
                     continue
                 fills = recent_orders.get(key) or recent_orders.get(symbol)
@@ -1452,7 +1446,6 @@ class AutonomousIntentGateway:
                 )
                 _ntfyapi.notify(title=title, body=body, source="llm_trader", symbol=symbol, email=True)
                 logger.info("[LLM TRADER] Manual BUY alert sent: %s | %s", title, body)
-                # Stamped after the send: the mail gate measures its repeat window from that moment.
                 alerts[key] = {
                     "sell_ts_ms": alert["sell_ts_ms"],
                     "sell_px": alert["sell_px"],

@@ -1404,8 +1404,6 @@ def evaluate_manual_buy_alert(
     *,
     margin_pct: float,
     prior_alert: Optional[Mapping[str, Any]] = None,
-    now_ts: Optional[float] = None,
-    min_repeat_sec: float = 0.0,
 ) -> Optional[dict[str, Any]]:
     """The buy-back alert a SELL-only position owes its owner now, or None.
 
@@ -1414,9 +1412,6 @@ def evaluate_manual_buy_alert(
     position is a SELL and the price is at least ``margin_pct`` under it: the line the BUY profit gate draws
     under a sale for every bot. It is due once per sale, then again each time the price is a further
     ``margin_pct`` under the last alerted price (``prior_alert``); a BUY after the sale ends it.
-
-    None is due within ``min_repeat_sec`` of the last alert of the position, whatever its sale: inside that
-    window the mail gate drops a repeat, so the step waits and goes out after it, at the price of that moment.
     """
     ref = _manual_buy_reference(position)
     margin = safe_pos_float(margin_pct, default=None)
@@ -1424,9 +1419,6 @@ def evaluate_manual_buy_alert(
         return None
     ven, sym, px, sell_px, sell_ts_ms = ref
     prior = prior_alert if isinstance(prior_alert, Mapping) else {}
-    alerted_ts = safe_pos_float(prior.get("alert_ts"), default=None)
-    if alerted_ts is not None and 0.0 <= resolve_now_ts(now_ts) - alerted_ts < (safe_pos_float(min_repeat_sec, default=0.0) or 0.0):
-        return None
     same_sale = (
         safe_nonneg_int(prior.get("sell_ts_ms"), default=0) == sell_ts_ms
         and safe_pos_float(prior.get("sell_px"), default=None) == sell_px

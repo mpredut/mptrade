@@ -609,10 +609,17 @@ def _gate_and_topic_bulk_seconds() -> tuple[int, int]:
     return _config_notification_int("NOTIFICATION_GATE_SECONDS", 180), topic_bulk
 
 
-def similar_alert_window_sec(alerts: list[Any], urgent: bool) -> int:
-    """Seconds during which ``pass_common_gate`` drops another alert of the same identity or number-masked title."""
-    gate_sec, topic_bulk_sec = _gate_and_topic_bulk_seconds()
-    return max(gate_sec, topic_bulk_sec, _dedup_seconds(alerts, urgent))
+def is_pure_trade_alert(title: Any, alerts: list[Any]) -> bool:
+    """True for a trade notification that is neither a guard nor an error/ops alert.
+
+    The gate never drops one as a repeat (``_dedup_seconds`` gives it no window and its similarity key keeps
+    the prices): two trades at different prices are two events, on the push channel and in an email alike.
+    """
+    return (
+        any(m in strip_owner_tags(str(title or "")).upper() for m in _TRADE_MARKERS)
+        and not _is_guard_alert(alerts)
+        and not _is_error_or_ops_alert(alerts)
+    )
 
 
 def pass_common_gate(
@@ -645,11 +652,7 @@ def pass_common_gate(
         "", "alert", "os alert", "trade alert", "price alert",
         "critical errors", "alerts (<n>)",
     )
-    is_pure_trade = (
-        any(m in strip_owner_tags(str(title or "")).upper() for m in _TRADE_MARKERS)
-        and not _is_guard_alert(alerts_list)
-        and not _is_error_or_ops_alert(alerts_list)
-    )
+    is_pure_trade = is_pure_trade_alert(title, alerts_list)
     first_line = next((ln.strip() for ln in str(body or "").splitlines() if ln.strip()), "")
     norm_body_head = _normalize_text_for_similarity(first_line)[:120]
     if is_pure_trade:
@@ -667,7 +670,7 @@ def pass_common_gate(
         sig_raw = f"{sig_raw}|esc={','.join(str(t) for t in esc_tiers)}"
     sim_key = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()
     gate_sec, topic_bulk_sec = _gate_and_topic_bulk_seconds()
-    sim_window = similar_alert_window_sec(alerts_list, urgent)
+    sim_window = max(gate_sec, topic_bulk_sec, _dedup_seconds(alerts_list, urgent))
 
     with _delivery_state_lock(path):
         state = _load_delivery_state(path, today)

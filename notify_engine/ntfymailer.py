@@ -39,8 +39,8 @@ from notify_engine.ntfyapi import (
 )
 from notify_engine.ntfypolicy import (
     _GATE_ACCEPTED_REASONS,
+    is_pure_trade_alert,
     pass_common_gate,
-    similar_alert_window_sec,
     sanitize_single_line,
 )
 
@@ -89,12 +89,16 @@ def _smtp_send(msg: MIMEText, cfg: dict) -> None:
 
 
 def _email_identity(subject: str, body: str) -> list[dict]:
+    """How the common gate sees an email.
+
+    A trade (a forced copy of a SELL on a tokenized pair, a manual BUY alert) keeps the rule trades have on the
+    push channel: batched with its neighbours, never dropped as a repeat. Every other email is an ops alert,
+    one per repeat window whatever numbers its subject carries (deploy notices, VPN and resource alerts).
+    """
+    trade = [{"type": "trade_email", "name": subject, "body": body, "source": "email"}]
+    if is_pure_trade_alert(subject, trade):
+        return trade
     return [{"type": "email", "name": subject, "body": body, "source": "mailer"}]
-
-
-def email_repeat_window_sec(subject: str) -> int:
-    """Seconds during which ``send_email`` drops a second email whose subject differs only in its numbers."""
-    return similar_alert_window_sec(_email_identity(sanitize_single_line(subject, "Alert"), ""), True)
 
 
 def send_email(subject: str, body: str, *, dedup: bool = True) -> bool:
