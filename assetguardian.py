@@ -25,7 +25,7 @@ from providers.order_ohlc_utils import (
 )
 from providers.ssot_bridge import invoke_resolve_accepted_order
 from providers.strategy_executor import SubmissionRefused
-from order_executor import build_producer_place_kwargs
+from order_executor import build_producer_place_kwargs, is_terminal_filter_refusal
 from order_lifecycle import (
     OrderPreemptionTransaction,
     has_preemptible_open_orders,
@@ -41,7 +41,7 @@ from providers.venue_fee_maintenance import (
     compute_near_market_limit_price,
 )
 from order_retry import get_accepted_order_owner_map, resolve_accepted_order
-from providers.quantity import check_order_filter_refusal, resolve_assets
+from providers.quantity import resolve_assets
 from state_io import read_json_dict
 from guard_hierarchy import GUARD_REGISTRY
 from intelligence.macro_sentiment_ssot import load_cached_sentiment_advisor_eval, sentiment_buy_regime
@@ -2127,19 +2127,27 @@ def _sell_campaign_tier(symbol, current_price, minimum_row, free_qty, provider,
     due_tier = _first_due_sell_tier(
         growth, completed, sell_mult, portfolio_growth_pct, vol_mult, active_tiers=active_tiers
     )
-    guard_scaled = _completed_tier_values(state, "guard_scaled_tiers")
-    if due_tier is not None and due_tier[0] in guard_scaled:
-        # After a fill, the rest of a tier the guards cut sells only at a full-size guard pass (same bypass as
-        # sell_asset); until then the tier is skipped and the higher tiers stay eligible.
-        due_filled = safe_nonneg_float(filled_by_tier.get(_tier_key(due_tier[0])), default=0.0)
-        rest_qty = (initial_qty or 0.0) * due_tier[1] - due_filled
-        if due_filled > 0.0 and rest_qty > 0.0:
-            guard_ok, _, guard_scale = _og.check_intelligence_guards(
+    # After a fill, the rest of a tier the guards cut sells only at a full-size guard pass (same bypass as
+    # sell_asset); until then such tiers are skipped and every other tier stays eligible.
+    waiting = {
+        thr for thr in _completed_tier_values(state, "guard_scaled_tiers")
+        if safe_nonneg_float(filled_by_tier.get(_tier_key(thr)), default=0.0) > 0.0
+    }
+    if due_tier is not None and due_tier[0] in waiting:
+        rest_qty = (initial_qty or 0.0) * due_tier[1] - safe_nonneg_float(
+            filled_by_tier.get(_tier_key(due_tier[0])), default=0.0
+        )
+        if rest_qty > 0.0:
+            guard_ok, guard_reason, guard_scale = _og.check_intelligence_guards(
                 provider, symbol, "SELL", current_price, qty=rest_qty, bypass_guards={"G_QLIMIT1"}
             )
             if not guard_ok or guard_scale < 1.0:
+                print(
+                    f"[{symbol}] SELL tier {due_tier[0]:g}% rest {rest_qty:.8f} waits for a full guard pass "
+                    f"({guard_reason})."
+                )
                 due_tier = _first_due_sell_tier(
-                    growth, completed | guard_scaled, sell_mult, portfolio_growth_pct, vol_mult,
+                    growth, completed | waiting, sell_mult, portfolio_growth_pct, vol_mult,
                     active_tiers=active_tiers,
                 )
     if due_tier is None:
@@ -2187,10 +2195,7 @@ def _sell_campaign_tier(symbol, current_price, minimum_row, free_qty, provider,
     )
     unfilled_tier_qty = max(0.0, tier_target_qty - already_filled)
     remaining_qty = min(free_qty, unfilled_tier_qty)
-    # A rest the venue would refuse (below its minimum order) is dust too, or it would hold the tier open forever.
-    if remaining_qty <= max(1e-12, tier_target_qty * 0.02) or (
-        already_filled > 0 and check_order_filter_refusal(provider, symbol, "SELL", current_price, remaining_qty)
-    ):
+    if remaining_qty <= max(1e-12, tier_target_qty * 0.02):
         _complete_campaign_tier(symbol, "sell", state, due_threshold)
         return None, _symbol_campaign(symbol, "sell"), growth
     return (due_threshold, due_allocation, remaining_qty), state, growth
@@ -2494,6 +2499,7 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
                 evaluation["pending_tier"] = _has_pending_campaign(_symbol_campaign(symbol, "sell"))
                 return True
             _finalize_preempt_submit_failure(sell_tx, symbol, "sell")
+            _complete_sell_tier_on_unplaceable_rest(symbol, threshold)
             return False
 
     existing_buy_campaign = _rearm_campaign_anchor(symbol, existing_buy_campaign, maximum_row, eval_now_ts)
@@ -2618,6 +2624,19 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
             return True
         _finalize_preempt_submit_failure(buy_tx, symbol, "buy")
         return False
+
+
+def _complete_sell_tier_on_unplaceable_rest(symbol: str, threshold: float) -> bool:
+    """Complete a partly sold SELL tier whose rest the venue filters can never accept (it is dust)."""
+    reason = _LAST_SUBMIT_OUTCOME.get("reason")
+    state = _symbol_campaign(symbol, "sell")
+    filled_by_tier = state.get("filled_qty_by_tier")
+    filled = filled_by_tier.get(_tier_key(threshold)) if isinstance(filled_by_tier, dict) else None
+    if not is_terminal_filter_refusal(reason) or safe_nonneg_float(filled, default=0.0) <= 0.0:
+        return False
+    print(f"[{symbol}] SELL tier {threshold:g}% rest cannot be placed ({reason}); tier complete.")
+    _complete_campaign_tier(symbol, "sell", state, threshold)
+    return True
 
 
 def _finalize_preempt_submit_failure(tx: OrderPreemptionTransaction, symbol: str, kind: str) -> None:

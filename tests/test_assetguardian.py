@@ -266,7 +266,6 @@ class AssetGuardianTest(unittest.TestCase):
         self.addCleanup(state_patch.stop)
         self.sell_provider = Mock()
         self.sell_provider.open_orders.return_value = []
-        self.sell_provider.order_filter_refusal.return_value = None  # the real hook: None, or the refusal text
         self._real_trend_defer_ready = ag._trend_defer_ready
         self._trend_patch = patch.object(
             ag, "_trend_defer_ready",
@@ -1305,12 +1304,22 @@ class AssetGuardianTest(unittest.TestCase):
                 guard.assert_not_called()
                 guard.return_value = (True, "ok", 1.0)
 
-            with self.subTest(msg="a rest under the venue minimum is dust and completes the tier"):
+            with self.subTest(msg="a cut tier that never filled is not held back by a waiting lower tier"):
+                guard.return_value = (True, "moderate_taker_buying_pressure", 0.5)
+                ag._save_symbol_campaign("TAOUSDC", "sell", _campaign(guard_scaled_tiers=[9.0, 12.0]))
+                self.assertEqual(_select(113.0), (12.0, 0.3, 3.0))
+                guard.return_value = (True, "ok", 1.0)
+
+            with self.subTest(msg="a rest the venue filters can never accept is dust and completes the tier"):
                 ag._save_symbol_campaign("TAOUSDC", "sell", _campaign(guard_scaled_tiers=[9.0]))
-                self.sell_provider.order_filter_refusal.return_value = "below_min_notional"
-                self.assertIsNone(_select(110.5))
+                for reason, tier, done in (
+                    ("profit_guard", 9.0, False),                # a refusal that can pass later keeps the tier open
+                    ("below_min_notional", 12.0, False),         # a tier with no fill is left to the normal retry
+                    ("place_order(HYPEUSDC) rejected: Order must have minimum value of 10 USDC.", 9.0, True),
+                ):
+                    with patch.dict(ag._LAST_SUBMIT_OUTCOME, {"state": "refused", "reason": reason}, clear=True):
+                        self.assertEqual(ag._complete_sell_tier_on_unplaceable_rest("TAOUSDC", tier), done)
                 self.assertEqual(_completed(), {9.0})
-                self.sell_provider.order_filter_refusal.return_value = None
 
             for scale, expected in ((0.5, [9.0]), (None, None)):
                 with self.subTest(msg="an accepted order marks its tier only when the guards cut it", scale=scale):
