@@ -126,12 +126,18 @@ SIGNAL_CONFIG = vsignal.VSignalConfig(
     windows_min=WINDOWS_MIN,
     max_gap_sec=PRICE_24_SYNC_INTERVAL_SEC + CHECK_INTERVAL_SECONDS,
     reversal_share=REVERSAL_SHARE,
+    trigger_lookback_sec=PRICE_24_SYNC_INTERVAL_SEC + CHECK_INTERVAL_SECONDS,
 )
 
 _STOP_EVENT = threading.Event()
 _LAST_SUBMIT_OUTCOME: dict = {}
 _LIFECYCLES: dict[tuple[str, float], object] = {}
 _OBSERVED_AT: dict[tuple, float] = {}
+
+
+def _last_valid_price(px) -> float:
+    arr = np.asarray(px, dtype=np.float64)
+    return arr[np.isfinite(arr) & (arr > 0.0)][-1].item()
 
 
 def evaluate_fall(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
@@ -143,10 +149,11 @@ def evaluate_fall(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
     leg = vsignal.detect_leg(ts_sec, px, now_ts, anchor_pct, SIGNAL_CONFIG, vsignal.FALL)
     if leg is None:
         return None
+    bid_base = min(leg["price"], _last_valid_price(px))
     return {
         "window_min": leg["window_min"],
         "fall_pct": leg["move_pct"],
-        "bid_price": leg["price"] * (1.0 - BID_DEPTH_RATIO * leg["move_pct"] / 100.0),
+        "bid_price": bid_base * (1.0 - BID_DEPTH_RATIO * leg["move_pct"] / 100.0),
         "exit_price": leg["price"] / (1.0 - leg["move_pct"] / 100.0),
         "validity_sec": BID_VALIDITY_WINDOWS * leg["window_min"] * 60.0,
     }
@@ -160,7 +167,7 @@ def evaluate_rise(ts_sec, px, now_ts: float, anchor_pct: float) -> dict | None:
     return {
         "window_min": leg["window_min"],
         "rise_pct": leg["move_pct"],
-        "price": leg["price"],
+        "price": _last_valid_price(px),
         "validity_sec": RISE_VALIDITY_SECONDS,
     }
 

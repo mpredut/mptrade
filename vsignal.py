@@ -32,6 +32,7 @@ class VSignalConfig:
     windows_min: tuple[float, ...]
     max_gap_sec: float
     reversal_share: float
+    trigger_lookback_sec: float = 0.0
 
 
 def window_trigger_pct(anchor_pct: float, window_min: float, anchor_window_min: float) -> float:
@@ -54,18 +55,40 @@ def _price_at(ts_arr, px_arr, when_ts: float, max_gap_sec: float):
 
 
 def detect_leg(ts_sec, px, now_ts: float, anchor_pct: float, cfg: VSignalConfig, kind: str) -> dict | None:
-    """Pure: the widest triggered window of a ``kind`` leg as ``{kind, window_min, move_pct, price}``."""
+    """Pure: the widest triggered window of a ``kind`` leg as ``{kind, window_min, move_pct, price}``.
+
+    When ``cfg.trigger_lookback_sec > 0``, every sample within that lookback of ``now_ts`` is checked so a
+    brief threshold crossing between polls is not missed, provided the last price has not already retraced
+    ``cfg.reversal_share`` of the move.
+    """
     ts_arr, px_arr = _clean_series(ts_sec, px)
     if not ts_arr.size or now_ts - ts_arr[-1] > cfg.max_gap_sec:
         return None
     last = px_arr[-1]
+    if cfg.trigger_lookback_sec > 0.0:
+        start = min(np.searchsorted(ts_arr, now_ts - cfg.trigger_lookback_sec, side="left").item(), len(ts_arr) - 1)
+        cand_ts, cand_px = ts_arr[start:], px_arr[start:]
+    else:
+        cand_ts, cand_px = np.array([now_ts], dtype=np.float64), px_arr[-1:]
     for window_min in sorted(cfg.windows_min, reverse=True):
-        ref = _price_at(ts_arr, px_arr, now_ts - window_min * 60.0, cfg.max_gap_sec)
-        if ref is None:
+        target = cand_ts - window_min * 60.0
+        ref_idx = np.searchsorted(ts_arr, target, side="right") - 1
+        valid = (ref_idx >= 0) & ((target - ts_arr[np.maximum(ref_idx, 0)]) <= cfg.max_gap_sec)
+        if not np.any(valid):
             continue
-        move_pct = _LEG_SIGN[kind] * (last / ref - 1.0) * 100.0
-        if move_pct >= window_trigger_pct(anchor_pct, window_min, cfg.anchor_window_min):
-            return {"kind": kind, "window_min": window_min, "move_pct": move_pct, "price": last}
+        ref_px, c_px = px_arr[ref_idx[valid]], cand_px[valid]
+        moves = _LEG_SIGN[kind] * (c_px / ref_px - 1.0) * 100.0
+        best = np.argmax(moves)
+        if moves[best] < window_trigger_pct(anchor_pct, window_min, cfg.anchor_window_min):
+            continue
+        if (last - c_px[best]) / (ref_px[best] - c_px[best]) >= cfg.reversal_share:
+            continue
+        return {
+            "kind": kind,
+            "window_min": window_min,
+            "move_pct": moves[best].item(),
+            "price": c_px[best].item(),
+        }
     return None
 
 
