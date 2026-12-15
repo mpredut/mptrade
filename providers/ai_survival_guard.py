@@ -1049,6 +1049,7 @@ def evaluate_ai_hold_bias_sell_guard(
     daily range (``adr_pct``) over the cost. A sale under the cost is a loss exit and is not this rule's. The
     floor is lifted in an explosive fall, the price more than ``fall_adr_mult`` x ``adr_pct`` under
     ``recent_high_px``. An unknown cost or range allows the sale: an exit is never trapped on missing data.
+    ``metrics["hold_bias_pass_px"]`` is the price that clears the floor.
     """
     px = safe_pos_float(price, default=None)
     cost = safe_pos_float(cost_px, default=None)
@@ -1057,10 +1058,12 @@ def evaluate_ai_hold_bias_sell_guard(
         return True, "", {}
     profit_pct = (px - cost) / cost * 100.0
     floor_pct = profit_adr_mult * adr
+    pass_px = cost * (1.0 + floor_pct / 100.0)
     metrics: dict[str, Any] = {
         "hold_bias_cost_px": round(cost, 6),
         "hold_bias_profit_pct": round(profit_pct, 3),
         "hold_bias_floor_pct": round(floor_pct, 3),
+        "hold_bias_pass_px": pass_px,
     }
     if profit_pct < 0.0 or profit_pct >= floor_pct:
         return True, "", metrics
@@ -1071,8 +1074,7 @@ def evaluate_ai_hold_bias_sell_guard(
     return (
         False,
         f"ai_hold_bias_sell({symbol}@{venue}: {fmt_signed(profit_pct, 2)}% over the cost {cost:g} is under "
-        f"{profit_adr_mult:g} x ADR7 {adr:.2f}% = {floor_pct:.2f}%; passes at "
-        f"{_passing_line(cost * (1.0 + floor_pct / 100.0), 'SELL')})",
+        f"{profit_adr_mult:g} x ADR7 {adr:.2f}% = {floor_pct:.2f}%; passes at {_passing_line(pass_px, 'SELL')})",
         metrics,
     )
 

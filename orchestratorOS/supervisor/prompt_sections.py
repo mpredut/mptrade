@@ -8,7 +8,7 @@ Intentional prompt compression & cycle-boundary invariants (BY DESIGN -- DO NOT 
 - Section numbering (`### 1.` -> `### 3.`): Sections `2/2B/2C` (SRE/logs/VPN) are emitted only for `can_self_heal` topics and omitted on trading topics.
 - `bottom_6h(...)` (Section 3): Conditional pattern detector emitted only when an active 6h bottom structure forms (`pos_6h <= 70%` with meaningful drawdown).
 - `open_lifo_lots` (Section 3C): Capped to the latest 4 lots (`<=14d`) for top-of-stack LIFO harvesting and omitted when `len(open_lots) <= 1` (already covered by `avg_cost`/`last_buy_px`).
-- `sell_lots` (Section 3C): Where the lot rule judges a SELL (`AutonomousIntentGateway.attach_sell_lots`) the position line shows the profit gate's own lot book and leaves out `open_lifo_lots`, `profitable_lifo_usd`, `older_core_qty` and `lifo_avg`: the AI must not plan on a cost the gate does not use.
+- `sell_lots` (Section 3C): Where the lot rule judges a SELL (`AutonomousIntentGateway.attach_sell_lots`) the position line shows the profit gate's own lot book and leaves out `open_lifo_lots`, `profitable_lifo_usd`, `older_core_qty` and `lifo_avg`: the AI must not plan on a cost the gate does not use. On a hold-bias symbol `sellable_usd` and `next_pass_px` also answer to the by=AI hold-bias floor, and the price it sets is marked `(hold_bias floor)`.
 - `last_cycle_execution_status` (Section 3C): Emitted when recent (`<=60m`) executions/fills/rejections or newly resting (`<=30m`) orders exist; omitted when idle or when all `OPEN_RESTING`/`PARTIALLY_FILLED` orders are `>30m` old and already displayed in `open_limit_orders`.
 - `equity_bellwethers` on `scope="crypto"` (Section 2 & Section 3C): Omitted on `scope="crypto"` (broad US macro risk is already covered by `SPY/QQQ/VIX/DXY/US10Y` in `Macro Benchmarks`, and `SPCX_US_EQ` context is carried in `kraken_xstocks`); full equity bellwethers remain on `scope="equities"` and `scope="all"`.
 - `hyperliquid_readonly` (Section 1): Omitted when the same venue already appears in `tradable_positions` to avoid duplicating equity/cash/qty.
@@ -2320,6 +2320,8 @@ def _format_tradable_position_line(
         t_extra += f", sell_lots=[{', '.join(lot_parts)}]"
         if (next_px := sell_lots["next_pass_px"]) is not None:  # A lot is held back: say how much is not.
             t_extra += f", sellable_usd=${sell_lots['sellable_usd']:.2f}, next_pass_px={_fmt_plain_float(next_px)}"
+            if sell_lots["hold_bias"]:  # The hold-bias floor of a by=AI sale, not the profit margin, sets it.
+                t_extra += " (hold_bias floor)"
     elif shown_lots := pv["shown_lifo_lots"]:
         lot_parts = [
             f"{_fmt_plain_float(l_q, compact=True)}@{_fmt_plain_float(l_px)}"

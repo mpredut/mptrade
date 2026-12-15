@@ -702,11 +702,15 @@ class AutonomousIntentGateway:
         shows the AI the book the profit gate uses instead of a lot view of its own (read-only; the snapshot rows
         are annotated).
 
-        ``sell_lots`` = ``{"lots": [[qty, price], ...], "sellable_usd": usd, "next_pass_px": px}``: the open buys,
-        cheapest first (``Instrument.open_lots``), what the lots in profit at the row's price are worth there, and
-        the price from which the next lot sells (None when every lot already does). Only where the lot rule
-        applies (``_is_sell_lot_scope``); a position whose book is empty (nothing held, or only buys older than
-        the window, which the gate does not judge) or cannot be read keeps its row as it is.
+        ``sell_lots`` = ``{"lots": [[qty, price], ...], "sellable_usd": usd, "next_pass_px": px, "hold_bias":
+        bool}``: the open buys, cheapest first (``Instrument.open_lots``), what the lots a by=AI SELL may close at
+        the row's price are worth there, the price from which the next lot sells (None when every lot already
+        does) and whether the hold bias, not the profit margin, sets that price. On a hold-bias symbol each lot
+        is also judged by ``evaluate_ai_hold_bias_sell_guard``, with the cost the gateway judges a sale that
+        reaches it by (the lot itself inside the two-lane scope, the position's cost basis elsewhere): the row
+        never calls sellable what the gateway then refuses. Only where the lot rule applies
+        (``_is_sell_lot_scope``); a position whose book is empty (nothing held, or only buys older than the
+        window, which the gate does not judge) or cannot be read keeps its row as it is.
         """
         summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
         rows = [pos for pos in summary.get("tradable_positions") or () if isinstance(pos, dict)]
@@ -725,15 +729,30 @@ class AutonomousIntentGateway:
             if not lots:
                 continue
             pass_mult = 1.0 + get_margin_cfg(venue) / 100.0
-            held = [lot for lot in lots if lot[1] * pass_mult > px]  # Lots are sorted, so these are the dearer ones.
-            next_px = held[0][1] * pass_mult if held else None
+            lane = self._is_guard_lane_scope(symbol, venue)
+            hold_rec = basis = None
+            if clean_symbol_key(symbol) in self.hold_bias_symbols:
+                hold_rec = self._load_long_horizon_record(symbol) or {}
+                basis = None if lane else self._resolve_hold_bias_cost_px(inst, venue, symbol, px, resolve_now_ts())
+            # Per lot: the price, from the row's up, at which a by=AI SELL closes it, and whether the hold bias sets it.
+            lot_pass = []
+            for lot in lots:
+                lot_px, floor_set = max(px, lot[1] * pass_mult), False
+                if hold_rec is not None:
+                    hb_ok, _, hb = self._hold_bias_verdict(symbol, venue, lot_px, lot[1] if lane else basis, hold_rec)
+                    if not hb_ok:
+                        lot_px, floor_set = hb["hold_bias_pass_px"], True
+                lot_pass.append((lot_px, floor_set))
+            next_px, by_hold_bias = min((lp for lp in lot_pass if lp[0] > px), default=(None, False))
             if next_px is not None:  # Six significant digits, rounded up: a SELL priced on the line must pass.
                 digits = 5 - math.floor(math.log10(next_px))
                 next_px = round(math.ceil(next_px * 10.0**digits) / 10.0**digits, digits)
             pos["sell_lots"] = {
-                "lots": [[round(lot[0], 8), lot[1]] for lot in lots],
-                "sellable_usd": round((sum(lot[0] for lot in lots) - sum(lot[0] for lot in held)) * px, 2),
+                # Rounded for the line: a venue's average fill price comes as 59.79600000000001.
+                "lots": [[round(lot[0], 8), round(lot[1], 8)] for lot in lots],
+                "sellable_usd": round(sum(lot[0] for lot, lp in zip(lots, lot_pass) if lp[0] <= px) * px, 2),
                 "next_pass_px": next_px,
+                "hold_bias": by_hold_bias,
             }
 
     def _resolve_live_spot_px(self, inst: Any, price: float, is_limit: bool) -> float:
@@ -1269,6 +1288,22 @@ class AutonomousIntentGateway:
         except Exception as cost_err:
             logger.warning("[LLM TRADER] Hold-bias cost unavailable on %s: %s", symbol, cost_err)
             return None
+
+    def _hold_bias_verdict(
+        self, symbol: str, venue: str, price: float, cost_px: Optional[float], lh_rec: Mapping[str, Any]
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        """``evaluate_ai_hold_bias_sell_guard`` for a by=AI SELL of ``symbol`` at ``price`` against ``cost_px``,
+        with the daily range of its long-horizon record ``lh_rec``."""
+        return evaluate_ai_hold_bias_sell_guard(
+            symbol=symbol,
+            venue=venue,
+            price=price,
+            cost_px=cost_px,
+            adr_pct=lh_rec.get("adr_7d_pct"),
+            recent_high_px=lh_rec.get("high_2d"),
+            profit_adr_mult=self.hold_bias_profit_adr_mult,
+            fall_adr_mult=self.hold_bias_fall_adr_mult,
+        )
 
     def _resolve_symbol_52w_bounds_and_cost(
         self, venue: str, symbol: str
@@ -1837,16 +1872,12 @@ class AutonomousIntentGateway:
         live_spot_px = self._resolve_live_spot_px(inst, price, is_limit)
 
         if decision == "SELL" and clean_symbol_key(symbol) in self.hold_bias_symbols:
-            lh_rec = self._load_long_horizon_record(symbol) or {}
-            hb_allowed, hb_reason, hb_metrics = evaluate_ai_hold_bias_sell_guard(
-                symbol=symbol,
-                venue=venue,
-                price=max(price, live_spot_px),  # What the sale would execute at, as the lanes judge it.
-                cost_px=self._resolve_hold_bias_cost_px(inst, venue, symbol, price, now_ts, effective_usd),
-                adr_pct=lh_rec.get("adr_7d_pct"),
-                recent_high_px=lh_rec.get("high_2d"),
-                profit_adr_mult=self.hold_bias_profit_adr_mult,
-                fall_adr_mult=self.hold_bias_fall_adr_mult,
+            hb_allowed, hb_reason, hb_metrics = self._hold_bias_verdict(
+                symbol,
+                venue,
+                max(price, live_spot_px),  # What the sale would execute at, as the lanes judge it.
+                self._resolve_hold_bias_cost_px(inst, venue, symbol, price, now_ts, effective_usd),
+                self._load_long_horizon_record(symbol) or {},
             )
             if not hb_allowed:
                 return _block(hb_reason, hb_metrics)

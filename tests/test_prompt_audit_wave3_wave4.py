@@ -702,6 +702,7 @@ def test_sell_lots_reach_the_crypto_prompt_from_the_gate_lot_book():
     gw = AutonomousIntentGateway.__new__(AutonomousIntentGateway)
     gw.guard_override_min_confidence = 0.92
     gw.workspace_dir = "."
+    gw.hold_bias_symbols = frozenset()
     gw.load_tradable_instruments = lambda **kw: insts if kw == {"asset_scope": "crypto"} else {}
     lifo = [{"lot_id": "L1", "qty": 2.0, "entry_px": 160.0}, {"lot_id": "L2", "qty": 1.0, "entry_px": 148.8}]
     rows = [
@@ -721,7 +722,9 @@ def test_sell_lots_reach_the_crypto_prompt_from_the_gate_lot_book():
         gw.attach_sell_lots(summary, asset_scope="crypto")
         gw.attach_sell_lots(None)  # no snapshot: nothing to annotate
     # TAO at 155.15: the 147.3 lot is 1.15% in profit, the 153.9 one sells from 153.9 * 1.0115, rounded up
-    assert rows[0]["sell_lots"] == {"lots": [[0.6344, 147.3], [2.3656, 153.9]], "sellable_usd": 98.43, "next_pass_px": 155.67}
+    assert rows[0]["sell_lots"] == {
+        "lots": [[0.6344, 147.3], [2.3656, 153.9]], "sellable_usd": 98.43, "next_pass_px": 155.67, "hold_bias": False,
+    }
     # ARB at 0.1012: every lot but the dearest is in profit (0.1 * 1.0115 = 0.10115)
     assert rows[1]["sell_lots"]["sellable_usd"] == pytest.approx(2250.0 * 0.1012, abs=0.01)
     assert rows[1]["sell_lots"]["next_pass_px"] == 0.105298  # 0.1041 * 1.0115 = 0.10529715, rounded up
@@ -757,3 +760,70 @@ def test_sell_lots_reach_the_crypto_prompt_from_the_gate_lot_book():
         SimpleNamespace(portfolio_summary={"tradable_positions": [rows[3]]}, **base), logs, topic_spec("auto_cryptotrade_executor")
     )
     assert legend not in bare
+
+
+def test_sell_lots_of_a_hold_bias_symbol_show_what_the_hold_bias_lets_through():
+    """On a hold-bias symbol the line never calls sellable a lot whose by=AI sale the gateway then refuses."""
+    from orchestratorOS.supervisor.prompt_sections import _format_tradable_position_line
+    from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
+
+    class _Inst:
+        def __init__(self, lots):
+            self._lots = lots
+
+        def open_lots(self, side):
+            assert side == "SELL"
+            return self._lots
+
+    insts = {
+        # A venue's average fill price comes with float noise; the line shows it rounded.
+        "HYPEUSDC": _Inst([[7.0, 59.116, "assetguardian", {}], [3.0, 61.370000000000005, "manual", {}]]),
+        "SPCX_US_EQ": _Inst([[1.0, 130.0, "manual", {}], [0.64, 156.47, "manual", {}]]),
+    }
+    ranges = {"HYPEUSDC": {"adr_7d_pct": 9.0, "high_2d": 64.0}, "SPCX_US_EQ": {"adr_7d_pct": 4.67, "high_2d": 149.0}}
+    gw = AutonomousIntentGateway.__new__(AutonomousIntentGateway)
+    gw.guard_override_min_confidence = 0.92
+    gw.workspace_dir = "."
+    gw.hold_bias_symbols = frozenset({"HYPEUSDC", "SPCXUSEQ"})
+    gw.hold_bias_profit_adr_mult, gw.hold_bias_fall_adr_mult = 0.75, 1.0
+    gw.load_tradable_instruments = lambda **kw: insts
+    gw.resolve_instrument = lambda symbol, venue, insts_map: insts_map[symbol]
+    gw._load_long_horizon_record = lambda symbol: ranges.get(symbol)
+    gw._resolve_tokenized_equity_cost_basis = lambda venue, symbol, now_ts=None: 139.549  # the share's cost basis
+    hype = {"venue": "binance", "symbol": "HYPEUSDC", "base": "HYPE", "quote": "USDC", "free_base": 10.0, "price": 60.9}
+    spcx = {"venue": "t212", "symbol": "SPCX_US_EQ", "free_base": 1.64, "price": 142.85}
+    summary = {"tradable_positions": [hype, spcx]}
+
+    def _attach(hype_px, spcx_px):
+        hype["price"], spcx["price"] = hype_px, spcx_px
+        with patch("orchestratorTrade.autonomous_intent_gateway.get_margin_cfg", return_value=1.15), patch(
+            "orchestratorTrade.autonomous_intent_gateway.get_profit_guard_mode_cfg", return_value="lots"
+        ):
+            gw.attach_sell_lots(summary)
+        return hype["sell_lots"], spcx["sell_lots"]
+
+    # HYPE at 60.9: the 59.116 lot is 3% in profit, over the 1.15% margin, yet under the floor of 0.75 x 9% = 6.75%
+    # over the lot a sale of it answers to; nothing is sellable and the sale passes from 59.116 * 1.0675, rounded up.
+    # The share at 142.85 is 2.4% over its cost basis of 139.549, under 0.75 x 4.67% = 3.5%: it passes from 144.437.
+    hype_lots, spcx_lots = _attach(60.9, 142.85)
+    assert hype_lots == {"lots": [[7.0, 59.116], [3.0, 61.37]], "sellable_usd": 0.0, "next_pass_px": 63.1064, "hold_bias": True}
+    assert "sell_lots=[7@59.116, 3@61.37], sellable_usd=$0.00, next_pass_px=63.1064 (hold_bias floor)" in _format_tradable_position_line(hype)
+    assert (spcx_lots["sellable_usd"], spcx_lots["next_pass_px"], spcx_lots["hold_bias"]) == (0.0, 144.437, True)
+    assert "next_pass_px=144.437 (hold_bias floor)" in _format_tradable_position_line(spcx)
+    # The gateway refuses a by=AI SELL at those prices with the same line.
+    assert "passes at >=63.1064)" in gw._hold_bias_verdict("HYPEUSDC", "binance", 60.9, 59.116, ranges["HYPEUSDC"])[1]
+
+    # HYPE at 63.2 clears the floor of the cheap lot; the dearer one sells from 61.37 * 1.0675.
+    # The share at 139.0 is under its cost basis, a loss exit the hold bias leaves alone: the lot rule alone decides.
+    hype_lots, spcx_lots = _attach(63.2, 139.0)
+    assert (hype_lots["sellable_usd"], hype_lots["next_pass_px"], hype_lots["hold_bias"]) == (442.4, 65.5125, True)
+    assert (spcx_lots["sellable_usd"], spcx_lots["next_pass_px"], spcx_lots["hold_bias"]) == (139.0, 158.27, False)
+    assert "next_pass_px=158.27" in _format_tradable_position_line(spcx) and "hold_bias" not in _format_tradable_position_line(spcx)
+
+    # An explosive fall (more than one daily range under the two-day high) lifts the floor: the margin decides again.
+    ranges["HYPEUSDC"]["high_2d"] = 70.0
+    hype_lots, _ = _attach(60.9, 142.85)
+    assert (hype_lots["sellable_usd"], hype_lots["next_pass_px"], hype_lots["hold_bias"]) == (426.3, 62.0758, False)
+    # An unknown daily range holds nothing back either, as in the gateway.
+    del ranges["HYPEUSDC"]
+    assert _attach(60.9, 142.85)[0] == hype_lots

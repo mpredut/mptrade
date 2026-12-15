@@ -7209,7 +7209,10 @@ def test_hold_bias_asks_a_profit_sale_for_a_share_of_the_daily_range_and_leaves_
     assert not ok
     assert rsn.startswith("ai_hold_bias_sell(HYPEUSDC@hyperliquid: +3.33% over the cost 60 is under 0.75 x ADR7 11.00% = 8.25%; ")
     assert "passes at >=64.95" in rsn
-    assert metrics == {"hold_bias_cost_px": 60.0, "hold_bias_profit_pct": 3.333, "hold_bias_floor_pct": 8.25}
+    assert metrics == {
+        "hold_bias_cost_px": 60.0, "hold_bias_profit_pct": 3.333, "hold_bias_floor_pct": 8.25,
+        "hold_bias_pass_px": pytest.approx(64.95),
+    }
     assert evaluate_ai_hold_bias_sell_guard(price=65.0, **base)[0]  # Over the floor
     assert not evaluate_ai_hold_bias_sell_guard(price=60.0, **base)[0]  # At the cost: still a profit sale under it
     assert evaluate_ai_hold_bias_sell_guard(price=59.9, **base)[0]  # Under the cost: a loss exit, not this rule's
