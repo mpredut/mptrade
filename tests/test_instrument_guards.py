@@ -2590,6 +2590,44 @@ def test_category_token_revocation_on_sell_g_prof_and_buy_iter5_s1(monkeypatch):
     assert GUARD_REGISTRY["G_QLIMIT1"].is_bypassed(buy_byp) is False
     assert GUARD_REGISTRY["G_QLIMIT2"].is_bypassed(buy_byp) is True
 
+def test_place_judges_a_sell_of_a_hold_bias_symbol_by_the_sellers_floor(monkeypatch):
+    """Instrument.place hands the profit gate the sellers' floor for a SELL of a hold-bias symbol: half its daily
+    range instead of the venue margin. A BUY, another symbol and a caller's own margin are not touched."""
+    provider = _make_mock_binance_provider()
+    seen = []
+
+    def fake_profit_guard(prov, sym, side, px, margin, window_ref=None, regime_context=None, qty=None, **kw):
+        seen.append((sym, side, margin))
+        return False
+
+    set_profit_gate(monkeypatch, fake_profit_guard)
+    monkeypatch.setattr(order_guard, "daily_limit_guard", lambda *a, **k: (True, None))
+    monkeypatch.setattr(order_guard, "load_long_horizon_record", lambda symbol, path=None: {"adr_7d_pct": 6.2, "high_2d": 110.0})
+    mock_api = MagicMock()
+    mock_api.provider_by_name.return_value = provider
+    hype = Instrument("test_hype", "HYPEUSDC", "binance", api=mock_api)
+    btc = Instrument("test_btc", "BTCUSDC", "binance", api=mock_api)
+    venue_margin = order_guard.get_margin_cfg("binance")
+    opts = dict(wait_for_trend=False, caller_owns_retry=True)
+
+    hype.place("SELL", 105.0, 1.0, **opts)
+    assert seen[-1] == ("HYPEUSDC", "SELL", pytest.approx(0.5 * 6.2))
+    hype.place("BUY", 105.0, 1.0, **opts)
+    assert seen[-1] == ("HYPEUSDC", "BUY", pytest.approx(venue_margin))
+    # More than one daily range under the two-day high (110 x (1 - 6.2%) = 103.18): the floor is lifted
+    hype.place("SELL", 103.0, 1.0, **opts)
+    assert seen[-1] == ("HYPEUSDC", "SELL", pytest.approx(venue_margin))
+    # A margin the caller sets itself (the retry worker's salvage stage) is kept
+    hype.place("SELL", 105.0, 1.0, profit_margin=0.15, **opts)
+    assert seen[-1] == ("HYPEUSDC", "SELL", pytest.approx(0.15))
+    btc.place("SELL", 105.0, 1.0, **opts)
+    assert seen[-1] == ("BTCUSDC", "SELL", pytest.approx(venue_margin))
+    assert len(seen) == 5
+    # The read-only probes answer by the same floor
+    assert hype._profit_margin_pct("SELL", 105.0) == pytest.approx(3.1)
+    assert hype._profit_margin_pct("BUY", 105.0) == pytest.approx(venue_margin)
+
+
 def test_gt_m_medium_trend_action_scale_idempotency_when_applied_scale_is_already_iter10_s1(monkeypatch):
     """[ITER10 #1] GT_M medium_trend_action='scale' idempotency when applied_scale=0.5 is already present on retry."""
     # 1. GT_M medium_trend_action='scale' idempotency when applied_scale=0.5 is already present on retry

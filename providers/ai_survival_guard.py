@@ -1032,6 +1032,16 @@ def _passing_line(pass_px: float, side: str) -> str:
     return f"<={math.floor(pass_px / step) * step:.6g}" if side == "BUY" else f">={math.ceil(pass_px / step) * step:.6g}"
 
 
+def is_hold_bias_explosive_fall(price: Any, adr_pct: Any, recent_high_px: Any, fall_adr_mult: float) -> bool:
+    """True while ``price`` is more than ``fall_adr_mult`` x ``adr_pct`` under ``recent_high_px``: the fall that
+    lifts the hold-bias floors, the by=AI one below and the sellers' margin (``order_guard.sell_margin_cfg``).
+    False when any of the three is unknown."""
+    px, adr, high = (safe_pos_float(v, default=None) for v in (price, adr_pct, recent_high_px))
+    if px is None or adr is None or high is None:
+        return False
+    return px <= high * (1.0 - fall_adr_mult * adr / 100.0)
+
+
 def evaluate_ai_hold_bias_sell_guard(
     *,
     symbol: str,
@@ -1067,8 +1077,7 @@ def evaluate_ai_hold_bias_sell_guard(
     }
     if profit_pct < 0.0 or profit_pct >= floor_pct:
         return True, "", metrics
-    high = safe_pos_float(recent_high_px, default=None)
-    if high is not None and px <= high * (1.0 - fall_adr_mult * adr / 100.0):
+    if is_hold_bias_explosive_fall(px, adr, recent_high_px, fall_adr_mult):
         metrics["hold_bias_explosive_fall"] = True
         return True, "", metrics
     return (

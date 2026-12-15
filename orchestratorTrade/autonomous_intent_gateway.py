@@ -753,12 +753,13 @@ class AutonomousIntentGateway:
         """What a by=AI SELL at ``px`` may close of ``lots`` (``Instrument.open_lots``): ``(that quantity, the
         price from which the next lot sells or None, whether the hold bias sets that price)``.
 
-        The lot rule asks the venue margin over the lot. On a hold-bias symbol ``evaluate_ai_hold_bias_sell_guard``
-        judges the sale as well, with the cost the gateway judges a sale that reaches the lot by: the lot itself
-        inside the two-lane scope, the position's cost basis elsewhere. The position row and the cut of an
-        oversized SELL both read this, so the prompt and the gateway cannot disagree.
+        The lot rule asks the gate's SELL margin over the lot (``order_guard.sell_margin_cfg``: the venue margin,
+        on a hold-bias symbol the sellers' floor). On such a symbol ``evaluate_ai_hold_bias_sell_guard`` judges
+        the sale as well, with the cost the gateway judges a sale that reaches the lot by: the lot itself inside
+        the two-lane scope, the position's cost basis elsewhere. The position row and the cut of an oversized
+        SELL both read this, so the prompt and the gateway cannot disagree.
         """
-        pass_mult = 1.0 + sell_margin_cfg(venue, symbol, px) / 100.0  # The gate's line, the sellers' floor included.
+        venue_margin = get_margin_cfg(venue)
         lane = self._is_guard_lane_scope(symbol, venue)
         hold_rec = basis = None
         if clean_symbol_key(symbol) in self.hold_bias_symbols:
@@ -766,7 +767,10 @@ class AutonomousIntentGateway:
             basis = None if lane else self._resolve_hold_bias_cost_px(inst, venue, symbol, px, resolve_now_ts())
         lot_pass = []  # Per lot: the price, from ``px`` up, at which the SELL closes it; True when the hold bias sets it.
         for lot in lots:
-            lot_px, floor_set = max(px, lot[1] * pass_mult), False
+            # The gate's margin at the price the lot would sell at: the sellers' floor of a hold-bias symbol
+            # (order_guard.sell_margin_cfg) is lifted in an explosive fall, so it is read there, not at ``px``.
+            margin = sell_margin_cfg(venue, symbol, max(px, lot[1] * (1.0 + venue_margin / 100.0)))
+            lot_px, floor_set = max(px, lot[1] * (1.0 + margin / 100.0)), margin > venue_margin
             if hold_rec is not None:
                 hb_ok, _, hb = self._hold_bias_verdict(symbol, venue, lot_px, lot[1] if lane else basis, hold_rec)
                 if not hb_ok:

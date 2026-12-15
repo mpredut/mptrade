@@ -94,6 +94,7 @@ import llm_order_guard as _llm_order_guard
 from market_regime import MarketRegimeService, MarketRegimeDecision, MarketRegimeContext
 import providers.market_api as _market_api_mod
 import providers.order_id_context as _order_id_ctx
+from providers.ai_survival_guard import is_hold_bias_explosive_fall
 from providers.ohlc_utils import ProviderError
 from providers.order_ohlc_utils import extract_remaining_qty
 from providers.strategy_executor import SubmissionRefused
@@ -377,11 +378,9 @@ def sell_margin_cfg(provider_name, symbol: str, price: float) -> float:
     if clean_symbol_key(symbol) not in held:
         return margin
     rec = load_long_horizon_record(symbol) or {}
-    adr, high, px = (safe_pos_float(v, default=None) for v in (rec.get("adr_7d_pct"), rec.get("high_2d"), price))
-    if adr is None:
-        return margin
+    adr = safe_pos_float(rec.get("adr_7d_pct"), default=None)
     fall_mult = require_nonneg_float(conf["autonomous_trading_hold_bias_fall_adr_mult"], name="hold_bias_fall_adr_mult")
-    if high is not None and px is not None and px <= high * (1.0 - fall_mult * adr / 100.0):
+    if adr is None or is_hold_bias_explosive_fall(price, adr, rec.get("high_2d"), fall_mult):
         return margin
     adr_mult = require_nonneg_float(conf["hold_bias_seller_profit_adr_mult"], name="hold_bias_seller_profit_adr_mult")
     return max(margin, adr_mult * adr)

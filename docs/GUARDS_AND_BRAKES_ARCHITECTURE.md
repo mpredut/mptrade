@@ -333,8 +333,11 @@ is pure; the gateway calls it before the lanes for every venue.
 - The refusal names the price at which the sale passes, rounded up, as the lanes do. Bots keep their own exits.
 - **Every other seller** (bots, the operator's API orders) has a lower floor on the same symbols since 15 Dec
   2026: `order_guard.sell_margin_cfg` raises the SELL profit margin to `hold_bias_seller_profit_adr_mult` (0.5) x
-  `adr_7d_pct`, with the same explosive-fall and unknown-range rules; a BUY keeps the venue margin. It is the
-  owner's preference; the study of that day found no profit gain in it.
+  `adr_7d_pct`, with the same explosive-fall test (`is_hold_bias_explosive_fall`) and unknown-range rule; a BUY
+  keeps the venue margin. `Instrument.place`, the gate probes, monitororder's reprice check and the prompt row
+  read it; a margin the caller passes itself (the retry worker's salvage stage, 0.15%) and an exit that bypasses
+  the profit gate (VExecutor's and rtrade's own lots) are not raised. It is the owner's preference; the study
+  of that day found no profit gain in it.
 - **An order larger than the lots that clear the floor** is cut to them, as the lot rule cuts
   (`_hold_bias_keep_usd`; the intent records `hold_bias_clamped`), and is refused only when less than the minimum
   notional is left or the lots cannot be read. Until 15 Dec 2026 it was refused whole, because it answered to

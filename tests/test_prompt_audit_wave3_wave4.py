@@ -717,8 +717,8 @@ def test_sell_lots_reach_the_crypto_prompt_from_the_gate_lot_book():
     ]
     summary = {"tradable_positions": rows}
     with patch("orchestratorTrade.autonomous_intent_gateway.get_margin_cfg", return_value=1.15), patch(
-        "orchestratorTrade.autonomous_intent_gateway.get_profit_guard_mode_cfg", return_value="lots"
-    ):
+        "orchestratorTrade.autonomous_intent_gateway.sell_margin_cfg", return_value=1.15
+    ), patch("orchestratorTrade.autonomous_intent_gateway.get_profit_guard_mode_cfg", return_value="lots"):
         gw.attach_sell_lots(summary, asset_scope="crypto")
         gw.attach_sell_lots(None)  # no snapshot: nothing to annotate
     # TAO at 155.15: the 147.3 lot is 1.15% in profit, the 153.9 one sells from 153.9 * 1.0115, rounded up
@@ -738,8 +738,8 @@ def test_sell_lots_reach_the_crypto_prompt_from_the_gate_lot_book():
     # Every lot in profit: nothing is held back, so no amount and no next price
     rows[0]["price"] = 160.0
     with patch("orchestratorTrade.autonomous_intent_gateway.get_margin_cfg", return_value=1.15), patch(
-        "orchestratorTrade.autonomous_intent_gateway.get_profit_guard_mode_cfg", return_value="lots"
-    ):
+        "orchestratorTrade.autonomous_intent_gateway.sell_margin_cfg", return_value=1.15
+    ), patch("orchestratorTrade.autonomous_intent_gateway.get_profit_guard_mode_cfg", return_value="lots"):
         gw.attach_sell_lots(summary, asset_scope="crypto")
     assert rows[0]["sell_lots"]["next_pass_px"] is None
     all_line = _format_tradable_position_line(rows[0])
@@ -794,11 +794,14 @@ def test_sell_lots_of_a_hold_bias_symbol_show_what_the_hold_bias_lets_through():
     spcx = {"venue": "t212", "symbol": "SPCX_US_EQ", "free_base": 1.64, "price": 142.85}
     summary = {"tradable_positions": [hype, spcx]}
 
+    sellers_floor = {}  # symbol -> the gate's SELL margin where the sellers' floor raises it over the venue's 1.15%
+
     def _attach(hype_px, spcx_px):
         hype["price"], spcx["price"] = hype_px, spcx_px
         with patch("orchestratorTrade.autonomous_intent_gateway.get_margin_cfg", return_value=1.15), patch(
-            "orchestratorTrade.autonomous_intent_gateway.get_profit_guard_mode_cfg", return_value="lots"
-        ):
+            "orchestratorTrade.autonomous_intent_gateway.sell_margin_cfg",
+            side_effect=lambda venue, symbol, price: sellers_floor.get(symbol, 1.15),
+        ), patch("orchestratorTrade.autonomous_intent_gateway.get_profit_guard_mode_cfg", return_value="lots"):
             gw.attach_sell_lots(summary)
         return hype["sell_lots"], spcx["sell_lots"]
 
@@ -827,3 +830,10 @@ def test_sell_lots_of_a_hold_bias_symbol_show_what_the_hold_bias_lets_through():
     # An unknown daily range holds nothing back either, as in the gateway.
     del ranges["HYPEUSDC"]
     assert _attach(60.9, 142.85)[0] == hype_lots
+
+    # The sellers' floor of the profit gate itself (order_guard.sell_margin_cfg, 2.7% here) is on the row too: the
+    # share at 147 clears the by=AI floor over its cost basis, the 130 lot sells, the dearer one from 156.47 * 1.027.
+    sellers_floor["SPCX_US_EQ"] = 2.7
+    _, spcx_lots = _attach(60.9, 147.0)
+    assert (spcx_lots["sellable_usd"], spcx_lots["next_pass_px"], spcx_lots["hold_bias"]) == (147.0, 160.695, True)
+    assert "next_pass_px=160.695 (hold_bias floor)" in _format_tradable_position_line(spcx)
