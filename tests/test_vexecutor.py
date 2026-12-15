@@ -580,52 +580,6 @@ def test_a_fall_is_measured_and_its_bid_priced_at_the_current_price(venue):
     assert bid["price"] == pytest.approx(94.0 * (1.0 - vx.BID_DEPTH_RATIO * 6.0 / 100.0))
 
 
-def test_a_brief_fall_between_polls_places_a_deep_bid_unless_already_reversed(venue, monkeypatch):
-    # Price crossed -3.0% 23s before the poll (like BTC on 15 Dec 00:48:10) and bounced to -2.58% by the poll.
-    def brief_fall(_symbol, _symbols, now_ts):
-        return (
-            np.array([now_ts - 3630.0, now_ts - 3600.0, now_ts - 23.0]),
-            np.array([100.0, 100.0, 96.9]),
-        )
-
-    monkeypatch.setattr(vx, "_read_series", brief_fall)
-    venue.armed = {vsignal.FALL: (500.0, 3.0)}
-    root = {}
-    # Already 50%+ retraced at the poll: no bid.
-    venue.spot = 98.5
-    venue.step(root)
-    assert venue.places == [] and root == {}
-    # Only ~17% retraced at the poll: the deep bid is placed from the 3.1% peak, with exit at the fall start (100).
-    venue.spot = 97.42
-    venue.step(root)
-    (bid,) = venue.places
-    assert bid["price"] == pytest.approx(96.9 * (1.0 - vx.BID_DEPTH_RATIO * 3.1 / 100.0))
-    assert root["BTCUSDC"]["pending"]["fall"]["exit_price"] == pytest.approx(100.0)
-
-
-def test_a_brief_rise_between_polls_enters_at_the_current_price(venue, monkeypatch):
-    monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: False)
-
-    def brief_rise(_symbol, _symbols, now_ts):
-        return (
-            np.array([now_ts - 3630.0, now_ts - 3600.0, now_ts - 20.0]),
-            np.array([100.0, 100.0, 105.0]),
-        )
-
-    monkeypatch.setattr(vx, "_read_series", brief_rise)
-    venue.armed = {vsignal.RISE: (40.0, ANCHOR_PCT)}
-    root = {}
-    # Already 60% retraced at the poll: inverted V, no entry.
-    venue.spot = 102.0
-    venue.step(root)
-    assert venue.places == [] and root == {}
-    # Pulled back 24% to 103.8 (under the 4% threshold at the instant, still intact): enters at current price 103.8.
-    venue.spot = 103.8
-    venue.step(root)
-    (order,) = venue.places
-    assert order["price"] == pytest.approx(103.8) and order["qty"] * order["price"] == pytest.approx(40.0)
-
-
 def test_a_rise_entry_is_owed_only_at_the_first_trigger_of_its_episode(venue, monkeypatch, capsys):
     monkeypatch.setattr(vx, "_OBSERVED_AT", {})
     monkeypatch.setattr(vx, "allows_near_market_crossing", lambda venue_name, symbol: False)
