@@ -5404,7 +5404,9 @@ def test_iter88_cachetrend_adapt_thresholds_compact_repo_rules_whale_delta_4dec_
 
     client = LlmClient(cli_path=str(fake_bin), project_id="autonommptrade")
 
-    def _fake_exec_cli(resume, text, call_timeout, cli_model, cli_base, run_env, is_mocked, *, include_repo_rules=None):
+    def _fake_exec_cli(
+        resume, text, call_timeout, cli_model, cli_base, run_env, *, include_repo_rules=None, allow_soft_extend=False
+    ):
         eff_rules = (
             bool(getattr(client._JSON_MODE_LOCAL, "include_repo_rules", False))
             if include_repo_rules is None

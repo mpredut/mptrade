@@ -187,7 +187,7 @@ from providers.t212_provider import T212Provider
 from state_io import save_json_state
 from strategies.rtrade_pair import OrderTicket, anchored_exit_price
 from strategies.spot_engine import StratParams, Strategy
-from tests.conftest import PEAK_MACRO_CALENDAR_TS, DummyLlmClient, llm_transport_doubles
+from tests.conftest import PEAK_MACRO_CALENDAR_TS, DummyLlmClient, agy_cli_stand_in, llm_transport_doubles
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from verify_tools import (
@@ -9577,7 +9577,7 @@ def test_proposal3_warm_resume_lifecycle_and_detached_rest_fallback_safety(tmp_p
         )
 
     client = gc.LlmClient(cli_path=str(fake_bin), api_key="dummy-rest-key")
-    with patch.object(gc.subprocess, "run", side_effect=_run_ok), \
+    with agy_cli_stand_in(_run_ok), \
          patch.object(gc, "prepare_topic_session", return_value=gc.TopicSession(cid, "", False)), \
          patch.object(gc, "record_topic_turn"):
         res = client.query_json(full_prompt, topic_key=topic, resume_prompt=resume_prompt, timeout_sec=60.0)
@@ -9603,7 +9603,7 @@ def test_proposal3_warm_resume_lifecycle_and_detached_rest_fallback_safety(tmp_p
             stderr="",
         )
 
-    with patch.object(gc.subprocess, "run", side_effect=_run_detached), \
+    with agy_cli_stand_in(_run_detached), \
          patch.object(gc, "prepare_topic_session", return_value=gc.TopicSession(cid, "", False)), \
          patch.object(gc, "record_topic_turn"):
         res_det = client.query_json(full_prompt, topic_key=topic, resume_prompt=resume_prompt, timeout_sec=60.0)
@@ -9620,7 +9620,7 @@ def test_proposal3_warm_resume_lifecycle_and_detached_rest_fallback_safety(tmp_p
         rest_seen.append(body["contents"][0]["parts"][0]["text"])
         return {"candidates": [{"content": {"parts": [{"text": '{"summary": "rest_ok"}'}]}}]}
 
-    with patch.object(gc.subprocess, "run", return_value=subprocess.CompletedProcess(["agy"], 1, stdout="", stderr="cli down")), \
+    with agy_cli_stand_in(lambda cmd, **kw: subprocess.CompletedProcess(["agy"], 1, stdout="", stderr="cli down")), \
          patch.object(gc, "prepare_topic_session", return_value=gc.TopicSession(cid, "", False)), \
          patch.object(gc, "fetch_json_post", side_effect=_fake_rest), \
          llm_transport_doubles("cli", "rest"):

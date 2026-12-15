@@ -2039,7 +2039,6 @@ def test_llm_timeout_configurability_and_audit_bug_fixes(tmp_path, monkeypatch):
         enable_pre_quota=False,
         bot_cli_base=bot_base,
         run_env={},
-        is_mocked=False,
         include_repo_rules=False,
         topic_lock=None,
         schedule_rotation=False,
@@ -2104,7 +2103,6 @@ def test_subject1_flow_unifications_order_guard_auto_timeout_4h_cadence_and_shar
         cli_model="gemini-4-neon-medium",
         bot_cli_base=str(tmp_path),
         run_env={},
-        is_mocked=True,
         require_json=True,
     )
     assert out_txt is None and cid == "cid-nj" and non_json is True

@@ -1301,11 +1301,11 @@ def test_long_running_30m_timeout_policy_across_topics_xhigh_and_transports(dual
     monkeypatch.setattr(cli, "_run_subprocess_with_soft_extend", _spy_soft_extend)
     monkeypatch.setattr(gc_mod.subprocess, "run", _spy_direct_run)
 
-    cli._execute_cli("cid-1", "long prompt", 1800.0, "gemini-4-neon-xhigh", str(bot_base), {}, is_mocked=False, allow_soft_extend=True)
+    cli._execute_cli("cid-1", "long prompt", 1800.0, "gemini-4-neon-xhigh", str(bot_base), {}, allow_soft_extend=True)
     assert soft_extend_calls == []
     assert direct_run_timeouts == [1800.0]
 
-    cli._execute_cli("cid-1", "short prompt", 240.0, "gemini-4-neon-medium", str(bot_base), {}, is_mocked=False, allow_soft_extend=True)
+    cli._execute_cli("cid-1", "short prompt", 240.0, "gemini-4-neon-medium", str(bot_base), {}, allow_soft_extend=True)
     assert soft_extend_calls == [(240.0, 3.0)]
 
     # 5. /compact after an xhigh crypto turn stays on the topic's base 240s budget (never holds 6m lock for an extra 30m)
@@ -1332,7 +1332,6 @@ def test_long_running_30m_timeout_policy_across_topics_xhigh_and_transports(dual
         enable_pre_quota=False,
         bot_cli_base=str(bot_base),
         run_env={},
-        is_mocked=False,
         include_repo_rules=False,
         topic_lock=None,
         effective_model_used="gemini-4-neon-xhigh",

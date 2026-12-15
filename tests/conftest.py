@@ -221,6 +221,7 @@ def _isolate_cachedb_dir(tmp_path, _isolation_patch):
     """Keep every test isolated from live/rsynced cachedb, statedb, and notification state files and reset runtime services."""
     _isolation_patch.setenv("MPTRADE_CACHEDB_DIR", str(tmp_path / "cachedb"))
     _isolation_patch.setenv("MPTRADE_STATEDB_DIR", str(tmp_path / "statedb"))
+    _isolation_patch.setenv("AGY_BOT_HOME", str(tmp_path / "agy_bot_home"))
     _isolation_patch.setenv("NOTIFICATION_STATE_FILE", str(tmp_path / "notification_delivery_state.json"))
     _isolation_patch.setenv("NOTIFICATION_QUEUE_FILE", str(tmp_path / "notify_queue_state.json"))
     _isolation_patch.delenv("OPENAI_COMPAT_FALLBACK_API_KEY", raising=False)
@@ -344,6 +345,21 @@ def llm_transport_doubles(*families):
     return unittest.mock.patch(
         "intelligence.sentiment.llm_client.LlmClient.transport_doubles", llm_doubles(*families)
     )
+
+
+@contextlib.contextmanager
+def agy_cli_stand_in(fake_run):
+    """Start the agy CLI through ``fake_run`` on both paths ``LlmClient`` uses with a CLI store in place: the
+    plain ``subprocess.run`` and the soft-timeout runner, which starts the program through ``Popen``."""
+
+    def _soft_timeout_run(cmd, *, soft_timeout, **_unused):
+        return fake_run(cmd, timeout=soft_timeout), False
+
+    with unittest.mock.patch("subprocess.run", side_effect=fake_run) as run_mock, \
+         unittest.mock.patch.object(
+             _llm_client_init.LlmClient, "_run_subprocess_with_soft_extend", staticmethod(_soft_timeout_run)
+         ):
+        yield run_mock
 
 
 def profit_gate_verdict(result=True):

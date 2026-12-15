@@ -395,7 +395,6 @@ def test_cycle5_gemini_cli_timeout_returns_unhandled_for_rest_fallback(monkeypat
         resume_prompt=None,
         include_repo_rules=False,
         require_json=False,
-        cli_mocked=True,
     )
     assert handled is False
     assert out is None

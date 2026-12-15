@@ -42,7 +42,7 @@ from orchestratorOS.agy.topics import (
 from orchestratorOS.agy.ui_mirror import mirror_topic_thread_to_ui
 from providers.hyperliquid_provider import HyperliquidProvider
 from providers.strategy_executor import SubmissionRefused
-from tests.conftest import llm_transport_doubles, setup_isolated_agy_stores
+from tests.conftest import agy_cli_stand_in, llm_transport_doubles, setup_isolated_agy_stores
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -411,7 +411,7 @@ class TestMirrorTopicThreadToUi:
                 raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 15.0))
             return _cli_ok(cmd, '{"decision": "HOLD"}', "detached-999")
 
-        with patch("subprocess.run", side_effect=fake_run), \
+        with agy_cli_stand_in(fake_run), \
              patch("intelligence.sentiment.llm_client.resolve_bot_cli_base", return_value=cli_base), \
              patch("intelligence.sentiment.llm_client.prepare_topic_session", wraps=prepare_topic_session):
             client = LlmClient(cli_path=str(fake_bin), project_id="mptrade")
@@ -675,7 +675,6 @@ class TestMirrorTopicThreadToUi:
             "gemini-4-neon-medium",
             str(bot_cli_base),
             {},
-            is_mocked=False,
             include_repo_rules=False,
         )
         assert len(calls) == 1
@@ -691,7 +690,6 @@ class TestMirrorTopicThreadToUi:
             "gemini-4-neon-high",
             str(bot_cli_base),
             {},
-            is_mocked=False,
             include_repo_rules=True,
         )
         assert len(calls) == 2
@@ -742,7 +740,6 @@ class TestMirrorTopicThreadToUi:
                 "gemini-3.8-flash-low",
                 str(bot_cli_base),
                 {},
-                is_mocked=False,
                 include_repo_rules=True,
             )
 
@@ -923,7 +920,7 @@ def test_llm_client_escalated_high_timeout_steps_down_and_bounds_detached_budget
             raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 120.0))
         return _cli_ok(cmd, '{"decision": "HOLD"}', "detached-stepdown")
 
-    with patch("subprocess.run", side_effect=fake_stepdown_run), \
+    with agy_cli_stand_in(fake_stepdown_run), \
          patch("intelligence.sentiment.llm_client.resolve_bot_cli_base", return_value=cli_base), \
          patch("intelligence.sentiment.llm_client.prepare_topic_session", wraps=prepare_topic_session):
         client = LlmClient(cli_path=str(fake_bin), project_id="mptrade")
@@ -962,7 +959,7 @@ def test_llm_client_escalated_high_timeout_steps_down_and_bounds_detached_budget
             raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 120.0))
         return _cli_ok(cmd, '{"decision": "HOLD"}', "detached-claude")
 
-    with patch("subprocess.run", side_effect=fake_cascade_run), \
+    with agy_cli_stand_in(fake_cascade_run), \
          patch("intelligence.sentiment.llm_client.resolve_bot_cli_base", return_value=cli_base), \
          patch("intelligence.sentiment.llm_client.prepare_topic_session", wraps=prepare_topic_session):
         client2 = LlmClient(cli_path=str(fake_bin), project_id="mptrade")

@@ -30,7 +30,6 @@ FROZEN_PROBES: dict[str, dict[str, int]] = {
     "intelligence/internal/state/survival.py": {"module": 1},
     "intelligence/sentiment/collectors/macro_telemetry_collector.py": {"module": 4},
     "intelligence/sentiment/collectors/portfolio_collector.py": {"constant": 2, "mock": 1},
-    "intelligence/sentiment/llm_client.py": {"mock": 6},
     "intelligence/sentiment/llm_quota_router.py": {"mock": 2},
     "kraken/kraken_client.py": {"constant": 1},
     "notify_engine/ntfyapi.py": {"module": 1},

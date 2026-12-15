@@ -985,20 +985,32 @@ class TestEnrichedPretradeTelemetry:
             assert res == "success from gemini-3.8-flash-medium"
             assert attempted_models == ["failing-model", "gemini-3.8-flash-medium"]
 
-            # Second test: both fail, third (gemini-3.8-flash-low) succeeds
+            # Second test: the primary hit its quota above, so it is not asked again; the next model fails
+            # for another reason and the chain goes on to the third
             attempted_models.clear()
             def mock_subproc_run_flash_low(cmd, **kwargs):
                 m_idx = cmd.index("--model") + 1
                 used_m = cmd[m_idx]
                 attempted_models.append(used_m)
-                if used_m in ("failing-model", "gemini-3.8-flash-medium"):
-                    return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="Rate limit")
+                if used_m == "gemini-3.8-flash-medium":
+                    return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="internal error")
                 return subprocess.CompletedProcess(cmd, returncode=0, stdout=json.dumps({"response": f"success from {used_m}"}))
 
             subprocess.run = MagicMock(side_effect=mock_subproc_run_flash_low)
             res2 = cli_client.query_text("sample prompt 2")
             assert res2 == "success from gemini-3.8-flash-low"
-            assert attempted_models == ["failing-model", "gemini-3.8-flash-medium", "gemini-3.8-flash-low"]
+            assert attempted_models == ["gemini-3.8-flash-medium", "gemini-3.8-flash-low"]
+
+            # Third test: a quota error takes the whole quota pool out of the call, so the other Flash
+            # model is not asked after gemini-3.8-flash-medium runs into its rate limit
+            attempted_models.clear()
+            def mock_subproc_run_rate_limited(cmd, **kwargs):
+                attempted_models.append(cmd[cmd.index("--model") + 1])
+                return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="Rate limit")
+
+            subprocess.run = MagicMock(side_effect=mock_subproc_run_rate_limited)
+            assert cli_client.query_text("sample prompt 2b") is None
+            assert attempted_models == ["gemini-3.8-flash-medium"]
 
             # 4. Topic session with credit/quota exhaustion skips redundant one-off retry on the same model
 
@@ -1008,7 +1020,7 @@ class TestEnrichedPretradeTelemetry:
                 used_m = cmd[m_idx]
                 has_conv = "--conversation" in cmd
                 cli_invocations.append((used_m, has_conv))
-                if used_m in ("failing-model", "gemini-3.8-flash-medium"):
+                if used_m == "failing-model":
                     return subprocess.CompletedProcess(
                         cmd,
                         returncode=3,
@@ -1022,15 +1034,13 @@ class TestEnrichedPretradeTelemetry:
                 )
 
             subprocess.run = MagicMock(side_effect=mock_subproc_credit)
-            with patch.object(gc_mod, "prepare_topic_session", return_value=TopicSession("cid-topic-1", "", False)), \
+            LlmClient._QUOTA_MEM_CACHE = {}
+            with patch.object(LlmClient, "_get_quota_state_path", staticmethod(lambda: str(tmp_path / "quota_credit.json"))), \
+                 patch.object(gc_mod, "prepare_topic_session", return_value=TopicSession("cid-topic-1", "", False)), \
                  patch.object(gc_mod, "record_topic_turn"):
                 res3 = cli_client.query_text("sample prompt 3", topic_key="auto_cryptotrade_executor")
-            assert res3 == "success from gemini-3.8-flash-low"
-            assert cli_invocations == [
-                ("failing-model", True),
-                ("gemini-3.8-flash-medium", True),
-                ("gemini-3.8-flash-low", True),
-            ]
+            assert res3 == "success from gemini-3.8-flash-medium"
+            assert cli_invocations == [("failing-model", True), ("gemini-3.8-flash-medium", True)]
 
             # 5. Unrecognized model error on gemini-4-neon-medium does not poison gemini-3.8-flash-* in runtime_exhausted
             unrec_invocations = []

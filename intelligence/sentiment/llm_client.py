@@ -109,13 +109,6 @@ DEFAULT_FALLBACK_MODELS = split_csv(FALLBACK_MODELS_RAW)
 AGY_CLI_PATH = resolve_agy_bot_bin()
 
 _ORIG_SUBPROCESS_RUN = subprocess.run
-_ORIG_PREPARE_TOPIC_SESSION = prepare_topic_session
-_ORIG_RECORD_TOPIC_SLOW_ROTATION = record_topic_slow_rotation
-_ORIG_RECORD_TOPIC_TURN = record_topic_turn
-_ORIG_FORMAT_TOPIC_HISTORY_PREFIX = format_topic_history_prefix
-_ORIG_PROBE_LIVE_MODEL_QUOTA_FUNC = getattr(
-    LlmQuotaRouterMixin.probe_live_model_quota, "__func__", LlmQuotaRouterMixin.probe_live_model_quota
-)
 
 
 class LlmClient(LlmQuotaRouterMixin):
@@ -125,7 +118,7 @@ class LlmClient(LlmQuotaRouterMixin):
     _TOPIC_LOCKS_GUARD = threading.Lock()
     _JSON_MODE_LOCAL = threading.local()
     # Transports a test has replaced with stand-ins, by transport name (always empty in production). While
-    # unmocked queries are off a query may run only through these, and a stand-in agy CLI leaves the CLI store alone.
+    # unmocked queries are off a query may run only through these.
     transport_doubles: frozenset[str] = frozenset()
 
     def __init__(
@@ -300,7 +293,6 @@ class LlmClient(LlmQuotaRouterMixin):
         cli_model: str,
         bot_cli_base: str,
         run_env: dict[str, str],
-        is_mocked: bool,
         *,
         include_repo_rules: Optional[bool] = None,
         allow_soft_extend: bool = False,
@@ -320,12 +312,12 @@ class LlmClient(LlmQuotaRouterMixin):
             else bool(include_repo_rules)
         )
         cmd = [self.cli_path, "--project", self.project_id, "--model", cli_model, "--output-format", "json"]
-        if not is_mocked and use_repo_rules and os.path.isdir(_ROOT_DIR):
+        if use_repo_rules and os.path.isdir(_ROOT_DIR):
             cmd.extend(["--add-dir", _ROOT_DIR])
         if resume:
             cmd.extend(["--conversation", resume])
         cmd.extend(["-p", text])
-        if is_mocked or not os.path.isdir(bot_cli_base):
+        if not os.path.isdir(bot_cli_base):
             return subprocess.run(cmd, capture_output=True, text=True, timeout=call_timeout,
                                   check=False, env=run_env)
         exec_cwd = _ROOT_DIR if (use_repo_rules and os.path.isdir(_ROOT_DIR)) else bot_cli_base
@@ -529,7 +521,6 @@ class LlmClient(LlmQuotaRouterMixin):
         cli_model: str,
         bot_cli_base: str,
         run_env: dict[str, str],
-        is_mocked: bool,
         require_json: bool,
         allow_soft_extend: bool = False,
         label: str = "agy CLI",
@@ -539,18 +530,9 @@ class LlmClient(LlmQuotaRouterMixin):
         Returns ``(proc, output, cid, exceeded_soft_timeout, non_json_rejected)``.
         """
         exec_kwargs: Dict[str, Any] = {}
-        if allow_soft_extend and not is_mocked:
+        if allow_soft_extend:
             exec_kwargs["allow_soft_extend"] = True
-        proc = self._execute_cli(
-            resume,
-            prompt_text,
-            call_timeout,
-            cli_model,
-            bot_cli_base,
-            run_env,
-            is_mocked,
-            **exec_kwargs,
-        )
+        proc = self._execute_cli(resume, prompt_text, call_timeout, cli_model, bot_cli_base, run_env, **exec_kwargs)
         exceeded_soft = bool(getattr(self._JSON_MODE_LOCAL, "exceeded_soft_timeout", False))
         output, turn_cid = self._parse_cli_payload(proc)
         non_json = False
@@ -578,7 +560,6 @@ class LlmClient(LlmQuotaRouterMixin):
         fallback_prompt: str,
         bot_cli_base: str,
         run_env: dict[str, str],
-        is_mocked: bool,
         require_json: bool,
         use_topic_session: bool,
         tried_detached_models: set[str],
@@ -601,7 +582,7 @@ class LlmClient(LlmQuotaRouterMixin):
             "Resuming topic '%s' conversation %s failed with model %s; answering from a one-off thread (model=%s, timeout=%ss).",
             topic_key, session.conversation_id, model_candidate, one_off_model, one_off_timeout,
         )
-        pre_cids = self._list_conversation_cids(bot_cli_base) if not is_mocked else set()
+        pre_cids = self._list_conversation_cids(bot_cli_base)
         output, detached_cid = None, None
         try:
             _, output, detached_cid, _, _ = self._run_validated_cli_attempt(
@@ -611,7 +592,6 @@ class LlmClient(LlmQuotaRouterMixin):
                 cli_model=one_off_model,
                 bot_cli_base=bot_cli_base,
                 run_env=run_env,
-                is_mocked=is_mocked,
                 require_json=require_json,
                 allow_soft_extend=False,
                 label="agy CLI one-off thread",
@@ -619,7 +599,6 @@ class LlmClient(LlmQuotaRouterMixin):
             if (
                 detached_cid
                 and detached_cid != session.conversation_id
-                and not is_mocked
                 and not (output and use_topic_session)
             ):
                 self._remove_detached_thread(bot_cli_base, detached_cid)
@@ -632,7 +611,7 @@ class LlmClient(LlmQuotaRouterMixin):
         except Exception as exc:
             logger.warning("One-off thread attempt failed for model %s: %s", one_off_model, exc)
         finally:
-            if not is_mocked and not detached_cid:
+            if not detached_cid:
                 self._cleanup_orphan_threads(
                     bot_cli_base, pre_cids, keep_cid=session.conversation_id
                 )
@@ -699,7 +678,6 @@ class LlmClient(LlmQuotaRouterMixin):
         enable_pre_quota: bool,
         bot_cli_base: str,
         run_env: dict[str, str],
-        is_mocked: bool,
         include_repo_rules: bool,
         topic_lock: Optional[threading.Lock],
         release_lock: bool = False,
@@ -726,11 +704,7 @@ class LlmClient(LlmQuotaRouterMixin):
                     except Exception:
                         base_compact_to = timeout_sec
                 compact_timeout = max(base_compact_to, resolve_llm_timeout_sec())
-                compact_snap = (
-                    snapshot_conversation_state(bot_cli_base, turn_cid)
-                    if not is_mocked
-                    else None
-                )
+                compact_snap = snapshot_conversation_state(bot_cli_base, turn_cid)
                 latest_turn_summary = condense_decision(output, max_len=360)
                 compact_prompt = (
                     f"/compact Context checkpoint after completed turn ({latest_turn_summary}). "
@@ -747,9 +721,6 @@ class LlmClient(LlmQuotaRouterMixin):
                     quota_snapshot=self._QUOTA_MEM_CACHE if enable_pre_quota else None,
                 ):
                     try:
-                        c_exec_kwargs: Dict[str, Any] = {}
-                        if not is_mocked:
-                            c_exec_kwargs["allow_soft_extend"] = True
                         c_proc = self._execute_cli(
                             turn_cid,
                             compact_prompt,
@@ -757,8 +728,7 @@ class LlmClient(LlmQuotaRouterMixin):
                             compact_model,
                             bot_cli_base,
                             run_env,
-                            is_mocked,
-                            **c_exec_kwargs,
+                            allow_soft_extend=True,
                         )
                         if bool(getattr(self._JSON_MODE_LOCAL, "exceeded_soft_timeout", False)):
                             compact_slow = True
@@ -771,13 +741,13 @@ class LlmClient(LlmQuotaRouterMixin):
                                 compact_model,
                                 model_unrecognized=self._is_unrecognized_model_error(c_proc),
                             )
-                        if not is_mocked and compact_snap is not None:
+                        if compact_snap is not None:
                             restore_conversation_state(bot_cli_base, turn_cid, compact_snap)
                         if self._is_cli_interrupted(c_proc):
                             break
                     except subprocess.TimeoutExpired:
                         compact_slow = True
-                        if not is_mocked and compact_snap is not None:
+                        if compact_snap is not None:
                             restore_conversation_state(bot_cli_base, turn_cid, compact_snap)
                         logger.warning(
                             "In-place /compact for topic '%s' conversation %s with model %s timed out after extended wait (soft=%ss); scheduling thread rotation for next turn.",
@@ -788,7 +758,7 @@ class LlmClient(LlmQuotaRouterMixin):
                         )
                         break
                     except Exception as exc:
-                        if not is_mocked and compact_snap is not None:
+                        if compact_snap is not None:
                             restore_conversation_state(bot_cli_base, turn_cid, compact_snap)
                         logger.warning(
                             "In-place /compact for topic '%s' conversation %s with model %s failed: %s",
@@ -847,7 +817,6 @@ class LlmClient(LlmQuotaRouterMixin):
         resume_prompt: Optional[str],
         include_repo_rules: bool,
         require_json: bool,
-        cli_mocked: bool,
         escalate_xhigh: bool = False,
     ) -> tuple[bool, Optional[str]]:
         """Invoke the authenticated local agy CLI runner; return (handled_terminal, response_text)."""
@@ -857,15 +826,7 @@ class LlmClient(LlmQuotaRouterMixin):
         self._JSON_MODE_LOCAL.include_repo_rules = include_repo_rules
         try:
             bot_cli_base = resolve_bot_cli_base()
-            is_mocked = cli_mocked
-            use_topic_session = bool(
-                topic_key
-                and (
-                    not is_mocked
-                    or hasattr(prepare_topic_session, "_mock_name")
-                    or prepare_topic_session is not _ORIG_PREPARE_TOPIC_SESSION
-                )
-            )
+            use_topic_session = bool(topic_key)
             if use_topic_session and topic_key:
                 t_key = str(topic_key).strip()
                 with self._TOPIC_LOCKS_GUARD:
@@ -907,21 +868,11 @@ class LlmClient(LlmQuotaRouterMixin):
             ]
             if not raw_candidates:
                 return True, None
-            pre_quota_fn = getattr(self.probe_live_model_quota, "__func__", self.probe_live_model_quota)
-            pre_quota_mocked = (
-                hasattr(self.probe_live_model_quota, "_mock_name")
-                or "probe_live_model_quota" in self.__dict__
-                or pre_quota_fn is not _ORIG_PROBE_LIVE_MODEL_QUOTA_FUNC
-            )
-            enable_pre_quota = not is_mocked or pre_quota_mocked
-            if enable_pre_quota:
-                quota_snapshot = self.probe_live_model_quota(bot_cli_base=bot_cli_base)
-                models_to_try = self.filter_models_with_confirmed_credits(raw_candidates, quota_snapshot)
-            else:
-                models_to_try = raw_candidates
+            quota_snapshot = self.probe_live_model_quota(bot_cli_base=bot_cli_base)
+            models_to_try = self.filter_models_with_confirmed_credits(raw_candidates, quota_snapshot)
             conv_snapshot = (
                 snapshot_conversation_state(bot_cli_base, session.conversation_id)
-                if (session.conversation_id and not is_mocked)
+                if session.conversation_id
                 else None
             )
             detached_topic_prompt: Optional[str] = None
@@ -961,11 +912,6 @@ class LlmClient(LlmQuotaRouterMixin):
                     (had_resume_timeout or timed_out_models)
                     and use_topic_session
                     and topic_key
-                    and (
-                        not is_mocked
-                        or hasattr(record_topic_slow_rotation, "_mock_name")
-                        or record_topic_slow_rotation is not _ORIG_RECORD_TOPIC_SLOW_ROTATION
-                    )
                 ):
                     return
                 try:
@@ -991,7 +937,7 @@ class LlmClient(LlmQuotaRouterMixin):
             for attempt_idx, model_candidate in enumerate(models_to_try):
                 if resume_abandoned and model_candidate in tried_detached_models:
                     continue
-                if attempt_idx > 0 and enable_pre_quota:
+                if attempt_idx > 0:
                     if model_candidate.strip().lower() in exhausted_in_call:
                         continue
                     rt_ex = (
@@ -1020,11 +966,7 @@ class LlmClient(LlmQuotaRouterMixin):
                     if (resume_abandoned and timeout_sec > abandoned_resume_cap)
                     else timeout_sec
                 )
-                pre_attempt_cids = (
-                    self._list_conversation_cids(bot_cli_base)
-                    if (not eff_conv_id and not is_mocked)
-                    else set()
-                )
+                pre_attempt_cids = self._list_conversation_cids(bot_cli_base) if not eff_conv_id else set()
                 if eff_conv_id is None:
                     tried_detached_models.add(model_candidate)
                 non_json_rejected = False
@@ -1040,7 +982,6 @@ class LlmClient(LlmQuotaRouterMixin):
                         cli_model=model_candidate,
                         bot_cli_base=bot_cli_base,
                         run_env=run_env,
-                        is_mocked=is_mocked,
                         require_json=require_json,
                         allow_soft_extend=(use_topic_session and not resume_abandoned and not long_running_attempt),
                     )
@@ -1050,7 +991,7 @@ class LlmClient(LlmQuotaRouterMixin):
                     exceeded_soft_timeout = False
                     timed_out_models.append(model_candidate)
                     self._rollback_cli_attempt(
-                        bot_cli_base, eff_conv_id, conv_snapshot if eff_conv_id else None, pre_attempt_cids, is_mocked
+                        bot_cli_base, eff_conv_id, conv_snapshot if eff_conv_id else None, pre_attempt_cids
                     )
                     if not (eff_conv_id and not conversation_id):
                         if attempt_idx == len(models_to_try) - 1:
@@ -1073,7 +1014,7 @@ class LlmClient(LlmQuotaRouterMixin):
                 except Exception as exc:
                     exceeded_soft_timeout = False
                     self._rollback_cli_attempt(
-                        bot_cli_base, eff_conv_id, conv_snapshot if eff_conv_id else None, pre_attempt_cids, is_mocked
+                        bot_cli_base, eff_conv_id, conv_snapshot if eff_conv_id else None, pre_attempt_cids
                     )
                     logger.warning(
                         "Model candidate %s failed with exception: %s; trying fallback.",
@@ -1084,14 +1025,14 @@ class LlmClient(LlmQuotaRouterMixin):
 
                 if non_json_rejected:
                     self._rollback_cli_attempt(
-                        bot_cli_base, eff_conv_id, conv_snapshot if eff_conv_id else None, pre_attempt_cids, is_mocked
+                        bot_cli_base, eff_conv_id, conv_snapshot if eff_conv_id else None, pre_attempt_cids
                     )
                     output, turn_cid = None, None
                     continue
 
                 if output is None:
                     self._rollback_cli_attempt(
-                        bot_cli_base, eff_conv_id, conv_snapshot if eff_conv_id else None, pre_attempt_cids, is_mocked
+                        bot_cli_base, eff_conv_id, conv_snapshot if eff_conv_id else None, pre_attempt_cids
                     )
                     if self._is_cli_interrupted(proc):
                         logger.info(
@@ -1119,7 +1060,6 @@ class LlmClient(LlmQuotaRouterMixin):
                         fallback_prompt=_resolve_detached_topic_prompt(),
                         bot_cli_base=bot_cli_base,
                         run_env=run_env,
-                        is_mocked=is_mocked,
                         require_json=require_json,
                         use_topic_session=use_topic_session,
                         tried_detached_models=tried_detached_models,
@@ -1159,10 +1099,9 @@ class LlmClient(LlmQuotaRouterMixin):
                             timeout_sec=timeout_sec,
                             models_to_try=models_to_try,
                             attempt_idx=attempt_idx,
-                            enable_pre_quota=enable_pre_quota,
+                            enable_pre_quota=True,
                             bot_cli_base=bot_cli_base,
                             run_env=run_env,
-                            is_mocked=is_mocked,
                             include_repo_rules=include_repo_rules,
                             topic_lock=topic_lock,
                             schedule_rotation=sched_rot,
@@ -1170,7 +1109,7 @@ class LlmClient(LlmQuotaRouterMixin):
                             timed_out_model=(timed_out_models[0] if timed_out_models else ""),
                             effective_model_used=effective_model_used,
                         )
-                        if session.compact and turn_cid and not is_mocked and not sched_rot and not count_slow:
+                        if session.compact and turn_cid and not sched_rot and not count_slow:
                             topic_lock_transferred = True
                             threading.Thread(
                                 target=self._finalize_topic_turn,
@@ -1181,7 +1120,7 @@ class LlmClient(LlmQuotaRouterMixin):
                             self._finalize_topic_turn(**finalize_kwargs, release_lock=False)
                     return True, output
 
-                if enable_pre_quota and self._is_quota_or_credit_error(proc):
+                if self._is_quota_or_credit_error(proc):
                     is_unrec = self._is_unrecognized_model_error(proc)
                     self._record_model_quota_exhausted(
                         model_candidate,
@@ -1306,21 +1245,14 @@ class LlmClient(LlmQuotaRouterMixin):
         )
         return text
 
-    def _resolve_quota_snapshot_for_soft_conserve(self, *, allow_unmocked: bool) -> Dict[str, Any]:
-        """Return live-refreshed (when unmocked/patched) or cached quota snapshot for soft-conserve routing."""
-        pre_quota_fn = getattr(self.probe_live_model_quota, "__func__", self.probe_live_model_quota)
-        pre_quota_mocked = (
-            hasattr(self.probe_live_model_quota, "_mock_name")
-            or "probe_live_model_quota" in self.__dict__
-            or pre_quota_fn is not _ORIG_PROBE_LIVE_MODEL_QUOTA_FUNC
-        )
-        if allow_unmocked or pre_quota_mocked:
-            try:
-                live = self.probe_live_model_quota()
-                if isinstance(live, dict) and live:
-                    return live
-            except Exception as exc:
-                logger.debug("Soft-conserve quota probe skipped: %s", exc)
+    def _resolve_quota_snapshot_for_soft_conserve(self) -> Dict[str, Any]:
+        """Return the live-refreshed quota snapshot for soft-conserve routing, or the cached one."""
+        try:
+            live = self.probe_live_model_quota()
+            if isinstance(live, dict) and live:
+                return live
+        except Exception as exc:
+            logger.debug("Soft-conserve quota probe skipped: %s", exc)
         snap = self._load_current_quota_snapshot()
         return dict(snap) if isinstance(snap, dict) and snap else {}
 
@@ -1329,7 +1261,6 @@ class LlmClient(LlmQuotaRouterMixin):
         *,
         base_cli_model: str,
         quota_snapshot: Optional[Dict[str, Any]] = None,
-        allow_unmocked: bool = False,
         escalate_high_effort: bool = False,
         urgent_escalation: bool = False,
         escalate_xhigh: bool = False,
@@ -1362,7 +1293,7 @@ class LlmClient(LlmQuotaRouterMixin):
         q_snap = (
             quota_snapshot
             if isinstance(quota_snapshot, dict)
-            else self._resolve_quota_snapshot_for_soft_conserve(allow_unmocked=allow_unmocked)
+            else self._resolve_quota_snapshot_for_soft_conserve()
         )
         alt_cli_fb, _ = resolve_crypto_executor_model_override(
             q_snap,
@@ -1390,17 +1321,11 @@ class LlmClient(LlmQuotaRouterMixin):
         now: float,
         require_json: bool,
         topic_key: Optional[str] = None,
-        allow_unmocked: bool = False,
         label: str = "stateless",
     ) -> Optional[str]:
         """Run a stateless topic turn with rolling_history prefix injection and memory continuity."""
         eff_prompt = prompt
-        has_isolated_registry = bool((optional_env("LLM_TOPIC_REGISTRY_PATH", "") or "").strip())
-        hist_mocked = (
-            hasattr(format_topic_history_prefix, "_mock_name")
-            or format_topic_history_prefix is not _ORIG_FORMAT_TOPIC_HISTORY_PREFIX
-        )
-        if topic_key and "[TOPIC MEMORY" not in prompt and (allow_unmocked or has_isolated_registry or hist_mocked):
+        if topic_key and "[TOPIC MEMORY" not in prompt:
             try:
                 hist_prefix = format_topic_history_prefix(topic_key)
                 if hist_prefix:
@@ -1429,11 +1354,7 @@ class LlmClient(LlmQuotaRouterMixin):
                 model_used=self.last_model_used,
                 cache_ttl_sec=cache_ttl_sec,
             )
-        rec_mocked = (
-            hasattr(record_topic_turn, "_mock_name")
-            or record_topic_turn is not _ORIG_RECORD_TOPIC_TURN
-        )
-        if topic_key and (allow_unmocked or has_isolated_registry or rec_mocked):
+        if topic_key:
             try:
                 record_topic_turn(
                     topic_key=topic_key,
@@ -1457,7 +1378,6 @@ class LlmClient(LlmQuotaRouterMixin):
         now: float,
         require_json: bool,
         topic_key: Optional[str] = None,
-        allow_unmocked: bool = False,
         allow_readonly_tools: bool = False,
         effort: str = "",
     ) -> Optional[str]:
@@ -1480,7 +1400,6 @@ class LlmClient(LlmQuotaRouterMixin):
             now=now,
             require_json=require_json,
             topic_key=topic_key,
-            allow_unmocked=allow_unmocked,
             label=label,
         )
 
@@ -1649,7 +1568,6 @@ class LlmClient(LlmQuotaRouterMixin):
         if not allow_unmocked and not doubles:
             logger.debug("%s", "Gemini LLM external query suppressed by runtime policy.")
             return None
-        cli_mocked = AGY_TRANSPORT_NAME in doubles
 
         initial_requested_model = selected_model
         trace_enabled = allow_unmocked or bool((optional_env("LLM_TRACE_DIR", "") or "").strip())
@@ -1720,7 +1638,6 @@ class LlmClient(LlmQuotaRouterMixin):
                     now=now,
                     require_json=require_json,
                     topic_key=topic_key,
-                    allow_unmocked=allow_unmocked,
                     allow_readonly_tools=include_repo_rules,
                     effort=_resolve_ext_effort(ext_transport, selected_model),
                 )
@@ -1751,14 +1668,12 @@ class LlmClient(LlmQuotaRouterMixin):
                     now=now,
                     require_json=require_json,
                     topic_key=topic_key,
-                    allow_unmocked=allow_unmocked,
                     allow_readonly_tools=include_repo_rules,
                     effort=_resolve_ext_effort(sec_transport, sec_model),
                 ):
                     return _finalize(sec_out)
             fallback_cli_model = self._resolve_agy_cli_fallback_model(
                 base_cli_model=base_cli_model,
-                allow_unmocked=allow_unmocked,
                 escalate_high_effort=escalate_high_effort,
                 urgent_escalation=urgent_escalation,
                 escalate_xhigh=bool(include_repo_rules or escalate_xhigh),
@@ -1791,7 +1706,7 @@ class LlmClient(LlmQuotaRouterMixin):
                 models=self._openai_compat_models,
             )
             if oai_soft_model:
-                q_snap = self._resolve_quota_snapshot_for_soft_conserve(allow_unmocked=allow_unmocked)
+                q_snap = self._resolve_quota_snapshot_for_soft_conserve()
                 oai_override, oai_reason = resolve_stateless_topic_soft_conserve_model(
                     q_snap,
                     selected_model=selected_model,
@@ -1816,14 +1731,12 @@ class LlmClient(LlmQuotaRouterMixin):
                         now=now,
                         require_json=require_json,
                         topic_key=topic_key,
-                        allow_unmocked=allow_unmocked,
                     ):
                         return _finalize(openai_soft_out)
                     fallback_state["used"] = True
                     selected_model = self._resolve_agy_cli_fallback_model(
                         base_cli_model=selected_model,
                         quota_snapshot=q_snap,
-                        allow_unmocked=allow_unmocked,
                         now=now,
                     )
                     logger.warning(
@@ -1835,7 +1748,7 @@ class LlmClient(LlmQuotaRouterMixin):
 
         # 2. Local authenticated CLI runner (subscription mode)
         self._last_effective_prompt = None
-        if self.cli_path and os.path.exists(self.cli_path) and (allow_unmocked or cli_mocked):
+        if self.cli_path and os.path.exists(self.cli_path) and (allow_unmocked or AGY_TRANSPORT_NAME in doubles):
             handled, cli_out = self._query_cli_runner(
                 prompt,
                 selected_model=selected_model,
@@ -1848,7 +1761,6 @@ class LlmClient(LlmQuotaRouterMixin):
                 resume_prompt=resume_prompt,
                 include_repo_rules=include_repo_rules,
                 require_json=require_json,
-                cli_mocked=cli_mocked,
                 escalate_xhigh=bool(include_repo_rules or escalate_xhigh),
             )
             if handled:
@@ -1871,7 +1783,6 @@ class LlmClient(LlmQuotaRouterMixin):
                 now=now,
                 require_json=require_json,
                 topic_key=topic_key,
-                allow_unmocked=allow_unmocked,
                 allow_readonly_tools=include_repo_rules,
                 effort=_resolve_ext_effort(fb_transport, ""),
             ):
@@ -1936,11 +1847,8 @@ class LlmClient(LlmQuotaRouterMixin):
         conversation_id: Optional[str],
         conv_snapshot: Optional[Dict[str, Optional[bytes]]],
         pre_attempt_cids: set[str],
-        is_mocked: bool,
     ) -> None:
         """Restore ``conv_snapshot`` or remove orphan threads after a failed CLI attempt."""
-        if is_mocked:
-            return
         if conversation_id and conv_snapshot is not None:
             restore_conversation_state(bot_cli_base, conversation_id, conv_snapshot)
         elif not conversation_id:
