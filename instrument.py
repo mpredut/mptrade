@@ -187,6 +187,9 @@ class _PlaceContext:
     native_replace_locked_balance: float = 0.0
     submit_attempted: bool = False
     retry_enqueued: bool = False
+    # What a refusal waits for: the price the profit reference passes at, and the state the symbol cap reads.
+    profit_pass_px: Optional[float] = None
+    retry_unlock: Optional[dict] = None
     order: Any = None
     reason: Optional[str] = None
     venue_rejected_order_id: Any = None
@@ -666,6 +669,10 @@ class Instrument:
             iid = clean_order_id(ctx.prequeued_intent_id) or clean_order_id(ctx.kwargs.get("intent_id"))
             if iid:
                 ctx.outcome_context["intent_id"] = iid
+            if ctx.order is None and ctx.profit_pass_px is not None:
+                ctx.outcome_context["pass_price"] = ctx.profit_pass_px
+            if ctx.order is None and ctx.retry_unlock is not None:
+                ctx.outcome_context["retry_unlock"] = ctx.retry_unlock
         terminal_filter_refusal = bool(
             ctx.reason
             and not ctx.submit_attempted
@@ -794,6 +801,7 @@ class Instrument:
                                 kind=ctx.order_kind,
                                 ttl_sec=ctx.kwargs.get("ttl_sec"),
                                 submission_state="unknown" if ctx.submit_attempted else "refused",
+                                unlock=ctx.retry_unlock,
                             )
                             if enqueued_res:
                                 ctx.retry_enqueued = True
@@ -1206,15 +1214,17 @@ class Instrument:
                     ctx.caller_module,
                     include_qty=ctx.qty is not None,
                 )
-                if not order_guard.check_math_profit_reference(
+                verdict = order_guard.resolve_math_profit_reference_verdict(
                     self._provider,
                     self.symbol,
                     ctx.side_u,
                     guard_px_stage1,
                     ctx.profit_margin,
                     **cm_kwargs,
-                ):
+                )
+                if not verdict.allowed:
                     ctx.reason = "profit_guard"
+                    ctx.profit_pass_px = order_guard.profit_gate_pass_price(ctx.side_u, guard_px_stage1, verdict)
 
         if not ctx.reason and _is_aborted(ctx.early_abort_if):
             ctx.reason = "aborted_by_caller"
@@ -1243,8 +1253,9 @@ class Instrument:
         if cap_pct is None:
             return True
         nav_usd = (load_live_nav_point(os.path.dirname(os.path.abspath(__file__))) or {}).get("nav_usd")
+        lots = self.open_lots("SELL")
         capped = round_provider_qty(self._provider, self.symbol, order_guard.symbol_cap_qty(
-            self.open_lots("SELL"), ctx.quantity_price, ctx.qty, nav_usd, cap_pct))
+            lots, ctx.quantity_price, ctx.qty, nav_usd, cap_pct))
         if capped >= ctx.qty:
             return True
         print(f"[{self.symbol}] BUY symbol cap {cap_pct:g}% of NAV {nav_usd} ({ctx.caller_module}): "
@@ -1253,7 +1264,13 @@ class Instrument:
             self._provider, self.symbol, "BUY", ctx.quantity_price, capped,
             market=ctx.is_market, enforce_business_minimum=ctx.enforce_business_minimum,
         ):
-            ctx.reason = "qty_zero_after_policy"
+            # The cap binds until a fill changes the holding or the NAV grows: the retry queue waits for either.
+            ctx.reason = "symbol_cap"
+            held = self.held_base_qty()
+            if held is not None and cap_pct > 0.0:
+                ctx.retry_unlock = {
+                    "held_qty": held[0] + held[1], "nav_needed": order_guard.symbol_cap_nav_needed(lots, cap_pct),
+                }
             return False
         ctx.qty = capped
         return True

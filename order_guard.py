@@ -38,6 +38,7 @@ from botcore import (
     require_buy_sell_side,
     require_int,
     require_nonneg_float,
+    require_pos_float,
     required_bool_env,
     resolve_now_ts,
     resolve_order_notional,
@@ -1009,6 +1010,12 @@ def symbol_cap_qty(lots, price: float, qty: float, nav_usd, cap_nav_pct: float) 
     return max(0.0, min(qty, (cap_usd - sum(lot[0] * lot[1] for lot in lots)) / price))
 
 
+def symbol_cap_nav_needed(lots, cap_nav_pct: float) -> float:
+    """Pure: the NAV from which the open ``lots`` leave room under a per-symbol exposure cap of ``cap_nav_pct``
+    percent (``symbol_cap_qty``); ``cap_nav_pct`` is positive."""
+    return sum(lot[0] * lot[1] for lot in lots) * 100.0 / require_pos_float(cap_nav_pct, "cap_nav_pct")
+
+
 def compute_symbol_risk_budget(
     filled_buys, open_buys, price, nav_usd, budget_nav_pct, replaced_buys=()
 ) -> Optional[dict]:
@@ -1723,6 +1730,12 @@ def profit_gate_pass_price(order_type: str, price: float, verdict: ProfitRefVerd
     if verdict.allowed or ref is None or thr is None:
         return None
     return ref * (1.0 - (1.0 if normalize_side(order_type) == "BUY" else -1.0) * thr / 100.0)
+
+
+def profit_gate_holds(order_type: str, price: float, pass_px: float) -> bool:
+    """Pure: whether ``price`` is still on the refused side of ``pass_px``, the line of ``profit_gate_pass_price``:
+    over it for a BUY, under it for a SELL."""
+    return price > pass_px if require_buy_sell_side(order_type, name="order_type") == "BUY" else price < pass_px
 
 
 def resolve_math_profit_reference_verdict(

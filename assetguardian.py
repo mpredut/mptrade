@@ -40,7 +40,7 @@ from providers.venue_fee_maintenance import (
     allows_near_market_crossing,
     compute_near_market_limit_price,
 )
-from order_retry import get_accepted_order_owner_map, resolve_accepted_order
+from order_retry import RETRY_INTERVAL_SEC, get_accepted_order_owner_map, resolve_accepted_order
 from providers.quantity import resolve_assets
 from state_io import read_json_dict
 from guard_hierarchy import GUARD_REGISTRY
@@ -979,6 +979,8 @@ def _trigger_threshold_for_buy_tier(
 
 
 _LAST_SUBMIT_OUTCOME: dict = {}
+# (symbol, side) -> (pass price, refusal time) of a tier the profit reference refused: the line it named.
+_PROFIT_GATE_WAIT: dict = {}
 
 
 def _refuse_submit(reason: str, ret_val=None, message: str | None = None):
@@ -986,6 +988,30 @@ def _refuse_submit(reason: str, ret_val=None, message: str | None = None):
         print(message)
     _LAST_SUBMIT_OUTCOME.update(accepted=False, state="refused", reason=reason)
     return ret_val
+
+
+def _note_profit_gate_refusal(symbol: str, side: str) -> None:
+    """Remember the line the profit reference named when it refused a tier (``_LAST_SUBMIT_OUTCOME``)."""
+    pass_px = safe_pos_float(_LAST_SUBMIT_OUTCOME.get("pass_price"), default=None)
+    if _LAST_SUBMIT_OUTCOME.get("reason") != "profit_guard" or pass_px is None:
+        return
+    _PROFIT_GATE_WAIT[(symbol, side)] = (pass_px, time.time())
+    print(f"[{symbol}] {side} tier waits for the profit reference line {pass_px:.8g} "
+          f"(read again after {RETRY_INTERVAL_SEC:g}s)")
+
+
+def _profit_gate_still_refuses(symbol: str, side: str, price) -> bool:
+    """Whether the profit reference would refuse this tier again: the price has not crossed the line it named and
+    the fleet retry interval (``RETRY_INTERVAL_SEC``) has not passed since; after it the reference is read again,
+    since fills and its window move it."""
+    wait = _PROFIT_GATE_WAIT.get((symbol, side))
+    px = safe_pos_float(price, default=None)
+    if wait is None or px is None:
+        return False
+    if time.time() - wait[1] >= RETRY_INTERVAL_SEC or not _og.profit_gate_holds(side, px, wait[0]):
+        _PROFIT_GATE_WAIT.pop((symbol, side), None)
+        return False
+    return True
 
 
 def _prepare_and_place_ag_order(
@@ -2211,6 +2237,10 @@ def _submit_campaign_tier(
     symbol, kind, state, threshold, requested_qty, requested_price, metadata, submit_fn,
 ):
     side_label = kind.upper()
+    if _profit_gate_still_refuses(symbol, side_label, requested_price):
+        # The same outcome the refusal would give, without placing: the caller restores what it preempted.
+        _LAST_SUBMIT_OUTCOME.clear()
+        return _refuse_submit("profit_guard", False)
     intent_kind = f"ASSET_GUARDIAN_{side_label}_TIER"
     refusal_reason = f"{kind}_not_accepted"
     key = _tier_key(threshold)
@@ -2247,6 +2277,7 @@ def _submit_campaign_tier(
     if result.outcome == "refused":
         persist(None)
         _reuse_unaccepted_attempt(symbol, kind, box["state"], result.intent)
+        _note_profit_gate_refusal(symbol, side_label)
         return False
     pending = box["state"].get("pending")
     if kind == "sell" and pending and _LAST_SUBMIT_OUTCOME.get("guard_scale"):

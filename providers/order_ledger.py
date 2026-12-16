@@ -180,6 +180,7 @@ _LOCAL_PRESUBMIT_EXACT_REASONS: frozenset[str] = frozenset({
     "invalid_qty",
     "invalid_price_or_qty",
     "zero_qty",
+    "symbol_cap",
 })
 _LOCAL_PRESUBMIT_REFUSAL_TOKENS: tuple[str, ...] = (
     "defer_wait",

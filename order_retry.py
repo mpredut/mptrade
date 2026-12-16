@@ -287,8 +287,37 @@ _TIMING_DEFERRAL_REASONS = frozenset({
 _CONSOLIDATED_DEFERRAL_REASONS = frozenset({
     "balance_unavailable", "daily_limit", "defer_wait", "insufficient_funds", "trend_deferred",
     "medium_trend_deferred", "medium_trend_qty_zero", "profit_guard",
-    "intelligence_guard", "qty_zero_after_policy", "qty_zero_after_weight",
+    "intelligence_guard", "qty_zero_after_policy", "qty_zero_after_weight", "symbol_cap",
 })
+
+
+def _set_retry_unlock(rec: dict, unlock) -> None:
+    """Keep on ``rec`` what its last refusal waits for (``Instrument`` records it for a symbol-cap refusal)."""
+    if isinstance(unlock, dict):
+        rec["retry_unlock"] = dict(unlock)
+    else:
+        rec.pop("retry_unlock", None)
+
+
+def pending_cap_unlock(rec) -> Optional[dict]:
+    """The state a pending record refused by the per-symbol exposure cap waits for, or None for any other record."""
+    if not isinstance(rec, dict) or record_lifecycle(rec) != "submit_pending":
+        return None
+    unlock = rec.get("retry_unlock")
+    return unlock if rec.get("last_failure_reason") == "symbol_cap" and isinstance(unlock, dict) else None
+
+
+def cap_still_binds(unlock: dict, held_qty, nav_usd) -> bool:
+    """Pure: whether the per-symbol exposure cap still refuses a BUY that ``unlock`` recorded: no fill has changed
+    the held base quantity since and the NAV is still under the level that leaves room under the cap. An unknown
+    input lets the retry go, so ``Instrument.place`` decides."""
+    held_then = safe_nonneg_float(unlock.get("held_qty"), default=None)
+    nav_needed = safe_pos_float(unlock.get("nav_needed"), default=None)
+    held_now = safe_nonneg_float(held_qty, default=None)
+    nav_now = safe_pos_float(nav_usd, default=None)
+    if None in (held_then, nav_needed, held_now, nav_now):
+        return False
+    return held_now == held_then and nav_now < nav_needed
 
 
 def _is_timing_deferral_reason(reason: object) -> bool:
@@ -417,9 +446,10 @@ def enqueue(
     failure_reason=None, *, provider_name=None, intent_id=None, kind=None,
     lifecycle="submit_pending", replaces_order_id=None,
     replaces_original_qty=None, _producer_lease_sec=None, ttl_sec=None,
-    submission_state=None,
+    submission_state=None, unlock=None,
 ):
-    """Persist a submission or a pre-cancel replacement under the queue lock."""
+    """Persist a submission or a pre-cancel replacement under the queue lock. ``unlock`` is what the refusal of
+    the submission waits for (``pending_cap_unlock``)."""
     if not RETRY_ENABLED:
         return None
     lifecycle = (clean_scalar_str(lifecycle) or "").lower()
@@ -513,6 +543,7 @@ def enqueue(
     if custom_ttl is not None:
         rec["ttl_sec"] = custom_ttl
         rec["expires_at_ts"] = cts + custom_ttl
+    _set_retry_unlock(rec, unlock)
     if lifecycle == "awaiting_cancel":
         rec["replaces_order_id"] = clean_rep_oid
         rec["replaces_original_qty"] = replaces_original_qty
@@ -635,6 +666,7 @@ def enqueue(
                         e, previous_reason, next_reason, prev_attempts, prev_last_ts, now,
                     )
                     e["last_failure_reason"] = next_reason
+                    _set_retry_unlock(e, unlock)
                     e["provider_name"] = prov_clean
                     e["intent_id"] = iid_clean or clean_order_id(e.get("intent_id")) or f"outbox-{e.get('id', record_id)}"
                     e["kind"] = kind_clean
@@ -1207,7 +1239,7 @@ def claim(ids, now=None, lease_sec=None):
 
 _TERMINAL_RESET_KEYS = (
     "order_id", "accepted_ts", "last_status_ts", "last_status",
-    "venue_status", "submit_status", "filled_qty", "filled_cost", "filled_fee",
+    "venue_status", "submit_status", "filled_qty", "filled_cost", "filled_fee", "retry_unlock",
 )
 
 
@@ -1253,8 +1285,10 @@ def complete_claim(
     rotate_client_order_id: bool = False,
     mark_cancel_unconfirmed: bool = False,
     clear_cancel_unconfirmed: bool = False,
+    unlock=None,
 ):
-    """Finalize one exact leased revision without losing accepted-order tracking."""
+    """Finalize one exact leased revision without losing accepted-order tracking. A failure or deferral keeps
+    ``unlock``, what its refusal waits for (``pending_cap_unlock``), and with it may be deferred for any reason."""
     if not isinstance(claimed, dict):
         return False
     allowed = {
@@ -1263,7 +1297,8 @@ def complete_claim(
     }
     if outcome not in allowed:
         raise ValueError(f"invalid claim outcome: {outcome}")
-    if outcome == "deferred" and not is_non_failure_deferral(failure_reason):
+    # A refusal that recorded what it waits for may wait without an attempt too; its TTL keeps running.
+    if outcome == "deferred" and unlock is None and not is_non_failure_deferral(failure_reason):
         raise ValueError(f"invalid non-failure deferral reason: {failure_reason!r}")
     if submission_state not in {None, "refused", "unknown"}:
         raise ValueError(f"invalid submission state: {submission_state!r}")
@@ -1383,6 +1418,7 @@ def complete_claim(
                     rec, rec.get("last_failure_reason"), next_reason, prev_attempts, prev_last_ts, now
                 )
                 rec["last_failure_reason"] = next_reason
+                _set_retry_unlock(rec, unlock)
                 if rotate_client_order_id:
                     _rotate_record_client_order_id(rec)
             elif outcome == "deferred":
@@ -1391,6 +1427,7 @@ def complete_claim(
                     rec["deferred_since_ts"] = prev_last_ts if prev_last_ts is not None else now
                 rec["last_attempt_ts"] = now
                 rec["last_failure_reason"] = str(failure_reason)
+                _set_retry_unlock(rec, unlock)
             if outcome != "deferred":
                 rec.pop("deferred_since_ts", None)
             if submission_state is not None:

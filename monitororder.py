@@ -206,6 +206,7 @@ _TRANSIENT_REFUSAL_COOLDOWN_SEC = 30.0     # 30 s: stale cache, snapshot changed
 _STRUCTURAL_REFUSAL_TOKENS = (
     "daily_limit",
     "qty_zero",
+    "symbol_cap",
     "weight_policy_",
     "policy_unavailable",
     "insufficient_funds",

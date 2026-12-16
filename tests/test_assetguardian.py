@@ -2415,3 +2415,43 @@ def test_tier_band_is_one_sided_and_floored(monkeypatch):
 
 
 
+
+
+def test_profit_gate_refusal_waits_for_its_line_before_the_tier_is_placed_again(monkeypatch):
+    """A tier the profit reference refused is not placed again until the price crosses the line the refusal named
+    or the fleet retry interval passes; the skip reports the same refusal, so the caller restores its preemption."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(ag.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(ag, "_PROFIT_GATE_WAIT", {})
+    ag._LAST_SUBMIT_OUTCOME.clear()
+    ag._LAST_SUBMIT_OUTCOME.update(accepted=False, state="refused", reason="profit_guard", pass_price=0.1003)
+    ag._note_profit_gate_refusal("ARBUSDC", "SELL")
+    assert ag._PROFIT_GATE_WAIT == {("ARBUSDC", "SELL"): (0.1003, 1000.0)}
+
+    def placed(_cid):
+        raise AssertionError("a tier still under its line must not be placed")
+
+    assert ag._submit_campaign_tier("ARBUSDC", "sell", {}, 4.1, 100.0, 0.0995, {}, placed) is False
+    assert ag._LAST_SUBMIT_OUTCOME == {"accepted": False, "state": "refused", "reason": "profit_guard"}
+    assert ag._profit_gate_still_refuses("ARBUSDC", "BUY", 0.0995) is False      # the other side is not held
+    assert ag._profit_gate_still_refuses("ARBUSDC", "SELL", 0.1004) is False     # crossed: read again
+    assert ("ARBUSDC", "SELL") not in ag._PROFIT_GATE_WAIT
+
+    ag._PROFIT_GATE_WAIT[("ARBUSDC", "SELL")] = (0.1003, 1000.0)
+    clock["now"] = 1000.0 + ag.RETRY_INTERVAL_SEC
+    assert ag._profit_gate_still_refuses("ARBUSDC", "SELL", 0.0995) is False     # interval passed: read again
+
+    ag._LAST_SUBMIT_OUTCOME.clear()
+    ag._LAST_SUBMIT_OUTCOME.update(accepted=False, state="refused", reason="symbol_cap")
+    ag._note_profit_gate_refusal("ARBUSDC", "BUY")
+    ag._LAST_SUBMIT_OUTCOME.update(reason="profit_guard")                       # a refusal without a line
+    ag._note_profit_gate_refusal("ARBUSDC", "BUY")
+    assert ag._PROFIT_GATE_WAIT == {}
+    ag._LAST_SUBMIT_OUTCOME.clear()
+
+
+def test_profit_gate_holds_mirrors_buy_and_sell():
+    assert order_guard.profit_gate_holds("SELL", 0.0995, 0.1003) is True
+    assert order_guard.profit_gate_holds("SELL", 0.1003, 0.1003) is False
+    assert order_guard.profit_gate_holds("BUY", 0.0995, 0.0989) is True
+    assert order_guard.profit_gate_holds("BUY", 0.0989, 0.0989) is False

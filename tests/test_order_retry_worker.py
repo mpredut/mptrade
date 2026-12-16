@@ -2128,3 +2128,56 @@ def test_audit_awaiting_cancel_release_backoff_and_unconfirmed_open_retirement(m
 
 
 
+
+
+def test_symbol_cap_record_waits_for_a_fill_or_the_nav_but_stays_queued(tmp_path, monkeypatch):
+    """A BUY the per-symbol exposure cap refused is not re-placed while the cap still binds; it stays queued and
+    is retried as soon as a fill changed the holding or the NAV leaves room, keeping the unlock of each refusal."""
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(tmp_path / "q.jsonl"))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "q.lock"))
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+    monkeypatch.setattr(oq, "RETRY_DEDUP", False)
+    monkeypatch.setattr(oq, "RETRY_INTERVAL_SEC", 300.0)
+    monkeypatch.setattr(oq, "RETRY_TTL_SEC", 86400.0)
+    monkeypatch.setattr(worker, "WORKER_POLL_SEC", 30.0)
+    monkeypatch.setattr(worker.alert, "notify", lambda **kw: None)
+    oq.rewrite([])
+    unlock = {"held_qty": 60000.0, "nav_needed": 30000.0}
+    rid = oq.enqueue("ARBUSDC", "BUY", 677.6, {"smart": False}, requested_price=100.0,
+                     failure_reason="symbol_cap", provider_name="binance", now=1000.0,
+                     submission_state="refused", unlock=unlock)
+
+    cap_state = {"value": (60000.0, 17000.0)}
+    monkeypatch.setattr(worker, "_cap_unlock_inputs", lambda mkt, symbol, provider_name: cap_state["value"])
+    mkt = FakeMkt(price=100.0)
+    stats = worker.process_once(mkt, now=1400.0)
+    assert stats["skipped_cap"] == 1 and mkt.calls == []
+    rec = oq.get(rid)
+    assert rec["lifecycle"] == "submit_pending" and rec["retry_unlock"] == unlock
+    # The skip counts no attempt and waits a retry interval before it reads the cap again.
+    assert rec["attempts"] == 0 and rec["last_attempt_ts"] == 1400.0 and rec["last_failure_reason"] == "symbol_cap"
+    assert rec["ttl_started_ts"] == 1000.0  # its TTL keeps running from the enqueue
+    assert worker.process_once(FakeMkt(price=100.0), now=1600.0)["skipped_cap"] == 0
+
+    # A SELL filled: the holding changed, so the BUY is placed again; its new refusal keeps the new unlock.
+    cap_state["value"] = (55000.0, 17000.0)
+    moved = {"held_qty": 55000.0, "nav_needed": 27500.0}
+
+    def refuse_again(self, symbol, side, price, qty, **kw):
+        self.calls.append({"symbol": symbol, "side": side})
+        kw["_outcome_context"].update(accepted=False, state="refused", reason="symbol_cap", retry_unlock=moved)
+        return None
+
+    mkt = FakeMkt(price=100.0, place_fn=refuse_again)
+    stats = worker.process_once(mkt, now=1800.0)
+    assert stats["skipped_cap"] == 0 and len(mkt.calls) == 1
+    rec = oq.get(rid)
+    assert rec["lifecycle"] == "submit_pending" and rec["retry_unlock"] == moved
+    assert rec["attempts"] == 1 and rec["ttl_started_ts"] == 1000.0
+
+    # The NAV grew past the level the lots need: placed again.
+    cap_state["value"] = (55000.0, 28000.0)
+    mkt = FakeMkt(price=100.0)
+    stats = worker.process_once(mkt, now=2200.0)
+    assert stats["skipped_cap"] == 0 and stats["succeeded"] == 1
+    assert oq.get(rid)["lifecycle"] == "accepted"

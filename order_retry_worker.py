@@ -42,8 +42,10 @@ from order_executor.policy import (
     resolve_outbox_failure_action,
 )
 import order_retry as oq
+from order_guard import held_base_qty
 from providers.execution_audit import ExecutionAudit
 from providers.market_api import resolve_symbol_provider_name
+from providers.nav_history_store import load_live_nav_point
 from providers.order_id_context import record_client_order_id
 from providers.order_status_ssot import (
     PENDING_CANCEL_VENUE_STATUSES,
@@ -594,6 +596,18 @@ def _is_not_found_absence_reliable(mkt, r, symbol, provider_name, now):
     return True, None
 
 
+def _cap_unlock_inputs(mkt, symbol, provider_name) -> tuple:
+    """``(held base quantity, NAV)``: what the per-symbol exposure cap reads; None for a value it cannot read."""
+    try:
+        provider = mkt.provider_by_name(provider_name)
+        held = held_base_qty(provider, symbol) if provider is not None else None
+        nav = (load_live_nav_point(_ROOT) or {}).get("nav_usd")
+    except Exception as exc:  # noqa: BLE001 -- an unreadable input lets the retry go, Instrument.place decides
+        print(f"[order_retry] cap state of {symbol} unavailable ({exc}); retrying")
+        return None, None
+    return (None if held is None else held[0] + held[1]), nav
+
+
 def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     """Reconcile prior unknown submissions if needed, validate price gate, and submit one retry attempt."""
     raw_pk = r.get("place_kwargs")
@@ -627,6 +641,14 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     if not oq.price_gate_ok(r, price_f):
         oq.complete_claim(r, "release", now)
         stats["skipped_price"] += 1
+        return
+    # A BUY the per-symbol exposure cap refused stays queued, but is retried only once a fill or the NAV changed
+    # what the cap reads: until then place() could only refuse it again. The check waits a retry interval, as a
+    # refused attempt would, without counting an attempt.
+    cap_unlock = oq.pending_cap_unlock(r)
+    if cap_unlock is not None and oq.cap_still_binds(cap_unlock, *_cap_unlock_inputs(mkt, symbol, provider_name)):
+        oq.complete_claim(r, "deferred", now, failure_reason="symbol_cap", unlock=cap_unlock)
+        stats["skipped_cap"] += 1
         return
 
     side_u, age_sec, age_progress, retry_stage = _prepare_retry_placement_kwargs(r, kwargs, provider_name, now)
@@ -745,6 +767,7 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
             failure_reason=refusal_reason,
             submission_state=submission_state,
             rotate_client_order_id=bool(rotate_cid and claim_outcome == "failure"),
+            unlock=outcome_context.get("retry_unlock"),
         )
     repeat_pre_submit_refusal = (
         submission_state == "refused"
@@ -797,6 +820,7 @@ def process_once(mkt, now=None):
         "terminal_failed": 0,
         "terminal_retried": 0,
         "skipped_price": 0,
+        "skipped_cap": 0,
         "quarantined": quarantined_init,
     }
     _reconcile_live_producer_records(mkt, live_producer_reconciliation, now, stats)
