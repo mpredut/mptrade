@@ -1,16 +1,1 @@
-[
-  {
-    "ts": "2026-12-15T14:10:13+00:00",
-    "full_key": "BINANCE_BTC.mt.gain",
-    "section": "BINANCE_BTC",
-    "key": "mt.gain",
-    "symbol": "BTCUSDC",
-    "current_on_dev": 5.4688,
-    "winner_value": 5.0,
-    "margin_vs_current": {
-      "half1": 79.29,
-      "half2": 91.89
-    },
-    "dev_commit": "9750ee0f"
-  }
-]
+[]
