@@ -596,16 +596,24 @@ def _is_not_found_absence_reliable(mkt, r, symbol, provider_name, now):
     return True, None
 
 
-def _cap_unlock_inputs(mkt, symbol, provider_name) -> tuple:
-    """``(held base quantity, NAV)``: what the per-symbol exposure cap reads; None for a value it cannot read."""
+def _cap_unlock_held(mkt, symbol, provider_name):
+    """The held base quantity the per-symbol exposure cap reads; None when unreadable lets the retry go."""
     try:
         provider = mkt.provider_by_name(provider_name)
         held = held_base_qty(provider, symbol) if provider is not None else None
-        nav = (load_live_nav_point(_ROOT) or {}).get("nav_usd")
     except Exception as exc:  # noqa: BLE001 -- an unreadable input lets the retry go, Instrument.place decides
         print(f"[order_retry] cap state of {symbol} unavailable ({exc}); retrying")
-        return None, None
-    return (None if held is None else held[0] + held[1]), nav
+        return None
+    return None if held is None else held[0] + held[1]
+
+
+def _live_nav_usd():
+    """The live NAV the per-symbol exposure cap reads; None when unreadable lets the retry go."""
+    try:
+        return (load_live_nav_point(_ROOT) or {}).get("nav_usd")
+    except Exception as exc:  # noqa: BLE001 -- an unreadable input lets the retry go, Instrument.place decides
+        print(f"[order_retry] live NAV unavailable ({exc}); retrying")
+        return None
 
 
 def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
@@ -647,7 +655,9 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
     # counts no attempt, keeps TTL running, avoids dead deferred_since_ts state, and unlocks on the next poll once
     # a fill or NAV lift frees room.
     cap_unlock = oq.pending_cap_unlock(r)
-    if cap_unlock is not None and oq.cap_still_binds(cap_unlock, *_cap_unlock_inputs(mkt, symbol, provider_name)):
+    if cap_unlock is not None and oq.cap_still_binds(
+        cap_unlock, _cap_unlock_held(mkt, symbol, provider_name), _live_nav_usd()
+    ):
         oq.complete_claim(r, "release", now)
         stats["skipped_cap"] += 1
         return
@@ -808,13 +818,19 @@ def process_once(mkt, now=None):
     expired = oq.discard_expired(expired, now)
     skipped_cap_init = 0
     retry_claimable = []
+    cap_nav_usd = None
+    cap_nav_read = False
     for r in to_retry:
         cap_unlock = oq.pending_cap_unlock(r)
-        if cap_unlock is not None and oq.cap_still_binds(
-            cap_unlock, *_cap_unlock_inputs(mkt, r.get("symbol"), _provider_name(mkt, r))
-        ):
-            skipped_cap_init += 1
-            continue
+        if cap_unlock is not None:
+            if not cap_nav_read:
+                cap_nav_usd = _live_nav_usd()
+                cap_nav_read = True
+            if oq.cap_still_binds(
+                cap_unlock, _cap_unlock_held(mkt, r.get("symbol"), _provider_name(mkt, r)), cap_nav_usd
+            ):
+                skipped_cap_init += 1
+                continue
         retry_claimable.append(r)
 
     claimed = oq.claim(

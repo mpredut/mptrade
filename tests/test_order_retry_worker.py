@@ -2148,7 +2148,8 @@ def test_symbol_cap_record_waits_for_a_fill_or_the_nav_but_stays_queued(tmp_path
                      submission_state="refused", unlock=unlock)
 
     cap_state = {"value": (60000.0, 17000.0)}
-    monkeypatch.setattr(worker, "_cap_unlock_inputs", lambda mkt, symbol, provider_name: cap_state["value"])
+    monkeypatch.setattr(worker, "_cap_unlock_held", lambda mkt, symbol, provider_name: cap_state["value"][0])
+    monkeypatch.setattr(worker, "_live_nav_usd", lambda: cap_state["value"][1])
     mkt = FakeMkt(price=100.0)
     seq_before = oq.outbox_mutation_seq()
     stats = worker.process_once(mkt, now=1400.0)
@@ -2185,3 +2186,28 @@ def test_symbol_cap_record_waits_for_a_fill_or_the_nav_but_stays_queued(tmp_path
     stats = worker.process_once(mkt, now=1800.0)
     assert stats["skipped_cap"] == 0 and stats["succeeded"] == 1
     assert oq.get(rid)["lifecycle"] == "accepted"
+
+
+def test_cap_skip_reads_the_live_nav_once_per_poll(tmp_path, monkeypatch):
+    """Several cap-bound records in one poll share a single live NAV read instead of one read per symbol."""
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(tmp_path / "q.jsonl"))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "q.lock"))
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+    monkeypatch.setattr(oq, "RETRY_DEDUP", False)
+    monkeypatch.setattr(oq, "RETRY_INTERVAL_SEC", 300.0)
+    monkeypatch.setattr(oq, "RETRY_TTL_SEC", 86400.0)
+    monkeypatch.setattr(worker, "WORKER_POLL_SEC", 30.0)
+    monkeypatch.setattr(worker.alert, "notify", lambda **kw: None)
+    oq.rewrite([])
+    unlock = {"held_qty": 60000.0, "nav_needed": 30000.0}
+    for symbol in ("ARBUSDC", "HYPEUSDC"):
+        oq.enqueue(symbol, "BUY", 1.0, {"smart": False}, requested_price=100.0,
+                   failure_reason="symbol_cap", provider_name="binance", now=1000.0,
+                   submission_state="refused", unlock=unlock)
+    nav_reads = []
+    monkeypatch.setattr(worker, "_cap_unlock_held", lambda mkt, symbol, provider_name: 60000.0)
+    monkeypatch.setattr(worker, "_live_nav_usd", lambda: nav_reads.append(1) or 17000.0)
+    seq_before = oq.outbox_mutation_seq()
+    stats = worker.process_once(FakeMkt(price=100.0), now=1400.0)
+    assert stats["skipped_cap"] == 2 and len(nav_reads) == 1
+    assert oq.outbox_mutation_seq() == seq_before

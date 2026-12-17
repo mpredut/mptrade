@@ -1248,26 +1248,14 @@ class Instrument:
 
     def _symbol_cap_min_notional_usd(self, ctx: _PlaceContext) -> float:
         """Non-blocking minimum tradable BUY notional in quote USD so ``nav_needed`` clears dust refusals."""
-        min_notional = 0.0
-        min_not_fn = getattr(self._provider, "min_order_notional", None)
-        if callable(min_not_fn):
-            try:
-                min_notional = safe_nonneg_float(
-                    min_not_fn(
-                        self.symbol,
-                        market=ctx.is_market,
-                        enforce_business_minimum=ctx.enforce_business_minimum,
-                    ),
-                    default=0.0,
-                ) or 0.0
-            except Exception:  # noqa: BLE001
-                min_notional = 0.0
-        else:
-            venue_key = normalize_venue_name(getattr(self._provider, "name", None), default="")
-            if venue_key:
-                prov_cls = MarketDataProvider.resolve_venue_provider_class(venue_key)
-                if prov_cls is not None:
-                    min_notional = safe_nonneg_float(prov_cls._DEFAULT_FEE_SPEC[3], default=0.0) or 0.0
+        min_notional = safe_nonneg_float(
+            self._provider.min_order_notional(
+                self.symbol,
+                market=ctx.is_market,
+                enforce_business_minimum=ctx.enforce_business_minimum,
+            ),
+            default=0.0,
+        ) or 0.0
         min_qty = self.min_qty()
         px_f = safe_pos_float(ctx.quantity_price, default=None)
         if min_qty > 0.0 and px_f is not None:

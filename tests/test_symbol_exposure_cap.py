@@ -41,7 +41,9 @@ def capped_instrument(monkeypatch):
         lambda provider, symbol, side, price, qty, **kw: "below_min_notional" if qty * price < 10.0 else None,
     )
     inst = instrument_mod.Instrument.__new__(instrument_mod.Instrument)
-    inst.symbol, inst._provider = "ARBUSDC", SimpleNamespace(name="binance")
+    inst.symbol, inst._provider = "ARBUSDC", SimpleNamespace(
+        name="binance", min_order_notional=lambda symbol, **kw: 5.0,
+    )
     inst.open_lots = lambda side: LOTS
     inst.held_base_qty = lambda: (1200.0, 300.0)
     return inst
