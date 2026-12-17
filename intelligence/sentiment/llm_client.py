@@ -1109,7 +1109,16 @@ class LlmClient(LlmQuotaRouterMixin):
                             timed_out_model=(timed_out_models[0] if timed_out_models else ""),
                             effective_model_used=effective_model_used,
                         )
-                        if session.compact and turn_cid and not sched_rot and not count_slow:
+                        # Self-heal topics (include_repo_rules=True) edit and git-commit tracked files
+                        # right after query() returns; run /compact synchronously so its workspace
+                        # restore cannot race with apply_code_patch_safely and revert commits mid-hook.
+                        if (
+                            session.compact
+                            and turn_cid
+                            and not sched_rot
+                            and not count_slow
+                            and not include_repo_rules
+                        ):
                             topic_lock_transferred = True
                             threading.Thread(
                                 target=self._finalize_topic_turn,
