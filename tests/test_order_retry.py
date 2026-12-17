@@ -367,14 +367,17 @@ class OrderRetryStoreTest(TempDirTestCase):
             self.assertEqual(records[0]["id"], latest)
             self.assertEqual(records[0]["qty"], 2.5)
 
-        with self.subTest(msg="preserves_independent_signal_kinds"):
+        with self.subTest(msg="tradeall_signal_kinds_share_one_entry"):
+            # Owner decision 17 Dec 2026: one entry per bot, symbol and side, counting its signals.
             self._reset_env()
             oq.RETRY_DEDUP = False
             for kind in ("kalman_primary_down", "trend_confirmed_down"):
                 oq.enqueue(
                     "TAOUSDC", "SELL", 1.0, {}, requested_price=240.0,
                     now=1000.0, failure_reason="trend_deferred", kind=kind)
-            self.assertEqual(len(oq.load_all()), 2)
+            records = oq.load_all()
+            self.assertEqual(len(records), 1)
+            self.assertEqual(set(records[0]["signals"]), {"kalman_primary_down", "trend_confirmed_down"})
 
         with self.subTest(msg="never_replaces_accepted_record"):
             self._reset_env()
@@ -2112,3 +2115,93 @@ def test_wave_a_claim_revision_rotation_awaiting_cancel_supersede_and_compound_s
 
 
 
+
+
+def _signal_queue(tmp_path, monkeypatch):
+    monkeypatch.setattr(oq, "QUEUE_FILE", str(tmp_path / "q.jsonl"))
+    monkeypatch.setattr(oq, "LOCK_FILE", str(tmp_path / "q.lock"))
+    monkeypatch.setattr(oq, "RETRY_ENABLED", True)
+    monkeypatch.setattr(oq, "RETRY_DEDUP", False)
+    monkeypatch.setattr(oq, "RETRY_MAX_ATTEMPTS", 0)
+    oq.rewrite([])
+
+
+def _refused_signal(signal, now, *, side="BUY", price=0.0985, reason="symbol_cap", kind=None):
+    """A tradeall signal refused by a guard, as Instrument.place enqueues it (kind = the signal)."""
+    return oq.enqueue(
+        "ARBUSDC", side, 600.0, {"module": "tradeall", "motivation": signal, "hours": 0.3},
+        requested_price=price, failure_reason=reason, provider_name="binance", now=now,
+        kind=kind or signal, submission_state="refused",
+    )
+
+
+def test_tradeall_signals_of_a_symbol_and_side_share_one_entry_with_the_first_clock(tmp_path, monkeypatch):
+    """Owner decision 17 Dec 2026: every tradeall signal of a symbol and side is one queue entry; a new signal
+    refreshes its price and reason, does not restart its TTL, and the entry counts the signals."""
+    _signal_queue(tmp_path, monkeypatch)
+    _refused_signal("accel_surge_up", 1000.0, reason="profit_guard")
+    _refused_signal("trend_confirmed_up", 1100.0, price=0.0990)
+    rid = _refused_signal("accel_surge_up", 1200.0, price=0.0995)
+
+    pending = [r for r in oq.load_all() if r["side"] == "BUY"]
+    assert [r["id"] for r in pending] == [rid]
+    rec = pending[0]
+    assert rec["requested_price"] == 0.0995 and rec["last_failure_reason"] == "symbol_cap"
+    assert rec["kind"] == "accel_surge_up"
+    assert rec["signals"] == {"accel_surge_up": {"n": 2, "last": 1200.0}, "trend_confirmed_up": {"n": 1, "last": 1100.0}}
+    # The TTL clock is the first signal's (0.3 h = 1,080 s); the retry cadence counts from the last refusal.
+    assert rec["ttl_started_ts"] == 1000.0 and rec["created_ts"] == 1200.0
+    assert oq.is_expired(rec, 2079.0) is False and oq.is_expired(rec, 2081.0) is True
+    assert oq.is_due(rec, 1450.0) is False and oq.is_due(rec, 1501.0) is True
+
+    # Once the entry expired, the next signal starts a new one with its own clock and counts.
+    rid2 = _refused_signal("kalman_primary_up", 2200.0)
+    fresh = [r for r in oq.load_all() if r["side"] == "BUY"]
+    assert [r["id"] for r in fresh] == [rid2]
+    assert fresh[0]["ttl_started_ts"] == 2200.0 and fresh[0]["signals"] == {"kalman_primary_up": {"n": 1, "last": 2200.0}}
+
+
+def test_signal_stream_keeps_sides_and_the_panic_exit_apart(tmp_path, monkeypatch):
+    _signal_queue(tmp_path, monkeypatch)
+    buy = _refused_signal("accel_surge_up", 1000.0)
+    panic = _refused_signal("accel_plunge_down", 1010.0, side="SELL", reason="profit_guard", kind="accel_loss_exit")
+    sell = _refused_signal("trend_confirmed_down", 1020.0, side="SELL", reason="profit_guard")
+    sell2 = _refused_signal("consistent_or_old_down", 1030.0, side="SELL", reason="profit_guard")
+    ids = {r["id"] for r in oq.load_all()}
+    assert ids == {buy, panic, sell2} and sell not in ids
+    assert "signals" not in oq.get(panic)
+
+
+def test_an_accepted_order_of_the_signal_stream_closes_its_pending_entry(tmp_path, monkeypatch):
+    """A new signal still tries at once; when its order is accepted, the pending entry of the stream is fulfilled
+    and closed, while the panic exit and the other side stay queued."""
+    _signal_queue(tmp_path, monkeypatch)
+    pending = _refused_signal("accel_surge_up", 1000.0)
+    panic = _refused_signal("accel_plunge_down", 1010.0, side="SELL", reason="profit_guard", kind="accel_loss_exit")
+    sell = _refused_signal("trend_confirmed_down", 1020.0, side="SELL", reason="profit_guard")
+    claim = oq.enqueue_claimed(
+        "ARBUSDC", "BUY", 600.0, {"module": "tradeall", "motivation": "kalman_primary_up", "hours": 0.3},
+        requested_price=0.0980, failure_reason="submit_pending", provider_name="binance", now=1100.0,
+        kind="kalman_primary_up",
+    )
+    assert {r["id"] for r in oq.load_all()} == {pending, panic, sell, claim["id"]}
+
+    assert oq.complete_claim(claim, "accepted", order={"orderId": 7}, provider_name="binance", now=1101.0)
+    left = {r["id"]: r for r in oq.load_all()}
+    assert set(left) == {claim["id"], panic, sell}
+    assert left[claim["id"]]["lifecycle"] == "accepted"
+
+
+def test_non_signal_kinds_keep_their_own_streams(tmp_path, monkeypatch):
+    _signal_queue(tmp_path, monkeypatch)
+    first = oq.enqueue("ARBUSDC", "BUY", 1.0, {}, requested_price=1.0, failure_reason="profit_guard",
+                       provider_name="binance", now=1000.0, kind="DCA")
+    second = oq.enqueue("ARBUSDC", "BUY", 1.0, {}, requested_price=1.0, failure_reason="profit_guard",
+                        provider_name="binance", now=1100.0, kind="TREND_ENTRY")
+    assert {r["id"] for r in oq.load_all()} == {first, second}
+    assert all("signals" not in r for r in oq.load_all())
+    # The same non-signal kind still consolidates as before, with a fresh clock.
+    third = oq.enqueue("ARBUSDC", "BUY", 1.0, {}, requested_price=1.0, failure_reason="profit_guard",
+                       provider_name="binance", now=1200.0, kind="DCA")
+    assert {r["id"] for r in oq.load_all()} == {second, third}
+    assert oq.get(third)["ttl_started_ts"] == 1200.0

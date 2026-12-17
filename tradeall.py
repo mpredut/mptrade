@@ -815,6 +815,9 @@ def logic_small(win, enable, symbol, gradient, slope, trend_state, current_price
             # A panic exit only makes sense during the crash: bound its lifetime so a deferred
             # order cannot rest/retry for days (default RETRY_TTL_SEC) and fill after recovery.
             fire_kwargs["ttl_sec"] = ACCEL_LOSS_SELL_RETRY_TTL_SEC
+            # Its own kind keeps it out of the one queue entry the normal signals share
+            # (order_retry signal stream): a later normal SELL must not replace or close it.
+            fire_kwargs["kind"] = "accel_loss_exit"
             print(f"[SMALL-WINDOW] Extreme accel panic-exit SELL {symbol}: "
                   f"loss cap -{cap_pct:.2f}% vs BUY reference, weight-limit bypassed ({reason})")
         result = _fire_trend_order(

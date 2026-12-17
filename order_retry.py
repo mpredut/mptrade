@@ -333,6 +333,34 @@ def _canonical_queue_symbol(sym) -> str:
     return canonical_symbol_key(raw) if raw else ""
 
 
+def _record_kind(rec: dict) -> Optional[str]:
+    pk = rec.get("place_kwargs") if isinstance(rec.get("place_kwargs"), dict) else {}
+    return clean_scalar_str(rec.get("kind")) or clean_scalar_str(pk.get("kind"))
+
+
+def _is_signal_stream_kind(kind) -> bool:
+    """Whether ``kind`` is a tradeall impulse signal (``_FAST_IMPULSE_KIND_PREFIXES``): all of them, for one symbol
+    and side, are one order stream, so the queue keeps one entry for it whichever signal refused last."""
+    return (clean_scalar_str(kind) or "").startswith(_FAST_IMPULSE_KIND_PREFIXES)
+
+
+def _same_order_stream(left: dict, right: dict) -> bool:
+    """Whether two records carry one order intent: one venue, symbol, side and kind (``_is_signal_stream_kind``)."""
+    left_provider = normalize_venue_name(left.get("provider_name"))
+    right_provider = normalize_venue_name(right.get("provider_name"))
+    left_sym = _canonical_queue_symbol(left.get("symbol"))
+    left_kind, right_kind = _record_kind(left), _record_kind(right)
+    left_side = normalize_side(left.get("side"))
+    return bool(
+        (not left_provider or not right_provider or left_provider == right_provider)
+        and left_sym
+        and left_sym == _canonical_queue_symbol(right.get("symbol"))
+        and left_side in {"BUY", "SELL"}
+        and left_side == normalize_side(right.get("side"))
+        and (left_kind == right_kind or (_is_signal_stream_kind(left_kind) and _is_signal_stream_kind(right_kind)))
+    )
+
+
 def _same_deferred_stream(left, right):
     """Return whether two pending pre-submit deferrals represent one current intent."""
     if any(
@@ -342,24 +370,41 @@ def _same_deferred_stream(left, right):
         for item in (left, right)
     ):
         return False
-    left_provider = normalize_venue_name(left.get("provider_name"))
-    right_provider = normalize_venue_name(right.get("provider_name"))
-    provider_matches = not left_provider or not right_provider or left_provider == right_provider
-    left_sym = _canonical_queue_symbol(left.get("symbol"))
-    right_sym = _canonical_queue_symbol(right.get("symbol"))
-    left_pk = left.get("place_kwargs") if isinstance(left.get("place_kwargs"), dict) else {}
-    right_pk = right.get("place_kwargs") if isinstance(right.get("place_kwargs"), dict) else {}
-    left_kind = clean_scalar_str(left.get("kind")) or clean_scalar_str(left_pk.get("kind"))
-    right_kind = clean_scalar_str(right.get("kind")) or clean_scalar_str(right_pk.get("kind"))
-    left_side = normalize_side(left.get("side"))
-    return bool(
-        provider_matches
-        and left_sym
-        and left_sym == right_sym
-        and left_side in {"BUY", "SELL"}
-        and left_side == normalize_side(right.get("side"))
-        and left_kind == right_kind
-    )
+    return _same_order_stream(left, right)
+
+
+def _continue_signal_entry(rec: dict, superseded: list, now: float) -> None:
+    """Make the new refusal ``rec`` of a signal stream the continuation of the live entries it supersedes: the TTL
+    clock stays the first signal's, so a new signal never restarts it, and the counts of the signals add up."""
+    if not _is_signal_stream_kind(_record_kind(rec)):
+        return
+    for item in (item for item in superseded if not is_expired(item, now)):
+        started = safe_pos_float(item.get("ttl_started_ts"), default=None) or safe_pos_float(item.get("created_ts"), default=None)
+        if started is not None and started < rec["ttl_started_ts"]:
+            rec["ttl_started_ts"] = started
+        old = item.get("signals")
+        for name, seen in (old.items() if isinstance(old, dict) else ()):
+            if isinstance(seen, dict):
+                cur = rec["signals"].setdefault(name, {"n": 0, "last": 0.0})
+                cur["n"] += safe_nonneg_int(seen.get("n"), default=0)
+                cur["last"] = max(cur["last"], safe_nonneg_float(seen.get("last"), default=0.0) or 0.0)
+    if rec.get("ttl_sec") is not None:
+        rec["expires_at_ts"] = rec["ttl_started_ts"] + rec["ttl_sec"]
+
+
+def _without_fulfilled_signal_entries(items: list, accepted: dict) -> list:
+    """``items`` without the pending entries of the signal stream that the ``accepted`` order of it fulfilled."""
+    closed = {
+        id(item) for item in items
+        if item is not accepted
+        and record_lifecycle(item) == "submit_pending"
+        and _safe_to_evict_for_capacity(item)
+        and _same_order_stream(item, accepted)
+    }
+    if closed:
+        print(f"[order_retry] accepted {accepted.get('side')} {accepted.get('symbol')} order fulfils its signal "
+              f"stream: closed {len(closed)} pending entry(ies)")
+    return [item for item in items if id(item) not in closed]
 
 
 _PRIOR_VENUE_EVIDENCE_KEYS = (
@@ -544,6 +589,9 @@ def enqueue(
         rec["ttl_sec"] = custom_ttl
         rec["expires_at_ts"] = cts + custom_ttl
     _set_retry_unlock(rec, unlock)
+    if _is_signal_stream_kind(eff_kind):
+        # Which signals wanted this entry, for analysis: ``_continue_signal_entry`` adds the earlier ones.
+        rec["signals"] = {clean_scalar_str(placement.get("motivation")) or eff_kind: {"n": 1, "last": now}}
     if lifecycle == "awaiting_cancel":
         rec["replaces_order_id"] = clean_rep_oid
         rec["replaces_original_qty"] = replaces_original_qty
@@ -621,9 +669,12 @@ def enqueue(
             if superseded:
                 superseded_ids = {id(item) for item in superseded}
                 existing = [item for item in existing if id(item) not in superseded_ids]
+                _continue_signal_entry(rec, superseded, now)
+                seen = rec.get("signals") or {}
                 print(
                     f"[order_retry] consolidated {len(superseded)} older "
                     f"deferred ({fail_clean}) {side_u} {symbol} record(s) into the latest intent"
+                    + (" (signals: " + ", ".join(f"{k}={v['n']}" for k, v in seen.items()) + ")" if seen else "")
                 )
         if RETRY_DEDUP and lifecycle == "submit_pending" and _producer_lease_sec is None:
             for e in existing:
@@ -1305,6 +1356,7 @@ def complete_claim(
     now = resolve_now_ts(now)
     changed = False
     superseded_target: tuple[str, str, object] | None = None
+    fulfilled_stream: Optional[dict] = None
     claimed_client_id = record_client_order_id(claimed)
     with _locked_queue() as existing:
         remaining = []
@@ -1337,6 +1389,8 @@ def complete_claim(
                     if isinstance(order, dict) and order.get("status") is not None:
                         rec["submit_status"] = str(order.get("status"))
                     _append_order_history(rec, observed_at=now)
+                    if _is_signal_stream_kind(_record_kind(rec)):
+                        fulfilled_stream = rec
                     if rep_oid := extract_order_id(rec.get("replaces_order_id")):
                         superseded_target = (
                             _canonical_queue_symbol(rec.get("symbol")),
@@ -1447,6 +1501,8 @@ def complete_claim(
                     keep_id=superseded_target[2],
                     provider_name=superseded_target[3],
                 )
+            if fulfilled_stream is not None:
+                remaining = _without_fulfilled_signal_entries(remaining, fulfilled_stream)
             _write_nolock(remaining)
     return changed
 

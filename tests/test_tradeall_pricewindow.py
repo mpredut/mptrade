@@ -1306,6 +1306,9 @@ class TestLogicSmall(unittest.TestCase):
             self.assertEqual(kwargs.get("bypass_guards"), ["G_QLIMIT1"])
             # Panic exit expires quickly so a deferred order cannot fill days after the crash.
             self.assertEqual(kwargs.get("ttl_sec"), ta.ACCEL_LOSS_SELL_RETRY_TTL_SEC)
+            # Its own kind keeps it out of the queue entry the normal signals share.
+            self.assertEqual(kwargs.get("kind"), "accel_loss_exit")
+            self.assertNotIn("kind", mock_order.call_args_list[0].kwargs)
         ta._ACCEL_LOSS_SELL_LAST_TS.clear()
         ta._ACCEL_LOSS_SELL_STREAK.clear()
 

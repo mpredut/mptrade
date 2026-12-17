@@ -74,6 +74,25 @@ calls the central lifecycle. The flag does not mean the strategy reinvents the m
 it means the global outbox may not later create an intent after the strategy has
 invalidated its campaign.
 
+## One outbox entry per order stream
+
+A refused submission stays in the outbox as a deferral, and a newer refusal of the same
+stream (venue, symbol, side and kind) supersedes the older entry instead of adding one.
+Every tradeall impulse signal of a symbol and side is one stream, whatever its kind
+(`_is_signal_stream_kind`; owner decision of 17 Dec 2026):
+
+- a new signal still tries at once through `Instrument.place`; when it is refused, its
+  entry continues the one it supersedes: price and reason are the new ones, the TTL clock
+  (`ttl_started_ts`) stays the first signal's, so the entry expires as the first signal
+  would have and the BREAKEVEN/SALVAGE stages are not pushed back;
+- the entry counts the signals that wanted it, `signals = {name: {"n", "last"}}`; every
+  attempt is also in `logger/order_outcomes_<date>.log`;
+- an accepted order of the stream, placed directly or by the worker, fulfils it: the
+  stream's pending entries are closed.
+
+The tradeall panic exit has its own kind (`accel_loss_exit`), so a normal signal never
+replaces or closes it.
+
 ## Inventory after the code centralisation
 
 | Path | Lifecycle engine | Active persistence |
