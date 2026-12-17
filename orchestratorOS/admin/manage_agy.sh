@@ -4,22 +4,16 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-# shellcheck source=../lib/os_notify.sh
-source "$SCRIPT_DIR/../lib/os_notify.sh"
-mkdir -p "$ROOT/logs"
-
-export PATH="$HOME/.local/bin:$PATH"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-if [ -S "${XDG_RUNTIME_DIR}/bus" ]; then
-    export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
-fi
+ADMIN_LOG_TAG="manage_agy"
+ADMIN_ALERT_TITLE="AGY Manager"
+ADMIN_SUPPRESS_ALERTS="${AGY_SUPPRESS_ALERTS:-0}"
+# shellcheck source=../lib/daemon_admin_common.sh
+source "$SCRIPT_DIR/../lib/daemon_admin_common.sh"
 
 INSTANCE_NAME="prod-vm"
 LOCK_FILE="${XDG_RUNTIME_DIR}/manage_agy.lock"
 UPDATE_PENDING_FILE="${XDG_RUNTIME_DIR}/agy_update_restart_pending"
-
-log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] [manage_agy] $*"; }
-send_alert() { [ "${AGY_SUPPRESS_ALERTS:-0}" = "1" ] && return 0; send_os_ntfy "AGY Manager ($(hostname))" "$1" "${2:-default}" "${3:-$(ntfy_server_topic)}" || true; }
+SELF_CGROUP_FILE="${AGY_SELF_CGROUP_FILE:-/proc/self/cgroup}"
 
 AGY_BIN="$(command -v agy || true)"
 [ -z "$AGY_BIN" ] && [ -x "$HOME/.local/bin/agy" ] && AGY_BIN="$HOME/.local/bin/agy"
@@ -64,19 +58,6 @@ is_tunnel_stuck() {
     return 1
 }
 
-_MANAGE_AGY_LOCKED=0
-acquire_lock() {
-    local wait_s="${1:-20}"
-    [ "$_MANAGE_AGY_LOCKED" = "1" ] && return 0
-    exec 200>"$LOCK_FILE"
-    if [ "$wait_s" -le 0 ]; then
-        flock -n 200 || return 1
-    else
-        flock -w "$wait_s" 200 || return 1
-    fi
-    _MANAGE_AGY_LOCKED=1
-}
-
 resolve_python_bin() {
     local python_bin="${PYTHON_BIN:-python3}"
     if ! command -v "$python_bin" >/dev/null 2>&1 && [ ! -x "$python_bin" ]; then
@@ -114,8 +95,7 @@ is_interactive_busy() {
 do_restart() {
     rm -f "$UPDATE_PENDING_FILE" 2>/dev/null || true
     log "Cycling daemon (stop -> start --name '${INSTANCE_NAME}')..."
-    local self_cgroup="${AGY_SELF_CGROUP_FILE:-/proc/self/cgroup}"
-    if [ -r "$self_cgroup" ] && grep -q "antigravity-cli-daemon.service" "$self_cgroup" 2>/dev/null && command -v systemd-run >/dev/null 2>&1; then
+    if inside_unit_cgroup "antigravity-cli-daemon.service"; then
         log "Executing inside daemon cgroup. Delegating restart to transient user systemd service..."
         local job_unit="agy-restart-$(date +%s)-$$"
         systemd-run --user --unit="$job_unit" bash -c "

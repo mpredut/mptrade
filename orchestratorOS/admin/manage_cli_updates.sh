@@ -12,15 +12,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-# shellcheck source=../lib/os_notify.sh
-source "$SCRIPT_DIR/../lib/os_notify.sh"
-mkdir -p "$ROOT/logs"
-
-export PATH="$HOME/.local/bin:$PATH"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-if [ -S "${XDG_RUNTIME_DIR}/bus" ]; then
-    export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
-fi
+ADMIN_LOG_TAG="manage_cli_updates"
+ADMIN_ALERT_TITLE="CLI update"
+ADMIN_SUPPRESS_ALERTS="${CLI_UPDATE_SUPPRESS_ALERTS:-0}"
+# shellcheck source=../lib/daemon_admin_common.sh
+source "$SCRIPT_DIR/../lib/daemon_admin_common.sh"
 
 LOCK_FILE="${XDG_RUNTIME_DIR}/manage_cli_updates.lock"
 PENDING_UPDATE_QWEN="${XDG_RUNTIME_DIR}/cli_update_pending_qwen_update"
@@ -40,9 +36,6 @@ CGROUP_ROOT="${CLI_UPDATE_CGROUP_ROOT:-/sys/fs/cgroup}"
 SELF_CGROUP_FILE="${CLI_UPDATE_SELF_CGROUP_FILE:-/proc/self/cgroup}"
 SESSIONS_DIR="${QWEN_SESSIONS_DIR:-$HOME/.qwen/sessions}"
 PROJECTS_DIR="${QWEN_PROJECTS_DIR:-$HOME/.qwen/projects}"
-
-log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] [manage_cli_updates] $*"; }
-send_alert() { [ "${CLI_UPDATE_SUPPRESS_ALERTS:-0}" = "1" ] && return 0; send_os_ntfy "CLI update ($(hostname))" "$1" "${2:-default}" "${3:-$(ntfy_server_topic)}" || true; }
 
 unit_active() { systemctl --user is-active --quiet "$1" 2>/dev/null; }
 
@@ -122,20 +115,6 @@ wait_qwen_quiet() {  # $1=wait budget seconds (0 = single check)
         [ "$(date +%s)" -ge "$deadline" ] && return 1
         sleep "$POLL_SEC"
     done
-}
-
-restart_unit_safe() {  # never restart the unit we ourselves run inside; delegate if so
-    local unit="$1"
-    if [ -r "$SELF_CGROUP_FILE" ] && grep -q "$unit" "$SELF_CGROUP_FILE" 2>/dev/null && command -v systemd-run >/dev/null 2>&1; then
-        local job_unit="cli-update-restart-$(date +%s)-$$"
-        log "Inside $unit cgroup; delegating restart to transient unit $job_unit."
-        systemd-run --user --unit="$job_unit" bash -c "sleep 3; systemctl --user restart '$unit'" >/dev/null 2>&1 || {
-            log "ERROR: failed to queue transient restart for $unit" >&2
-            return 1
-        }
-        return 0
-    fi
-    systemctl --user restart "$unit"
 }
 
 maybe_restart_serve() {  # after a successful qwen update on a serve-daemon host
@@ -262,19 +241,6 @@ do_status() {
     for f in "$PENDING_UPDATE_QWEN" "$PENDING_RESTART_QWEN" "$PENDING_RESTART_CLAUDE"; do
         [ -f "$f" ] && log "PENDING: $f" || true
     done
-}
-
-_MANAGE_CLI_LOCKED=0
-acquire_lock() {
-    local wait_s="${1:-20}"
-    [ "$_MANAGE_CLI_LOCKED" = "1" ] && return 0
-    exec 200>"$LOCK_FILE"
-    if [ "$wait_s" -le 0 ]; then
-        flock -n 200 || return 1
-    else
-        flock -w "$wait_s" 200 || return 1
-    fi
-    _MANAGE_CLI_LOCKED=1
 }
 
 CMD="${1:-cron-update}"

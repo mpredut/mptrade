@@ -1247,6 +1247,7 @@ def test_backup_sync_common_modular_primitives(tmp_path):
     scripts = [
         os.path.join(ROOT, "orchestratorOS", "lib", "env_common.sh"),
         os.path.join(ROOT, "orchestratorOS", "lib", "os_notify.sh"),
+        os.path.join(ROOT, "orchestratorOS", "lib", "daemon_admin_common.sh"),
         os.path.join(ROOT, "orchestratorOS", "lib", "backup_sync_common.sh"),
         os.path.join(ROOT, "orchestratorOS", "lib", "pia_common.sh"),
         os.path.join(ROOT, "orchestratorOS", "livecheck", "pia_supervisor.sh"),
@@ -1507,7 +1508,7 @@ def test_pia_audit_fixes_readonly_check_dip_priority_tunnel_stuck_and_notify_byp
     def check_stuck() -> int:
         snippet = (
             f'export HOME="{fake_home}" PATH="{fake_bin}:/usr/bin:/bin" XDG_RUNTIME_DIR="{tmp_path}"; '
-            f'eval "$(sed \'/^_MANAGE_AGY_LOCKED=0/,$d\' "{manage_agy}")"; '
+            f'eval "$(sed \'/^CMD=/,$d\' "{manage_agy}")"; '
             f'is_tunnel_stuck'
         )
         return subprocess.run(["/bin/bash", "-c", snippet, manage_agy], cwd=ROOT, capture_output=True, text=True, timeout=10).returncode

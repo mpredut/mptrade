@@ -57,6 +57,8 @@ Shared utility libraries.
   Bash function library that parses `procs.conf`, matches binary paths via `ps`, and exposes `manifest_pids()` and `stop_manifest_process()` for clean process shutdowns.
 - **`backup_sync_common.sh`**
   Shared SSOT library sourcing `env_common.sh` that provides `ensure_rclone_storj_config()`, `rclone_cmd()`, `rsync_cachedb()`, `unpack_repo_payload()`, `dev_ssh()`, `dev_remote_git_pull()`, `dev_launch_regression_bg()`, and `dev_sync_regression_status()` used across `manage_backups.sh`, `sync_cache_to.sh`, `trigger_dev_regression.sh`, and `check_dev_regression.sh`.
+- **`daemon_admin_common.sh`**
+  Shared scaffolding for the CLI/daemon lifecycle managers (`manage_agy.sh`, `manage_cli_updates.sh`). Sources `os_notify.sh`, sets up the user-session environment (`PATH`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`), and exposes `log()`, `send_alert()`, `acquire_lock()`, `inside_unit_cgroup()`, and `restart_unit_safe()` (delegates to a transient systemd unit when running inside the target unit's own cgroup). Callers configure it through `ADMIN_LOG_TAG`, `ADMIN_ALERT_TITLE`, `ADMIN_SUPPRESS_ALERTS`, `LOCK_FILE`, and `SELF_CGROUP_FILE`.
 
 ## `offline/runners/`
 Backtesting and simulation execution scripts.
