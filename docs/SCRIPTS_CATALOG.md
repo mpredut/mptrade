@@ -35,6 +35,8 @@ Administrative and disaster recovery tools.
   Fixes hardcoded absolute paths inside `.venv/bin/` wrappers when the repository is cloned or moved to a new path.
 - **`manage_agy.sh`**
   Unified lifecycle and update manager for Antigravity CLI (`agy`). Supports `update` (manual update + daemon cycle as `prod-vm`), `watchdog` (runs every 2 minutes via cron to self-heal and revive `prod-vm` if stopped), `cron-update` (bi-weekly unattended update), `restart`, `status`, and `stop`.
+- **`manage_cli_updates.sh`**
+  Weekly unattended auto-update for Qwen Code & Claude Code CLIs (Sunday 04:30 cron on PROD and DEV, after agy). `cron-update` runs `qwen update` only in a quiet window (no non-daemon qwen processes; with `qwen-serve` present, session files idle ≥10 min) and `claude update` unconditionally (atomic symlink flip); daemon restarts (`qwen-serve`, `claude-rc`) are deferred while conversations are active. `retry-pending` (hourly cron) retries deferred updates/restarts via pending files in `$XDG_RUNTIME_DIR`; `status` shows versions, daemons, busy PIDs, and pending deferrals. ntfy alerts on version changes and failures.
 
 ## `orchestratorOS/`
 Observability and administration scripts.

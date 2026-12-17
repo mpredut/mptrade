@@ -16,6 +16,12 @@ SHELL=/bin/bash
 # Weekly agy CLI auto-update (Sunday 04:15; daemon restart is deferred automatically while interactive chats are active)
 15 4 * * 0 cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_agy.sh cron-update >> logs/manage_agy.log 2>&1
 
+# Weekly Qwen/Claude CLI auto-update (Sunday 04:30, after agy; qwen directory swap gated on idle
+# CLI processes + quiet sessions, daemon restarts deferred while conversations are active)
+30 4 * * 0 cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_cli_updates.sh cron-update >> logs/manage_cli_updates.log 2>&1
+# Hourly retry of deferred CLI updates/restarts (silent no-op when nothing is pending)
+45 * * * * cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_cli_updates.sh retry-pending >> logs/manage_cli_updates.log 2>&1
+
 # 4-hour venue fee hygiene & Binance BNB reserve maintenance (<100 USDC -> 200 USDC LIMIT_MAKER)
 12 */4 * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.venue_fee_maintenance.lock /usr/bin/timeout 90 ./orchestratorOS/run_python.sh orchestratorOS/admin/maintain_venue_fees.py >> logs/venue_fee_maintenance.log 2>&1
 # 4-hour LLM model catalog, OAuth token/credit probe & primary-model latency recovery monitor

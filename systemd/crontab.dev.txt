@@ -17,3 +17,9 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Read-only paper forward-tests (moved off PROD; use public Kraken/Hyperliquid candles and offline/shadow_runs/)
 7 * * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.shadow_live.lock /usr/bin/timeout --signal=TERM --kill-after=5s 180s nice -n 15 ./orchestratorOS/run_python.sh kraken/shadow_live.py --interval 240 >> logs/shadow_live.log 2>&1
 27 * * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.hyperliquid_shadow.lock /usr/bin/timeout --signal=TERM --kill-after=5s 180s nice -n 15 ./orchestratorOS/run_python.sh hyperliquid/shadow_longterm.py --quiet >> logs/hyperliquid_shadow.log 2>&1
+
+# Weekly Qwen/Claude CLI auto-update (Sunday 04:30; qwen directory swap gated on idle CLI
+# processes + quiet sessions, qwen-serve restart deferred while conversations are active)
+30 4 * * 0 cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_cli_updates.sh cron-update >> logs/manage_cli_updates.log 2>&1
+# Hourly retry of deferred CLI updates/restarts (silent no-op when nothing is pending)
+45 * * * * cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_cli_updates.sh retry-pending >> logs/manage_cli_updates.log 2>&1
