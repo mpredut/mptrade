@@ -1010,10 +1010,12 @@ def symbol_cap_qty(lots, price: float, qty: float, nav_usd, cap_nav_pct: float) 
     return max(0.0, min(qty, (cap_usd - sum(lot[0] * lot[1] for lot in lots)) / price))
 
 
-def symbol_cap_nav_needed(lots, cap_nav_pct: float) -> float:
-    """Pure: the NAV from which the open ``lots`` leave room under a per-symbol exposure cap of ``cap_nav_pct``
-    percent (``symbol_cap_qty``); ``cap_nav_pct`` is positive."""
-    return sum(lot[0] * lot[1] for lot in lots) * 100.0 / require_pos_float(cap_nav_pct, "cap_nav_pct")
+def symbol_cap_nav_needed(lots, cap_nav_pct: float, min_notional_usd: float = 0.0) -> float:
+    """Pure: the NAV from which the open ``lots`` leave at least ``min_notional_usd`` of room under a
+    per-symbol exposure cap of ``cap_nav_pct`` percent (``symbol_cap_qty``); ``cap_nav_pct`` is positive."""
+    return (
+        sum(lot[0] * lot[1] for lot in lots) + require_nonneg_float(min_notional_usd, "min_notional_usd")
+    ) * 100.0 / require_pos_float(cap_nav_pct, "cap_nav_pct")
 
 
 def compute_symbol_risk_budget(
@@ -1497,6 +1499,7 @@ class ProfitGuardVerdict:
     profit_depth: Optional[float] = None
     intel_reason: str = "ok"
     qty_cap: Optional[float] = None  # ``ProfitRefVerdict.qty_cap``
+    pass_price: Optional[float] = None  # ``profit_gate_pass_price`` when Stage 1 refused
 
 
 def evaluate_math_profit_reference(
@@ -1729,7 +1732,14 @@ def profit_gate_pass_price(order_type: str, price: float, verdict: ProfitRefVerd
     thr = safe_pos_float(verdict.threshold_pct, default=None)
     if verdict.allowed or ref is None or thr is None:
         return None
-    return ref * (1.0 - (1.0 if normalize_side(order_type) == "BUY" else -1.0) * thr / 100.0)
+    side = normalize_side(order_type)
+    pass_px = ref * (1.0 - (1.0 if side == "BUY" else -1.0) * thr / 100.0)
+    px = safe_pos_float(price, default=None)
+    diff = safe_float(verdict.diff_pct, default=None)
+    if px is not None and diff is not None and diff < thr and not profit_gate_holds(side, px, pass_px):
+        # Round-trip float loss in ref = px / to_ref can land pass_px on px (1 ULP); step strictly past px.
+        pass_px = math.nextafter(px, -math.inf if side == "BUY" else math.inf)
+    return pass_px
 
 
 def profit_gate_holds(order_type: str, price: float, pass_px: float) -> bool:
@@ -1833,7 +1843,12 @@ def evaluate_profit_guard(
             qty=qty,
         )
         if not ref_verdict.allowed:
-            return ProfitGuardVerdict(False, reason="profit_guard", profit_depth=ref_verdict.profit_depth)
+            return ProfitGuardVerdict(
+                False,
+                reason="profit_guard",
+                profit_depth=ref_verdict.profit_depth,
+                pass_price=profit_gate_pass_price(order_type, price, ref_verdict),
+            )
         profit_depth = ref_verdict.profit_depth
         qty_cap = ref_verdict.qty_cap
 

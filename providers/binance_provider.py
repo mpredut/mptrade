@@ -726,6 +726,31 @@ class BinanceProvider(MarketDataProvider):
             base_asset=rules.base_asset,
         )
 
+    def min_order_notional(
+        self,
+        symbol: str,
+        *,
+        market: bool = False,
+        enforce_business_minimum: bool = True,
+    ) -> float:
+        """Return cached exchange/business minimum order notional in quote USD (no network call)."""
+        is_market = _parse_bool_flag(market, False)
+        enforce_min = _parse_bool_flag(enforce_business_minimum, True)
+        exchange_min = safe_nonneg_float(self._DEFAULT_FEE_SPEC[3], default=0.0) or 0.0
+        cache = getattr(self, "_symbol_rules_cache", None)
+        sym_u = clean_upper_scalar(symbol)
+        rules = casefold_get(cache, sym_u) if (isinstance(cache, dict) and sym_u) else None
+        if isinstance(rules, BinanceOrderRules):
+            rule_min = safe_nonneg_float(rules.min_notional, default=0.0) or 0.0
+            exchange_min = rule_min if (not is_market or rules.min_notional_market) else 0.0
+        business_min = 0.0
+        if enforce_min:
+            try:
+                business_min = safe_nonneg_float(_get_placeorder().PLACE_ORDER_MIN_NOTIONAL, default=0.0) or 0.0
+            except Exception:
+                business_min = 0.0
+        return max(exchange_min, business_min)
+
     def order_filter_refusal(
         self,
         symbol: str,

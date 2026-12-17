@@ -2418,15 +2418,15 @@ def test_tier_band_is_one_sided_and_floored(monkeypatch):
 
 
 def test_profit_gate_refusal_waits_for_its_line_before_the_tier_is_placed_again(monkeypatch):
-    """A tier the profit reference refused is not placed again until the price crosses the line the refusal named
-    or the fleet retry interval passes; the skip reports the same refusal, so the caller restores its preemption."""
+    """A tier the profit reference refused is not placed again until its effective submit price crosses the line,
+    a fill changes the held base quantity, or the fleet retry interval passes."""
     clock = {"now": 1000.0}
     monkeypatch.setattr(ag.time, "time", lambda: clock["now"])
     monkeypatch.setattr(ag, "_PROFIT_GATE_WAIT", {})
     ag._LAST_SUBMIT_OUTCOME.clear()
     ag._LAST_SUBMIT_OUTCOME.update(accepted=False, state="refused", reason="profit_guard", pass_price=0.1003)
     ag._note_profit_gate_refusal("ARBUSDC", "SELL")
-    assert ag._PROFIT_GATE_WAIT == {("ARBUSDC", "SELL"): (0.1003, 1000.0)}
+    assert ag._PROFIT_GATE_WAIT == {("ARBUSDC", "SELL"): (0.1003, 1000.0, None)}
 
     def placed(_cid):
         raise AssertionError("a tier still under its line must not be placed")
@@ -2437,7 +2437,7 @@ def test_profit_gate_refusal_waits_for_its_line_before_the_tier_is_placed_again(
     assert ag._profit_gate_still_refuses("ARBUSDC", "SELL", 0.1004) is False     # crossed: read again
     assert ("ARBUSDC", "SELL") not in ag._PROFIT_GATE_WAIT
 
-    ag._PROFIT_GATE_WAIT[("ARBUSDC", "SELL")] = (0.1003, 1000.0)
+    ag._PROFIT_GATE_WAIT[("ARBUSDC", "SELL")] = (0.1003, 1000.0, None)
     clock["now"] = 1000.0 + ag.RETRY_INTERVAL_SEC
     assert ag._profit_gate_still_refuses("ARBUSDC", "SELL", 0.0995) is False     # interval passed: read again
 
@@ -2450,8 +2450,112 @@ def test_profit_gate_refusal_waits_for_its_line_before_the_tier_is_placed_again(
     ag._LAST_SUBMIT_OUTCOME.clear()
 
 
+def test_profit_gate_wait_uses_effective_crossing_price_and_invalidates_on_fill(monkeypatch):
+    """Crossing offset and venue tick rounding are applied before comparing to pass_price, and a fill changing
+    held_base_qty immediately invalidates the wait before RETRY_INTERVAL_SEC."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(ag.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(ag, "_PROFIT_GATE_WAIT", {})
+    monkeypatch.setattr(ag, "allows_near_market_crossing", lambda venue, symbol: True)
+    # 0.20% crossing offset: SELL at spot 0.1004 submits at 0.1004 * 0.998 = 0.1001992 (< pass_px 0.1003).
+    monkeypatch.setattr(ag, "resolve_dynamic_reprice_bounds", lambda *a, **kw: (0.20, 0.5, 0.2, 0.2))
+    held = {"pair": (1000.0, 200.0)}
+    monkeypatch.setattr(ag._og, "held_base_qty", lambda prov, sym: held["pair"])
+    provider = SimpleNamespace(name="binance")
+
+    ag._LAST_SUBMIT_OUTCOME.clear()
+    ag._LAST_SUBMIT_OUTCOME.update(accepted=False, state="refused", reason="profit_guard", pass_price=0.1003)
+    ag._note_profit_gate_refusal("ARBUSDC", "SELL", provider=provider)
+    assert ag._PROFIT_GATE_WAIT[("ARBUSDC", "SELL")] == (0.1003, 1000.0, 1200.0)
+
+    # Spot 0.1004 > 0.1003, but crossing submit price 0.1001992 < 0.1003 -> must still refuse (no 15s storm).
+    assert ag._profit_gate_still_refuses("ARBUSDC", "SELL", 0.1004, provider=provider, venue="binance") is True
+    assert ("ARBUSDC", "SELL") in ag._PROFIT_GATE_WAIT
+    # Moving balance free <-> locked (same total 1200.0) stays waiting.
+    held["pair"] = (1200.0, 0.0)
+    assert ag._profit_gate_still_refuses("ARBUSDC", "SELL", 0.1004, provider=provider, venue="binance") is True
+    # A new BUY fill changes held base qty -> invalidates immediately before RETRY_INTERVAL_SEC.
+    held["pair"] = (1350.0, 0.0)
+    assert ag._profit_gate_still_refuses("ARBUSDC", "SELL", 0.1004, provider=provider, venue="binance") is False
+    assert ("ARBUSDC", "SELL") not in ag._PROFIT_GATE_WAIT
+    ag._LAST_SUBMIT_OUTCOME.clear()
+
+
+def test_profit_gate_wait_skips_before_preemption_and_clears_pending_tier(monkeypatch):
+    """While waiting on profit_guard or symbol_cap, evaluate_symbol must NOT cancel/restore lower-priority open
+    orders and must NOT keep pending_tier=True (which would force fast polling)."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(ag.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(ag, "_PROFIT_GATE_WAIT", {("TAOUSDC", "SELL"): (115.0, 1000.0, None)})
+    monkeypatch.setattr(ag, "_SYMBOL_CAP_WAIT", {})
+    monkeypatch.setattr(ag, "STATE", MemoryState())
+    monkeypatch.setattr(ag, "_last_evaluation", {})
+    monkeypatch.setattr(ag, "allows_near_market_crossing", lambda venue, symbol: False)
+    provider = Mock()
+    provider.free_balance.return_value = 10.0
+    provider.open_orders.return_value = [{"orderId": "ta_sell_1", "side": "SELL", "clientOrderId": "TA_1"}]
+    extrema = ({"timestamp": 1, "price": 100.0}, {"timestamp": 2, "price": 110.0})
+
+    with patch.object(ag.api, "get_current_price", return_value=110.0), \
+         patch.object(ag, "_get_symbol_window_extrema", return_value=extrema), \
+         patch.object(ag.mkt, "provider_by_name", return_value=provider), \
+         patch.object(ag, "_resolve_blocking_sell_orders", side_effect=AssertionError("must not preempt SELL")), \
+         patch.object(ag, "sell_asset", side_effect=AssertionError("must not submit SELL")):
+        assert ag.evaluate_symbol("TAOUSDC") is False
+    assert ag._last_evaluation["TAOUSDC"]["pending_tier"] is False
+
+    # Same guarantee on the BUY drawdown path: no preemption of lower-priority open BUY orders.
+    monkeypatch.setattr(ag, "_PROFIT_GATE_WAIT", {("TAOUSDC", "BUY"): (220.0, 1000.0, None)})
+    monkeypatch.setattr(ag, "_SYMBOL_CAP_WAIT", {})
+    provider.free_balance.return_value = 5.0
+    extrema_buy = ({"timestamp": 1, "price": 224.0}, {"timestamp": 2, "price": 242.0})
+    with patch.object(ag.api, "get_current_price", return_value=225.0), \
+         patch.object(ag, "_get_symbol_window_extrema", return_value=extrema_buy), \
+         patch.object(ag.mkt, "provider_by_name", return_value=provider), \
+         patch.object(ag, "preempt_lower_priority_open_orders", side_effect=AssertionError("must not preempt BUY")), \
+         patch.object(ag, "buy_with_all_cash", side_effect=AssertionError("must not submit BUY")):
+        assert ag.evaluate_symbol("TAOUSDC") is False
+    assert ag._last_evaluation["TAOUSDC"]["pending_tier"] is False
+
+    # Same guarantee when BUY is waiting on symbol_cap: no preemption and no 15s polling loop.
+    monkeypatch.setattr(ag, "_PROFIT_GATE_WAIT", {})
+    monkeypatch.setattr(ag, "_SYMBOL_CAP_WAIT", {"TAOUSDC": {"held_qty": 100.0, "nav_needed": 30000.0}})
+    monkeypatch.setattr(ag, "_ag_held_base_total", lambda prov, sym: 100.0)
+    monkeypatch.setattr(ag, "_load_live_nav_point", lambda root: {"nav_usd": 17000.0})
+    with patch.object(ag.api, "get_current_price", return_value=225.0), \
+         patch.object(ag, "_get_symbol_window_extrema", return_value=extrema_buy), \
+         patch.object(ag.mkt, "provider_by_name", return_value=provider), \
+         patch.object(ag, "preempt_lower_priority_open_orders", side_effect=AssertionError("must not preempt BUY")), \
+         patch.object(ag, "buy_with_all_cash", side_effect=AssertionError("must not submit BUY")):
+        assert ag.evaluate_symbol("TAOUSDC") is False
+    assert ag._last_evaluation["TAOUSDC"]["pending_tier"] is False
+
+    # SELL campaign still rearms (and drops stale wait) when growth falls <= SELL_REARM_GROWTH_PERCENT while waiting.
+    sell_state = MemoryState({
+        "version": 3,
+        "symbols": {"TAOUSDC": {"sell": {"trough_price": 100.0, "trough_ts": 1.0, "initial_qty": 10.0, "completed_tiers": []}}},
+    })
+    monkeypatch.setattr(ag, "STATE", sell_state)
+    monkeypatch.setattr(ag, "_PROFIT_GATE_WAIT", {("TAOUSDC", "SELL"): (115.0, 1000.0, None)})
+    monkeypatch.setattr(ag, "_SYMBOL_CAP_WAIT", {})
+    extrema_rearm = ({"timestamp": 1, "price": 100.0}, {"timestamp": 2, "price": 102.0})
+    with patch.object(ag.api, "get_current_price", return_value=101.0), \
+         patch.object(ag, "_get_symbol_window_extrema", return_value=extrema_rearm), \
+         patch.object(ag.mkt, "provider_by_name", return_value=provider):
+        assert ag.evaluate_symbol("TAOUSDC") is False
+    assert "TAOUSDC" not in sell_state.value["symbols"]
+    assert ("TAOUSDC", "SELL") not in ag._PROFIT_GATE_WAIT
+
+
 def test_profit_gate_holds_mirrors_buy_and_sell():
     assert order_guard.profit_gate_holds("SELL", 0.0995, 0.1003) is True
     assert order_guard.profit_gate_holds("SELL", 0.1003, 0.1003) is False
     assert order_guard.profit_gate_holds("BUY", 0.0995, 0.0989) is True
     assert order_guard.profit_gate_holds("BUY", 0.0989, 0.0989) is False
+    # 1-ULP boundary: a refused verdict's pass_price must strictly hold against the exact refused price.
+    for side, ref, px in (("SELL", 0.014, 0.014161), ("BUY", 0.014, 0.013839)):
+        diff = order_guard.profit_diff_pct(side, px, ref)
+        assert diff < 1.15
+        v = order_guard.ProfitRefVerdict(False, diff_pct=diff, threshold_pct=1.15, reason="profit_guard")
+        pass_px = order_guard.profit_gate_pass_price(side, px, v)
+        assert order_guard.profit_gate_holds(side, px, pass_px) is True

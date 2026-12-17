@@ -1246,6 +1246,34 @@ class Instrument:
                 return None
         return target_asset, allow_priority_preempt
 
+    def _symbol_cap_min_notional_usd(self, ctx: _PlaceContext) -> float:
+        """Non-blocking minimum tradable BUY notional in quote USD so ``nav_needed`` clears dust refusals."""
+        min_notional = 0.0
+        min_not_fn = getattr(self._provider, "min_order_notional", None)
+        if callable(min_not_fn):
+            try:
+                min_notional = safe_nonneg_float(
+                    min_not_fn(
+                        self.symbol,
+                        market=ctx.is_market,
+                        enforce_business_minimum=ctx.enforce_business_minimum,
+                    ),
+                    default=0.0,
+                ) or 0.0
+            except Exception:  # noqa: BLE001
+                min_notional = 0.0
+        else:
+            venue_key = normalize_venue_name(getattr(self._provider, "name", None), default="")
+            if venue_key:
+                prov_cls = MarketDataProvider.resolve_venue_provider_class(venue_key)
+                if prov_cls is not None:
+                    min_notional = safe_nonneg_float(prov_cls._DEFAULT_FEE_SPEC[3], default=0.0) or 0.0
+        min_qty = self.min_qty()
+        px_f = safe_pos_float(ctx.quantity_price, default=None)
+        if min_qty > 0.0 and px_f is not None:
+            min_notional = max(min_notional, min_qty * px_f)
+        return min_notional
+
     def _apply_symbol_cap(self, ctx: _PlaceContext) -> bool:
         """Cut a bot BUY to what the per-symbol exposure cap leaves (``order_guard.symbol_cap_qty``); False when
         nothing tradable is left. A lot book or NAV that cannot be read raises, and ``place()`` fails closed."""
@@ -1264,13 +1292,22 @@ class Instrument:
             self._provider, self.symbol, "BUY", ctx.quantity_price, capped,
             market=ctx.is_market, enforce_business_minimum=ctx.enforce_business_minimum,
         ):
-            # The cap binds until a fill changes the holding or the NAV grows: the retry queue waits for either.
+            # The cap binds until a fill changes the holding or the NAV leaves tradable room: the queue waits for either.
             ctx.reason = "symbol_cap"
-            held = self.held_base_qty()
-            if held is not None and cap_pct > 0.0:
-                ctx.retry_unlock = {
-                    "held_qty": held[0] + held[1], "nav_needed": order_guard.symbol_cap_nav_needed(lots, cap_pct),
-                }
+            if cap_pct == 0.0:
+                ctx.retry_unlock = {"cap_zero": True}
+            else:
+                held = self.held_base_qty()
+                if held is not None and cap_pct > 0.0:
+                    min_notional = self._symbol_cap_min_notional_usd(ctx)
+                    nav_needed = order_guard.symbol_cap_nav_needed(lots, cap_pct, min_notional)
+                    nav_f = safe_pos_float(nav_usd, default=None)
+                    if capped > 0 and nav_f is not None:
+                        # The live NAV already left only dust (rejected by filters), so at least this NAV still binds.
+                        nav_needed = max(nav_needed, nav_f)
+                    ctx.retry_unlock = {
+                        "held_qty": held[0] + held[1], "nav_needed": nav_needed,
+                    }
             return False
         ctx.qty = capped
         return True
@@ -1445,6 +1482,8 @@ class Instrument:
             ctx.profit_margin,
             **pg_kwargs,
         )
+        if not verdict.allowed and verdict.pass_price is not None:
+            ctx.profit_pass_px = verdict.pass_price
         scale = verdict.suggested_scale
         if ctx.outcome_context is not None and verdict.allowed and scale < 1.0:
             # The guards cut this order (not the lot cap below): the producer may sell the rest at a full pass.

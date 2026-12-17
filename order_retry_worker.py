@@ -643,11 +643,12 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         stats["skipped_price"] += 1
         return
     # A BUY the per-symbol exposure cap refused stays queued, but is retried only once a fill or the NAV changed
-    # what the cap reads: until then place() could only refuse it again. The check waits a retry interval, as a
-    # refused attempt would, without counting an attempt.
+    # what the cap reads: until then place() could only refuse it again. Releasing the claim (as skipped_price does)
+    # counts no attempt, keeps TTL running, avoids dead deferred_since_ts state, and unlocks on the next poll once
+    # a fill or NAV lift frees room.
     cap_unlock = oq.pending_cap_unlock(r)
     if cap_unlock is not None and oq.cap_still_binds(cap_unlock, *_cap_unlock_inputs(mkt, symbol, provider_name)):
-        oq.complete_claim(r, "deferred", now, failure_reason="symbol_cap", unlock=cap_unlock)
+        oq.complete_claim(r, "release", now)
         stats["skipped_cap"] += 1
         return
 
@@ -805,8 +806,19 @@ def process_once(mkt, now=None):
     ) = _classify_outbox_records(mkt, snapshot, now)
 
     expired = oq.discard_expired(expired, now)
+    skipped_cap_init = 0
+    retry_claimable = []
+    for r in to_retry:
+        cap_unlock = oq.pending_cap_unlock(r)
+        if cap_unlock is not None and oq.cap_still_binds(
+            cap_unlock, *_cap_unlock_inputs(mkt, r.get("symbol"), _provider_name(mkt, r))
+        ):
+            skipped_cap_init += 1
+            continue
+        retry_claimable.append(r)
+
     claimed = oq.claim(
-        [r["id"] for r in to_retry] + [r["id"] for r in to_observe] + [r["id"] for r in to_reconcile_cancel],
+        [r["id"] for r in retry_claimable] + [r["id"] for r in to_observe] + [r["id"] for r in to_reconcile_cancel],
         now,
     )
     _alert_giveups(expired, now)
@@ -820,7 +832,7 @@ def process_once(mkt, now=None):
         "terminal_failed": 0,
         "terminal_retried": 0,
         "skipped_price": 0,
-        "skipped_cap": 0,
+        "skipped_cap": skipped_cap_init,
         "quarantined": quarantined_init,
     }
     _reconcile_live_producer_records(mkt, live_producer_reconciliation, now, stats)

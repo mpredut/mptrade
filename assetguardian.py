@@ -40,7 +40,8 @@ from providers.venue_fee_maintenance import (
     allows_near_market_crossing,
     compute_near_market_limit_price,
 )
-from order_retry import RETRY_INTERVAL_SEC, get_accepted_order_owner_map, resolve_accepted_order
+from order_retry import RETRY_INTERVAL_SEC, cap_still_binds, get_accepted_order_owner_map, resolve_accepted_order
+from providers.nav_history_store import load_live_nav_point as _load_live_nav_point
 from providers.quantity import resolve_assets
 from state_io import read_json_dict
 from guard_hierarchy import GUARD_REGISTRY
@@ -979,8 +980,11 @@ def _trigger_threshold_for_buy_tier(
 
 
 _LAST_SUBMIT_OUTCOME: dict = {}
-# (symbol, side) -> (pass price, refusal time) of a tier the profit reference refused: the line it named.
+# (symbol, side) -> (pass price, refusal time, held base qty or None) of a tier the profit reference refused.
 _PROFIT_GATE_WAIT: dict = {}
+# symbol -> retry_unlock dict of a BUY tier refused by the per-symbol exposure cap.
+_SYMBOL_CAP_WAIT: dict = {}
+_AG_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
 def _refuse_submit(reason: str, ret_val=None, message: str | None = None):
@@ -990,25 +994,95 @@ def _refuse_submit(reason: str, ret_val=None, message: str | None = None):
     return ret_val
 
 
-def _note_profit_gate_refusal(symbol: str, side: str) -> None:
+def _ag_held_base_total(provider, symbol: str):
+    """Best-effort total held base quantity (free + locked) for refusal-wait invalidation."""
+    if provider is None:
+        return None
+    try:
+        held = _og.held_base_qty(provider, symbol)
+    except Exception:
+        return None
+    return None if held is None else held[0] + held[1]
+
+
+def _effective_ag_submit_price(venue: str | None, provider, symbol: str, side: str, ref_price: float) -> float:
+    """Resolve the limit price ``_prepare_and_place_ag_order`` and ``Instrument.place`` judge against profit_guard."""
+    if not venue:
+        return ref_price
+    try:
+        skip_tick = not callable(getattr(provider, "price_tick_size", None))
+        _, submit_price = resolve_near_market_execution_price(
+            venue, symbol, side, ref_price, market_api=mkt, skip_live_tick_lookup=skip_tick,
+            crossing_fn=allows_near_market_crossing, bounds_fn=resolve_dynamic_reprice_bounds,
+            price_fn=compute_near_market_limit_price,
+        )
+        eff_px = safe_pos_float(submit_price, default=ref_price) or ref_price
+        round_px = getattr(provider, "round_price", None)
+        if callable(round_px):
+            rounded = safe_pos_float(round_px(symbol, eff_px), default=None)
+            if rounded is not None:
+                return rounded
+        return eff_px
+    except Exception:
+        return ref_price
+
+
+def _note_profit_gate_refusal(symbol: str, side: str, *, provider=None) -> None:
     """Remember the line the profit reference named when it refused a tier (``_LAST_SUBMIT_OUTCOME``)."""
     pass_px = safe_pos_float(_LAST_SUBMIT_OUTCOME.get("pass_price"), default=None)
     if _LAST_SUBMIT_OUTCOME.get("reason") != "profit_guard" or pass_px is None:
         return
-    _PROFIT_GATE_WAIT[(symbol, side)] = (pass_px, time.time())
+    held_total = _ag_held_base_total(provider, symbol)
+    _PROFIT_GATE_WAIT[(symbol, side)] = (pass_px, time.time(), held_total)
     print(f"[{symbol}] {side} tier waits for the profit reference line {pass_px:.8g} "
           f"(read again after {RETRY_INTERVAL_SEC:g}s)")
 
 
-def _profit_gate_still_refuses(symbol: str, side: str, price) -> bool:
-    """Whether the profit reference would refuse this tier again: the price has not crossed the line it named and
-    the fleet retry interval (``RETRY_INTERVAL_SEC``) has not passed since; after it the reference is read again,
-    since fills and its window move it."""
+def _note_symbol_cap_refusal(symbol: str, side: str) -> None:
+    """Remember ``retry_unlock`` when a BUY tier is refused by the per-symbol exposure cap."""
+    if side != "BUY" or _LAST_SUBMIT_OUTCOME.get("reason") != "symbol_cap":
+        return
+    unlock = _LAST_SUBMIT_OUTCOME.get("retry_unlock")
+    if isinstance(unlock, dict):
+        _SYMBOL_CAP_WAIT[symbol] = dict(unlock)
+        print(f"[{symbol}] BUY tier waits for the per-symbol exposure cap to unlock (fill or higher NAV)")
+
+
+def _symbol_cap_still_refuses(symbol: str, *, provider=None) -> bool:
+    """Whether a prior ``symbol_cap`` BUY tier refusal on ``symbol`` still binds."""
+    unlock = _SYMBOL_CAP_WAIT.get(symbol)
+    if unlock is None:
+        return False
+    try:
+        held_total = _ag_held_base_total(provider, symbol)
+        nav = (_load_live_nav_point(_AG_ROOT) or {}).get("nav_usd")
+    except Exception:
+        return False
+    if cap_still_binds(unlock, held_total, nav):
+        return True
+    _SYMBOL_CAP_WAIT.pop(symbol, None)
+    return False
+
+
+def _profit_gate_still_refuses(symbol: str, side: str, price, *, provider=None, venue: str | None = None) -> bool:
+    """Whether the profit reference would refuse this tier again: the effective submit price has not crossed the
+    line it named, no fill changed the held base quantity, and ``RETRY_INTERVAL_SEC`` has not passed since."""
     wait = _PROFIT_GATE_WAIT.get((symbol, side))
     px = safe_pos_float(price, default=None)
     if wait is None or px is None:
         return False
-    if time.time() - wait[1] >= RETRY_INTERVAL_SEC or not _og.profit_gate_holds(side, px, wait[0]):
+    pass_px, refused_at = wait[0], wait[1]
+    held_then = wait[2] if len(wait) >= 3 else None
+    if time.time() - refused_at >= RETRY_INTERVAL_SEC:
+        _PROFIT_GATE_WAIT.pop((symbol, side), None)
+        return False
+    if held_then is not None and provider is not None:
+        held_now = _ag_held_base_total(provider, symbol)
+        if held_now is not None and abs(held_now - held_then) > max(1e-12, abs(held_then) * 1e-9):
+            _PROFIT_GATE_WAIT.pop((symbol, side), None)
+            return False
+    eff_px = _effective_ag_submit_price(venue, provider, symbol, side, px)
+    if not _og.profit_gate_holds(side, eff_px, pass_px):
         _PROFIT_GATE_WAIT.pop((symbol, side), None)
         return False
     return True
@@ -1095,6 +1169,7 @@ def sell_asset(symbol, qty, current_price, client_order_id, tier_threshold, *, w
 def buy_with_all_cash(
     buy_symbol, cash_ratio=BUY_USE_CASH_RATIO, cash_amount=None,
     client_order_id=None, respect_guard=False, wait_for_trend=True, extra_bypass_guards=(),
+    current_price=None,
 ):
     _LAST_SUBMIT_OUTCOME.clear()
     try:
@@ -1107,7 +1182,8 @@ def buy_with_all_cash(
         if provider is None:
             return _refuse_submit("provider_unavailable", False, f"[{buy_symbol}] {pname} provider unavailable; skip BUY fail-closed.")
         free_cash = _finite_float(provider.free_balance(quote_asset), positive=True)
-        current_price = _finite_float(api.get_current_price(buy_symbol), positive=True)
+        raw_price = api.get_current_price(buy_symbol) if current_price is None else current_price
+        current_price = _finite_float(raw_price, positive=True)
     except Exception as e:
         return _refuse_submit("prepare_error", False, f"ERROR preparing buy for {buy_symbol}: {e}")
     print(f"[DEBUG] buy check symbol={buy_symbol}, quote={quote_asset}, free_cash={free_cash}, current_price={current_price}")
@@ -2237,10 +2313,18 @@ def _submit_campaign_tier(
     symbol, kind, state, threshold, requested_qty, requested_price, metadata, submit_fn,
 ):
     side_label = kind.upper()
-    if _profit_gate_still_refuses(symbol, side_label, requested_price):
-        # The same outcome the refusal would give, without placing: the caller restores what it preempted.
+    pname = _provider_name_for(symbol)
+    try:
+        provider = mkt.provider_by_name(pname)
+    except Exception:
+        provider = None
+    if _profit_gate_still_refuses(symbol, side_label, requested_price, provider=provider, venue=pname):
+        # Defense-in-depth fallback; evaluate_symbol checks before preemption so open orders are not churned.
         _LAST_SUBMIT_OUTCOME.clear()
         return _refuse_submit("profit_guard", False)
+    if side_label == "BUY" and _symbol_cap_still_refuses(symbol, provider=provider):
+        _LAST_SUBMIT_OUTCOME.clear()
+        return _refuse_submit("symbol_cap", False)
     intent_kind = f"ASSET_GUARDIAN_{side_label}_TIER"
     refusal_reason = f"{kind}_not_accepted"
     key = _tier_key(threshold)
@@ -2277,7 +2361,8 @@ def _submit_campaign_tier(
     if result.outcome == "refused":
         persist(None)
         _reuse_unaccepted_attempt(symbol, kind, box["state"], result.intent)
-        _note_profit_gate_refusal(symbol, side_label)
+        _note_profit_gate_refusal(symbol, side_label, provider=provider)
+        _note_symbol_cap_refusal(symbol, side_label)
         return False
     pending = box["state"].get("pending")
     if kind == "sell" and pending and _LAST_SUBMIT_OUTCOME.get("guard_scale"):
@@ -2320,6 +2405,7 @@ def _submit_buy_tier(symbol, current_price, cash_amount, tier, state, *, wait_fo
             buy_symbol=symbol, cash_amount=cash_amount,
             client_order_id=client_order_id, respect_guard=True,
             wait_for_trend=wait_for_trend, extra_bypass_guards=deep_bypass,
+            current_price=px_f,
         ),
     )
 
@@ -2444,6 +2530,8 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
     if drawdown_percent > -RECOVERY_RESET_PERCENT and existing_buy_campaign:
         print(f"[{symbol}] Drawdown recovered below {RECOVERY_RESET_PERCENT:.2f}%; rearm BUY campaign.")
         _save_symbol_campaign(symbol, "buy", {})
+        _PROFIT_GATE_WAIT.pop((symbol, "BUY"), None)
+        _SYMBOL_CAP_WAIT.pop(symbol, None)
         existing_buy_campaign = {}
 
     pname = _provider_name_for(symbol)
@@ -2458,80 +2546,100 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
     evaluation["portfolio_growth"] = portfolio_growth_pct
     p3b_assessment = _cycle_p3b_sentiment()
     sell_mult, buy_mult, _ = _p3b_threshold_multipliers(p3b_assessment, provider_name=pname)
-    with OrderPreemptionTransaction(
-        restore_fn=lambda orders, reason: _restore_preempted_orders(symbol, orders, reason),
-        default_reason="assetguardian_sell_aborted",
-    ) as sell_tx:
-        sell_tier, sell_state, effective_growth = _sell_campaign_tier(
-            symbol, current_price, minimum_row, free_base_qty, provider,
-            portfolio_growth_pct=portfolio_growth_pct, p3b_assessment=p3b_assessment,
-            canceled_orders_out=sell_tx.canceled_orders,
+    vol_mult = _symbol_volatility_mult(symbol)
+    if _profit_gate_still_refuses(symbol, "SELL", current_price, provider=provider, venue=pname):
+        # Checked before preemption so lower-priority open SELL orders are not canceled and restored every cycle.
+        trough_f = (
+            _finite_float(existing_sell_campaign.get("trough_price"), positive=True)
+            if isinstance(existing_sell_campaign, dict) else None
         )
-        if sell_tier is None:
-            sell_tx.rollback("assetguardian_sell_no_tier")
-            if effective_growth is not None:
-                cand_sell_g = effective_growth
-            elif isinstance(sell_state, dict) and (trough_f := _finite_float(sell_state.get("trough_price"), positive=True)) is not None:
-                cand_sell_g = ((current_price - trough_f) / trough_f) * 100.0
-            else:
-                cand_sell_g = rolling_growth_percent
-            due_sell_pair = _first_due_sell_tier(
-                cand_sell_g, _completed_tier_values(sell_state), sell_mult, portfolio_growth_pct, _symbol_volatility_mult(symbol)
-            )
-            if (
-                due_sell_pair is not None
-                and provider is not None
-                and has_preemptible_open_orders(provider, symbol, "SELL", "assetguardian")
-                and _is_short_trend_waiting(symbol, "SELL")
-            ):
-                evaluation["pending_tier"] = True
-                sell_state = _record_preempt_trend_defer(symbol, "sell", "SELL", due_sell_pair[0], sell_state)
-            else:
-                sell_state = _clear_campaign_trend_defer(symbol, "sell", sell_state)
-        evaluation["growth"] = rolling_growth_percent if effective_growth is None else effective_growth
-        frozen_trough = _finite_float(sell_state.get("trough_price"), positive=True)
-        pg_str = f"{portfolio_growth_pct:.4f}%" if portfolio_growth_pct is not None else "n/a"
-        p3b_conf = clamp_float(p3b_assessment.get("confidence"), 0.0, 1.0, default=0.0) if isinstance(p3b_assessment, dict) else 0.0
-        p3b_str = (
-            f"{p3b_assessment.get('recommended_action')}/{p3b_assessment.get('market_bias')}"
-            f"(conf={p3b_conf:.2f},sell_x={sell_mult:.3f},buy_x={buy_mult:.3f})"
-            if isinstance(p3b_assessment, dict) else "none(1.0x)"
+        evaluation["growth"] = (
+            ((current_price - trough_f) / trough_f) * 100.0
+            if trough_f is not None else rolling_growth_percent
         )
-        default_min_back = safe_pos_float(ASSET_REFERENCE_MINUTES_BACK_DEFAULT, default=1440.0) or 1440.0
-        minutes_back_val = _finite_float(minutes_back, positive=True) or default_min_back
-        vol_mult = _symbol_volatility_mult(symbol)
-        print(
-            f"[{symbol}] price={current_price:.8f}, window_min/max="
-            f"{minimum_price:.8f}/{maximum_price:.8f}, minutes_back={minutes_back_val:.1f}, "
-            f"rolling_growth_from_min={rolling_growth_percent:.4f}%, "
-            f"sell_growth={evaluation['growth']:.4f}%, portfolio_growth={pg_str}, "
-            f"p3b={p3b_str}, vol_x={vol_mult:.3f}, "
-            f"frozen_sell_trough={frozen_trough}, drawdown_from_max={drawdown_percent:.4f}%"
-        )
-
-        if sell_tier is not None:
-            threshold, allocation, qty = sell_tier
-            eff_sell_thr = _trigger_threshold_for_sell_tier(threshold, sell_mult, portfolio_growth_pct, volatility_mult=vol_mult)
+        if trough_f is not None and evaluation["growth"] <= SELL_REARM_GROWTH_PERCENT:
             print(
-                f"[{symbol}] SELL tier +{threshold:.2f}% (trigger +{eff_sell_thr:.2f}%) "
-                f"allocation={allocation:.3f} target_remaining={qty:.8f} base."
+                f"[{symbol}] SELL campaign rearmed: growth={evaluation['growth']:.4f}% <= "
+                f"{SELL_REARM_GROWTH_PERCENT:.4f}% against frozen trough {trough_f:.8f}."
             )
-            evaluation["pending_tier"] = True
-            ready, sell_state = _trend_defer_ready(symbol, "sell", "SELL", threshold, sell_state)
-            if not ready:
-                sell_tx.set_reason("assetguardian_sell_trend_deferred")
+            _save_symbol_campaign(symbol, "sell", {})
+            _PROFIT_GATE_WAIT.pop((symbol, "SELL"), None)
+    else:
+        with OrderPreemptionTransaction(
+            restore_fn=lambda orders, reason: _restore_preempted_orders(symbol, orders, reason),
+            default_reason="assetguardian_sell_aborted",
+        ) as sell_tx:
+            sell_tier, sell_state, effective_growth = _sell_campaign_tier(
+                symbol, current_price, minimum_row, free_base_qty, provider,
+                portfolio_growth_pct=portfolio_growth_pct, p3b_assessment=p3b_assessment,
+                canceled_orders_out=sell_tx.canceled_orders,
+            )
+            if sell_tier is None:
+                sell_tx.rollback("assetguardian_sell_no_tier")
+                if effective_growth is not None:
+                    cand_sell_g = effective_growth
+                elif isinstance(sell_state, dict) and (trough_f := _finite_float(sell_state.get("trough_price"), positive=True)) is not None:
+                    cand_sell_g = ((current_price - trough_f) / trough_f) * 100.0
+                else:
+                    cand_sell_g = rolling_growth_percent
+                due_sell_pair = _first_due_sell_tier(
+                    cand_sell_g, _completed_tier_values(sell_state), sell_mult, portfolio_growth_pct, vol_mult
+                )
+                if (
+                    due_sell_pair is not None
+                    and provider is not None
+                    and has_preemptible_open_orders(provider, symbol, "SELL", "assetguardian")
+                    and _is_short_trend_waiting(symbol, "SELL")
+                ):
+                    evaluation["pending_tier"] = True
+                    sell_state = _record_preempt_trend_defer(symbol, "sell", "SELL", due_sell_pair[0], sell_state)
+                else:
+                    sell_state = _clear_campaign_trend_defer(symbol, "sell", sell_state)
+            evaluation["growth"] = rolling_growth_percent if effective_growth is None else effective_growth
+            frozen_trough = _finite_float(sell_state.get("trough_price"), positive=True)
+            pg_str = f"{portfolio_growth_pct:.4f}%" if portfolio_growth_pct is not None else "n/a"
+            p3b_conf = clamp_float(p3b_assessment.get("confidence"), 0.0, 1.0, default=0.0) if isinstance(p3b_assessment, dict) else 0.0
+            p3b_str = (
+                f"{p3b_assessment.get('recommended_action')}/{p3b_assessment.get('market_bias')}"
+                f"(conf={p3b_conf:.2f},sell_x={sell_mult:.3f},buy_x={buy_mult:.3f})"
+                if isinstance(p3b_assessment, dict) else "none(1.0x)"
+            )
+            default_min_back = safe_pos_float(ASSET_REFERENCE_MINUTES_BACK_DEFAULT, default=1440.0) or 1440.0
+            minutes_back_val = _finite_float(minutes_back, positive=True) or default_min_back
+            print(
+                f"[{symbol}] price={current_price:.8f}, window_min/max="
+                f"{minimum_price:.8f}/{maximum_price:.8f}, minutes_back={minutes_back_val:.1f}, "
+                f"rolling_growth_from_min={rolling_growth_percent:.4f}%, "
+                f"sell_growth={evaluation['growth']:.4f}%, portfolio_growth={pg_str}, "
+                f"p3b={p3b_str}, vol_x={vol_mult:.3f}, "
+                f"frozen_sell_trough={frozen_trough}, drawdown_from_max={drawdown_percent:.4f}%"
+            )
+
+            if sell_tier is not None:
+                threshold, allocation, qty = sell_tier
+                eff_sell_thr = _trigger_threshold_for_sell_tier(threshold, sell_mult, portfolio_growth_pct, volatility_mult=vol_mult)
+                print(
+                    f"[{symbol}] SELL tier +{threshold:.2f}% (trigger +{eff_sell_thr:.2f}%) "
+                    f"allocation={allocation:.3f} target_remaining={qty:.8f} base."
+                )
+                evaluation["pending_tier"] = True
+                ready, sell_state = _trend_defer_ready(symbol, "sell", "SELL", threshold, sell_state)
+                if not ready:
+                    sell_tx.set_reason("assetguardian_sell_trend_deferred")
+                    return False
+                sell_defer_timed_out = bool(sell_state.pop("_trend_defer_timed_out", False))
+                sell_wait = False if sell_defer_timed_out else _og.gt_s_enforce_sell_enabled()
+                if _submit_sell_tier(
+                    symbol, current_price=current_price, tier=sell_tier, state=sell_state, wait_for_trend=sell_wait
+                ):
+                    sell_tx.commit()
+                    evaluation["pending_tier"] = _has_pending_campaign(_symbol_campaign(symbol, "sell"))
+                    return True
+                if _LAST_SUBMIT_OUTCOME.get("reason") == "profit_guard" and (symbol, "SELL") in _PROFIT_GATE_WAIT:
+                    evaluation["pending_tier"] = False
+                _finalize_preempt_submit_failure(sell_tx, symbol, "sell")
+                _complete_sell_tier_on_unplaceable_rest(symbol, threshold)
                 return False
-            sell_defer_timed_out = bool(sell_state.pop("_trend_defer_timed_out", False))
-            sell_wait = False if sell_defer_timed_out else _og.gt_s_enforce_sell_enabled()
-            if _submit_sell_tier(
-                symbol, current_price=current_price, tier=sell_tier, state=sell_state, wait_for_trend=sell_wait
-            ):
-                sell_tx.commit()
-                evaluation["pending_tier"] = _has_pending_campaign(_symbol_campaign(symbol, "sell"))
-                return True
-            _finalize_preempt_submit_failure(sell_tx, symbol, "sell")
-            _complete_sell_tier_on_unplaceable_rest(symbol, threshold)
-            return False
 
     existing_buy_campaign = _rearm_campaign_anchor(symbol, existing_buy_campaign, maximum_row, eval_now_ts)
     existing_buy_campaign = _track_buy_campaign_trough(symbol, existing_buy_campaign, current_price)
@@ -2551,6 +2659,13 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
     if trigger_drawdown_percent > -first_buy_trigger:
         _clear_campaign_trend_defer(symbol, "buy", _symbol_campaign(symbol, "buy"))
         return False
+    if _profit_gate_still_refuses(symbol, "BUY", current_price, provider=provider, venue=pname):
+        # Checked before preemption so lower-priority open BUY orders are not canceled and restored every cycle.
+        _LAST_SUBMIT_OUTCOME.clear()
+        return _refuse_submit("profit_guard", False)
+    if _symbol_cap_still_refuses(symbol, provider=provider):
+        _LAST_SUBMIT_OUTCOME.clear()
+        return _refuse_submit("symbol_cap", False)
     print(
         f"[{symbol}] Drawdown threshold reached (anchor {trigger_drawdown_percent:.4f}%, "
         f"rolling {drawdown_percent:.4f}% <= -{first_buy_trigger:.4f}%). Checking staged BUY..."
@@ -2653,6 +2768,11 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
             buy_tx.commit()
             evaluation["pending_tier"] = True
             return True
+        if (
+            (_LAST_SUBMIT_OUTCOME.get("reason") == "profit_guard" and (symbol, "BUY") in _PROFIT_GATE_WAIT)
+            or (_LAST_SUBMIT_OUTCOME.get("reason") == "symbol_cap" and symbol in _SYMBOL_CAP_WAIT)
+        ):
+            evaluation["pending_tier"] = False
         _finalize_preempt_submit_failure(buy_tx, symbol, "buy")
         return False
 

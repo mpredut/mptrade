@@ -1050,7 +1050,7 @@ def _followup_force(symbol, side):
 
 
 _TERMINAL_QTY_OR_LIMIT_REFUSALS = frozenset({
-    "qty_zero_after_weight", "qty_zero_after_policy", "below_min_notional",
+    "qty_zero_after_weight", "qty_zero_after_policy", "symbol_cap", "below_min_notional",
     "insufficient_funds", "balance_unavailable", "medium_trend_qty_zero", "daily_limit",
 })
 

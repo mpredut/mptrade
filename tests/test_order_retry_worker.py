@@ -2150,16 +2150,20 @@ def test_symbol_cap_record_waits_for_a_fill_or_the_nav_but_stays_queued(tmp_path
     cap_state = {"value": (60000.0, 17000.0)}
     monkeypatch.setattr(worker, "_cap_unlock_inputs", lambda mkt, symbol, provider_name: cap_state["value"])
     mkt = FakeMkt(price=100.0)
+    seq_before = oq.outbox_mutation_seq()
     stats = worker.process_once(mkt, now=1400.0)
     assert stats["skipped_cap"] == 1 and mkt.calls == []
+    # Skipping before claim performs zero queue mutations / disk rewrites while the cap binds.
+    assert oq.outbox_mutation_seq() == seq_before
     rec = oq.get(rid)
     assert rec["lifecycle"] == "submit_pending" and rec["retry_unlock"] == unlock
-    # The skip counts no attempt and waits a retry interval before it reads the cap again.
-    assert rec["attempts"] == 0 and rec["last_attempt_ts"] == 1400.0 and rec["last_failure_reason"] == "symbol_cap"
+    # Skipping counts no attempt, writes no dead deferred_since_ts, and keeps TTL running.
+    assert rec["attempts"] == 0 and rec["last_attempt_ts"] == 0.0 and rec["last_failure_reason"] == "symbol_cap"
+    assert "deferred_since_ts" not in rec
     assert rec["ttl_started_ts"] == 1000.0  # its TTL keeps running from the enqueue
-    assert worker.process_once(FakeMkt(price=100.0), now=1600.0)["skipped_cap"] == 0
 
-    # A SELL filled: the holding changed, so the BUY is placed again; its new refusal keeps the new unlock.
+    # A SELL filled 30 s later: because the skip avoided sleeping RETRY_INTERVAL_SEC,
+    # the next worker poll places the BUY immediately; its new refusal keeps the new unlock.
     cap_state["value"] = (55000.0, 17000.0)
     moved = {"held_qty": 55000.0, "nav_needed": 27500.0}
 
@@ -2169,15 +2173,15 @@ def test_symbol_cap_record_waits_for_a_fill_or_the_nav_but_stays_queued(tmp_path
         return None
 
     mkt = FakeMkt(price=100.0, place_fn=refuse_again)
-    stats = worker.process_once(mkt, now=1800.0)
+    stats = worker.process_once(mkt, now=1430.0)
     assert stats["skipped_cap"] == 0 and len(mkt.calls) == 1
     rec = oq.get(rid)
     assert rec["lifecycle"] == "submit_pending" and rec["retry_unlock"] == moved
     assert rec["attempts"] == 1 and rec["ttl_started_ts"] == 1000.0
 
-    # The NAV grew past the level the lots need: placed again.
+    # The NAV grew past the level the lots need: placed again after the retry interval.
     cap_state["value"] = (55000.0, 28000.0)
     mkt = FakeMkt(price=100.0)
-    stats = worker.process_once(mkt, now=2200.0)
+    stats = worker.process_once(mkt, now=1800.0)
     assert stats["skipped_cap"] == 0 and stats["succeeded"] == 1
     assert oq.get(rid)["lifecycle"] == "accepted"

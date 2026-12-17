@@ -728,6 +728,25 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         """Return venue minimum order quantity; 0.0 means no known minimum."""
         return safe_pos_float(self._pair_precision_attr(symbol, "order_min", 0.0), default=0.0)
 
+    def min_order_notional(
+        self,
+        symbol: str,
+        *,
+        market: bool = False,
+        enforce_business_minimum: bool = True,
+    ) -> float:
+        """Return cached/declarative minimum order notional in quote USD; 0.0 when unknown (no network call)."""
+        _ = (market, enforce_business_minimum)
+        cached_min = 0.0
+        try:
+            limits = self.extract_cached_fee_and_limits(self, symbol)
+            if isinstance(limits, dict):
+                cached_min = safe_nonneg_float(limits.get("min_notional"), default=0.0) or 0.0
+        except Exception:
+            cached_min = 0.0
+        default_min = safe_nonneg_float(self._DEFAULT_FEE_SPEC[3], default=0.0) or 0.0
+        return max(cached_min, default_min)
+
     def order_filter_refusal(self, symbol: str, side: str, price: float,
                              qty: float, *, market: bool = False,
                              enforce_business_minimum: bool = True

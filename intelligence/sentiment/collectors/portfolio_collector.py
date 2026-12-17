@@ -3325,13 +3325,20 @@ class BotRuntimeStatesCollector(PortfolioCacheCollectorBase):
                             continue
                     except Exception:
                         checked_oq_expiry = False
+                ref_reason_lc = str(rec.get("last_failure_reason") or "").lower()
+                rec_attempts = safe_float(rec.get("attempts"), 0.0) or 0.0
                 if (
                     lifecycle == "submit_pending"
                     and str(rec.get("submission_state") or "").lower() == "refused"
                     and _parse_bool_flag(rec.get("safe_to_discard"), default=False)
-                    and (safe_float(rec.get("attempts"), 0.0) or 0.0) >= 5.0
-                    and str(rec.get("last_failure_reason") or "").lower()
-                    in {"qty_zero_after_policy", "qty_zero_after_weight", "qty_zero_or_negative", "below_min_notional"}
+                    and (
+                        (
+                            rec_attempts >= 5.0
+                            and ref_reason_lc
+                            in {"qty_zero_after_policy", "qty_zero_after_weight", "qty_zero_or_negative", "below_min_notional", "symbol_cap"}
+                        )
+                        or (ref_reason_lc == "symbol_cap" and isinstance(rec.get("retry_unlock"), dict))
+                    )
                 ):
                     continue
                 if lifecycle in ("submit_pending", "awaiting_cancel", "pending", "active") and (

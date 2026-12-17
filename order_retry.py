@@ -301,23 +301,33 @@ def _set_retry_unlock(rec: dict, unlock) -> None:
 
 def pending_cap_unlock(rec) -> Optional[dict]:
     """The state a pending record refused by the per-symbol exposure cap waits for, or None for any other record."""
-    if not isinstance(rec, dict) or record_lifecycle(rec) != "submit_pending":
+    if (
+        not isinstance(rec, dict)
+        or record_lifecycle(rec) != "submit_pending"
+        or submission_requires_reconciliation(rec)
+    ):
         return None
     unlock = rec.get("retry_unlock")
     return unlock if rec.get("last_failure_reason") == "symbol_cap" and isinstance(unlock, dict) else None
 
 
 def cap_still_binds(unlock: dict, held_qty, nav_usd) -> bool:
-    """Pure: whether the per-symbol exposure cap still refuses a BUY that ``unlock`` recorded: no fill has changed
-    the held base quantity since and the NAV is still under the level that leaves room under the cap. An unknown
-    input lets the retry go, so ``Instrument.place`` decides."""
+    """Pure: whether the per-symbol exposure cap still refuses a BUY that ``unlock`` recorded: either the cap is
+    zero, or no fill has changed the held base quantity (within float tolerance) and the NAV has not risen past
+    the level that leaves tradable room under the cap. An unknown input lets the retry go, so ``Instrument.place``
+    decides."""
+    if not isinstance(unlock, dict):
+        return False
+    if unlock.get("cap_zero") is True:
+        return True
     held_then = safe_nonneg_float(unlock.get("held_qty"), default=None)
     nav_needed = safe_pos_float(unlock.get("nav_needed"), default=None)
     held_now = safe_nonneg_float(held_qty, default=None)
     nav_now = safe_pos_float(nav_usd, default=None)
     if None in (held_then, nav_needed, held_now, nav_now):
         return False
-    return held_now == held_then and nav_now < nav_needed
+    held_tol = max(1e-12, abs(held_then) * 1e-9)
+    return abs(held_now - held_then) <= held_tol and nav_now <= nav_needed
 
 
 def _is_timing_deferral_reason(reason: object) -> bool:
@@ -1339,7 +1349,7 @@ def complete_claim(
     unlock=None,
 ):
     """Finalize one exact leased revision without losing accepted-order tracking. A failure or deferral keeps
-    ``unlock``, what its refusal waits for (``pending_cap_unlock``), and with it may be deferred for any reason."""
+    ``unlock``, what its refusal waits for (``pending_cap_unlock``)."""
     if not isinstance(claimed, dict):
         return False
     allowed = {
@@ -1348,8 +1358,7 @@ def complete_claim(
     }
     if outcome not in allowed:
         raise ValueError(f"invalid claim outcome: {outcome}")
-    # A refusal that recorded what it waits for may wait without an attempt too; its TTL keeps running.
-    if outcome == "deferred" and unlock is None and not is_non_failure_deferral(failure_reason):
+    if outcome == "deferred" and not is_non_failure_deferral(failure_reason):
         raise ValueError(f"invalid non-failure deferral reason: {failure_reason!r}")
     if submission_state not in {None, "refused", "unknown"}:
         raise ValueError(f"invalid submission state: {submission_state!r}")
