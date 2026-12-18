@@ -1,1 +1,30 @@
-[]
+[
+  {
+    "ts": "2026-12-18T03:45:27+00:00",
+    "full_key": "BINANCE_TAO.mt.gain",
+    "section": "BINANCE_TAO",
+    "key": "mt.gain",
+    "symbol": "TAOUSDC",
+    "current_on_dev": 11.125,
+    "winner_value": 12.0,
+    "margin_vs_current": {
+      "half1": 236.76,
+      "half2": 12.37
+    },
+    "dev_commit": "76158b50"
+  },
+  {
+    "ts": "2026-12-18T03:45:27+00:00",
+    "full_key": "BINANCE_ARB.mt.gain",
+    "section": "BINANCE_ARB",
+    "key": "mt.gain",
+    "symbol": "ARBUSDC",
+    "current_on_dev": 7.875,
+    "winner_value": 9.0,
+    "margin_vs_current": {
+      "half1": 7.63,
+      "half2": 121.08
+    },
+    "dev_commit": "76158b50"
+  }
+]
