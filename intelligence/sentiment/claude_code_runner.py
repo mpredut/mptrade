@@ -86,6 +86,8 @@ CLAUDE_CODE_AUTH_FAILURE_TOKENS: tuple[str, ...] = (
     "401",
     "oauth token",
     "authentication",
+    "payment is past due",
+    "claude.ai/settings/billing",
 )
 CLAUDE_CODE_MODEL_UNAVAILABLE_TOKENS: tuple[str, ...] = (
     "model not found",
