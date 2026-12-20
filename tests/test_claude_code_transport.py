@@ -127,6 +127,11 @@ def test_classify_claude_code_failure_tokens():
     assert classify_claude_code_failure("Please run /login") == "auth_expired"
     assert classify_claude_code_failure("Invalid API key provided") == "auth_expired"
     assert classify_claude_code_failure("401 Unauthorized") == "auth_expired"
+    assert classify_claude_code_failure(
+        "Claude Code can't use your Claude subscription, usually because a payment is past due "
+        "\u00b7 Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), "
+        "or use an Anthropic API key instead"
+    ) == "auth_expired"
     assert classify_claude_code_failure("model not found: foo") == "model_unavailable"
     assert classify_claude_code_failure("usage limit reached, resets in 5h") == "quota_exhausted"
     assert classify_claude_code_failure("You've hit your limit, resets 3pm") == "quota_exhausted"
