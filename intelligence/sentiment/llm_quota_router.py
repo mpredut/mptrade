@@ -119,6 +119,8 @@ PRIMARY_EXTERNAL_FALLBACK_ORDER: dict[str, tuple[str, ...]] = {
     "claude_code": ("qwen_cli", "claude_code"),
     "openai_compat": ("qwen_cli", "claude_code"),
 }
+# External primaries that, together with agy, make up the primary LLM set of the owner's alert.
+PRIMARY_EXTERNAL_TRANSPORTS: tuple[str, ...] = ("claude_code", "qwen_cli")
 RESILIENCE_FALLBACK_ORDER: tuple[str, ...] = ("openai_compat", "qwen_cli", "claude_code")
 SELF_HEAL_RESILIENCE_FALLBACK_ORDER: tuple[str, ...] = ("claude_code", "qwen_cli", "openai_compat")
 
@@ -869,6 +871,35 @@ def summarize_quota_pool_remaining(
         "claude_rem": claude_rem,
         "flash_rem": flash_rem,
     }
+
+
+def resolve_exhausted_primary_transports(quota_snapshot: Mapping[str, Any], *, now_ts: float) -> tuple[str, ...]:
+    """Return every primary transport name when none of them can serve, else ``()``.
+
+    agy is out when it has no credits and 0% on its primary models; an external transport is out while its
+    quota, session or model failure gates routing. Unknown agy quota (no buckets) never counts as exhausted.
+    """
+    if not isinstance(quota_snapshot.get("buckets"), Mapping) or not quota_snapshot["buckets"]:
+        return ()
+    paid_gemini_models, flash_gemini_models, claude_models = LlmQuotaRouterMixin._resolve_model_pools()
+    pool_rem = summarize_quota_pool_remaining(
+        quota_snapshot,
+        paid_gemini_models=paid_gemini_models,
+        flash_gemini_models=flash_gemini_models,
+        claude_models=claude_models,
+        primary_models=resolve_primary_agy_models() or paid_gemini_models,
+    )
+    if pool_rem["available_credits"] > 0.0 or pool_rem["primary_rem"] > 0.0:
+        return ()
+    configured = [
+        name for name in PRIMARY_EXTERNAL_TRANSPORTS if EXTERNAL_TRANSPORT_BY_NAME[name].resolve_config() is not None
+    ]
+    if not configured or not all(
+        LlmQuotaRouterMixin.external_transport_failure_active(name, now_ts=now_ts, quota_snapshot=quota_snapshot)
+        for name in configured
+    ):
+        return ()
+    return (*configured, AGY_TRANSPORT_NAME)
 
 
 def summarize_llm_providers_status(
@@ -1934,6 +1965,8 @@ class LlmQuotaRouterMixin:
                 "last_alert_ts": prev_alert_ts,
                 "last_alert_tier": str(prev.get("last_alert_tier") or "ok") if same_oauth_account else "ok",
             }
+            if prev.get("all_primaries_alert_ts"):
+                snapshot["all_primaries_alert_ts"] = prev["all_primaries_alert_ts"]
             if runtime_unrecognized:
                 snapshot["runtime_unrecognized"] = runtime_unrecognized
             if bucket_resets:
@@ -2010,6 +2043,7 @@ class LlmQuotaRouterMixin:
                 data.pop("external_transport_health", None)
             data.setdefault("checked_ts", now)
             cls._cache_and_save_quota_state_locked(state_path, data, _save_json_state)
+        cls._maybe_notify_all_primaries_exhausted(data)
         return probed
 
     @classmethod
@@ -2396,6 +2430,7 @@ class LlmQuotaRouterMixin:
                     f"Routing skips only this model for ~{reset_eta}; sibling models on '{t_name}' keep serving."
                 )
                 cls._send_llm_routing_ntfy(title, msg, topic_env_key="NTFY_TOPIC_ERROR")
+            cls._maybe_notify_all_primaries_exhausted(data)
             return True
         with cls._quota_state_rmw_lock(state_path, _save_json_state):
             data = cls._read_quota_state_path(state_path, _read_json_dict, default={})
@@ -2477,6 +2512,7 @@ class LlmQuotaRouterMixin:
                 f"agy low-quota alerts are re-enabled while the external primary is down."
             )
             cls._send_llm_routing_ntfy(title, msg, topic_env_key="NTFY_TOPIC_ERROR")
+        cls._maybe_notify_all_primaries_exhausted(data)
         return True
 
     @classmethod
@@ -2697,6 +2733,28 @@ class LlmQuotaRouterMixin:
             cls._maybe_notify_low_quota(snapshot)
 
     @classmethod
+    def _maybe_notify_all_primaries_exhausted(cls, snapshot: Dict[str, Any]) -> None:
+        """Alert (push and email) when no primary LLM can serve, once per quota alert cooldown."""
+        now = time.time()
+        last_alert_ts = normalize_epoch_sec(snapshot.get("all_primaries_alert_ts"), default=0.0) or 0.0
+        if resolve_quota_alert_scope() == "off" or 0.0 <= now - last_alert_ts < resolve_quota_alert_cooldown_sec():
+            return
+        exhausted = resolve_exhausted_primary_transports(snapshot, now_ts=now)
+        if not exhausted:
+            return
+        state_path, _read_json_dict, _save_json_state = cls._quota_io()
+        with cls._quota_state_rmw_lock(state_path, _save_json_state):
+            cur = cls._read_quota_state_path(state_path, _read_json_dict, default=None)
+            merged = dict(cur) if isinstance(cur, dict) else dict(snapshot)
+            merged["all_primaries_alert_ts"] = snapshot["all_primaries_alert_ts"] = now
+            cls._cache_and_save_quota_state_locked(state_path, merged, _save_json_state)
+        cls._send_llm_routing_ntfy(
+            f"\U0001f6d1 ERROR: ALL PRIMARY LLM OUT OF QUOTA ({', '.join(exhausted)})",
+            "No primary LLM can serve: every configured primary is out of quota or unavailable. AI trading decisions "
+            "run on fallback models or stop until one of them resets or is topped up.",
+        )
+
+    @classmethod
     def _maybe_notify_low_quota(cls, snapshot: Dict[str, Any]) -> None:
         """Send an alert on NTFY_TOPIC_ERROR when primary paid model quota/credits are near zero."""
         if not isinstance(snapshot, dict):
@@ -2704,6 +2762,7 @@ class LlmQuotaRouterMixin:
         buckets = snapshot.get("buckets")
         if not isinstance(buckets, dict) or not buckets:
             return
+        cls._maybe_notify_all_primaries_exhausted(snapshot)
         warn_threshold = resolve_quota_low_warn_fraction(default=0.10)
         cooldown_sec = resolve_quota_alert_cooldown_sec()
 

@@ -20,11 +20,21 @@ Urgency uses the shared title markers and watchdog source classification. The
 events do not automatically acquire an email copy; their existing opt-in remains.
 Explicit email calls, including watchdog email, are not volume-capped locally.
 
+## What reaches email
+
+An alert on the ERROR or DEADMAN topic is copied to email only when its title carries a
+critical marker (`_CRITICAL_EMAIL_TITLE_MARKERS` in `notify_engine/ntfyapi.py`): an order that
+failed with an error or could not be tracked, a stopped or unreachable fleet, a liquidation, or
+all primary LLMs (Claude, Qwen, Antigravity) out of quota at the same time. Every other error,
+including all `order-retry` alerts, is push-only. A new alert that must reach email needs a
+marker there or `email=True` at its call site; explicit `email=True` copies and the xStock SELL
+emails are not filtered.
+
 ## Provider limits and fallback
 
 This policy cannot override ntfy or SMTP provider quotas, authentication failures,
 or outages. An actual ntfy daily-quota response still blocks further ntfy requests
-until the UTC daily state resets. Each urgent incident refused by that quota is
+until the UTC daily state resets. Each critical incident refused by that quota is
 also passed to email with its original detail, including subsequent incidents
 after the ntfy channel has been marked blocked. A generic quota warning is not
 a substitute for forwarding the incident itself.

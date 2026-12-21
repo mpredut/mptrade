@@ -1224,12 +1224,12 @@ class TestNotifyEngineOrchestrator(TempDirTestCase):
                 mirrored_emails.clear()
                 t_err = midnight_after + 1000.0
                 with patch("notify_engine.ntfypolicy.time.time", return_value=t_err):
-                    self.server._gate_and_send_ntfy("Error One", "detail alpha", "urgent", "ntfy-error-test", urgent=True)
+                    self.server._gate_and_send_ntfy("ORDER FAILED One", "detail alpha", "urgent", "ntfy-error-test", urgent=True)
                 with patch("notify_engine.ntfypolicy.time.time", return_value=t_err + 30):
-                    self.server._gate_and_send_ntfy("Error Two", "detail beta", "urgent", "ntfy-error-test", urgent=True)
+                    self.server._gate_and_send_ntfy("ORDER FAILED Two", "detail beta", "urgent", "ntfy-error-test", urgent=True)
                 with patch("notify_engine.ntfypolicy.time.time", return_value=t_err + 610):
-                    self.server._gate_and_send_ntfy("Error Three", "detail gamma", "urgent", "ntfy-error-test", urgent=True)
-                self.assertEqual([e[0] for e in mirrored_emails], ["Error One", "Error Two", "Error Three"])
+                    self.server._gate_and_send_ntfy("ORDER FAILED Three", "detail gamma", "urgent", "ntfy-error-test", urgent=True)
+                self.assertEqual([e[0] for e in mirrored_emails], ["ORDER FAILED One", "ORDER FAILED Two", "ORDER FAILED Three"])
 
 
 class _WatchdogResp:
@@ -1405,7 +1405,7 @@ class EmailMirrorTest(TempDirTestCase):
 
     def test_email_survives_ntfy_outage(self):
         with patch("requests.post", side_effect=OSError("network down")):
-            self.assertFalse(self.server._send_ntfy("ERROR x", "y", "high", "t-error"))
+            self.assertFalse(self.server._send_ntfy("ORDER FAILED x", "y", "high", "t-error"))
         self.assertEqual(len(self.sent), 1)
 
     def test_other_topics_are_push_only(self):
@@ -1415,7 +1415,7 @@ class EmailMirrorTest(TempDirTestCase):
 
     def test_ntfy_retry_does_not_re_email(self):
         with patch("requests.post", return_value=_WatchdogResp()):
-            self.server._send_ntfy("ERROR x", "y", "high", "t-error", is_retry=True)
+            self.server._send_ntfy("ORDER FAILED x", "y", "high", "t-error", is_retry=True)
         self.assertEqual(self.sent, [])
 
     def test_duplicate_email_is_suppressed_but_retry_is_not(self):
@@ -1450,11 +1450,45 @@ class EmailMirrorTest(TempDirTestCase):
         self.assertTrue(AlertNotifier.send_email_batch([alert]))
         self.assertEqual(self.sent[0][0]["Subject"], "CRITICAL thing")
 
+    @patch.dict(os.environ, {"NOTIFICATION_GATE_SECONDS": "0", "NOTIFICATION_TOPIC_BULK_SECONDS": "0"})
     def test_cli_topic_filter(self):
         self.assertEqual(mailer.main(["--topic", "t-trades", "s", "b"]), 0)
         self.assertEqual(self.sent, [])
-        self.assertEqual(mailer.main(["--topic", "t-error", "s", "b"]), 0)
+        self.assertEqual(mailer.main(["--topic", "t-error", "autodeploy FAILED (trading)", "b"]), 0)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(mailer.main(["--topic", "t-error", "Network Outage: PIA & ISP Down", "b"]), 0)
         self.assertEqual(len(self.sent), 1)
+        # A shell bulk carries its alerts in the body: one critical alert is enough to email it.
+        bulk = "\U0001f4e6 Bulk (2): ERROR"
+        self.assertEqual(mailer.main(["--topic", "t-error", bulk, "1. autodeploy FAILED: x"]), 0)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(mailer.main(["--topic", "t-error", bulk, "1. PIA NOT automatically repairable: x"]), 0)
+        self.assertEqual(len(self.sent), 2)
+
+    @patch.dict(os.environ, {"NOTIFICATION_GATE_SECONDS": "0", "NOTIFICATION_TOPIC_BULK_SECONDS": "0"})
+    def test_only_critical_errors_reach_email(self):
+        """Every alert below is pushed on the ERROR topic; only the urgent ones are copied to email."""
+        push_only = (
+            ("\U0001f6d1 TAOUSDC SELL order-retry GIVE UP [tradeall]", "order_retry"),
+            ("\U0001f6d1 order-retry queue corruption", "order_retry"),
+            ("\u26a0\ufe0f AI LLM qwen_cli Quota Exhausted (reset ~4d)", "watchdog"),
+            ("[rtrade] Critical Errors", "rtrade"),
+        )
+        critical = (
+            ("\U0001f6a8 [auto_cryptotrade_executor] ERROR SELL TAOUSDC", "llm_trader"),
+            ("\U0001f6d1 ERROR: ALL PRIMARY LLM OUT OF QUOTA (claude_code, qwen_cli, agy)", "watchdog"),
+        )
+        with patch("requests.post", return_value=_WatchdogResp()) as post:
+            for title, source in (*push_only, *critical):
+                self.assertEqual(_category_for_title_and_source(title, source), "ERROR")
+                self.server.dispatch_alerts(
+                    [{"type": "bot_event", "name": title, "body": "b", "source": source, "symbol": "TAOUSDC"}],
+                    bot_name="order_executor" if source == "order_retry" else "",
+                )
+        self.assertEqual(len(self.sent), len(critical))
+        # The coin opens the push title: no bot-name prefix in front of an order-retry alert.
+        self.assertTrue(post.call_args_list[0].kwargs["headers"]["Title"].encode("latin-1").decode("utf-8")
+                        .startswith("\U0001f6d1 TAOUSDC SELL order-retry"))
 
     def test_trades_never_mirrored_to_email_even_when_ntfy_blocked(self):
         _mark_provider_daily_limit("ntfy", cooldown_seconds=3600.0)
@@ -1475,7 +1509,7 @@ class EmailMirrorTest(TempDirTestCase):
 
         error_alert = {
             "type": "bot_event",
-            "name": "Exception in bot runner",
+            "name": "ORDER FAILED: SELL BTCUSDC",
             "body": "Fatal traceback details",
             "source": "watchdog",
             "symbol": "BTCUSDC",
@@ -1483,7 +1517,7 @@ class EmailMirrorTest(TempDirTestCase):
         result = self.server.dispatch_alerts([error_alert])
         self.assertFalse(result)
         self.assertEqual(len(self.sent), 1)
-        self.assertIn("Exception in bot runner", self.sent[0][0]["Subject"])
+        self.assertIn("ORDER FAILED: SELL BTCUSDC", self.sent[0][0]["Subject"])
 
     def test_deadman_still_mirrored_to_email_when_ntfy_blocked(self):
         _mark_provider_daily_limit("ntfy", cooldown_seconds=3600.0)
@@ -1597,7 +1631,7 @@ class EmailMirrorTest(TempDirTestCase):
         self.assertEqual(_category_for_title_and_source("✗ Order REJECTED: NVDA", "T212 order"), "ERROR")
         self.assertEqual(_category_for_title_and_source("✗ Order REJECTED: BUY NVDA", "T212 order"), "ERROR")
         self.assertEqual(_category_for_title_and_source("⚠ Order Skipped (Below Min): BUY ARBUSDC [rtrade]", "rtrade"), "GUARD")
-        self.assertEqual(_category_for_title_and_source("[order_retry] 🛑 order-retry GIVE UP SELL TAOUSDC", "order_retry"), "ERROR")
+        self.assertEqual(_category_for_title_and_source("🛑 TAOUSDC SELL order-retry GIVE UP", "order_retry"), "ERROR")
         self.assertEqual(_category_for_title_and_source("🛑 order-retry queue corruption", "order_retry"), "ERROR")
         self.assertEqual(_category_for_title_and_source("[assetguardian] 🛑 ERROR: AI LLM Paid Argon Quota Exhausted (0%)", "assetguardian"), "ERROR")
         self.assertEqual(_category_for_title_and_source("Pilot backtest: config changed", "scheduled_pilot.py"), "SERVER")
@@ -2019,10 +2053,12 @@ def test_alerts_config_resolve_rejects_boolean_symbol_iter121_s5():
 
 def test_mailer_is_email_mirrored_handles_full_urls_inline_comments_and_iter122_s1(monkeypatch):
     """[ITER122 #1] mailer.is_email_mirrored handles full URLs, inline comments, and rejects booleans."""
+    from notify_engine import ntfyapi as an_mirror
+
     # 1. mailer.is_email_mirrored handles full URLs, inline comments, and rejects booleans
     monkeypatch.setenv("NTFY_TOPIC_ERROR", "ntfy-err-custom # inline comment")
-    assert mailer.is_email_mirrored("https://ntfy.sh/ntfy-err-custom/") is True
-    assert mailer.is_email_mirrored(True) is False
+    assert an_mirror.is_email_mirrored("https://ntfy.sh/ntfy-err-custom/") is True
+    assert an_mirror.is_email_mirrored(True) is False
     monkeypatch.setenv("SMTP_USERNAME", "bot@example.com # comment")
     monkeypatch.setenv("SMTP_PASSWORD", "secret")
     monkeypatch.setenv("ALERT_TO_EMAIL", "ops@example.com # comment")

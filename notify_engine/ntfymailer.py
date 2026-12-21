@@ -4,9 +4,9 @@
 Owns two things and nothing else:
   * Delivery: ``send_email(subject, body)`` over SMTP (STARTTLS), with cross-process
     deduplication through the shared delivery policy in ``ntfypolicy``.
-  * Mirror policy: which ntfy topics are ALSO copied to email. The ERROR channel and
-    the DEADMAN ("server down") channel are mirrored; everything else is push-only
-    unless a caller explicitly asks for email.
+  * Mirror entry point for bash: the policy (``ntfyapi.should_mirror_to_email``) copies to
+    email only the critical alerts of the ERROR and DEADMAN ("server down") channels;
+    everything else is push-only unless a caller explicitly asks for email.
 
 Environment (``.env`` / ``config.env`` in the repository root):
   SMTP_USERNAME / SMTP_PASSWORD / ALERT_TO_EMAIL  -- required to send
@@ -15,7 +15,7 @@ Environment (``.env`` / ``config.env`` in the repository root):
 
 CLI (used by the bash notifiers in orchestratorOS/):
   ntfymailer.py [--topic TOPIC] SUBJECT BODY
-With ``--topic`` the email is sent only if that topic is mirrored, so the policy
+With ``--topic`` the email is sent only if that alert is mirrored, so the policy
 stays here and the shell scripts never duplicate it.
 """
 from __future__ import annotations
@@ -35,8 +35,8 @@ if ROOT_DIR not in sys.path:
 from botcore import _parse_bool_flag, load_env_stack, optional_env, safe_pos_int
 from notify_engine.ntfyapi import (
     _external_notifications_disabled,
-    is_email_mirrored,
     is_email_suppressed_subject,
+    should_mirror_to_email,
 )
 from notify_engine.ntfypolicy import (
     _GATE_ACCEPTED_REASONS,
@@ -162,14 +162,14 @@ def send_email(subject: str, body: str, *, dedup: bool = True) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Send an alert email (SMTP).")
-    parser.add_argument("--topic", help="Only send if this ntfy topic is email-mirrored.")
+    parser.add_argument("--topic", help="Only send if an alert on this ntfy topic is email-mirrored.")
     parser.add_argument("subject")
     parser.add_argument("body", nargs="?", default="")
     args = parser.parse_args(argv)
     load_env_stack()
     if is_email_suppressed_subject(args.subject, args.body):
         return 0
-    if args.topic is not None and not is_email_mirrored(args.topic):
+    if args.topic is not None and not should_mirror_to_email(args.topic, args.subject, args.body):
         return 0
     return 0 if send_email(args.subject, args.body) else 1
 

@@ -4680,7 +4680,7 @@ def test_wave27_price_poller_deadlines_canonical_imports_and_border_cases(tmp_pa
     srv_stub._enqueue_payload = lambda kind, payload: enqueued.append((kind, payload))
     monkeypatch.setattr(notify_server_mod, "_external_notifications_disabled", lambda: False)
     monkeypatch.setattr(notify_server_mod, "is_fake_alert_text", lambda *_a: False)
-    monkeypatch.setattr(notify_server_mod, "is_email_mirrored", lambda _t: False)
+    monkeypatch.setattr(notify_server_mod, "should_mirror_to_email", lambda *_a: False)
     monkeypatch.setattr(notify_server_mod, "format_ntfy_url", lambda _t: "https://ntfy.example/topic")
     monkeypatch.setattr(
         notify_server_mod.requests,

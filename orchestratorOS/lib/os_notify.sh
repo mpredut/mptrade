@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # os_notify.sh -- unified helper for ntfy.sh push notifications from bash.
-# Topics that the mirror policy copies to email (ERROR, DEADMAN -- see
-# notify_engine/ntfymailer.py) are also emailed, in the background, best-effort.
+# Critical alerts on the mirrored topics (ERROR, DEADMAN -- see should_mirror_to_email
+# in notify_engine/ntfyapi.py) are also emailed, in the background, best-effort.
 # Usage:
 #   Direct:  ./os_notify.sh "Title" "Body" [priority] [topic]
 #   Sourced: source os_notify.sh && send_os_ntfy "Title" "Body" [priority] [topic]
@@ -32,7 +32,7 @@ ntfy_load_auth_hdr() {
 # Email copy via the Python mailer (single SMTP choke point + mirror policy).
 # Detached so a dead line / slow SMTP never blocks the caller. When run as root
 # (vpn/autodeploy), drop to the repo owner so shared state files keep their owner.
-send_os_email() {  # $1=title $2=body [$3=topic: email only if that topic is mirrored]
+send_os_email() {  # $1=title $2=body [$3=topic: email only if that alert is mirrored]
     local log_file="$ROOT/logs/mailer.log"
     local cmd=("$ROOT/orchestratorOS/run_python.sh" "$ROOT/notify_engine/ntfymailer.py")
     [ -n "${3:-}" ] && cmd+=(--topic "$3")

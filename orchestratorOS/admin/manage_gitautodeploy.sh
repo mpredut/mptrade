@@ -121,7 +121,7 @@ if systemctl restart python_orchestrator.service >/dev/null 2>&1; then
     log "OK deployed $BRANCH -> ${remote_sha:0:9} and restarted python_orchestrator.service"
 else
     log "ERROR: systemctl restart python_orchestrator.service failed after pulling $remote_sha"
-    alert "autodeploy FAILED ($(hostname))" \
+    alert "FLEET DOWN: autodeploy FAILED to restart it ($(hostname))" \
         "Pulled $BRANCH -> ${remote_sha:0:9} but systemctl restart python_orchestrator.service failed; check systemd status." \
         "high" "$(ntfy_error_topic)"
     exit 1

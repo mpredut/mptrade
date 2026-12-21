@@ -679,6 +679,16 @@ _EMAIL_SUPPRESSED_SUBJECT_MARKERS = (
     "DAEMON RESTARTED",
 )
 
+# An ERROR/DEADMAN title is copied to email only when it needs the owner now: an order the fleet could not
+# execute or track, a stopped or unreachable fleet, or no primary LLM left. Everything else is push-only.
+_CRITICAL_EMAIL_TITLE_MARKERS = (
+    "SERVER DOWN", "FLEET DOWN", "NETWORK OUTAGE", "NOT AUTOMATICALLY REPAIRABLE",
+    "ORDER FAILED", "ERROR BUY", "ERROR SELL", "ACCEPTED ORDER TRACKING",
+    "LIQUIDAT", "LICHID", "CATASTROPH", "CATASTROF",
+    "ALL PRIMARY LLM",
+)
+_BULK_TITLE_MARKER = "\U0001f4e6 BULK"
+
 _VPN_RECOVERED_SUBJECT_MARKERS = (
     "PIA VPN: RECOVERED",
     "PIA VPN: RESTORED TO PRIMARY DIP",
@@ -720,6 +730,23 @@ def is_email_mirrored(topic: str | None) -> bool:
     if not topics:
         topics.update({"ntfy-error-1978"})
     return _canonical_topic_key(topic) in topics
+
+
+def is_critical_email_alert(title: str | None, body: str | None = None) -> bool:
+    """Return True when an alert title (or any alert listed in a shell bulk body) needs urgent attention."""
+    text = _clean_str(title).upper()
+    if _BULK_TITLE_MARKER in text:
+        text = f"{text}\n{_clean_str(body).upper()}"
+    return any(m in text for m in _CRITICAL_EMAIL_TITLE_MARKERS)
+
+
+def should_mirror_to_email(topic: str | None, title: str | None, body: str | None = None) -> bool:
+    """Return True when a push on ``topic`` is also copied to email: mirrored topic and critical alert."""
+    return (
+        is_email_mirrored(topic)
+        and is_critical_email_alert(title, body)
+        and not is_email_suppressed_subject(title, body)
+    )
 
 
 _XSTOCK_TITLE_TOKEN_RE = re.compile(r"\b[A-Z][A-Z0-9]{0,9}x(?:USD|EUR|USDC|USDT|\.T)\b")
@@ -773,9 +800,9 @@ def notify(title: str, body: str, source: str, symbol: str,
            email: bool = None) -> None:
     """Shared bot-event notifier: ntfy (routed by category) plus optional email.
 
-    ERROR-category events reach email automatically through the dispatcher's topic mirror
-    (notify_engine.ntfymailer). ``email=True`` or a SELL matching ``NOTIFICATION_EMAIL_SELL_XSTOCKS``
-    / ``NOTIFICATION_EMAIL_SELL_BASES`` forces a copy for any other category.
+    Critical ERROR-category events (``is_critical_email_alert``) reach email automatically through the
+    dispatcher's topic mirror. ``email=True`` or a SELL matching ``NOTIFICATION_EMAIL_SELL_XSTOCKS``
+    / ``NOTIFICATION_EMAIL_SELL_BASES`` forces a copy for any other alert.
     """
     if _external_notifications_disabled():
         return
@@ -801,7 +828,7 @@ def notify(title: str, body: str, source: str, symbol: str,
         email is not False and should_email_trade_sell_alert(title, symbol, source)
     )
     if force_email and not is_email_suppressed_subject(title, body):
-        if not is_email_mirrored(_topic_for_category(title, source)):
+        if not should_mirror_to_email(_topic_for_category(title, source), title, body):
             AlertNotifier.send_email_batch([alert], subject=title)
 
 

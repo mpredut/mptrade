@@ -39,11 +39,10 @@ from notify_engine.ntfyapi import (
     _external_notifications_disabled,
     _topic_for_category,
     format_ntfy_url,
-    is_email_mirrored,
-    is_email_suppressed_subject,
     is_fake_alert_text,
     register_notification_dispatcher_cls,
     resolve_topic,
+    should_mirror_to_email,
 )
 from notify_engine.ntfypolicy import (
     _AUTO_TOPIC_TAG_RE,
@@ -211,8 +210,7 @@ class NtfyDispatcher:
         if (
             getattr(_GATED_DISPATCH_TLS, "last_gate_reason", reason) not in _GATE_SUPPRESSED_REASONS
             and not skip_email
-            and is_email_mirrored(topic)
-            and not is_email_suppressed_subject(title, body)
+            and should_mirror_to_email(topic, title, body)
         ):
             self._send_email(title, body)
         return None
@@ -303,16 +301,15 @@ class NtfyDispatcher:
                 return getattr(_GATED_DISPATCH_TLS, "last_gate_reason", "") in _GATE_ACCEPTED_REASONS
             title, message, priority, topic_str = gated
 
-        # ERROR / DEADMAN topics are mirrored to email (policy: notify_engine.ntfymailer).
+        # Critical ERROR / DEADMAN alerts are mirrored to email (policy: ntfyapi.should_mirror_to_email).
         # Sent before the push so an ntfy outage or quota never swallows the email.
         if (
             not is_retry
             and not skip_email
             and not getattr(_GATED_DISPATCH_TLS, "skip_email", False)
-            and is_email_mirrored(topic_str)
         ):
             em_title, em_body = getattr(_GATED_DISPATCH_TLS, "orig_email", None) or (raw_title, raw_message)
-            if not is_email_suppressed_subject(em_title, em_body):
+            if should_mirror_to_email(topic_str, em_title, em_body):
                 self._send_email(em_title, em_body)
 
         url = format_ntfy_url(topic_str)
@@ -466,6 +463,7 @@ class NtfyDispatcher:
         else:
             if (
                 bot_name
+                and source != "order_retry"  # its titles start with the coin and already name the origin
                 and not cleaned_title.startswith(f"[{bot_name}]")
                 and not _TRAILING_VENUE_TAG_RE.search(cleaned_title)
             ):

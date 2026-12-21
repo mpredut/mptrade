@@ -539,3 +539,38 @@ def test_openai_compat_filter_models_drops_degraded_and_claude_probe_zero_withou
     assert res is not None
     assert res["remaining_fraction"] == 0.0
     assert res["exhausted_until_ts"] > now
+
+
+def test_owner_is_alerted_once_when_every_primary_llm_is_out_of_quota(qwen_primary_env, monkeypatch):
+    """One exhausted primary stays a per-model alert; the last one falling sends the critical alert, once."""
+    from intelligence.sentiment.llm_quota_router import EXTERNAL_TRANSPORT_BY_NAME
+    from notify_engine.ntfyapi import is_critical_email_alert
+
+    monkeypatch.setattr(
+        EXTERNAL_TRANSPORT_BY_NAME["claude_code"], "resolve_config",
+        classmethod(lambda cls: SimpleNamespace(models=("opus", "sonnet"), primary_topics=())),
+    )
+
+    def critical() -> list[str]:
+        return [title for title, _ in qwen_primary_env.alerts if is_critical_email_alert(title)]
+
+    snapshot = {
+        "available_credits": 0.0,
+        "buckets": {"gemini-4-neon-medium": 0.0, "gemini-4-neon-high": 0.0},
+    }
+    future = time.time() + 3600.0
+    # agy and qwen are out, claude still has sonnet: no critical alert.
+    snapshot["runtime_exhausted"] = {"qwen_cli:qwen4-max": future, "claude_code:opus": future}
+    LlmClient._maybe_notify_all_primaries_exhausted(snapshot)
+    assert critical() == []
+    # claude and qwen are out, agy still has quota: no critical alert.
+    snapshot["runtime_exhausted"]["claude_code:sonnet"] = future
+    LlmClient._maybe_notify_all_primaries_exhausted({**snapshot, "buckets": {"gemini-4-neon-medium": 0.05}})
+    # Unknown agy quota is not an exhausted one.
+    LlmClient._maybe_notify_all_primaries_exhausted({**snapshot, "buckets": {}})
+    assert critical() == []
+
+    LlmClient._maybe_notify_all_primaries_exhausted(snapshot)
+    LlmClient._maybe_notify_all_primaries_exhausted(snapshot)
+    assert critical() == ["\U0001f6d1 ERROR: ALL PRIMARY LLM OUT OF QUOTA (claude_code, qwen_cli, agy)"]
+    assert read_json_dict(cache_path(LLM_QUOTA_STATUS_FILENAME), default={})["all_primaries_alert_ts"] > 0

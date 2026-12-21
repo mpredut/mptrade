@@ -563,7 +563,7 @@ def _process_accepted_claim(mkt, r, symbol, provider_name, now, stats):
         )
         _send_quarantine_alert(
             _ALERTED_TERMINALS, terminal_key, r,
-            "\U0001f6d1 order terminal",
+            "order terminal",
             (
                 f"Order {r.get('order_id')} became "
                 f"{status.venue_status or status.status}; filled={status.filled_qty}, "
@@ -974,7 +974,7 @@ def _alert_queue_corruption(exc):
     return True
 
 
-def _send_quarantine_alert(alert_set, fingerprint, rec, title_prefix, detail_msg, *, label: str, include_lease: bool = False):
+def _send_quarantine_alert(alert_set, fingerprint, rec, event_label, detail_msg, *, label: str, include_lease: bool = False):
     if hasattr(alert_set, "sync_from_disk"):
         alert_set.sync_from_disk()
     if fingerprint in alert_set:
@@ -984,7 +984,7 @@ def _send_quarantine_alert(alert_set, fingerprint, rec, title_prefix, detail_msg
         context = _format_record_context(rec, include_lease=include_lease)
         owner_sfx, _ = alert.format_owner_tags(_concrete_record_owner(rec))
         alert.notify(
-            title=f"{title_prefix} {rec.get('side')} {rec.get('symbol')}{owner_sfx}",
+            title=f"\U0001f6d1 {rec.get('symbol')} {rec.get('side')} {event_label}{owner_sfx}",
             body=f"{context}\n{detail_msg}",
             source="order_retry",
             symbol=str(rec.get("symbol")),
@@ -1025,7 +1025,7 @@ def _alert_producer_quarantine(rec, *, reason="lookup_unavailable"):
     )
     return _send_quarantine_alert(
         _ALERTED_PRODUCER_QUARANTINES, fingerprint, rec,
-        "\U0001f6d1 order producer claim quarantined", detail_msg,
+        "order producer claim quarantined", detail_msg,
         label="producer-quarantine", include_lease=True,
     )
 
@@ -1062,7 +1062,7 @@ def _alert_reconciliation_quarantine(rec, *, reason="lookup_unavailable"):
     detail_msg = _RECONCILIATION_QUARANTINE_MESSAGES.get(reason, _DEFAULT_RECONCILIATION_QUARANTINE_MSG)
     return _send_quarantine_alert(
         _ALERTED_RECONCILIATION_QUARANTINES, fingerprint, rec,
-        "\U0001f6d1 order submission quarantined", detail_msg,
+        "order submission quarantined", detail_msg,
         label="reconciliation-quarantine",
     )
 
@@ -1278,7 +1278,7 @@ def _alert_giveups(records, now):
             expiry_detail = f"{expiry} (TTL: {ttl_str})" if expiry == "active_ttl" else expiry
             try:
                 alert.notify(
-                    title=f"\U0001f6d1 order-retry GIVE UP{suffix} {side} {sym}{owner_sfx}",
+                    title=f"\U0001f6d1 {sym} {side} order-retry GIVE UP{suffix}{owner_sfx}",
                     body=(
                         f"{side} {sym} ({prov}{owner_body_sfx}){kind_str}: {cnt} intent(s) expired "
                         f"(size ~{format_notify_qty(unit_qty)} {base_asset}{price_part}{value_part}{attempts_str}). "
