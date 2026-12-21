@@ -775,7 +775,12 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         qty: float,
         **kwargs,
     ):
-        """Atomically modify a resting Hyperliquid spot limit order."""
+        """Modify a resting Hyperliquid spot limit order (HL batchModify is cancel+place, not atomic).
+
+        Only passive (ALO) replacements use native modify; crossing replacements are refused with
+        ``replace_not_attempted`` so the caller cancels and places under outbox control. A post-only
+        rejection means the parent was canceled, signaled as ``replace_cancel_only`` for recovery.
+        """
         self.validate_symbol(symbol)
         if not self._resolve_live_order_flag(kwargs) or resolve_market_flag(**kwargs):
             raise SubmissionRefused("replace_not_attempted")
@@ -785,6 +790,11 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             raise SubmissionRefused("replace_not_attempted")
         is_buy = s_norm == "BUY"
         post_only = _parse_bool_flag(kwargs.get("post_only"), True)
+        if not post_only:
+            # HL batchModify (no always_place flag) forces the replacement to ALO/non-executable,
+            # so a crossing replacement can never land via native modify -- it would only cancel the
+            # resting parent. Route it through the controlled cancel+place fallback instead.
+            raise SubmissionRefused("replace_not_attempted")
         try:
             submit_px, order_tif = self._resolve_spot_order_price_and_tif(
                 symbol,
@@ -814,7 +824,7 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             print(f"[HL] replace_order({symbol},{oid_i}) preflight failed: {exc}")
             raise SubmissionRefused("replace_not_attempted") from exc
         def _classify_replace_rejection(val) -> Optional[str]:
-            """Classify a Hyperliquid modify error: ``'fallback'``, ``'keep_resting'``, or ``None`` (ambiguous)."""
+            """Classify a Hyperliquid modify error: ``'fallback'``, ``'cancel_only'``, ``'keep_resting'``, or ``None``."""
             low = str(val or "").lower()
             if any(
                 t in low
@@ -839,10 +849,14 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                 )
             ):
                 return "fallback"
+            if "post only" in low or self._is_post_only_cross_refusal(low):
+                # HL modify is cancel+place: a post-only rejection means the parent was already
+                # canceled and the new ALO order was not placed. Recover the durable replacement
+                # (mirrors Binance cancelResult=SUCCESS + newOrderResult=FAILURE -> replace_cancel_only).
+                return "cancel_only"
             if self._is_definitive_refusal(low) or any(
                 tok in low
                 for tok in (
-                    "post only",
                     "must be a valid",
                     "permission",
                     "rejected",
@@ -855,6 +869,8 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
             kind = _classify_replace_rejection(val)
             if kind == "fallback":
                 raise SubmissionRefused("replace_not_attempted") from cause
+            if kind == "cancel_only":
+                raise SubmissionRefused("replace_cancel_only") from cause
             if kind == "keep_resting":
                 raise SubmissionRefused(f"hyperliquid_replace_rejected:{val}") from cause
 

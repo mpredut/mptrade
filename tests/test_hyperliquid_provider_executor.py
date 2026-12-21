@@ -1881,9 +1881,12 @@ def test_batch_balance_fail_closed_and_hl_alo_replace_preserves_fetchtime(tmp_pa
     assert res_alo is not None and res_alo["ok"] is True
     assert json.loads(fills_cache.read_text(encoding="utf-8"))["fetchtime"]["HYPEUSDC"] == seed_ft
 
-    res_gtc = hl.replace_order("HYPEUSDC", "88801", "SELL", 25.5, 2.0, post_only=False)
-    assert res_gtc is not None and res_gtc["ok"] is True
-    assert "HYPEUSDC" not in json.loads(fills_cache.read_text(encoding="utf-8"))["fetchtime"]
+    # A crossing (Gtc) replacement never uses native modify on HL (batchModify forces ALO); it
+    # refuses replace_not_attempted so the caller cancels+places, leaving the fills fetchtime untouched.
+    from providers.strategy_executor import SubmissionRefused
+    with pytest.raises(SubmissionRefused, match="replace_not_attempted"):
+        hl.replace_order("HYPEUSDC", "88801", "SELL", 25.5, 2.0, post_only=False)
+    assert json.loads(fills_cache.read_text(encoding="utf-8"))["fetchtime"]["HYPEUSDC"] == seed_ft
 
 
 def test_pass37_hl_strategy_stale_order_ms_and_future_ts_invariants(tmp_path, monkeypatch):
@@ -2018,7 +2021,8 @@ def test_audit_hl_partial_fill_preserves_orig_qty_and_replace_post_only_refusal(
     assert closed[0]["state"] == OrderLedgerState.FILLED.value
     assert closed[0]["fq"] == pytest.approx(10.0)
 
-    # 2. Bare 'post only' rejection in replace_order raises SubmissionRefused (not ambiguous None)
+    # 2. Post-only rejection in replace_order means the parent was canceled (HL modify is
+    #    cancel+place) -> replace_cancel_only so the caller recovers the durable replacement.
     prov = HyperliquidProvider.__new__(HyperliquidProvider)
     prov._token = "HYPE"
     prov._pair_id = "@107"
@@ -2034,8 +2038,29 @@ def test_audit_hl_partial_fill_preserves_orig_qty_and_replace_post_only_refusal(
     monkeypatch.setattr(prov, "round_quantity", lambda _s, q: float(q))
     monkeypatch.setattr(prov, "_pair", lambda: "@107")
     monkeypatch.setattr(prov, "_signer", lambda: prov._signer_inst)
-    with pytest.raises(SubmissionRefused, match="hyperliquid_replace_rejected"):
+    with pytest.raises(SubmissionRefused, match="replace_cancel_only"):
         prov.replace_order("HYPEUSDC", "12345", "BUY", 25.0, 2.0, post_only=True)
+
+    # 2b. The live HL modify cross refusal (parent already canceled) also maps to replace_cancel_only.
+    prov._signer_inst.modify_spot_order = lambda *_a, **_kw: (
+        False, None,
+        "Error placing new order during modify: Post only order would have immediately matched, bbo was 66.936@66.94.",
+    )
+    with pytest.raises(SubmissionRefused, match="replace_cancel_only"):
+        prov.replace_order("HYPEUSDC", "12345", "BUY", 25.0, 2.0, post_only=True)
+
+    # 2c. A crossing replacement (post_only=False) never attempts native modify (HL forces ALO);
+    #     it refuses replace_not_attempted so the caller uses the cancel+place fallback.
+    called = {"modify": False}
+
+    def _spy_modify(*_a, **_kw):
+        called["modify"] = True
+        return (True, 999, "modified")
+
+    prov._signer_inst.modify_spot_order = _spy_modify
+    with pytest.raises(SubmissionRefused, match="replace_not_attempted"):
+        prov.replace_order("HYPEUSDC", "12345", "BUY", 25.0, 2.0, post_only=False)
+    assert called["modify"] is False
 
     # 3. Post-submit fills cache invalidation error never turns an accepted order into SubmissionRefused
     monkeypatch.setattr(

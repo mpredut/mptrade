@@ -385,7 +385,7 @@ def test_step_5b1_hl_top_level_error_logging_and_cancel_cooldown(capsys, monkeyp
         modify_spot_order=lambda *a, **kw: (False, None, "User or API Wallet 0x54f6 does not exist."),
     ))
     with pytest.raises(SubmissionRefused, match="replace_not_attempted"):
-        hp.replace_order("HYPEUSDC", "627229917736", "BUY", 62.0, 1.72, post_only=False)
+        hp.replace_order("HYPEUSDC", "627229917736", "BUY", 62.0, 1.72, post_only=True)
     assert "User or API Wallet 0x54f6 does not exist." in capsys.readouterr().out
 
     # monitororder records an anti-churn cooldown when cancel is not confirmed and order stays OPEN
