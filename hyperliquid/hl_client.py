@@ -563,7 +563,7 @@ class HLClient:
         cloid: str | None = None,
         tif: str | None = None,
     ) -> tuple[bool, int | None, str]:
-        """Atomically modify a resting spot limit order via Hyperliquid's batchModify endpoint."""
+        """Modify a resting spot limit order via Hyperliquid's batchModify endpoint (cancel + place, not atomic)."""
         if not self.exchange:
             raise HLError("No agent wallet (HL_SECRET_KEY)")
         if (pair := clean_scalar_str(pair)) is None:

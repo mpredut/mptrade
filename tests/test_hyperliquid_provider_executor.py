@@ -2041,12 +2041,25 @@ def test_audit_hl_partial_fill_preserves_orig_qty_and_replace_post_only_refusal(
     with pytest.raises(SubmissionRefused, match="replace_cancel_only"):
         prov.replace_order("HYPEUSDC", "12345", "BUY", 25.0, 2.0, post_only=True)
 
-    # 2b. The live HL modify cross refusal (parent already canceled) also maps to replace_cancel_only.
+    # 2b. Any HL error on placing the new order during modify (parent already canceled) maps to
+    #     replace_cancel_only, whatever the reason.
+    for reason in (
+        "Post only order would have immediately matched, bbo was 66.936@66.94.",
+        "Insufficient spot balance asset=10107",
+        "Order must have minimum value of 10 USDC.",
+        "Price must be divisible by tick size.",
+    ):
+        prov._signer_inst.modify_spot_order = lambda *_a, _reason=reason, **_kw: (
+            False, None, f"Error placing new order during modify: {_reason}",
+        )
+        with pytest.raises(SubmissionRefused, match="replace_cancel_only"):
+            prov.replace_order("HYPEUSDC", "12345", "BUY", 25.0, 2.0, post_only=True)
+
+    #     Without that prefix the refusal does not prove a cancel, so the parent keeps resting.
     prov._signer_inst.modify_spot_order = lambda *_a, **_kw: (
-        False, None,
-        "Error placing new order during modify: Post only order would have immediately matched, bbo was 66.936@66.94.",
+        False, None, "Insufficient spot balance asset=10107",
     )
-    with pytest.raises(SubmissionRefused, match="replace_cancel_only"):
+    with pytest.raises(SubmissionRefused, match="hyperliquid_replace_rejected"):
         prov.replace_order("HYPEUSDC", "12345", "BUY", 25.0, 2.0, post_only=True)
 
     # 2c. A crossing replacement (post_only=False) never attempts native modify (HL forces ALO);

@@ -778,8 +778,9 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
         """Modify a resting Hyperliquid spot limit order (HL batchModify is cancel+place, not atomic).
 
         Only passive (ALO) replacements use native modify; crossing replacements are refused with
-        ``replace_not_attempted`` so the caller cancels and places under outbox control. A post-only
-        rejection means the parent was canceled, signaled as ``replace_cancel_only`` for recovery.
+        ``replace_not_attempted`` so the caller cancels and places under outbox control. An HL error
+        on placing the new order means the parent was already canceled, signaled as
+        ``replace_cancel_only`` for recovery.
         """
         self.validate_symbol(symbol)
         if not self._resolve_live_order_flag(kwargs) or resolve_market_flag(**kwargs):
@@ -849,9 +850,14 @@ class HyperliquidProvider(HyperliquidWsMixin, MarketDataProvider):
                 )
             ):
                 return "fallback"
-            if "post only" in low or self._is_post_only_cross_refusal(low):
-                # HL modify is cancel+place: a post-only rejection means the parent was already
-                # canceled and the new ALO order was not placed. Recover the durable replacement
+            if (
+                "placing new order during modify" in low
+                or "post only" in low
+                or self._is_post_only_cross_refusal(low)
+            ):
+                # HL modify is cancel+place: an error on placing the new order means the parent was
+                # already canceled, whatever the reason (post-only, balance, minimum value, tick size).
+                # Recover the durable replacement; the caller confirms the cancel before it places
                 # (mirrors Binance cancelResult=SUCCESS + newOrderResult=FAILURE -> replace_cancel_only).
                 return "cancel_only"
             if self._is_definitive_refusal(low) or any(
