@@ -1,6 +1,6 @@
 [
   {
-    "ts": "2026-12-22T03:44:53+00:00",
+    "ts": "2026-12-22T13:06:25+00:00",
     "full_key": "BINANCE_TAO.mt.gain",
     "section": "BINANCE_TAO",
     "key": "mt.gain",
@@ -8,9 +8,9 @@
     "current_on_dev": 11.5625,
     "winner_value": 12.0,
     "margin_vs_current": {
-      "half1": 209.01,
-      "half2": 4.98
+      "half1": 202.51,
+      "half2": 36.62
     },
-    "dev_commit": "3dd58ed5"
+    "dev_commit": "8da8ef2b"
   }
 ]
