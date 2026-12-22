@@ -10,6 +10,7 @@ import instrument_registry as registry
 import order_guard as og
 import orchestratorTrade.orchestrator as orchestrator_mod
 from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
+from providers.kraken_provider import KrakenProvider
 
 # The Kraken account on 22 Dec 2026: Nvidia held, SpaceX sold, dust of Apple and of the disabled ANTx.
 HELD = {
@@ -87,6 +88,38 @@ def test_a_section_written_after_the_adoption_retires_the_adopted_xstock(tmp_pat
     assert registry.symbols_for("kraken", path=conf) == ["SPCXxUSD"]
 
 
+def test_a_disabled_template_keeps_adopting_and_what_it_adopted(tmp_path, monkeypatch):
+    conf = tmp_path / "instruments.conf"
+    conf.write_text(
+        _section("KRAKEN_SPCX", "SPCXxUSD", "SPCXx", "adopt.held_min_qty = 0.01", enabled="no"), encoding="utf-8"
+    )
+    monkeypatch.setattr(registry, "DEFAULT_PATH", conf)
+
+    _adopt(HELD)
+
+    assert registry.symbols_for("kraken") == ["NVDAxUSD"]  # The flag retires SPCX alone.
+    assert registry.load_registry()["KRAKEN_NVDAx"].enabled is True
+    assert "NVDAXUSD" in registry.with_adopted_symbols(["SPCXxUSD"])
+
+
+@pytest.mark.parametrize(
+    "paid_with, matched",
+    [("ZUSD", 1), ("USDC", 1), ("USDG", 1), ("USDT", 1), ("ZEUR", 0)],  # A EUR price is no USD cost.
+)
+def test_the_cost_of_an_xstock_paid_in_dollars_or_a_dollar_stablecoin_is_read(paid_with, matched):
+    leg = {"refid": "TSRPXSM", "time": 1_797_511_128.0, "fee": "0"}
+    ledger = {
+        "L1": {**leg, "type": "receive", "asset": "NVDAx", "amount": "2"},
+        "L2": {**leg, "type": "spend", "asset": paid_with, "amount": "-270"},
+    }
+    client = MagicMock()
+    client._private.return_value = {"ledger": ledger, "count": 2}
+
+    fills = KrakenProvider.fetch_ledger_fills_by_symbol(client, pairs=["NVDAxUSD"])["NVDAxUSD"]
+
+    assert [(f["symbol"], f["side"], f["price"], f["qty"]) for f in fills] == [("NVDAxUSD", "BUY", 135.0, 2.0)] * matched
+
+
 @pytest.mark.parametrize(
     "content, message",
     [
@@ -115,9 +148,13 @@ def test_the_hold_bias_of_the_template_covers_the_adopted_xstock(tmp_path):
         _adopt(HELD)
         assert og.sell_margin_cfg("kraken", "NVDAxUSD", 139.0) == og.sell_margin_cfg("kraken", "SPCXxUSD", 139.0)
         assert og.sell_margin_cfg("kraken", "NVDAxUSD", 139.0) > venue_margin
+        # Its floor is firm: a fall of more than one daily range lifts it on HYPE, not on an xStock.
+        assert og.sell_margin_cfg("kraken", "NVDAxUSD", 125.0) == pytest.approx(3.1)
+        assert og.sell_margin_cfg("hyperliquid", "HYPEUSDC", 125.0) == og.get_margin_cfg("hyperliquid")
 
     gateway = AutonomousIntentGateway(workspace_dir=str(tmp_path), cache_dir="cachedb", mode="enforce")
     assert gateway.hold_bias_symbols == {"HYPEUSDC", "SPCXXUSD", "SPCXUSEQ", "NVDAXUSD"}
+    assert gateway.hold_bias_firm_symbols == {"SPCXXUSD", "NVDAXUSD"}
     assert "NVDAXUSD" not in registry.with_adopted_symbols(["HYPEUSDC"])  # Only with its template on the list.
 
 

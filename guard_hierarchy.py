@@ -505,7 +505,7 @@ _REQUIRED_ORDER_GUARD_KEYS = frozenset(
         "regime_context_max_age_sec",
         "symbol_cap_nav_pct", "symbol_cap_exempt_modules",
         "autonomous_trading_hold_bias_symbols", "autonomous_trading_hold_bias_fall_adr_mult",
-        "hold_bias_seller_profit_adr_mult",
+        "autonomous_trading_hold_bias_firm_symbols", "hold_bias_seller_profit_adr_mult",
         # Pillar 1: Internal Quantitative Mathematical Guards
         "internal_guard_mode", "intelligence_guards_mode", "parabolic_surge_pct",
         "parabolic_pullback_pct", "weibull_exhaustion_policy", "weibull_exhausted_scale",

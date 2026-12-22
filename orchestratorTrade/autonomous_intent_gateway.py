@@ -284,6 +284,9 @@ class AutonomousIntentGateway:
             conf.get("autonomous_trading_buy_line_notional_usd"), "autonomous_trading_buy_line_notional_usd"
         )
         self.hold_bias_symbols: frozenset = with_adopted_symbols(split_csv(conf["autonomous_trading_hold_bias_symbols"]))
+        self.hold_bias_firm_symbols: frozenset = with_adopted_symbols(
+            split_csv(conf["autonomous_trading_hold_bias_firm_symbols"])
+        )
         self.hold_bias_profit_adr_mult: float = require_pos_float(
             conf.get("autonomous_trading_hold_bias_profit_adr_mult"), "autonomous_trading_hold_bias_profit_adr_mult"
         )
@@ -712,10 +715,11 @@ class AutonomousIntentGateway:
         ``sell_lots`` = ``{"lots": [[qty, price], ...], "sellable_usd": usd, "next_pass_px": px, "hold_bias":
         bool}``: the open buys, cheapest first (``Instrument.open_lots``), what the lots a by=AI SELL may close at
         the row's price are worth there, the price from which the next lot sells (None when every lot already
-        does) and whether the hold bias, not the profit margin, sets that price. On a hold-bias symbol each lot
-        is also judged by ``evaluate_ai_hold_bias_sell_guard``, with the cost the gateway judges a sale that
-        reaches it by (the lot itself inside the two-lane scope, the position's cost basis elsewhere): the row
-        never calls sellable what the gateway then refuses. Only where the lot rule applies
+        does, or when a firm floor cannot be computed and nothing is sellable) and whether the hold bias, not the
+        profit margin, sets that price. On a hold-bias symbol each lot is also judged by
+        ``evaluate_ai_hold_bias_sell_guard``, with the cost the gateway judges a sale that reaches it by (the lot
+        itself inside the two-lane scope, the position's cost basis elsewhere): the row never calls sellable what
+        the gateway then refuses. Only where the lot rule applies
         (``_is_sell_lot_scope``); a position whose book is empty (nothing held, or only buys older than the
         window, which the gate does not judge) or cannot be read keeps its row as it is.
         """
@@ -776,10 +780,10 @@ class AutonomousIntentGateway:
             lot_px, floor_set = max(px, lot[1] * (1.0 + margin / 100.0)), margin > venue_margin
             if hold_rec is not None:
                 hb_ok, _, hb = self._hold_bias_verdict(symbol, venue, lot_px, lot[1] if lane else basis, hold_rec)
-                if not hb_ok:
-                    lot_px, floor_set = hb["hold_bias_pass_px"], True
+                if not hb_ok:  # Without a passing price (a firm floor, its cost or range unknown) no price sells it.
+                    lot_px, floor_set = hb.get("hold_bias_pass_px", math.inf), True
             lot_pass.append((lot_px, floor_set))
-        next_px, by_hold_bias = min((lp for lp in lot_pass if lp[0] > px), default=(None, False))
+        next_px, by_hold_bias = min((lp for lp in lot_pass if px < lp[0] < math.inf), default=(None, False))
         return sum(lot[0] for lot, lp in zip(lots, lot_pass) if lp[0] <= px), next_px, by_hold_bias
 
     def _hold_bias_keep_usd(self, inst: Any, symbol: str, venue: str, exec_px: float, price: float) -> float:
@@ -883,7 +887,8 @@ class AutonomousIntentGateway:
 
         Returns the verdict of ``evaluate_ai_sell_lot_scope`` and the gate reason the lanes then see:
         ``profit_guard`` (the stop-loss lane) when the order reaches into the loss lots, else None. Lots that
-        cannot be read count as none: nobody sells at a loss on a failed read.
+        cannot be read count as none: nobody sells at a loss on a failed read. The profit gate passes what has no
+        lot; of a tokenized share, which only the operator buys, that is held back too (``_cut_to_known_cost``).
         """
         qty = _notional_qty(effective_usd, price)
         if qty is None:
@@ -892,6 +897,8 @@ class AutonomousIntentGateway:
         if gate_reason is None:
             cap = inst.profit_qty_cap("SELL", price, qty)
             if not isinstance(cap, float):  # The gate lets all of it through.
+                if resolve_symbol_identity(symbol, venue=venue).is_tokenized_equity:
+                    return self._cut_to_known_cost(inst, symbol, venue, price, effective_usd)
                 return True, effective_usd, "", {}, None
             in_profit_qty = cap
         try:
@@ -932,6 +939,24 @@ class AutonomousIntentGateway:
             ),
         )
         return ok, usd, reason, {**scope_metrics, **metrics}, ("profit_guard" if usd > in_profit_qty * price else None)
+
+    def _cut_to_known_cost(
+        self, inst: Any, symbol: str, venue: str, price: float, effective_usd: float
+    ) -> Tuple[bool, float, str, Dict[str, Any], Optional[str]]:
+        """Cut a by=AI SELL of a tokenized share to the open lots, the shares whose cost is known; the verdict of
+        ``_resolve_ai_sell_lot_scope``. Shares paid in EUR, transferred in or bought before the history have no
+        lot, so nobody can tell whether they sell in profit: only the operator sells them."""
+        try:
+            known_qty = sum(lot[0] for lot in inst.open_lots("SELL"))
+        except Exception as lots_err:
+            logger.warning("[LLM TRADER] Open lots unreadable on SELL %s: %s", inst.symbol, lots_err)
+            known_qty = 0.0
+        known_usd = known_qty * price
+        if known_usd >= effective_usd:
+            return True, effective_usd, "", {}, None
+        reason = f"ai_sell_unknown_cost({symbol}@{venue}: the cost is known for ${known_usd:.0f} of ${effective_usd:.0f})"
+        allowed = known_usd >= self.min_notional_usd
+        return allowed, known_usd if allowed else effective_usd, reason, {"known_cost_qty": round(known_qty, 8)}, None
 
     def _resolve_symbol_risk_budget(
         self,
@@ -1326,6 +1351,7 @@ class AutonomousIntentGateway:
             recent_high_px=lh_rec.get("high_2d"),
             profit_adr_mult=self.hold_bias_profit_adr_mult,
             fall_adr_mult=self.hold_bias_fall_adr_mult,
+            firm=clean_symbol_key(symbol) in self.hold_bias_firm_symbols,
         )
 
     def _resolve_symbol_52w_bounds_and_cost(

@@ -86,6 +86,8 @@ class KrakenWsLedgerMixin(VenueWsProtocolInterface):
     PUBLIC_WS_URL: str = "wss://ws.kraken.com"
     PRIVATE_WS_URL: str = "wss://ws-auth.kraken.com/"
 
+    # An xStock is listed against USD only; one paid for with a dollar stablecoin has its cost on that same pair.
+    _XSTOCK_USD_QUOTES = frozenset({"USD", "USDC", "USDG", "USDT"})
     _KRAKEN_QUOTE_ASSETS = {
         "ZUSD": "USD",
         "USD": "USD",
@@ -356,7 +358,7 @@ class KrakenWsLedgerMixin(VenueWsProtocolInterface):
             quote_ccy = cls._KRAKEN_QUOTE_ASSETS[_strip_kraken_asset_suffixes(str(quote["asset"]).strip().upper())]
             if is_readonly_xstock_symbol(raw_asset):
                 raw_base = ensure_xstock_asset(raw_asset) or raw_asset
-                raw_symbol = ensure_xstock_pair(raw_base, quote=quote_ccy)
+                raw_symbol = ensure_xstock_pair(raw_base, quote="USD" if quote_ccy in cls._XSTOCK_USD_QUOTES else quote_ccy)
             else:
                 raw_base = _strip_kraken_asset_suffixes(raw_asset.upper())
                 raw_symbol = ensure_quote_suffix(raw_base, quote_ccy)

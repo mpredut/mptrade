@@ -88,6 +88,9 @@ The owner buys xStocks by hand (the Kraken EU API refuses a BUY); the AI executo
 of every other xStock the account holds: `cacheManager` registers a new one from the balance
 (`statedb/portfolio/adopted_instruments.conf`), the orchestrator restarts the fleet, and from then on it has a
 price, a cost basis, a place in the NAV, AI sales and the hold bias of SPCX. The purchase is read from the last
-`KRAKEN_CACHE_LOOKBACK_H` of the Kraken ledger. A sold xStock stays registered; a section of its own with
-`enabled = no` retires it. `kraken/kraken_xstock_watch.py` only watches IPO allocations and is stopped.
+`KRAKEN_CACHE_LOOKBACK_H` of the Kraken ledger; paid in USD or a dollar stablecoin it gives the cost. Shares
+without a known cost (paid in EUR, transferred in, bought earlier) are never sold by the AI: only the owner
+sells them. The hold-bias floor of an xStock is firm (`autonomous_trading_hold_bias_firm_symbols`): the AI sells it
+at the raised gain or not at all, also in an explosive fall. A sold xStock stays registered; a section of its own
+with `enabled = no` retires it. `kraken/kraken_xstock_watch.py` only watches IPO allocations and is stopped.
 See also [ARCHITECTURE.md](ARCHITECTURE.md).

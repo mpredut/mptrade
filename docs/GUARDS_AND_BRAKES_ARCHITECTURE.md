@@ -332,6 +332,9 @@ is pure; the gateway calls it before the lanes for every venue.
 - **Explosive fall:** the floor is lifted while the price is more than
   `autonomous_trading_hold_bias_fall_adr_mult` (1.0) x `adr_7d_pct` under `high_2d`.
 - **Missing data:** an unknown cost or range lets the sale through, so an exit is never trapped.
+- **Firm symbols** (owner, 22 Dec 2026): on `autonomous_trading_hold_bias_firm_symbols` (SPCX on Kraken and the
+  xStocks adopted from it) none of these three exceptions applies. A `by=AI` sale clears the floor over the cost or
+  is refused at any confidence; the owner sells the rest by hand. The sellers' margin keeps its raise there too.
 - The refusal names the price at which the sale passes, rounded up, as the lanes do. Bots keep their own exits.
 - **Every other seller** (bots, the operator's API orders) has a lower floor on the same symbols since 15 Dec
   2026: `order_guard.sell_margin_cfg` raises the SELL profit margin to `hold_bias_seller_profit_adr_mult` (0.5) x

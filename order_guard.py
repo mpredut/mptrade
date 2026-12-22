@@ -371,8 +371,8 @@ def sell_margin_cfg(provider_name, symbol: str, price: float, *, long_horizon_re
     The venue margin, raised on a hold-bias symbol (``autonomous_trading_hold_bias_symbols``) to
     ``hold_bias_seller_profit_adr_mult`` x its mean daily range (``adr_7d_pct``): every seller, the bots
     included, waits for a share of the symbol's own movement, while a BUY keeps the venue margin. As for the
-    by=AI floor (``evaluate_ai_hold_bias_sell_guard``) the raise is lifted in an explosive fall and an unknown
-    range leaves the venue margin.
+    by=AI floor (``evaluate_ai_hold_bias_sell_guard``) the raise is lifted in an explosive fall, except on a firm
+    symbol (``autonomous_trading_hold_bias_firm_symbols``), and an unknown range leaves the venue margin.
 
     ``long_horizon_rec``, when given, is the symbol's already-loaded ``long_horizon_collect.json`` record
     (``load_long_horizon_record``): a caller judging many lots of one symbol reads it once, not per lot.
@@ -385,7 +385,8 @@ def sell_margin_cfg(provider_name, symbol: str, price: float, *, long_horizon_re
     rec = (load_long_horizon_record(symbol) if long_horizon_rec is None else long_horizon_rec) or {}
     adr = safe_pos_float(rec.get("adr_7d_pct"), default=None)
     fall_mult = require_nonneg_float(conf["autonomous_trading_hold_bias_fall_adr_mult"], name="hold_bias_fall_adr_mult")
-    if adr is None or is_hold_bias_explosive_fall(price, adr, rec.get("high_2d"), fall_mult):
+    firm = clean_symbol_key(symbol) in with_adopted_symbols(split_csv(conf["autonomous_trading_hold_bias_firm_symbols"]))
+    if adr is None or (not firm and is_hold_bias_explosive_fall(price, adr, rec.get("high_2d"), fall_mult)):
         return margin
     adr_mult = require_nonneg_float(conf["hold_bias_seller_profit_adr_mult"], name="hold_bias_seller_profit_adr_mult")
     return max(margin, adr_mult * adr)

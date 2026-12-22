@@ -784,7 +784,7 @@ def test_sell_lots_of_a_hold_bias_symbol_show_what_the_hold_bias_lets_through():
     gw = AutonomousIntentGateway.__new__(AutonomousIntentGateway)
     gw.guard_override_min_confidence = 0.92
     gw.workspace_dir = "."
-    gw.hold_bias_symbols = frozenset({"HYPEUSDC", "SPCXUSEQ"})
+    gw.hold_bias_symbols, gw.hold_bias_firm_symbols = frozenset({"HYPEUSDC", "SPCXUSEQ"}), frozenset()
     gw.hold_bias_profit_adr_mult, gw.hold_bias_fall_adr_mult = 0.75, 1.0
     gw.load_tradable_instruments = lambda **kw: insts
     gw.resolve_instrument = lambda symbol, venue, insts_map: insts_map[symbol]
@@ -828,8 +828,17 @@ def test_sell_lots_of_a_hold_bias_symbol_show_what_the_hold_bias_lets_through():
     hype_lots, _ = _attach(60.9, 142.85)
     assert (hype_lots["sellable_usd"], hype_lots["next_pass_px"], hype_lots["hold_bias"]) == (426.3, 62.0758, False)
     # An unknown daily range holds nothing back either, as in the gateway.
-    del ranges["HYPEUSDC"]
+    hype_range = ranges.pop("HYPEUSDC")
     assert _attach(60.9, 142.85)[0] == hype_lots
+    # On a firm symbol neither lifts it: the fall keeps the floor, and without a range no price sells it.
+    gw.hold_bias_firm_symbols = frozenset({"HYPEUSDC"})
+    firm_lots = _attach(60.9, 142.85)[0]
+    assert (firm_lots["sellable_usd"], firm_lots["next_pass_px"]) == (0.0, None)
+    assert "sell_lots=[7@59.116, 3@61.37], sellable_usd=$0.00" in _format_tradable_position_line(hype)
+    ranges["HYPEUSDC"] = hype_range
+    firm_lots = _attach(60.9, 142.85)[0]
+    assert (firm_lots["sellable_usd"], firm_lots["next_pass_px"], firm_lots["hold_bias"]) == (0.0, 63.1064, True)
+    gw.hold_bias_firm_symbols = frozenset()
 
     # The sellers' floor of the profit gate itself (order_guard.sell_margin_cfg, 2.7% here) is on the row too: the
     # share at 147 clears the by=AI floor over its cost basis, the 130 lot sells, the dearer one from 156.47 * 1.027.

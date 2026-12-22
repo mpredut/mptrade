@@ -284,7 +284,8 @@ def load_adopted_assets(adopted_path: str) -> dict[str, tuple[str, ...]]:
 
 
 def _adopted_spec(template: InstrumentSpec, asset: str) -> InstrumentSpec:
-    """Return the spec of the held token ``asset`` under the policy of ``template``."""
+    """Return the spec of the held token ``asset`` under the policy of ``template``, whose own ``enabled`` flag
+    says nothing about the tokens adopted from it."""
     base = ensure_xstock_asset(asset)
     params = {key: value for key, value in template.params.items() if key != _ADOPT_MIN_QTY_KEY}
     return replace(
@@ -292,6 +293,7 @@ def _adopted_spec(template: InstrumentSpec, asset: str) -> InstrumentSpec:
         name=f"{template.provider.upper()}_{base}",
         symbol=ensure_xstock_pair(base, quote=template.quote),
         base=base,
+        enabled=True,
         params={**params, _ADOPT_TEMPLATE_KEY: template.symbol},
     )
 
@@ -419,7 +421,7 @@ def _load_registry_cached(path=None) -> tuple[tuple, dict]:
         result[name] = spec
     if adopted_sig is not None:
         adopted = load_adopted_assets(adopted_path)
-        for template in [s for s in result.values() if s.enabled and _ADOPT_MIN_QTY_KEY in s.params]:
+        for template in [s for s in result.values() if _ADOPT_MIN_QTY_KEY in s.params]:
             for asset in adopted.get(template.provider, ()):
                 spec = _adopted_spec(template, asset)
                 if (spec.provider, spec.symbol.casefold()) not in seen:  # A section of its own, even disabled, wins.
@@ -442,11 +444,12 @@ def adoptable_held_assets(provider: str, balances: dict) -> list[str]:
     (``cacheManager``) lists it in ``adopted_instruments.conf``. It stays there after it is sold, as the template
     does, so its cost basis and re-entry price are kept; a section of its own with ``enabled = no`` retires it.
     """
-    template = next((s for s in select_instruments(provider).values() if _ADOPT_MIN_QTY_KEY in s.params), None)
+    specs = select_instruments(provider, only_enabled=False).values()
+    template = next((s for s in specs if _ADOPT_MIN_QTY_KEY in s.params), None)
     if template is None:
         return []
     min_qty = template.number(_ADOPT_MIN_QTY_KEY)
-    known = {s.symbol.casefold() for s in select_instruments(provider, only_enabled=False).values()}
+    known = {s.symbol.casefold() for s in specs}
     return sorted(
         asset
         for asset, (free, locked) in balances.items()

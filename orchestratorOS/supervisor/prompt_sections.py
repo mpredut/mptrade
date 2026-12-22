@@ -2322,6 +2322,8 @@ def _format_tradable_position_line(
             t_extra += f", sellable_usd=${sell_lots['sellable_usd']:.2f}, next_pass_px={_fmt_plain_float(next_px)}"
             if sell_lots["hold_bias"]:  # The hold-bias floor of a by=AI sale, not the profit margin, sets it.
                 t_extra += " (hold_bias floor)"
+        elif not sell_lots["sellable_usd"]:  # A firm floor without a known cost or range: no price sells it.
+            t_extra += ", sellable_usd=$0.00"
     elif shown_lots := pv["shown_lifo_lots"]:
         lot_parts = [
             f"{_fmt_plain_float(l_q, compact=True)}@{_fmt_plain_float(l_px)}"

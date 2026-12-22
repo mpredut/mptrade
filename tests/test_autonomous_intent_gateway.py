@@ -5379,24 +5379,31 @@ def test_tokenized_equity_longterm_sell_survival_guard_and_gateway(tmp_path):
     assert "ai_xstock_longterm_min_profit" in str(res_blk["history"][-1].get("reason") or "")
     assert place_calls == []
 
-    # 8. End-to-end AutonomousIntentGateway permits imminent-crash SELL below cost basis on urgency=HIGH + conf>=0.92 + drop>=8%
+    # 8. End-to-end AutonomousIntentGateway refuses an imminent-crash SELL below cost basis on urgency=HIGH + conf>=0.92 + drop>=8%
+    # while the hold-bias floor of the xStock is firm, and permits it when it is not
     spcx_inst._provider.get_current_price.return_value = 127.0
-    res_crash = gw.submit(
-        {
-            "decision": "SELL",
-            "symbol": "SPCXxUSD",
-            "venue": "kraken",
-            "order_type": "LIMIT",
-            "limit_price": 127.0,  # -5.8% loss, but imminent crash target_px=114 (-10.2% >= 8.0%)
-            "target_px": 114.0,
-            "confidence": 0.94,
-            "urgency": "HIGH",
-            "suggested_notional_usd": 1000.0,
-        },
-        source="auto_cryptotrade_executor",
-        max_mode="enforce",
-        instruments_map={"SPCXxUSD": spcx_inst},
-    )
+
+    def _crash_sell():
+        return gw.submit(
+            {
+                "decision": "SELL",
+                "symbol": "SPCXxUSD",
+                "venue": "kraken",
+                "order_type": "LIMIT",
+                "limit_price": 127.0,  # -5.8% loss, but imminent crash target_px=114 (-10.2% >= 8.0%)
+                "target_px": 114.0,
+                "confidence": 0.94,
+                "urgency": "HIGH",
+                "suggested_notional_usd": 1000.0,
+            },
+            source="auto_cryptotrade_executor",
+            max_mode="enforce",
+            instruments_map={"SPCXxUSD": spcx_inst},
+        )
+
+    assert _crash_sell()["status"] == "REJECTED_AI_CIRCUIT_BREAKER" and place_calls == []
+    gw.hold_bias_firm_symbols = frozenset()
+    res_crash = _crash_sell()
     assert res_crash["status"] == "EXECUTED"
     assert len(place_calls) == 1
 
@@ -5422,6 +5429,7 @@ def test_tokenized_equity_longterm_sell_survival_guard_and_gateway(tmp_path):
         encoding="utf-8",
     )
     gw_norm = AutonomousIntentGateway(workspace_dir=str(ws_norm))
+    gw_norm._load_long_horizon_record = lambda symbol: {"adr_7d_pct": 4.4, "high_2d": 141.0}  # Floor 0.75 x 4.4% = 3.3%
     spcx_inst._provider.get_current_price.return_value = 140.0
     res_norm = gw_norm.submit(
         {
@@ -7417,6 +7425,7 @@ def test_ai_sell_gate_unavailable_is_lot_scoped_fail_closed(temp_workspace):
     assert rec["lot_scope_clamped"].startswith("ai_sell_lot_scope_clamped(BTCUSDC@binance: $300 -> $200")
 
     # Kraken xStocks (strict profit-only, lanes off): a gate read error holds the operator lot, never loss-sells it.
+    gw.hold_bias_firm_symbols = frozenset()  # The lot rule alone; the firm floor has its own test.
     xs = _make_mock_inst("SPCXxUSD", base="SPCXx", quote="USD", venue="kraken", price=133.0,
                          free_balance=3.0, place_return={"orderId": "OX1", "status": "NEW"})
     xs.probe_entry_gates.side_effect = RuntimeError("history down")
@@ -7438,6 +7447,7 @@ def test_ai_sell_lot_scope_covers_a_venue_judged_lot_by_lot_outside_the_two_lane
     kraken_sell_reference = lots a by=AI SELL of it is a profit sale or nothing, and no stop is kept for it."""
     ws, _ = temp_workspace
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.hold_bias_firm_symbols = frozenset()  # The lot rule alone; the firm floor has its own test.
     assert not gw._is_sell_lot_scope("SPCXxUSD", "kraken")  # legacy bypass-all: the AI obeys no gate
     gw.guard_override_min_confidence = 0.92
     assert gw._is_sell_lot_scope("SPCXxUSD", "kraken") and not gw._is_guard_lane_scope("SPCXxUSD", "kraken")
@@ -7477,6 +7487,99 @@ def test_ai_sell_lot_scope_covers_a_venue_judged_lot_by_lot_outside_the_two_lane
     rec = _sell(139.7)
     assert rec["status"] == "EXECUTED" and inst.place.call_args.kwargs["qty"] == pytest.approx(1.0)
     assert rec["lot_scope_clamped"] == "ai_sell_lot_scope_clamped(SPCXxUSD@kraken: $300 -> $140)"
+
+
+def test_the_firm_floor_of_a_kraken_xstock_yields_to_nothing(temp_workspace):
+    """The AI may sell the owner's Nvidia at the raised gain or not at all: an explosive fall, a loss exit and an
+    unknown cost or range, which lift the floor of the other hold-bias symbols, do not lift a firm one."""
+    from providers.ai_survival_guard import evaluate_ai_hold_bias_sell_guard
+
+    # The position of 22 Dec 2026: 135.4 is 7.4% under the two-day high, more than one daily range of 5.672%.
+    base = dict(
+        symbol="NVDAxUSD", venue="kraken", price=135.4, cost_px=130.4617, adr_pct=5.672, recent_high_px=146.19,
+        profit_adr_mult=0.75, fall_adr_mult=1.0,
+    )
+    for lifted in ({}, {"price": 129.0}, {"cost_px": None}, {"adr_pct": None}):
+        assert evaluate_ai_hold_bias_sell_guard(**{**base, **lifted})[0]
+        assert not evaluate_ai_hold_bias_sell_guard(**{**base, **lifted}, firm=True)[0]
+    assert "passes at >=136.012)" in evaluate_ai_hold_bias_sell_guard(**base, firm=True)[1]
+    assert evaluate_ai_hold_bias_sell_guard(**{**base, "price": 136.02}, firm=True)[0]
+
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    assert gw.hold_bias_firm_symbols == {"SPCXXUSD"}
+    gw.guard_override_min_confidence = 0.92
+    gw._load_long_horizon_record = lambda symbol: {"adr_7d_pct": 5.672, "high_2d": 146.19}
+    gw._resolve_tokenized_equity_cost_basis = lambda venue, symbol, now_ts=None: 130.4617
+
+    def _sell(px):
+        inst = _make_mock_inst(
+            "SPCXxUSD", base="SPCXx", quote="USD", venue="kraken", price=px, free_balance=23.175,
+            place_return={"orderId": "OX1", "status": "NEW"},
+        )
+        inst.open_orders.return_value = []
+        inst.probe_entry_gates.return_value = None  # The gate itself would pass the order.
+        inst.open_lots.return_value = [[23.175, 130.4617, "unspecified", {}]]
+        with patch.object(gw, "_dispatch_notify", return_value=True):
+            return gw.submit(
+                {"decision": "SELL", "symbol": "SPCXxUSD", "venue": "kraken", "order_type": "LIMIT", "limit_price": px,
+                 "confidence": 0.99, "urgency": "HIGH", "suggested_notional_usd": 300.0},
+                source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"SPCXxUSD": inst},
+            ), inst
+
+    for px in (129.0, 132.0, 135.4):  # A loss, the 1.15% margin of the venue, the price of that morning.
+        rec, inst = _sell(px)
+        assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+        assert rec["circuit_breaker_reason"].startswith("ai_hold_bias_sell(SPCXxUSD@kraken: ")
+        inst.place.assert_not_called()
+    assert _sell(136.1)[0]["status"] == "EXECUTED"
+
+
+def test_ai_never_sells_tokenized_shares_whose_cost_is_unknown(temp_workspace):
+    """The profit gate passes what has no lot in the history. Of a tokenized share the operator paid in EUR or
+    transferred in, a by=AI SELL closes only the part whose cost is known, however urgent it is."""
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+
+    def _sell(symbol, base, quote, venue, lots):
+        inst = _make_mock_inst(
+            symbol, base=base, quote=quote, venue=venue, price=100.0, free_balance=5.0,
+            place_return={"orderId": "OX1", "status": "NEW"},
+        )
+        inst.open_orders.return_value = []
+        inst.probe_entry_gates.return_value = None  # The gate has nothing against the order.
+        inst.open_lots.side_effect = [lots]
+        with patch.object(gw, "_dispatch_notify", return_value=True):
+            rec = gw.submit(
+                {"decision": "SELL", "symbol": symbol, "venue": venue, "order_type": "LIMIT", "limit_price": 100.0,
+                 "confidence": 0.95, "urgency": "HIGH", "suggested_notional_usd": 300.0},
+                source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={symbol: inst},
+            )
+        return rec, inst
+
+    def _lot(qty):
+        return [qty, 90.0, "unspecified", {}]
+
+    xstock = ("NVDAxUSD", "NVDAx", "USD", "kraken")
+    for lots in ([], RuntimeError("history unreadable")):
+        rec, inst = _sell(*xstock, lots)
+        assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+        assert rec["circuit_breaker_reason"] == (
+            "ai_sell_unknown_cost(NVDAxUSD@kraken: the cost is known for $0 of $300)"
+        )
+        inst.place.assert_not_called()
+
+    rec, inst = _sell(*xstock, [_lot(0.5), _lot(1.5)])
+    assert rec["status"] == "EXECUTED" and inst.place.call_args.kwargs["qty"] == pytest.approx(2.0)
+    assert rec["lot_scope_clamped"] == "ai_sell_unknown_cost(NVDAxUSD@kraken: the cost is known for $200 of $300)"
+
+    rec, inst = _sell(*xstock, [_lot(5.0)])
+    assert rec["status"] == "EXECUTED" and inst.place.call_args.kwargs["qty"] == pytest.approx(3.0)
+    assert "lot_scope_clamped" not in rec
+
+    rec, _ = _sell("BTCUSDC", "BTC", "USDC", "binance", [])  # Other assets keep the rule they had.
+    assert rec["status"] == "EXECUTED"
 
 
 def test_ai_stop_loss_on_a_lot_scoped_share_waits_out_the_us_cash_open(temp_workspace):

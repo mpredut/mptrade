@@ -1056,6 +1056,7 @@ def evaluate_ai_hold_bias_sell_guard(
     recent_high_px: Optional[float],
     profit_adr_mult: float,
     fall_adr_mult: float,
+    firm: bool = False,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Pure hold bias for a by=AI SELL of a symbol the owner wants held. Returns ``(allowed, reason, metrics)``.
 
@@ -1063,13 +1064,15 @@ def evaluate_ai_hold_bias_sell_guard(
     daily range (``adr_pct``) over the cost. A sale under the cost is a loss exit and is not this rule's. The
     floor is lifted in an explosive fall, the price more than ``fall_adr_mult`` x ``adr_pct`` under
     ``recent_high_px``. An unknown cost or range allows the sale: an exit is never trapped on missing data.
-    ``metrics["hold_bias_pass_px"]`` is the price that clears the floor.
+    ``firm`` takes all three exceptions away: the AI sells such a symbol over the floor or not at all, and any
+    other exit is the owner's. ``metrics["hold_bias_pass_px"]`` is the price that clears the floor; it is absent
+    when the cost or the range is unknown.
     """
     px = safe_pos_float(price, default=None)
     cost = safe_pos_float(cost_px, default=None)
     adr = safe_pos_float(adr_pct, default=None)
     if px is None or cost is None or adr is None:
-        return True, "", {}
+        return not firm, f"ai_hold_bias_sell({symbol}@{venue}: the cost or the daily range is unknown)" if firm else "", {}
     profit_pct = (px - cost) / cost * 100.0
     floor_pct = profit_adr_mult * adr
     pass_px = cost * (1.0 + floor_pct / 100.0)
@@ -1079,9 +1082,9 @@ def evaluate_ai_hold_bias_sell_guard(
         "hold_bias_floor_pct": round(floor_pct, 3),
         "hold_bias_pass_px": pass_px,
     }
-    if profit_pct < 0.0 or profit_pct >= floor_pct:
+    if profit_pct >= floor_pct or (profit_pct < 0.0 and not firm):
         return True, "", metrics
-    if is_hold_bias_explosive_fall(px, adr, recent_high_px, fall_adr_mult):
+    if not firm and is_hold_bias_explosive_fall(px, adr, recent_high_px, fall_adr_mult):
         metrics["hold_bias_explosive_fall"] = True
         return True, "", metrics
     return (
