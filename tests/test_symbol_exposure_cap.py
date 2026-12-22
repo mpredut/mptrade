@@ -213,14 +213,28 @@ def test_nav_rejects_a_future_dated_quote_even_as_the_only_observation():
         )["portfolio_total_usd"]
 
     assert nav({"HYPEUSDC": [valid_tick]}) == pytest.approx(3650.0)
-    # The future tick neither shadows the last admissible observation nor stands alone...
-    assert nav({"HYPEUSDC": [valid_tick, future_tick]}) == pytest.approx(3650.0)
     assert nav({"HYPEUSDC": [future_tick]}) == pytest.approx(3000.0)
     # ...and the admission binds even when the caller passes no clock of its own.
     no_clock = compute_venue_nav_breakdown(
-        venue_balance_caches=bal_caches, live_prices={"items": {"HYPEUSDC": [valid_tick, future_tick]}},
+        venue_balance_caches=bal_caches, live_prices={"items": {"HYPEUSDC": [future_tick]}},
     )["portfolio_total_usd"]
-    assert no_clock == pytest.approx(3650.0)
+    assert no_clock == pytest.approx(3000.0)
+
+
+def test_price_cache_refuses_a_future_dated_tick(tmp_path):
+    """The cache holds one tick per symbol: a corrupt one let in would replace the good price for every reader."""
+    import time
+
+    from cacheprice import CacheCurrentPriceManager
+
+    cpm = CacheCurrentPriceManager(
+        sync_ts=1.0, symbols=["HYPEUSDC"], filename=str(tmp_path / "cache_current_price.json"), read_only=True,
+        data_sync_mode=CacheCurrentPriceManager.MODE_DISK_READER,
+    )
+    now_ms = int(time.time() * 1000)
+    cpm.push_price("HYPEUSDC", 65.0, ts_ms=now_ms)
+    cpm.push_price("HYPEUSDC", 66.0, ts_ms=now_ms + 3_600_000)
+    assert cpm.extract_price_and_ts(cpm.cache.get("HYPEUSDC")) == (65.0, now_ms)
 
 
 def test_symbol_cap_nav_and_sizing_share_the_temporal_admission(tmp_path, monkeypatch):
@@ -249,10 +263,10 @@ def test_symbol_cap_nav_and_sizing_share_the_temporal_admission(tmp_path, monkey
     cp_path = Path(resolve_cachedb_filepath(str(cdb / CACHE_CURRENT_PRICE_FILENAME)))
     cp_path.parent.mkdir(parents=True, exist_ok=True)
     cp_path.write_text(json.dumps({"items": {
-        "HYPEUSDC": [[now_ms - 1000.0, 65.0], [now_ms + 30.0 * 86400.0 * 1000.0, 999.0]],
+        "HYPEUSDC": [[now_ms + 30.0 * 86400.0 * 1000.0, 999.0]],
     }, "fetchtime": {}}), encoding="utf-8")
 
-    assert load_live_nav_point(str(tmp_path), now_ts=now_s)["nav_usd"] == pytest.approx(3650.0)
+    assert load_live_nav_point(str(tmp_path), now_ts=now_s)["nav_usd"] == pytest.approx(3000.0)
 
     real_loader = instrument_mod.load_live_nav_point
     monkeypatch.setattr(order_guard, "symbol_cap_cfg", lambda module: 20.0)
@@ -268,4 +282,4 @@ def test_symbol_cap_nav_and_sizing_share_the_temporal_admission(tmp_path, monkey
     inst.held_base_qty = lambda: (0.0, 0.0)
     ctx = _ctx(2500.0)
     assert inst._apply_symbol_cap(ctx) is True
-    assert ctx.qty == pytest.approx(730.0)  # 20% of the honest 3,650 NAV, not of the poisoned 12,990
+    assert ctx.qty == pytest.approx(600.0)  # 20% of the 3,000 NAV that can be marked, not of the poisoned 12,990

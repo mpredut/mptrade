@@ -22,7 +22,8 @@ from cachepaths import (
 )
 from core.math_coercion import first_pos_float
 from core.time_market import (
-    extract_current_price_observation_sec,
+    extract_current_price_item,
+    extract_current_price_timestamp_sec,
     first_epoch_sec,
     normalize_epoch_sec,
     resolve_now_ts,
@@ -512,12 +513,13 @@ def compute_venue_nav_breakdown(
     for raw_k, raw_v in live_src.items():
         if not (isinstance(raw_k, str) and raw_k.strip()):
             continue
-        px, ts_v = extract_current_price_observation_sec(raw_v, live_ft.get(raw_k), max_ts=max_live_ts)
-        if px is None:
+        px = extract_current_price_item(raw_v)
+        ts_v, _ = extract_current_price_timestamp_sec(raw_v, live_ft.get(raw_k))
+        if px is None or ts_v > max_live_ts:
             continue
         canon_k = canonical_display_symbol(raw_k) or raw_k.strip().upper()
         live_px_map[canon_k] = px
-        live_px_ts_map[canon_k] = ts_v
+        live_px_ts_map[canon_k] = ts_v or None
 
     disk_pos_rows: list[dict] = []
     disk_cash_items: list[tuple[str, object]] = []

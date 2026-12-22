@@ -58,3 +58,17 @@ restart_unit_safe() {  # $1=unit; never restart the unit we ourselves run inside
     fi
     systemctl --user restart "$unit"
 }
+
+restart_when_idle() {  # $1=unit $2=pending file $3=busy predicate; the file stays until a restart succeeds
+    systemctl --user is-active --quiet "$1" 2>/dev/null || { rm -f "$2"; return 0; }
+    touch "$2"
+    if "$3"; then
+        log "$1 restart still deferred: conversations are active ($2)."
+    elif restart_unit_safe "$1"; then
+        rm -f "$2"
+        log "$1 restarted on the updated CLI."
+    else
+        log "ERROR: $1 restart failed; the next retry-pending tries again ($2)." >&2
+        send_alert "FAILED: $1 restart after a CLI update; it still runs the old version." "high" "$(ntfy_error_topic)"
+    fi
+}

@@ -212,3 +212,17 @@ def test_noop_when_up_to_date(tmp_path):
     assert "claude already up to date (2.1.191 (Claude Code))" in r.stdout
     assert "restart" not in _calls(h)
     assert not any(h["xdg"].glob("cli_update_pending_*"))
+
+
+def test_failed_restart_keeps_the_retry_and_the_rest_of_the_run(tmp_path):
+    """Before: under ``set -e`` a failed restart ended the run: claude unchecked, no pending file, no alert."""
+    h = _harness(tmp_path, qwen_bump="0.30.7", claude_bump="2.1.334 (Claude Code)")
+    _activate_serve(h)
+    fake = tmp_path / "bin" / "systemctl"
+    fake.write_text(fake.read_text(encoding="utf-8").replace("exit 0 ;;\n  esac", "exit 0 ;;\n  esac").replace(
+        f'restart $unit" >> "{h["calls"]}"; exit 0', f'restart $unit" >> "{h["calls"]}"; exit 1'), encoding="utf-8")
+    r = _run(h, "cron-update")
+    assert r.returncode == 0, r.stderr
+    assert "claude updated" in r.stdout
+    assert "restart failed" in r.stderr
+    assert (h["xdg"] / "cli_update_pending_qwen_restart").exists()

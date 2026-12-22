@@ -564,16 +564,16 @@ and recovery never depends on a fresh-submission input.
 - **A stop-loss plan answers to the lot's own order identity (P1).** `index_intents_by_order_id` was global:
   Binance and Kraken both number orders from 1, so a Kraken intent with the same venue-native id overwrote the
   Binance lot's BUY plan and the gateway authorized a loss sale by a stranger's invalidation level, depending on
-  the file order of the intents. The index is now scoped to the lot's venue+symbol at build time, and the pure
-  `evaluate_ai_stop_loss_scope` refuses a namesake hit even in an unscoped index (fail-closed).
+  the file order of the intents. The index now requires the lot's venue and symbol, so a namesake's plan is never
+  in it (one scope rule, `_in_scope`, shared with `collect_known_ai_order_ids`).
 - **Temporal admission precedes NAV valuation (P1).** A single-candidate live quote was accepted without any
   timestamp check (and an all-future candidate pool fell back to unvalidated prices), so one HYPE tick dated
   30 days ahead at $999 marked 10 HYPE up to $9,990 and widened the 20% symbol cap's BTC budget from $730 to
-  $2,500 on a $3,650 account. `extract_current_price_observation_sec` keeps the **last temporally admissible**
-  observation (ts <= now + 60s; a missing ts stays admissible), applied even to a single candidate and even when
-  the caller passes no clock. An inadmissible quote falls back to the position's persisted valuation — it can
-  undercount, never inflate a BUY budget. The symbol-cap regression exercises NAV + lots + sizing together on a
-  real workspace.
+  $2,500 on a $3,650 account. The price cache now refuses a tick dated past now + 60s on entry (`push_price`), and
+  `compute_venue_nav_breakdown` holds every quote to the same bound (a missing ts stays admissible), a single
+  candidate and a caller without a clock included. An inadmissible quote falls back to the position's persisted
+  valuation — it can undercount, never inflate a BUY budget. The symbol-cap regression exercises NAV + lots +
+  sizing together on a real workspace.
 - **Recovery before fresh-submission validation (P1).** `process_intent` validated the live price before
   reconciling a resumed `PENDING_EXECUTION` intent, so a price-feed outage rejected it terminally
   (`REJECTED_PRICE_UNAVAILABLE`) while its order sat filled at the venue, unadopted. Reconciliation by
@@ -588,7 +588,8 @@ and recovery never depends on a fresh-submission input.
   (which includes price-band and tick-grid refusals) to decide the rest of a guard-cut SELL tier was unplaceable:
   a rest refused at 110.5 over a 110 limit completed the tier and was never proposed again at 109.5.
   `is_quantity_dust_refusal` is a strict subset — min-notional/lot-size/zero-quantity only; a price-dependent
-  refusal keeps the rest proposed.
+  refusal keeps the rest proposed. The terminal patterns are built on the dust ones, so a raw venue `LOT_SIZE`
+  refusal is terminal too and the outbox no longer retries it unchanged.
 - **One record load per evaluation (P2).** The gateway's hold-bias lot lane re-read `long_horizon_collect.json`
   per lot through `sell_margin_cfg` (13 reads for 12 HYPE lots). `sell_margin_cfg` accepts the already-loaded
   record; the per-lot margin stays a pure computation over it.

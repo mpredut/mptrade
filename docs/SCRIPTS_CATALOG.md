@@ -36,7 +36,7 @@ Administrative and disaster recovery tools.
 - **`manage_agy.sh`**
   Unified lifecycle and update manager for Antigravity CLI (`agy`). Supports `update` (manual update + daemon cycle as `prod-vm`), `watchdog` (runs every 2 minutes via cron to self-heal and revive `prod-vm` if stopped), `cron-update` (unattended update, every two days on PROD), `restart`, `status`, and `stop`.
 - **`manage_cli_updates.sh`**
-  Unattended auto-update for Qwen Code & Claude Code CLIs (04:30 cron, after agy: every two days on PROD, Sunday on DEV). `cron-update` runs `qwen update` only in a quiet window (no non-daemon qwen processes; with `qwen-serve` present, session files idle ≥10 min) and `claude update` unconditionally (atomic symlink flip); daemon restarts (`qwen-serve`, `claude-rc`) are deferred while conversations are active. `retry-pending` (hourly cron) retries deferred updates/restarts via pending files in `$XDG_RUNTIME_DIR`; `status` shows versions, daemons, busy PIDs, and pending deferrals. ntfy alerts on version changes and failures.
+  Unattended auto-update for Qwen Code & Claude Code CLIs (04:30 cron, after agy: every two days on PROD, Sunday on DEV). `cron-update` runs `qwen update` only in a quiet window (no non-daemon qwen processes; with `qwen-serve` present, session files idle ≥10 min) and `claude update` unconditionally (atomic symlink flip); daemon restarts (`qwen-serve`, `claude-rc`) are deferred while conversations are active. `retry-pending` (hourly cron) retries deferred updates/restarts and failed restarts via pending files in `$XDG_RUNTIME_DIR`; `status` shows versions, daemons, busy PIDs, and pending deferrals. ntfy alerts on version changes and failures.
 
 ## `orchestratorOS/`
 Observability and administration scripts.
@@ -58,7 +58,7 @@ Shared utility libraries.
 - **`backup_sync_common.sh`**
   Shared SSOT library sourcing `env_common.sh` that provides `ensure_rclone_storj_config()`, `rclone_cmd()`, `rsync_cachedb()`, `unpack_repo_payload()`, `dev_ssh()`, `dev_remote_git_pull()`, `dev_launch_regression_bg()`, and `dev_sync_regression_status()` used across `manage_backups.sh`, `sync_cache_to.sh`, `trigger_dev_regression.sh`, and `check_dev_regression.sh`.
 - **`daemon_admin_common.sh`**
-  Shared scaffolding for the CLI/daemon lifecycle managers (`manage_agy.sh`, `manage_cli_updates.sh`). Sources `os_notify.sh`, sets up the user-session environment (`PATH`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`), and exposes `log()`, `send_alert()`, `acquire_lock()`, `inside_unit_cgroup()`, and `restart_unit_safe()` (delegates to a transient systemd unit when running inside the target unit's own cgroup). Callers configure it through `ADMIN_LOG_TAG`, `ADMIN_ALERT_TITLE`, `ADMIN_SUPPRESS_ALERTS`, `LOCK_FILE`, and `SELF_CGROUP_FILE`.
+  Shared scaffolding for the CLI/daemon lifecycle managers (`manage_agy.sh`, `manage_cli_updates.sh`). Sources `os_notify.sh`, sets up the user-session environment (`PATH`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`), and exposes `log()`, `send_alert()`, `acquire_lock()`, `inside_unit_cgroup()`, `restart_unit_safe()` (delegates to a transient systemd unit when running inside the target unit's own cgroup), and `restart_when_idle()` (defers the restart behind a pending file while a busy check holds, and keeps the file until a restart succeeds). Callers configure it through `ADMIN_LOG_TAG`, `ADMIN_ALERT_TITLE`, `ADMIN_SUPPRESS_ALERTS`, `LOCK_FILE`, and `SELF_CGROUP_FILE`.
 
 ## `offline/runners/`
 Backtesting and simulation execution scripts.

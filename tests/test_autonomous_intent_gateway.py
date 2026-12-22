@@ -7708,7 +7708,7 @@ def test_ai_stop_loss_scope_is_the_ais_own_lots_with_a_confirmed_stop():
     ]
     base = dict(
         margin_pct=1.15, lots=lots,
-        intents_by_order_id=index_intents_by_order_id([ai_buy]), now_ts=now, symbol="ARBUSDC", venue="binance",
+        intents_by_order_id=index_intents_by_order_id([ai_buy], venue="binance", symbol="ARBUSDC"), now_ts=now, symbol="ARBUSDC", venue="binance",
     )
     # No bar to judge by: the spot decides, as it does for a plan status. Only the AI's lot is ever in scope
     qty, m = evaluate_ai_stop_loss_scope(price=0.0970, spot_price=0.0970, **base)
@@ -7724,7 +7724,7 @@ def test_ai_stop_loss_scope_is_the_ais_own_lots_with_a_confirmed_stop():
     qty, _ = evaluate_ai_stop_loss_scope(price=0.0974, spot_price=0.0974, price_bars=closed, invalidation_close_min=15.0, **base)
     assert qty == 4000.0
     # A plan already frozen INVALIDATED stays a confirmed stop after the price is back over it
-    frozen = index_intents_by_order_id([{**ai_buy, "resolved_plan_status": "INVALIDATED"}])
+    frozen = index_intents_by_order_id([{**ai_buy, "resolved_plan_status": "INVALIDATED"}], venue="binance", symbol="ARBUSDC")
     qty, _ = evaluate_ai_stop_loss_scope(price=0.0995, spot_price=0.0995, **{**base, "intents_by_order_id": frozen})
     assert qty == 4000.0
     # A lot the gate already lets go in profit is not a loss lot; an AI lot whose order has no plan has no stop
@@ -7785,10 +7785,6 @@ def test_ai_stop_loss_plan_identity_is_venue_scoped():
         assert scoped.get("731") is binance_buy
         qty, m = evaluate_ai_stop_loss_scope(intents_by_order_id=scoped, **base)
         assert qty == 0.0 and m["stop_loss_scope_qty"] == 0.01
-    # Even an unscoped index cannot lend the Kraken plan to the Binance lot: the scope check refuses it.
-    unscoped = index_intents_by_order_id([binance_buy, kraken_buy])
-    assert unscoped.get("731") is kraken_buy  # last wins: the collision the scoped index removes
-    assert evaluate_ai_stop_loss_scope(intents_by_order_id=unscoped, **base)[0] == 0.0
     # The Binance plan's own confirmed stop still sells its lot: scoping hides nothing of the lot's own.
     confirmed = {**binance_buy, "resolved_plan_status": "INVALIDATED"}
     scoped = index_intents_by_order_id([confirmed, kraken_buy], venue="binance", symbol="BTCUSDC")

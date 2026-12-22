@@ -975,7 +975,7 @@ class GlobalTelemetryCollector(ExternalTelemetryMixin):
                     force_persist=True,
                 )
                 try:
-                    record_nav_history_snapshot(workspace_dir, now_ts=eff_now)
+                    record_nav_history_snapshot(workspace_dir, now_ts=self._resolve_step_now(now))
                 except Exception as nav_exc:
                     logger.debug("Skipped NAV history snapshot update: %s", nav_exc)
             micro_map = load_fleet_microstructure_snapshots(

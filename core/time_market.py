@@ -572,44 +572,6 @@ def extract_current_price_timestamp_sec(
     return ts_val, True
 
 
-def extract_current_price_observation_sec(
-    entry: object,
-    *fallback_fetchtimes: object,
-    max_ts: float | None = None,
-) -> tuple[float | None, float | None]:
-    """``(price, ts_epoch_sec)`` of the newest temporally admissible observation of a price-cache item.
-
-    An observation is admissible when its timestamp is at or under ``max_ts`` (``None`` lifts the bound);
-    a missing timestamp stays admissible, its age cannot be judged. A list item is walked newest-first, so
-    a future-dated tick never shadows the last admissible one, and a tick beyond ``max_ts`` is skipped even
-    when it is the item's only observation. ``(None, None)`` when none qualifies.
-    """
-    def _admissible(ts_f: float | None) -> bool:
-        return max_ts is None or ts_f is None or ts_f <= max_ts
-
-    if isinstance(entry, (list, tuple)):
-        for obs in reversed(entry):
-            if isinstance(obs, (list, tuple)) and len(obs) >= 2:
-                px_f = safe_pos_float(obs[1], None)
-                ts_f = normalize_epoch_sec(obs[0], default=None)
-            else:
-                px_f = safe_pos_float(obs, None)
-                ts_f = None
-            if px_f is None:
-                continue
-            if ts_f is None or ts_f <= 0.0:
-                ts_f = first_epoch_sec(*fallback_fetchtimes, default=0.0, allow_iso=True) or None
-            if _admissible(ts_f):
-                return px_f, ts_f
-        return None, None
-    px_f = extract_current_price_item(entry)
-    if px_f is None:
-        return None, None
-    ts_f, _ok = extract_current_price_timestamp_sec(entry, *fallback_fetchtimes)
-    ts_norm = ts_f if ts_f > 0.0 else None
-    return (px_f, ts_norm) if _admissible(ts_norm) else (None, None)
-
-
 def _prices_diverged(px_a: object, px_b: object, threshold: float = 0.10) -> bool:
     """Return True when two positive prices diverge by more than ``threshold`` relative to their minimum."""
     a_f, b_f = safe_pos_float(px_a, default=0.0) or 0.0, safe_pos_float(px_b, default=0.0) or 0.0

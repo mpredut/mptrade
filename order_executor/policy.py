@@ -54,36 +54,10 @@ REPLACE_BYPASS_GUARDS: frozenset[str] = frozenset({
 })
 
 # Canonical refusal taxonomy shared across queue/worker/gateway layers.
-TERMINAL_FILTER_REFUSAL_REASONS: frozenset[str] = frozenset({
-    "below_min_notional",
-    "qty_zero_or_negative",
-})
-TERMINAL_FILTER_REFUSAL_PREFIXES: tuple[str, ...] = (
-    "binance_filter_refused:",
-    "filter_",
-)
-TERMINAL_FILTER_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
-    "order minimum not met",
-    "volume minimum not met",
-    "cost minimum not met",
-    "minimum value of",
-    "invalid price",
-    "invalid size",
-    "invalid arguments",
-    "tick size check failed",
-)
-
-# Refusals that prove the QUANTITY alone can never pass venue/local filters (dust), at any price. A strict
-# subset of the terminal filter refusals: price-band, tick-grid and generic refusals resolve when the price
-# moves, so they never prove the rest of a partly sold tier is unplaceable (22 Dec 2026 audit, P2).
-QUANTITY_DUST_REFUSAL_REASONS: frozenset[str] = frozenset({
-    "below_min_notional",
-    "qty_zero_or_negative",
-})
-QUANTITY_DUST_REFUSAL_PREFIXES: tuple[str, ...] = (
-    "filter_lot_size",
-    "binance_filter_refused:quantity",
-)
+# Dust: the QUANTITY alone can never pass. The other terminal refusals (price band, tick grid) resolve when the
+# price moves, so they never prove the rest of a partly sold tier is unplaceable (22 Dec 2026 audit, P2).
+QUANTITY_DUST_REFUSAL_REASONS: frozenset[str] = frozenset({"below_min_notional", "qty_zero_or_negative"})
+QUANTITY_DUST_REFUSAL_PREFIXES: tuple[str, ...] = ("filter_lot_size", "binance_filter_refused:quantity")
 QUANTITY_DUST_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
     "order minimum not met",
     "volume minimum not met",
@@ -91,6 +65,14 @@ QUANTITY_DUST_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
     "minimum value of",
     "invalid size",
     "lot_size",
+)
+TERMINAL_FILTER_REFUSAL_REASONS: frozenset[str] = QUANTITY_DUST_REFUSAL_REASONS
+TERMINAL_FILTER_REFUSAL_PREFIXES: tuple[str, ...] = ("binance_filter_refused:", "filter_")
+TERMINAL_FILTER_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
+    *QUANTITY_DUST_REFUSAL_SUBSTRINGS,
+    "invalid price",
+    "invalid arguments",
+    "tick size check failed",
 )
 
 DEFERRAL_REASONS: frozenset[str] = STALE_ACCOUNT_CACHE_REASONS | frozenset({
@@ -226,30 +208,22 @@ def is_defer_wait_reason(reason: object) -> bool:
     return low == "defer_wait" or low.startswith("defer_wait:")
 
 
+def _refusal_matches(reason: object, exact: frozenset[str], prefixes: tuple[str, ...], tokens: tuple[str, ...]) -> bool:
+    low = (clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or "").lower()
+    return low in exact or low.startswith(prefixes) or any(token in low for token in tokens)
+
+
 def is_terminal_filter_refusal(reason: object) -> bool:
     """Return whether unchanged order parameters can never pass venue/local filters."""
-    value = clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or ""
-    low = value.lower()
-    return (
-        low in TERMINAL_FILTER_REFUSAL_REASONS
-        or low.startswith(TERMINAL_FILTER_REFUSAL_PREFIXES)
-        or any(token in low for token in TERMINAL_FILTER_REFUSAL_SUBSTRINGS)
+    return _refusal_matches(
+        reason, TERMINAL_FILTER_REFUSAL_REASONS, TERMINAL_FILTER_REFUSAL_PREFIXES, TERMINAL_FILTER_REFUSAL_SUBSTRINGS
     )
 
 
 def is_quantity_dust_refusal(reason: object) -> bool:
-    """Return whether the refused QUANTITY can never pass venue/local filters at any price (it is dust).
-
-    ``is_terminal_filter_refusal`` also counts price-band and tick-grid refusals ("invalid price",
-    "tick size check failed", PRICE_FILTER/PERCENT_PRICE texts): those resolve when the price moves and
-    must not complete a partly sold campaign tier whose rest is still placeable.
-    """
-    value = clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or ""
-    low = value.lower()
-    return (
-        low in QUANTITY_DUST_REFUSAL_REASONS
-        or low.startswith(QUANTITY_DUST_REFUSAL_PREFIXES)
-        or any(token in low for token in QUANTITY_DUST_REFUSAL_SUBSTRINGS)
+    """Return whether the refused QUANTITY can never pass venue/local filters at any price (it is dust)."""
+    return _refusal_matches(
+        reason, QUANTITY_DUST_REFUSAL_REASONS, QUANTITY_DUST_REFUSAL_PREFIXES, QUANTITY_DUST_REFUSAL_SUBSTRINGS
     )
 
 

@@ -136,37 +136,32 @@ def _intent_order_ids(item: dict[str, Any]) -> set[str]:
     return ids
 
 
-def _intent_in_venue_symbol_scope(intent: Any, venue: Any, symbol: Any) -> bool:
-    """Whether ``intent`` names the given venue/symbol scope; an absent field cannot contradict it.
-
-    The convention of ``collect_known_ai_order_ids``: venue-native order ids collide across venues
-    (Binance and Kraken both number from 1), so a plan answers only to the lots of its own venue and symbol.
-    """
-    if not isinstance(intent, dict):
-        return False
-    want_v = normalize_venue_name(venue) if venue else ""
-    want_s = (canonical_display_symbol(symbol, venue=want_v or None) or "").lower() if symbol else ""
-    item_v = normalize_venue_name(intent.get("venue") or intent.get("provider_name") or intent.get("provider")) or ""
-    item_s = (canonical_display_symbol(intent.get("symbol"), venue=item_v or None) or "").lower()
-    return (not want_v or not item_v or item_v == want_v) and (not want_s or not item_s or item_s == want_s)
+def _venue_symbol_scope(venue: Any, symbol: Any) -> tuple[str, str]:
+    ven = (normalize_venue_name(venue) or "") if venue else ""
+    return ven, (canonical_display_symbol(symbol, venue=ven or None) or "").lower() if symbol else ""
 
 
-def index_intents_by_order_id(
-    intents: Any, *, venue: Any = None, symbol: Any = None,
-) -> dict[str, dict[str, Any]]:
-    """``{order id or client order id, lower case: intent}`` over ``intents`` (the ids of ``collect_known_ai_order_ids``).
+def _intent_scope(intent: dict[str, Any]) -> tuple[str, str]:
+    return _venue_symbol_scope(
+        intent.get("venue") or intent.get("provider_name") or intent.get("provider"), intent.get("symbol")
+    )
 
-    ``venue``/``symbol``, when given, keep only the intents of that scope: an unscoped index lets a
-    namesake order id of another venue overwrite the lot's own BUY plan, and a stop-loss would then be
-    judged by a stranger's invalidation level.
-    """
-    out: dict[str, dict[str, Any]] = {}
-    for item in intents if isinstance(intents, list) else ():
-        if not isinstance(item, dict) or not _intent_in_venue_symbol_scope(item, venue, symbol):
-            continue
-        for tok in _intent_order_ids(item):
-            out[str(tok).lower()] = item
-    return out
+
+def _in_scope(have: tuple[Any, ...], want: tuple[Any, ...]) -> bool:
+    """An absent field contradicts nothing. Venue order ids collide (Binance and Kraken both number from 1)."""
+    return all(not h or not w or h == w for h, w in zip(have, want))
+
+
+def index_intents_by_order_id(intents: Any, *, venue: Any, symbol: Any) -> dict[str, dict[str, Any]]:
+    """``{order id or client order id, lower case: intent}`` over the ``intents`` of one venue and symbol, so a
+    lot is never judged by a namesake order's plan."""
+    want = _venue_symbol_scope(venue, symbol)
+    return {
+        str(tok).lower(): item
+        for item in (intents if isinstance(intents, list) else ())
+        if isinstance(item, dict) and _in_scope(_intent_scope(item), want)
+        for tok in _intent_order_ids(item)
+    }
 
 
 def collect_known_ai_order_ids(
@@ -179,19 +174,14 @@ def collect_known_ai_order_ids(
 ) -> ScopedOrderIdSet:
     """Collect venue- and symbol-scoped AI order IDs and client IDs across intents."""
     ai_oids = ScopedOrderIdSet()
-    want_v = normalize_venue_name(venue) if venue else ""
-    want_s = (canonical_display_symbol(symbol, venue=want_v or None) or "").lower() if symbol else ""
+    want_v, want_s = _venue_symbol_scope(venue, symbol)
     want_a = (clean_scalar_str(account) or "").lower() if account else ""
+    want = (want_v, want_s, want_a)
 
     if isinstance(initial_ids, ScopedOrderIdSet):
         for k in initial_ids.scoped_keys:
-            if want_v and k.venue and k.venue != want_v:
-                continue
-            if want_s and k.symbol and k.symbol != want_s:
-                continue
-            if want_a and k.account and k.account != want_a:
-                continue
-            ai_oids.add_scoped(k.order_id, venue=k.venue, symbol=k.symbol, account=k.account)
+            if _in_scope((k.venue, k.symbol, k.account), want):
+                ai_oids.add_scoped(k.order_id, venue=k.venue, symbol=k.symbol, account=k.account)
         for u_id in initial_ids.unscoped_ids:
             ai_oids.add_unscoped(u_id)
     elif isinstance(initial_ids, str):
@@ -214,14 +204,9 @@ def collect_known_ai_order_ids(
     for item in intents:
         if not isinstance(item, dict):
             continue
-        item_v = normalize_venue_name(item.get("venue") or item.get("provider_name") or item.get("provider")) or ""
-        item_s = (canonical_display_symbol(item.get("symbol"), venue=item_v or None) or "").lower()
+        item_v, item_s = _intent_scope(item)
         item_a = (clean_scalar_str(item.get("account_ref") or item.get("account")) or "").lower()
-        if want_v and item_v and item_v != want_v:
-            continue
-        if want_s and item_s and item_s != want_s:
-            continue
-        if want_a and item_a and item_a != want_a:
+        if not _in_scope((item_v, item_s, item_a), want):
             continue
         for oid_tok in _intent_order_ids(item):
             ai_oids.add_scoped(oid_tok, venue=item_v, symbol=item_s, account=item_a)

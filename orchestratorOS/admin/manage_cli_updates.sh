@@ -117,117 +117,53 @@ wait_qwen_quiet() {  # $1=wait budget seconds (0 = single check)
     done
 }
 
-maybe_restart_serve() {  # after a successful qwen update on a serve-daemon host
-    unit_active "$QWEN_SERVE_UNIT" || return 0
-    if sessions_active; then
-        touch "$PENDING_RESTART_QWEN"
-        log "qwen updated but conversations are active; deferred $QWEN_SERVE_UNIT restart ($PENDING_RESTART_QWEN)."
+claude_busy() { [ -n "$(claude_busy_pids)" ]; }
+restart_serve() { restart_when_idle "$QWEN_SERVE_UNIT" "$PENDING_RESTART_QWEN" sessions_active; }
+restart_claude_rc() { restart_when_idle "$CLAUDE_RC_UNIT" "$PENDING_RESTART_CLAUDE" claude_busy; }
+
+update_cli() {  # $1=name $2=binary $3=daemon restart to run when the version changed
+    local name="$1" bin="$2" before after out rc=0
+    [ -x "$bin" ] || { log "$name binary not found ($bin); skipping."; return 0; }
+    before="$("$bin" --version 2>/dev/null || echo unknown)"
+    log "Updating $name (current: $before)..."
+    out="$(timeout "$UPDATE_TIMEOUT" "$bin" update 2>&1)" || rc=$?
+    echo "$out"
+    after="$("$bin" --version 2>/dev/null || echo unknown)"
+    if [ "$rc" -ne 0 ]; then
+        log "ERROR: $name update failed (rc=$rc)." >&2
+        send_alert "FAILED: $name update rc=$rc (version $before). Output: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)" "high" "$(ntfy_error_topic)"
+    elif [ "$after" != "$before" ]; then
+        log "$name updated: $before -> $after."
+        send_alert "$name updated: $before -> $after."
+        "$3"
     else
-        log "qwen updated and sessions idle; restarting $QWEN_SERVE_UNIT."
-        restart_unit_safe "$QWEN_SERVE_UNIT"
-        rm -f "$PENDING_RESTART_QWEN" 2>/dev/null || true
+        log "$name already up to date ($after)."
     fi
 }
 
 update_qwen() {  # $1=wait budget seconds
-    [ -x "$QWEN_BIN" ] || { log "qwen binary not found ($QWEN_BIN); skipping."; return 0; }
-    local before after out rc=0
-    before="$("$QWEN_BIN" --version 2>/dev/null || echo unknown)"
-    if ! wait_qwen_quiet "${1:-0}"; then
+    if [ -x "$QWEN_BIN" ] && ! wait_qwen_quiet "${1:-0}"; then
         touch "$PENDING_UPDATE_QWEN"
         log "qwen busy (active CLI processes or live sessions); update deferred ($PENDING_UPDATE_QWEN)."
         return 0
     fi
-    log "Updating qwen (current: $before)..."
-    out="$(timeout "$UPDATE_TIMEOUT" "$QWEN_BIN" update 2>&1)" || rc=$?
-    echo "$out"
-    after="$("$QWEN_BIN" --version 2>/dev/null || echo unknown)"
-    rm -f "$PENDING_UPDATE_QWEN" 2>/dev/null || true
-    if [ "$rc" -ne 0 ]; then
-        log "ERROR: qwen update failed (rc=$rc)." >&2
-        send_alert "FAILED: qwen update rc=$rc (version $before). Output: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)" "high" "$(ntfy_error_topic)"
-        return 0
-    fi
-    if [ "$after" != "$before" ]; then
-        log "qwen updated: $before -> $after."
-        send_alert "qwen updated: $before -> $after."
-        maybe_restart_serve
-    else
-        log "qwen already up to date ($after)."
-    fi
-}
-
-maybe_restart_claude_rc() {
-    unit_active "$CLAUDE_RC_UNIT" || return 0
-    if [ -n "$(claude_busy_pids)" ]; then
-        touch "$PENDING_RESTART_CLAUDE"
-        log "claude updated but conversations/runner calls are active; deferred $CLAUDE_RC_UNIT restart ($PENDING_RESTART_CLAUDE)."
-    else
-        log "claude updated and idle; restarting $CLAUDE_RC_UNIT."
-        restart_unit_safe "$CLAUDE_RC_UNIT"
-        rm -f "$PENDING_RESTART_CLAUDE" 2>/dev/null || true
-    fi
-}
-
-update_claude() {
-    [ -x "$CLAUDE_BIN" ] || { log "claude binary not found ($CLAUDE_BIN); skipping."; return 0; }
-    local before after out rc=0
-    before="$("$CLAUDE_BIN" --version 2>/dev/null || echo unknown)"
-    log "Updating claude (current: $before)..."
-    out="$(timeout "$UPDATE_TIMEOUT" "$CLAUDE_BIN" update 2>&1)" || rc=$?
-    echo "$out"
-    after="$("$CLAUDE_BIN" --version 2>/dev/null || echo unknown)"
-    if [ "$rc" -ne 0 ]; then
-        log "ERROR: claude update failed (rc=$rc)." >&2
-        send_alert "FAILED: claude update rc=$rc (version $before). Output: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)" "high" "$(ntfy_error_topic)"
-        return 0
-    fi
-    if [ "$after" != "$before" ]; then
-        log "claude updated: $before -> $after."
-        send_alert "claude updated: $before -> $after."
-        maybe_restart_claude_rc
-    else
-        log "claude already up to date ($after)."
-    fi
+    update_cli qwen "$QWEN_BIN" restart_serve
+    rm -f "$PENDING_UPDATE_QWEN"
 }
 
 do_cron_update() {
     acquire_lock 20 || { log "Another run holds the lock; skipping."; exit 0; }
     log "=== CLI update check (qwen + claude) ==="
     update_qwen "$WAIT_SEC"
-    update_claude
+    update_cli claude "$CLAUDE_BIN" restart_claude_rc
     log "=== CLI update check finished ==="
 }
 
 do_retry_pending() {
     acquire_lock 0 || exit 0
-    local did=0
-    if [ -f "$PENDING_UPDATE_QWEN" ]; then
-        did=1
-        log "retry-pending: deferred qwen update found; re-checking quiet window."
-        update_qwen 0
-    fi
-    if [ -f "$PENDING_RESTART_QWEN" ]; then
-        did=1
-        if unit_active "$QWEN_SERVE_UNIT" && ! sessions_active; then
-            log "retry-pending: sessions idle; restarting $QWEN_SERVE_UNIT."
-            restart_unit_safe "$QWEN_SERVE_UNIT"
-            rm -f "$PENDING_RESTART_QWEN" 2>/dev/null || true
-        else
-            log "retry-pending: $QWEN_SERVE_UNIT restart still deferred (sessions active)."
-        fi
-    fi
-    if [ -f "$PENDING_RESTART_CLAUDE" ]; then
-        did=1
-        if unit_active "$CLAUDE_RC_UNIT" && [ -z "$(claude_busy_pids)" ]; then
-            log "retry-pending: claude idle; restarting $CLAUDE_RC_UNIT."
-            restart_unit_safe "$CLAUDE_RC_UNIT"
-            rm -f "$PENDING_RESTART_CLAUDE" 2>/dev/null || true
-        else
-            log "retry-pending: $CLAUDE_RC_UNIT restart still deferred (conversations active)."
-        fi
-    fi
-    [ "$did" = "1" ] || log "retry-pending: nothing pending."
+    if [ -f "$PENDING_UPDATE_QWEN" ]; then update_qwen 0; fi
+    if [ -f "$PENDING_RESTART_QWEN" ]; then restart_serve; fi
+    if [ -f "$PENDING_RESTART_CLAUDE" ]; then restart_claude_rc; fi
 }
 
 do_status() {

@@ -2533,10 +2533,10 @@ class CacheCurrentPriceManager(NonBlockingRestSyncMixin, CachePriceManagerBase):
             if ts_ms is not None
             else math.trunc(_now_time() * 1000)
         )
-        if price_val is None or ts_val is None or ts_val <= 0:
-            return
-        self._ensure_fetchtimes_initialized()
         now = _now_time()
+        if price_val is None or ts_val is None or not 0 < ts_val <= (now + 60.0) * 1000.0:
+            return  # A tick dated past now + 60s is corrupt: refused here, no reader of the cache ever sees it.
+        self._ensure_fetchtimes_initialized()
         cutoff = now - self.FREQ_WINDOW_SEC
         rejected_outlier = None
         with self.lock:
