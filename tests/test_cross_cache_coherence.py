@@ -2955,6 +2955,41 @@ def test_ohlc_24h_coherence_freshness_orphan_detection_and_owner_prune(tmp_path)
     assert not any(pe.get("unresolved_at_tail") for pe in res_rec.persistent_errors)
 
 
+def test_check_nav_coherence_flags_material_reprice_step_and_lists_unpriced(tmp_path, capsys):
+    """The NAV section flags a material step caused by holdings without a price and prints the unpriced inventory."""
+    from state_stores.nav_history_state import NavHistoryStateStore
+
+    ws = tmp_path / "ws"
+    now_s = 1_795_735_000.0
+    points = [
+        {"ts": now_s - 1200.0, "nav_usd": 13327.0},
+        {"ts": now_s - 600.0, "nav_usd": 10304.0, "repriced_venues": ["kraken"]},  # NVDAx-class buy: -22.7%
+        {"ts": now_s, "nav_usd": 10204.0, "unpriced_qty": {"kraken:NVDAxUSD": 23.175}},
+    ]
+    NavHistoryStateStore.save_points_doc(
+        NavHistoryStateStore.resolve_workspace_path(str(ws)), points, updated_ts=now_s,
+    )
+    problems = ccc.check_nav_coherence(str(ws), now_s=now_s)
+    assert len(problems) == 1
+    assert problems[0].startswith("nav_reprice kraken ")
+    out = capsys.readouterr().out
+    assert "-- NAV coherence" in out
+    assert "FAIL nav_reprice kraken" in out
+
+    # A clean history (small market steps only) passes and still lists the holdings without a price.
+    clean = [
+        {"ts": now_s - 600.0, "nav_usd": 10204.0},
+        {"ts": now_s, "nav_usd": 10150.0, "unpriced_qty": {"t212:AVGO_US_EQ": 1.0874}},
+    ]
+    NavHistoryStateStore.save_points_doc(
+        NavHistoryStateStore.resolve_workspace_path(str(ws)), clean, updated_ts=now_s,
+    )
+    assert ccc.check_nav_coherence(str(ws), now_s=now_s) == []
+    out_ok = capsys.readouterr().out
+    assert "recent NAV steps explained -> OK" in out_ok
+    assert "t212:AVGO_US_EQ=1.0874" in out_ok
+
+
 
 
 

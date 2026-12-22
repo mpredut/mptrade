@@ -51,6 +51,12 @@ from instrument_registry import (  # noqa: E402
     monitored_order_symbols,
     symbols_for,
 )
+from providers.nav_drawdown import (  # noqa: E402
+    DEFAULT_DAILY_NAV_DD_LIMIT_PCT,
+    DEFAULT_NAV_COHERENCE_WINDOW_SEC,
+    evaluate_nav_coherence_problems,
+)
+from providers.nav_history_store import load_live_nav_point, load_nav_history_state  # noqa: E402
 from state_io import read_json_dict  # noqa: E402
 from verify_tools.account_cache_coherence import (  # noqa: E402
     evaluate_account_cache_coherence,
@@ -277,6 +283,36 @@ def check_ohlc_24h_coherence(
     return problems
 
 
+def check_nav_coherence(workspace_dir: str, *, now_s: float) -> list[str]:
+    """Audit recent Unified NAV steps (read-only) and surface the holdings no price is known for.
+
+    A material NAV step caused by holdings without a price feed (the 17-22 Dec 2026 NVDAx fake -18%/+21%
+    class) or left unexplained by cashflow/venue/reprice tags is a coherence problem; the unpriced inventory
+    is printed every run so a missing feed stays visible even while its quantity is unchanged.
+    """
+    history = load_nav_history_state(workspace_dir)
+    live_pt = load_live_nav_point(workspace_dir, now_ts=now_s)
+    nav_problems = evaluate_nav_coherence_problems(history, now_ts=now_s, current_point=live_pt)
+    unpriced = (live_pt or {}).get("unpriced_qty")
+    if unpriced is None and history:
+        unpriced = history[-1].get("unpriced_qty")
+    unpriced = unpriced or {}
+    print(
+        f"-- NAV coherence (steps>={DEFAULT_DAILY_NAV_DD_LIMIT_PCT:.1f}% of NAV in the last "
+        f"{DEFAULT_NAV_COHERENCE_WINDOW_SEC / 3600:.0f}h must be explained; points={len(history)}):"
+    )
+    if unpriced:
+        print(
+            f"   unpriced holdings ({len(unpriced)}): "
+            + ", ".join(f"{k}={v:g}" for k, v in sorted(unpriced.items()))
+        )
+    for prob in nav_problems:
+        print(f"   FAIL {prob}")
+    if not nav_problems:
+        print("   recent NAV steps explained -> OK")
+    return nav_problems
+
+
 def main() -> int:
     now = time.time()
     problems = []
@@ -458,6 +494,10 @@ def main() -> int:
     if is_default_cache and is_live_network_backfill_enabled():
         _, clock_problems = check_clock_sync_coherence(auto_repair=True, include_venue_probes=True)
         problems.extend(clock_problems)
+
+    # 6. Unified NAV history coherence (material steps explained; holdings without a price feed visible)
+    if is_default_cache:
+        problems.extend(check_nav_coherence(ROOT, now_s=now))
 
     if problems:
         print(f"\nERROR: cache_coherence PROBLEMS ({len(problems)}): {problems}")

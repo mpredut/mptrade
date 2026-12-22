@@ -29,6 +29,7 @@ DEFAULT_DAILY_NAV_DD_LIMIT_PCT: float = 5.0
 DEFAULT_NAV_SAMPLE_INTERVAL_SEC: float = 600.0
 DEFAULT_NAV_RETENTION_DAYS: float = 90.0
 DEFAULT_CASHFLOW_JUMP_PCT: float = 4.0
+DEFAULT_NAV_COHERENCE_WINDOW_SEC: float = 86400.0
 _CASHFLOW_CASH_SHARE_MIN: float = 0.70
 _VALID_NAV_DD_MODES: frozenset[str] = frozenset({"off", "shadow", "enforce"})
 
@@ -513,15 +514,76 @@ def format_nav_drawdown_summary_line(metrics: Any) -> str:
     )
 
 
+def evaluate_nav_coherence_problems(
+    history: list[dict[str, Any]],
+    *,
+    now_ts: Optional[float] = None,
+    current_point: Optional[Mapping[str, Any]] = None,
+    step_jump_pct: float = DEFAULT_DAILY_NAV_DD_LIMIT_PCT,
+    window_sec: float = DEFAULT_NAV_COHERENCE_WINDOW_SEC,
+) -> list[str]:
+    """Deterministic audit of recent Unified NAV steps: every material step must carry an explanation.
+
+    A step of at least ``step_jump_pct`` of the previous NAV inside ``window_sec`` is material (the jump
+    threshold reuses the daily drawdown guard limit: one interval worth a whole day's limit is extreme).
+    Confirmed cashflows and venue-set changes explain a step; a reprice mark explains the metric math but
+    is itself flagged, because a material NAV move caused by holdings without a price feed means the feed
+    (or an observe-only registration) is missing. An unexplained material step is a coherence violation.
+    Pure over ``(history, config)``; the caller loads the points and prints the problems.
+    """
+    eff_now = resolve_now_ts(now_ts)
+    jump = safe_pos_float(step_jump_pct, default=None)
+    win = safe_pos_float(window_sec, default=None)
+    if jump is None or win is None:
+        return []
+    points = [
+        norm
+        for item in (history if isinstance(history, list) else [])
+        if (norm := _normalize_nav_point(item)) is not None
+    ]
+    cur = _normalize_nav_point(current_point)
+    if cur is not None and (not points or cur["ts"] > points[-1]["ts"]):
+        points.append(cur)
+    points.sort(key=lambda r: r["ts"])
+    cutoff = eff_now - win
+    problems: list[str] = []
+    for prev, pt in zip(points, points[1:]):
+        if pt["ts"] < cutoff or prev["nav_usd"] <= 0.0:
+            continue
+        delta = pt["nav_usd"] - prev["nav_usd"]
+        pct = abs(delta) / prev["nav_usd"] * 100.0
+        if pct < jump:
+            continue
+        day = datetime.fromtimestamp(pt["ts"], timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+        if repriced := (pt.get("repriced_venues") or _repriced_venues(prev, pt)):
+            problems.append(
+                f"nav_reprice {','.join(repriced)} {day} delta={fmt_signed(delta, 2)}USD({pct:.2f}%) holdings_without_price"
+            )
+            continue
+        prev_v = set((prev.get("venues_usd") or {}).keys())
+        cur_v = set((pt.get("venues_usd") or {}).keys())
+        explained = (
+            (bool(prev_v and cur_v and prev_v != cur_v))
+            or _parse_bool_flag(pt.get("external_cashflow"), False)
+            or _parse_bool_flag(pt.get("venue_set_changed"), False)
+            or abs(safe_float(pt.get("confirmed_cashflow_usd"), default=0.0) or 0.0) > 0.0
+        )
+        if not explained:
+            problems.append(f"nav_step_unexplained {day} delta={fmt_signed(delta, 2)}USD({pct:.2f}%)")
+    return problems
+
+
 __all__ = [
     "DEFAULT_CASHFLOW_JUMP_PCT",
     "DEFAULT_DAILY_NAV_DD_LIMIT_PCT",
     "DEFAULT_DAILY_NAV_DD_MODE",
+    "DEFAULT_NAV_COHERENCE_WINDOW_SEC",
     "DEFAULT_NAV_RETENTION_DAYS",
     "DEFAULT_NAV_SAMPLE_INTERVAL_SEC",
     "append_nav_history_point",
     "build_nav_history_point",
     "evaluate_daily_nav_drawdown_guard",
+    "evaluate_nav_coherence_problems",
     "evaluate_nav_drawdown_metrics",
     "format_nav_drawdown_summary_line",
     "normalize_nav_dd_mode",

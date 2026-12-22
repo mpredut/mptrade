@@ -17,6 +17,7 @@ from providers.nav_drawdown import (
     append_nav_history_point,
     build_nav_history_point,
     evaluate_daily_nav_drawdown_guard,
+    evaluate_nav_coherence_problems,
     evaluate_nav_drawdown_metrics,
     format_nav_drawdown_summary_line,
 )
@@ -892,3 +893,46 @@ def test_unpriced_holding_bought_and_later_priced_is_neither_loss_nor_profit():
         m = evaluate_nav_drawdown_metrics(hist, scope=scope)
         assert m["daily_nav_return_pct"] == pytest.approx(fall, abs=0.01)
         assert m["max_drawdown_7d_pct"] == pytest.approx(fall, abs=0.01)
+    # The deterministic coherence audit flags both material steps caused by the holding without a price.
+    coherence = evaluate_nav_coherence_problems(hist, now_ts=t0 + 3 * 600.0)
+    assert [p.split()[0] for p in coherence] == ["nav_reprice", "nav_reprice"]
+    assert all("kraken" in p for p in coherence)
+
+
+def test_nav_coherence_flags_unexplained_material_steps_only():
+    """Material steps need an explanation: confirmed cashflow, venue-set change or reprice; small steps pass."""
+    t0 = datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc).timestamp()
+    hist = [
+        {"ts": t0, "nav_usd": 10000.0, "venues_usd": {"binance": 10000.0}},
+        {"ts": t0 + 600, "nav_usd": 9000.0, "venues_usd": {"binance": 9000.0}},  # -10% unexplained -> flag
+        {"ts": t0 + 1200, "nav_usd": 9900.0, "confirmed_cashflow_usd": 900.0},  # confirmed deposit -> OK
+        {"ts": t0 + 1800, "nav_usd": 8910.0, "external_cashflow": True, "cashflow_delta_usd": -990.0},  # withdrawal -> OK
+        {"ts": t0 + 2400, "nav_usd": 9801.0, "venue_set_changed": True},  # venue-set tag -> OK
+        {"ts": t0 + 3000, "nav_usd": 9801.0, "venues_usd": {"binance": 5000.0, "kraken": 4801.0}},  # venue set differs -> OK
+        {"ts": t0 + 3600, "nav_usd": 9700.0, "venues_usd": {"binance": 5000.0, "kraken": 4700.0}},  # -1.03% small -> OK
+    ]
+    problems = evaluate_nav_coherence_problems(hist, now_ts=t0 + 3600)
+    assert len(problems) == 1
+    assert problems[0].startswith("nav_step_unexplained ")
+    assert "-1000.00USD(10.00%)" in problems[0]
+
+
+def test_nav_coherence_window_and_live_point_fallback():
+    """Only recent steps are audited; an untagged live point is detected against the last recorded unpriced map."""
+    t0 = datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc).timestamp()
+    old = [
+        {"ts": t0 - 2 * 86400.0, "nav_usd": 10000.0},
+        {"ts": t0 - 2 * 86400.0 + 600.0, "nav_usd": 8000.0},  # -20% but two days old -> outside window
+        {"ts": t0, "nav_usd": 8000.0, "unpriced_qty": {"kraken:NVDAxUSD": 23.175}},
+    ]
+    assert evaluate_nav_coherence_problems(old, now_ts=t0) == []
+    live = {"ts": t0 + 600.0, "nav_usd": 11138.0, "unpriced_qty": {}}  # first price arrived, not yet appended
+    problems = evaluate_nav_coherence_problems(old, now_ts=t0 + 600.0, current_point=live)
+    assert len(problems) == 1
+    assert problems[0].startswith("nav_reprice kraken ")
+    # An immaterial (dust) reprice step stays silent.
+    dust = [
+        {"ts": t0, "nav_usd": 10000.0, "unpriced_qty": {}},
+        {"ts": t0 + 600.0, "nav_usd": 9990.0, "unpriced_qty": {"binance:ACHUSD": 119.757}, "repriced_venues": ["binance"]},
+    ]
+    assert evaluate_nav_coherence_problems(dust, now_ts=t0 + 600.0) == []

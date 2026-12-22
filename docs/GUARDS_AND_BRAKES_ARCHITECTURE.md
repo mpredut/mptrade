@@ -542,10 +542,37 @@ Fix chain (all live-verified on PROD, ~30 clean cycles):
 
 ### Known latent limitations (documented, not active)
 
-- **No-price-feed coins:** a manually held coin registered on **no** venue has no price, so its position values at 0 in NAV (cash/locked are still counted generally). Registering it **observe-only** on any venue gives it a price feed and a position card without enabling trading. This is a valuation gap, not an invariant bug.
+- **No-price-feed coins:** a manually held coin registered on **no** venue has no price, so its position values at 0 in NAV (cash/locked are still counted generally). Registering it **observe-only** on any venue gives it a price feed and a position card without enabling trading. This is a valuation gap, not an invariant bug. Since 22 Dec 2026 the coherence watchdog surfaces it deterministically (next subsection).
 - **B — Hyperliquid `SpotPerpVenueParity`:** for unregistered HL holdings the additive `venues(hyperliquid)` would diverge from the instrument-only `hl_ro` Spot/Perp equity headline. **Dormant** today (HL holdings are registered HYPE, perp=0). A general fix must reconcile all `hl_ro` components (`free_cash`/`locked`/`qty`/`value` + `live_reconciled_spot`/`total_equity`) and address a pre-existing perp nuance (`venues(hyperliquid)` is spot-only while equity is spot+perp). Deferred until manual trading on unregistered HL coins is actually introduced (owner has no such plan currently).
 - **Ghost manual orders in `orders_active` (deferred by operator decision, 11 Dec 2026):** app-cancelled manual bids on an unregistered symbol (e.g. HYPE/Binance) can linger as `NEW` in `orders_active.json`. Root cause (confirmed read-only): `order_ledger_reconciler_worker.py` is **network-free** and converges a vanished order only when `UnifiedOrderBookEvidence.proves_symbol_absent` sees a fresh per-symbol `symbol_verified_ts`; that timestamp advances only on a complete per-symbol open-order snapshot (`replace_symbol_open_orders`), never on WS deltas, and the open-order producer polls **registry symbols only** (`sym.symbols_for(venue)`), so an unregistered on-demand symbol stays stale. **Severity LOW:** ghosts do not affect NAV (the whole-account chain above reads balance caches + `unregistered_positions`, not `orders_active`) or trading; they only skew the active-order view. **Not fixed:** the natural insertion point is the account-cache sync loop (`CacheAccountManagerBase.query_remote_and_update_cache`) shared by every venue's balance/trade/open-order caches on the live fleet; per the operator's "no guessing, stop if a change could affect important modules" rule, we deferred rather than risk that shared layer. A future fix must be producer-side (the reconciler is network-free) at an **isolated** insertion point, verified by tests before deploy.
 - **`synthetic_deduct` free/locked split window (pre-existing, deferred):** when unregistered resting locks inflate a venue's reflected locked above the tradable open-order notional, `BalanceSnapshotRecord.synthetic_deduct = min(pre, max(0, total_locked - reflected))` caps to 0, so tradable pre-balance orders are not subtracted from runtime `free` (slight `free`/`max_buy` overstatement in a narrow transient window). The NAV **sum stays conserved** (no invariant violations); the venue rejects any over-sized order. The two cases (reprice with the pre-balance order already reflected vs unregistered-inflated reflected) are indistinguishable from aggregates alone, so a correct general fix needs reliable per-order reflection data — which depends on first cleaning the ghost manual orders above. Deferred together with the ghost fix.
+
+### Deterministic NAV coherence watchdog (22 Dec 2026, operator-approved)
+
+**Motivation.** On 17 Dec 2026 the operator bought 23.175 NVDAx on Kraken while the symbol had no price feed:
+the ~3,023 USD of cash paid read as a **-18.24% 7-day drawdown**, and the first price on 22 Dec read as a
+**+20.78% daily return**. `d33750ae` removed the metric distortion (steps whose unpriced quantities change are
+marked `repriced_venues` and excluded from return/drawdown/Sharpe), but nothing surfaced the root condition —
+a material holding without a price — and the daily NAV drawdown guard still emitted six `dd=-17%` warnings on
+17-18 Dec (shadow mode, orders allowed). A health audit the same day checked freshness/coherence/tracebacks and
+missed it: every mechanical check was green because the pipeline recorded the cash-out faithfully. The operator
+asked for a deterministic gate in the existing cross-check ("garda determinista ... cross check-ul de coerenta").
+
+**Design.** `providers/nav_drawdown.py::evaluate_nav_coherence_problems` is pure over `(history, config)` and
+audits the last `DEFAULT_NAV_COHERENCE_WINDOW_SEC` (24h): a step of at least `DEFAULT_DAILY_NAV_DD_LIMIT_PCT`
+(5%, the daily drawdown guard limit — one interval worth a whole day's limit is extreme) of the previous NAV
+must carry an explanation. Confirmed cashflows and venue-set changes pass; a `repriced_venues` step is flagged
+(`nav_reprice <venue> ... holdings_without_price`) because the metric exclusion fixes the math but the missing
+feed still needs an observe-only registration; an unexplained material step is flagged (`nav_step_unexplained`).
+`verify_tools/check_cache_coherence.py` section 6 (`check_nav_coherence`, read-only, default workspace only)
+prints the problems plus the full unpriced-holding inventory every run, so dust stays visible without alarming
+and a new material unpriced buy is flagged within one 15-minute cron tick. Problems join the existing
+`ERROR: cache_coherence PROBLEMS` line, which `technical_repair_ssot` already harvests. The 24h window bounds
+re-flagging; immaterial (dust) reprice steps stay silent.
+
+**Tests.** `test_nav_drawdown.py::test_nav_coherence_flags_unexplained_material_steps_only`,
+`::test_nav_coherence_window_and_live_point_fallback`, and the 17-22 Dec scenario test asserting both reprice
+steps are flagged; `test_cross_cache_coherence.py::test_check_nav_coherence_flags_material_reprice_step_and_lists_unpriced`.
 
 ### Cross-component consistency audit (22 Dec 2026): identity, ownership, time and valuation
 
