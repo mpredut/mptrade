@@ -79,6 +79,7 @@ from guard_hierarchy import (
     validate_profit_guard_mode_cfg,
 )
 import external_order_guard as _ext_order_guard
+from instrument_registry import with_adopted_symbols
 from intelligence.internal.state.survival import (
     _read_cached_price_history,
     _resolve_trend_direction,
@@ -375,7 +376,7 @@ def sell_margin_cfg(provider_name, symbol: str, price: float) -> float:
     """
     margin = get_margin_cfg(provider_name)
     conf = _load_margins()
-    held = {clean_symbol_key(sym) for sym in split_csv(conf["autonomous_trading_hold_bias_symbols"])}
+    held = with_adopted_symbols(split_csv(conf["autonomous_trading_hold_bias_symbols"]))
     if clean_symbol_key(symbol) not in held:
         return margin
     rec = load_long_horizon_record(symbol) or {}

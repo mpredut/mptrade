@@ -33,6 +33,7 @@ from botcore import (
     split_csv,
 )
 from cachepaths import (
+    ADOPTED_INSTRUMENTS_FILENAME,
     DEFAULT_USD_QUOTES,
     READONLY_XSTOCK_SUFFIXES,
     bind_symbol_case_resolver,
@@ -46,6 +47,7 @@ from cachepaths import (
     ensure_xstock_asset,
     ensure_xstock_pair,
     filter_candidates_by_asset_class,
+    get_statedb_dir,
     has_crypto_quote_suffix,
     has_equity_suffix,
     is_equity_venue,
@@ -79,6 +81,7 @@ CANONICAL_KEY_ORDER: tuple[str, ...] = (
     "role.archive",
     "role.rtrade",
     "ai.tradable",
+    "adopt.held_min_qty",
     "tradeall.kalman_mode",
     "trend.step_wols_power",
     "trend.fast_window_sec",
@@ -136,6 +139,10 @@ _NUMERIC_STRICT_KEYS: frozenset[str] = frozenset(
         "ag.refill_share",
     }
 )
+# A tokenized section carrying this key is the policy template of every other token its venue account holds.
+_ADOPT_MIN_QTY_KEY = "adopt.held_min_qty"
+# Set only on adopted specs, never accepted from the file: the symbol of the template they follow.
+_ADOPT_TEMPLATE_KEY = "adopt.template"
 _DEFAULT_USD_QUOTES = DEFAULT_USD_QUOTES
 _REGISTRY_CACHE: dict = {}
 _SYMBOL_IDENTITY_CACHE: dict = {}
@@ -263,7 +270,33 @@ class InstrumentSpec:
         return replace(self, params=updated)
 
 
-def _load_registry_cached(path=None) -> tuple[tuple[str, int, int], dict]:
+def adopted_instruments_path(resolved_conf: str | None = None) -> str:
+    """Return the ``adopted_instruments.conf`` that belongs to the registry file (default: the live one)."""
+    conf = resolved_conf or str(DEFAULT_PATH.resolve())
+    state_dir = get_statedb_dir() if conf == _DEFAULT_RESOLVED_PATH else os.path.join(os.path.dirname(conf), "statedb")
+    return os.path.join(state_dir, "portfolio", ADOPTED_INSTRUMENTS_FILENAME)
+
+
+def load_adopted_assets(adopted_path: str) -> dict[str, tuple[str, ...]]:
+    """Return the adopted assets of each venue: one ``[venue]`` section with a ``held`` list."""
+    cp = load_ini_config(adopted_path, must_exist=False)
+    return {venue: split_csv(cp.get(venue, "held")) for venue in cp.sections()}
+
+
+def _adopted_spec(template: InstrumentSpec, asset: str) -> InstrumentSpec:
+    """Return the spec of the held token ``asset`` under the policy of ``template``."""
+    base = ensure_xstock_asset(asset)
+    params = {key: value for key, value in template.params.items() if key != _ADOPT_MIN_QTY_KEY}
+    return replace(
+        template,
+        name=f"{template.provider.upper()}_{base}",
+        symbol=ensure_xstock_pair(base, quote=template.quote),
+        base=base,
+        params={**params, _ADOPT_TEMPLATE_KEY: template.symbol},
+    )
+
+
+def _load_registry_cached(path=None) -> tuple[tuple, dict]:
     """Validate and return ``(cache_key, internal_registry_dict)`` without per-call dict copy or redundant Path.resolve()."""
     if isinstance(path, bool) or (path is not None and not isinstance(path, (str, os.PathLike))):
         raise ValueError(f"Invalid registry path: {path!r}")
@@ -282,7 +315,13 @@ def _load_registry_cached(path=None) -> tuple[tuple[str, int, int], dict]:
         st = p_obj.stat()
         resolved_str = str(p_obj.resolve())
         target_path = p_obj
-    cache_key = (resolved_str, st.st_mtime_ns, st.st_size)
+    adopted_path = adopted_instruments_path(resolved_str)
+    try:
+        adopted_st = os.stat(adopted_path)
+        adopted_sig = (adopted_st.st_mtime_ns, adopted_st.st_size)
+    except OSError:
+        adopted_sig = None
+    cache_key = (resolved_str, st.st_mtime_ns, st.st_size, adopted_sig)
     cached = _REGISTRY_CACHE.get(cache_key)
     if cached is not None:
         return cache_key, cached
@@ -323,6 +362,13 @@ def _load_registry_cached(path=None) -> tuple[tuple[str, int, int], dict]:
             raise ValueError(f"instruments.conf [{name}]: Binance symbol must equal uppercase base + quote")
         if "ai.tradable" in params:
             _boolean(params["ai.tradable"], "ai.tradable", name)
+        if _ADOPT_MIN_QTY_KEY in params:
+            if spec.number(_ADOPT_MIN_QTY_KEY) <= 0:
+                raise ValueError(f"instruments.conf [{name}]: {_ADOPT_MIN_QTY_KEY} must be > 0")
+            if not is_readonly_xstock_symbol(spec.symbol):
+                raise ValueError(f"instruments.conf [{name}]: {_ADOPT_MIN_QTY_KEY} requires a tokenized xStock symbol")
+            if any(_ADOPT_MIN_QTY_KEY in other.params for other in result.values() if other.provider == spec.provider):
+                raise ValueError(f"instruments.conf [{name}]: a second {_ADOPT_MIN_QTY_KEY} for {spec.provider}")
         if "trend.step_wols_power" in params:
             if spec.number("trend.step_wols_power") < 0:
                 raise ValueError(f"instruments.conf [{name}]: trend.step_wols_power must be >= 0")
@@ -371,6 +417,13 @@ def _load_registry_cached(path=None) -> tuple[tuple[str, int, int], dict]:
             if not 0.0 <= spec.number("ag.refill_share") <= 1.0:
                 raise ValueError(f"instruments.conf [{name}]: ag.refill_share must be in [0, 1]")
         result[name] = spec
+    if adopted_sig is not None:
+        adopted = load_adopted_assets(adopted_path)
+        for template in [s for s in result.values() if s.enabled and _ADOPT_MIN_QTY_KEY in s.params]:
+            for asset in adopted.get(template.provider, ()):
+                spec = _adopted_spec(template, asset)
+                if (spec.provider, spec.symbol.casefold()) not in seen:  # A section of its own, even disabled, wins.
+                    result[spec.name] = spec
     lru_dict_put(_REGISTRY_CACHE, cache_key, result, 16)
     return cache_key, result
 
@@ -379,6 +432,39 @@ def load_registry(path=None):
     """Validate the complete registry before returning any instrument (cached by mtime_ns + size)."""
     _, cached = _load_registry_cached(path)
     return dict(cached)
+
+
+def adoptable_held_assets(provider: str, balances: dict) -> list[str]:
+    """Return the tokenized xStocks of ``balances`` that the template of ``provider`` covers and nothing registers yet.
+
+    ``balances`` maps each asset to its ``(free, locked)`` quantities. A token held from ``adopt.held_min_qty`` up
+    follows the section that carries the key (roles, AI permission, hold bias) once the balance producer
+    (``cacheManager``) lists it in ``adopted_instruments.conf``. It stays there after it is sold, as the template
+    does, so its cost basis and re-entry price are kept; a section of its own with ``enabled = no`` retires it.
+    """
+    template = next((s for s in select_instruments(provider).values() if _ADOPT_MIN_QTY_KEY in s.params), None)
+    if template is None:
+        return []
+    min_qty = template.number(_ADOPT_MIN_QTY_KEY)
+    known = {s.symbol.casefold() for s in select_instruments(provider, only_enabled=False).values()}
+    return sorted(
+        asset
+        for asset, (free, locked) in balances.items()
+        if is_readonly_xstock_symbol(asset)
+        and (free or 0.0) + (locked or 0.0) >= min_qty
+        and _adopted_spec(template, asset).symbol.casefold() not in known
+    )
+
+
+def with_adopted_symbols(symbols) -> frozenset[str]:
+    """Return the symbol keys of ``symbols`` plus those of the adopted instruments whose template is among them."""
+    keys = {key for sym in symbols if (key := clean_symbol_key(sym))}
+    adopted = {
+        clean_symbol_key(spec.symbol)
+        for spec in load_registry().values()
+        if clean_symbol_key(spec.params.get(_ADOPT_TEMPLATE_KEY)) in keys
+    }
+    return frozenset(keys | adopted)
 
 
 def select_instruments(provider=None, role=None, *, path=None, only_enabled=True):
@@ -761,7 +847,7 @@ def resolve_symbol_identity(symbol: object, *, venue: object = None, path=None) 
     if not raw:
         return SymbolIdentity("", "", "", "", "crypto")
     v_norm = normalize_venue_name(venue) if venue is not None else ""
-    reg_key: Optional[tuple[str, int, int]] = None
+    reg_key: Optional[tuple] = None
     try:
         reg_key, _ = _load_registry_cached(path)
     except Exception:
@@ -1419,6 +1505,8 @@ def validate_instruments_conf_strict(path=None) -> list[str]:
         issues.append(f"line {pending_bt_line}: dangling '# BACKTEST:' comment at EOF")
 
     for name, spec in reg.items():
+        if _ADOPT_TEMPLATE_KEY in spec.params:
+            continue  # Adopted from the account, not a section of the file.
         keys = section_keys.get(name, [])
         key_set = set(keys)
         missing_base = sorted(REQUIRED_BASE_KEYS - key_set)

@@ -82,7 +82,12 @@ Consolidated in [`strategies/position_exit_manager.py`](file:///home/predut/mptr
   ~$5-6 free (`STRAT_LADDER_MIN_FREE`), otherwise T212 rejects it (`min-opened-position`);
   (3) alert ONCE per episode / high-water mark (stop-loss spam exhausted the free ntfy.sh quota -> 429).
 
-## Kraken xStocks (SPCX and friends) — a watcher ONLY
-`kraken/kraken_xstock_watch.py` does NOT trade through the API (xStocks do not appear in
-`asset_pairs`); it only monitors the balance and levels, producing **ALERTS**, not sales. SpaceX is
-traded through **T212** (for real). See also [ARCHITECTURE.md](ARCHITECTURE.md).
+## Kraken xStocks (SPCX and every other one held)
+The owner buys xStocks by hand (the Kraken EU API refuses a BUY); the AI executor may only sell them.
+`[KRAKEN_SPCX]` in `instruments.conf` carries the policy and, through `adopt.held_min_qty`, is the template
+of every other xStock the account holds: `cacheManager` registers a new one from the balance
+(`statedb/portfolio/adopted_instruments.conf`), the orchestrator restarts the fleet, and from then on it has a
+price, a cost basis, a place in the NAV, AI sales and the hold bias of SPCX. The purchase is read from the last
+`KRAKEN_CACHE_LOOKBACK_H` of the Kraken ledger. A sold xStock stays registered; a section of its own with
+`enabled = no` retires it. `kraken/kraken_xstock_watch.py` only watches IPO allocations and is stopped.
+See also [ARCHITECTURE.md](ARCHITECTURE.md).

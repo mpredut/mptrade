@@ -90,6 +90,7 @@ from instrument_registry import (
     resolve_instrument_spec,
     resolve_kraken_tokenized_pair,
     resolve_symbol_identity,
+    with_adopted_symbols,
 )
 from intelligence.sentiment.collectors.guard_probe_collector import (
     probe_deterministic_guards,
@@ -281,9 +282,7 @@ class AutonomousIntentGateway:
         self.buy_line_notional_usd: float = require_pos_float(
             conf.get("autonomous_trading_buy_line_notional_usd"), "autonomous_trading_buy_line_notional_usd"
         )
-        self.hold_bias_symbols: frozenset = frozenset(
-            filter(None, (clean_symbol_key(sym) for sym in split_csv(conf["autonomous_trading_hold_bias_symbols"])))
-        )
+        self.hold_bias_symbols: frozenset = with_adopted_symbols(split_csv(conf["autonomous_trading_hold_bias_symbols"]))
         self.hold_bias_profit_adr_mult: float = require_pos_float(
             conf.get("autonomous_trading_hold_bias_profit_adr_mult"), "autonomous_trading_hold_bias_profit_adr_mult"
         )

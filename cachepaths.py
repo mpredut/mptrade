@@ -60,6 +60,7 @@ SMART_STOP_LOSS_STATE_FILENAME = "smart_stop_loss_state.json"
 TRAILING_STATE_FILENAME = "trailing_state.json"
 NAV_HISTORY_STATE_FILENAME = "nav_history_state.json"
 PORTFOLIO_POSITIONS_STATE_FILENAME = "portfolio_positions_state.json"
+ADOPTED_INSTRUMENTS_FILENAME = "adopted_instruments.conf"
 VENUE_BALANCES_STATE_FILENAME = "venue_balances_state.json"
 VENUE_FEE_MAINTENANCE_STATE_FILENAME = "venue_fee_maintenance_state.json"
 KINEMATIC_IMPULSE_SIGNAL_FILENAME = "kinematic_impulse_signal.json"
@@ -378,11 +379,13 @@ STATEDB_SUBDOMAINS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "portfolio": {
         "exact": (
+            ADOPTED_INSTRUMENTS_FILENAME,
             NAV_HISTORY_STATE_FILENAME,
             PORTFOLIO_POSITIONS_STATE_FILENAME,
             VENUE_BALANCES_STATE_FILENAME,
         ),
         "prefixes": (
+            "adopted_instruments.",
             "nav_history_state",
             "portfolio_positions_state",
             "venue_balances_state",

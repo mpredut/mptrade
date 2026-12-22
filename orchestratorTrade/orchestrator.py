@@ -21,6 +21,7 @@ from botcore import evaluate_heartbeat_files_freshness, parse_procs_manifest
 botcore.load_root_config()
 import cachepaths as _cp
 from cachepaths import organize_cachedb_subdomains, resolve_cachedb_filepath
+from instrument_registry import adopted_instruments_path
 import notify_engine.ntfypolicy as _ng
 import notify_engine.ntfyapi as _na
 import notify_engine.ntfymailer as _mailer
@@ -405,6 +406,7 @@ class BotManager:
         config_path = os.path.join(ROOT_DIR, "config.env")
         procs_path = os.path.join(ROOT_DIR, "procs.conf")
         instruments_path = os.path.join(ROOT_DIR, "instruments.conf")
+        adopted_path = adopted_instruments_path()
         order_guard_path = os.path.join(ROOT_DIR, "order_guard.conf")
         macro_conf_path = os.path.join(ROOT_DIR, "macro_intelligence.conf")
         self_path = os.path.abspath(__file__)
@@ -414,6 +416,7 @@ class BotManager:
             config_path: self._hash_file(config_path),
             procs_path: self._hash_file(procs_path),
             instruments_path: self._hash_file(instruments_path),
+            adopted_path: self._hash_file(adopted_path),
             order_guard_path: self._hash_file(order_guard_path),
             macro_conf_path: self._hash_file(macro_conf_path),
             self_path: self._hash_file(self_path),

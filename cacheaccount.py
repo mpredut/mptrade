@@ -132,8 +132,10 @@ from providers.portfolio_valuation import compute_venue_nav_breakdown
 from state_io import (
     atomic_text_writer,
     atomic_write_json,
+    atomic_write_text,
     cachedb_exists,
     discard_generation_file,
+    generation_file_lock,
     generation_transaction,
     meta_file_path,
     parse_json_payload,
@@ -6259,6 +6261,17 @@ class _VenueBalancesBridge(_MultiVenueNonBlockingBridgeBase):
                     assets.append(p_c)
         return assets
 
+    def _adopt_held_instruments(self, v_key: str, batch: dict) -> None:
+        """List the newly held xStocks in ``adopted_instruments.conf``, which ``instrument_registry`` merges."""
+        if not (new := sym.adoptable_held_assets(v_key, batch)):
+            return
+        path = sym.adopted_instruments_path()
+        with generation_file_lock(path):
+            adopted = sym.load_adopted_assets(path)
+            adopted[v_key] = sorted({*adopted.get(v_key, ()), *new})
+            atomic_write_text(path, "".join(f"[{venue}]\nheld = {', '.join(held)}\n" for venue, held in adopted.items()))
+        log(f"[{self.LOG_TAG}] {v_key}: adopted held {new}; the orchestrator restarts the fleet to trade them")
+
     def sync_venue_once(self, v_key: str, *, now_s: Optional[float] = None) -> bool:
         """Fetch one venue's atomic ``(free, locked)`` balances in batch and persist ``cache_balance_<venue>.json``."""
         eff_now = resolve_now_ts(now_s)
@@ -6290,6 +6303,7 @@ class _VenueBalancesBridge(_MultiVenueNonBlockingBridgeBase):
             breakdown=breakdown,
         )
         _record_venue_health_sync(v_key, "balances", now_ms=math.trunc(eff_now * 1000))
+        self._adopt_held_instruments(v_key, batch)
         return True
 
     def start(self) -> bool:

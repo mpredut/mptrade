@@ -40,8 +40,8 @@ python3 kraken_bot.py                     # LIVE (when STRAT_EXECUTE=true)
 ## Symbol availability status (checked today)
 
 - **HYPE** ✅ listed — the pairs `HYPEEUR` and `HYPEUSD`. Ready to run.
-- **SPCX** ❌ is NOT on Kraken (no SpaceX / xStock token). Set `KRAKEN_PAIR=...` if and when it
-  appears; the bot waits by itself until then (just as SPCX does on T212).
+- **xStocks** (`SPCXxUSD`, `NVDAxUSD`, ...) ✅ listed, sell-only through the API. This bot does not trade
+  them: see "Kraken xStocks" in [docs/STRATEGY.md](../docs/STRATEGY.md).
 
 ## ⚠ Economics
 The Kraken spot fee is ~0.26% taker per trade, so **~0.5% per round trip**.
