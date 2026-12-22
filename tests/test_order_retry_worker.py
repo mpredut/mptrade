@@ -16,6 +16,7 @@ from providers.market_api import MarketApi
 from providers.strategy_executor import OrderReconciliationCapabilities, OrderStatus
 from state_io import stage_previous_generation
 from tests.conftest import DummySpotExecutionProvider, TempDirTestCase, patched_profit_gate
+from tests.test_order_retry import _refused_signal, _signal_queue
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -2211,3 +2212,18 @@ def test_cap_skip_reads_the_live_nav_once_per_poll(tmp_path, monkeypatch):
     stats = worker.process_once(FakeMkt(price=100.0), now=1400.0)
     assert stats["skipped_cap"] == 2 and len(nav_reads) == 1
     assert oq.outbox_mutation_seq() == seq_before
+
+
+def test_two_entries_of_one_signal_stream_in_one_batch_send_one_order(tmp_path, monkeypatch):
+    """The order the worker gets accepted for the first entry closes the second, which the same batch had claimed."""
+    _signal_queue(tmp_path, monkeypatch)
+    monkeypatch.setattr(worker.alert, "notify", lambda **kw: pytest.fail(f"unexpected alert: {kw}"))
+    held = oq.claim([_refused_signal("accel_surge_up", 1000.0, reason="defer_wait")], now=1030.0)[0]
+    _refused_signal("trend_confirmed_up", 1032.0, reason="defer_wait")
+    assert oq.complete_claim(held, "deferred", 1035.0, failure_reason="defer_wait", submission_state="refused")
+    assert len(oq.load_all()) == 2
+
+    mkt = FakeMkt(price=0.0985)
+    stats = worker.process_once(mkt, now=1066.0)
+    assert len(mkt.calls) == 1 and stats["succeeded"] == 1
+    assert [r["lifecycle"] for r in oq.load_all()] == ["accepted"]

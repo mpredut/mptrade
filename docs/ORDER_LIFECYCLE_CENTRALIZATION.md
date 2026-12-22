@@ -84,11 +84,19 @@ Every tradeall impulse signal of a symbol and side is one stream, whatever its k
 - a new signal still tries at once through `Instrument.place`; when it is refused, its
   entry continues the one it supersedes: price and reason are the new ones, the TTL clock
   (`ttl_started_ts`) stays the first signal's, so the entry expires as the first signal
-  would have and the BREAKEVEN/SALVAGE stages are not pushed back;
+  would have and the BREAKEVEN/SALVAGE stages are not pushed back. A deferral does not
+  pause or restart that clock either (for the other kinds it does);
 - the entry counts the signals that wanted it, `signals = {name: {"n", "last"}}`; every
   attempt is also in `logger/order_outcomes_<date>.log`;
+- while the worker holds the entry, a newer refusal stands beside it on the same clock,
+  until the next one merges the two;
 - an accepted order of the stream, placed directly or by the worker, fulfils it: the
-  stream's pending entries are closed.
+  stream's pending entries are closed, also one the worker has claimed and not sent yet.
+
+An order that only a guard cut brings under the venue or business minimum is refused as
+`qty_zero_after_policy` (`medium_trend_qty_zero` for the trend cut) and stays queued: the
+guard may cut less at the next attempt. The order's own quantity under the minimum is a
+final refusal (`below_min_notional` or the venue's filter).
 
 The tradeall panic exit has its own kind (`accel_loss_exit`), so a normal signal never
 replaces or closes it.

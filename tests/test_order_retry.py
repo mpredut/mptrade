@@ -2205,3 +2205,58 @@ def test_non_signal_kinds_keep_their_own_streams(tmp_path, monkeypatch):
                        provider_name="binance", now=1200.0, kind="DCA")
     assert {r["id"] for r in oq.load_all()} == {second, third}
     assert oq.get(third)["ttl_started_ts"] == 1200.0
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_a_signal_refused_beside_an_entry_the_worker_holds_shares_its_clock_and_its_fulfilment(tmp_path, monkeypatch, sent):
+    """TAOUSDC, 20 Dec 2026: a signal refused while the worker held the entry of the stream left two entries, and one
+    batch could send both. The new one continues the held one, and an accepted order closes both, except an entry
+    whose attempt may have reached the venue."""
+    _signal_queue(tmp_path, monkeypatch)
+    first = _refused_signal("accel_surge_up", 1000.0, reason="profit_guard")
+    held = oq.claim([first], now=1300.0)[0]
+    second = _refused_signal("trend_confirmed_up", 1302.0, reason="profit_guard")
+    assert {r["id"] for r in oq.load_all()} == {first, second}
+    assert oq.get(second)["ttl_started_ts"] == 1000.0
+
+    if sent:
+        assert oq.begin_claimed_submit(held, now=1303.0)
+    direct = oq.enqueue_claimed(
+        "ARBUSDC", "BUY", 600.0, {"module": "tradeall", "motivation": "kalman_primary_up", "hours": 0.3},
+        requested_price=0.0980, failure_reason="submit_pending", provider_name="binance", now=1304.0,
+        kind="kalman_primary_up",
+    )
+    assert oq.complete_claim(direct, "accepted", order={"orderId": 7}, provider_name="binance", now=1305.0)
+    assert {r["id"] for r in oq.load_all()} == ({direct["id"], first} if sent else {direct["id"]})
+    if not sent:
+        assert oq.begin_claimed_submit(held, now=1306.0) is None  # The worker finds nothing left to send.
+
+
+def test_the_next_signal_merges_two_entries_of_a_stream_and_counts_each_signal_once(tmp_path, monkeypatch):
+    _signal_queue(tmp_path, monkeypatch)
+    held = oq.claim([_refused_signal("accel_surge_up", 1000.0, reason="profit_guard")], now=1300.0)[0]
+    _refused_signal("trend_confirmed_up", 1302.0, reason="profit_guard")
+    assert oq.complete_claim(held, "failure", 1305.0, failure_reason="profit_guard", submission_state="refused")
+    last = _refused_signal("accel_surge_up", 1400.0, reason="profit_guard")
+    [rec] = oq.load_all()
+    assert rec["id"] == last and rec["ttl_started_ts"] == 1000.0
+    assert rec["signals"] == {"accel_surge_up": {"n": 2, "last": 1400.0}, "trend_confirmed_up": {"n": 1, "last": 1302.0}}
+
+
+@pytest.mark.parametrize("kind,clock", [("trend_confirmed_down", 1000.0), ("accel_loss_exit", 1250.0)])
+def test_a_deferral_does_not_restart_the_clock_of_a_signal(tmp_path, monkeypatch, kind, clock):
+    """HYPEUSDC, 20 Dec 2026: the first refusal after a deferral gave a SELL signal a new 1,080 s, so it lived 22.5
+    minutes. A signal's clock runs while it is deferred; the other kinds still pause theirs."""
+    _signal_queue(tmp_path, monkeypatch)
+    rid = _refused_signal("trend_confirmed_down", 1000.0, side="SELL", reason="defer_wait", kind=kind)
+    for now, outcome, reason in (
+        (1250.0, "failure", "profit_guard"), (1550.0, "deferred", "defer_wait"), (1580.0, "failure", "profit_guard"),
+    ):
+        held = oq.claim([rid], now=now)[0]
+        assert oq.complete_claim(held, outcome, now, failure_reason=reason, submission_state="refused")
+        if now == 1250.0:
+            assert oq.get(rid)["ttl_started_ts"] == clock
+    rec = oq.get(rid)
+    assert (rec["ttl_started_ts"] == 1000.0) is (kind != "accel_loss_exit")
+    if kind != "accel_loss_exit":
+        assert oq.is_expired(rec, 2079.0) is False and oq.is_expired(rec, 2081.0) is True

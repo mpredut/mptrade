@@ -355,7 +355,10 @@ class Instrument:
         zero_reason: str = "qty_zero_after_policy",
         log_label: str = "late-scaled by intelligence guard",
     ) -> tuple[float, float, Optional[str]]:
-        """Scale down quantity if intelligence or trend guards recommended risk reduction."""
+        """Scale down quantity if intelligence or trend guards recommended risk reduction.
+
+        A cut the venue or business minimum refuses is ``zero_reason``, not that filter refusal: the uncut quantity
+        already passed the filters, so the order can pass once the guard cuts less, and it must stay retryable."""
         if isinstance(qty, bool) or side_u not in ("BUY", "SELL"):
             return qty, applied_scale, None
         qty_f = safe_pos_float(qty, default=None)
@@ -375,7 +378,7 @@ class Instrument:
         )
         if refusal:
             print(f"[{self.symbol}] {side_u} {log_label} qty {scaled_qty} refused by filter: {refusal}")
-            return 0.0, applied_scale, refusal
+            return 0.0, applied_scale, zero_reason
         print(f"[{self.symbol}] {side_u} {log_label}: {qty} -> {scaled_qty} (scale={scale_f:.2f})")
         return scaled_qty, scale_f, None
 

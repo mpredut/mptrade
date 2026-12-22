@@ -383,16 +383,17 @@ def _same_deferred_stream(left, right):
     return _same_order_stream(left, right)
 
 
-def _continue_signal_entry(rec: dict, superseded: list, now: float) -> None:
-    """Make the new refusal ``rec`` of a signal stream the continuation of the live entries it supersedes: the TTL
-    clock stays the first signal's, so a new signal never restarts it, and the counts of the signals add up."""
+def _continue_signal_entry(rec: dict, stream: list, now: float) -> None:
+    """Make the new refusal ``rec`` of a signal stream the continuation of its live entries ``stream``: the TTL clock
+    stays the first signal's, so a new signal never restarts it, and the counts of the entries it supersedes add up.
+    An entry the worker holds stays beside ``rec`` with its own counts."""
     if not _is_signal_stream_kind(_record_kind(rec)):
         return
-    for item in (item for item in superseded if not is_expired(item, now)):
+    for item in (item for item in stream if not is_expired(item, now)):
         started = safe_pos_float(item.get("ttl_started_ts"), default=None) or safe_pos_float(item.get("created_ts"), default=None)
         if started is not None and started < rec["ttl_started_ts"]:
             rec["ttl_started_ts"] = started
-        old = item.get("signals")
+        old = item.get("signals") if _safe_to_evict_for_capacity(item) else None
         for name, seen in (old.items() if isinstance(old, dict) else ()):
             if isinstance(seen, dict):
                 cur = rec["signals"].setdefault(name, {"n": 0, "last": 0.0})
@@ -403,13 +404,11 @@ def _continue_signal_entry(rec: dict, superseded: list, now: float) -> None:
 
 
 def _without_fulfilled_signal_entries(items: list, accepted: dict) -> list:
-    """``items`` without the pending entries of the signal stream that the ``accepted`` order of it fulfilled."""
+    """``items`` without the pending entries of the signal stream that the ``accepted`` order of it fulfilled, also
+    one the worker has claimed and not sent yet: its ``begin_claimed_submit`` then finds nothing to send."""
     closed = {
         id(item) for item in items
-        if item is not accepted
-        and record_lifecycle(item) == "submit_pending"
-        and _safe_to_evict_for_capacity(item)
-        and _same_order_stream(item, accepted)
+        if item is not accepted and _never_dispatched(item) and _same_order_stream(item, accepted)
     }
     if closed:
         print(f"[order_retry] accepted {accepted.get('side')} {accepted.get('symbol')} order fulfils its signal "
@@ -458,26 +457,24 @@ def _set_safe_to_discard(rec, eligible):
         rec.pop("safe_to_discard", None)
 
 
-def _safe_to_evict_for_capacity(rec):
-    """Return whether capacity pressure may safely discard this record."""
-    if record_lifecycle(rec) != "submit_pending" or any(
-        key in rec for key in ("claim_token", "claim_revision", "claim_until")
-    ):
-        return False
-    if any(
-        rec.get(key) not in (None, "")
-        for key in ("order_id", "accepted_ts", "submit_status", "venue_status", "status_error")
-    ):
-        return False
+def _never_dispatched(rec):
+    """Return whether no attempt of this pending record can have reached its venue, whoever holds its claim."""
     return bool(
         rec.get("safe_to_discard") is True
         and not is_possibly_submitted(rec)
-        and not _has_prior_venue_evidence(rec)
+        and not _has_prior_venue_evidence(rec)  # Covers every lifecycle other than submit_pending.
     )
+
+
+def _safe_to_evict_for_capacity(rec):
+    """Return whether capacity pressure may safely discard this record: never dispatched, and in nobody's hands."""
+    return _never_dispatched(rec) and not any(key in rec for key in ("claim_token", "claim_revision", "claim_until"))
 
 
 def _shift_ttl_after_deferral(rec: dict, previous_reason, next_reason, prev_attempts: int, prev_last_ts, now: float) -> None:
     def_since = safe_pos_float(rec.pop("deferred_since_ts", None), default=None)
+    if _is_signal_stream_kind(_record_kind(rec)):
+        return  # A signal keeps its first signal's clock, which also runs while it is deferred (``is_expired``).
     if is_non_failure_deferral(previous_reason) and not is_non_failure_deferral(next_reason):
         if prev_attempts == 0:
             rec["ttl_started_ts"] = now
@@ -672,17 +669,14 @@ def enqueue(
                 or (not RETRY_DEDUP and _is_consolidated_deferral_reason(fail_clean))
             )
         ):
-            superseded = [
-                item for item in existing
-                if _safe_to_evict_for_capacity(item) and _same_deferred_stream(item, rec)
-            ]
-            if superseded:
-                superseded_ids = {id(item) for item in superseded}
+            stream = [item for item in existing if _same_deferred_stream(item, rec)]
+            _continue_signal_entry(rec, stream, now)
+            superseded_ids = {id(item) for item in stream if _safe_to_evict_for_capacity(item)}
+            if superseded_ids:
                 existing = [item for item in existing if id(item) not in superseded_ids]
-                _continue_signal_entry(rec, superseded, now)
                 seen = rec.get("signals") or {}
                 print(
-                    f"[order_retry] consolidated {len(superseded)} older "
+                    f"[order_retry] consolidated {len(superseded_ids)} older "
                     f"deferred ({fail_clean}) {side_u} {symbol} record(s) into the latest intent"
                     + (" (signals: " + ", ".join(f"{k}={v['n']}" for k, v in seen.items()) + ")" if seen else "")
                 )

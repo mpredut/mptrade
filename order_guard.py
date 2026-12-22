@@ -667,7 +667,8 @@ def open_lots(
     ``held`` (``held_base_qty``: free, locked) is what the wallet holds: a book larger than it has lots that
     left the account some other way (a transfer, a fee paid in the asset, a sale on another pair), and the
     oldest are dropped until it fits. On 14 Dec 2026 the 180-day TAO book kept 23.8 TAO bought near 290 against
-    a wallet of 0.19.
+    a wallet of 0.19. Dust the clip leaves of a lot goes too, unless it is the only lot left: on 19 Dec 2026 a
+    remnant of 0.0021 TAO was the only lot in profit, so the gate passed 249 sales cut to a size no venue takes.
 
     ``isolated_owners`` (``ISOLATED_FILL_OWNERS`` for every other caller) keep a book of their own: their fills
     open and close no lot here, and what they bought and have not sold is not this book's to hold. It rests in
@@ -716,8 +717,9 @@ def open_lots(
         drop = min(excess, lot[0])
         lot[0] -= drop
         excess -= drop
-    lots = sorted((lot for lot in lots if lot[0] > 1e-12), key=lambda lot: lot[1], reverse=side == "BUY")
-    return [lot[:4] for lot in lots]
+    lots = [lot for lot in lots if lot[0] > 1e-12]
+    lots = [lot for lot in lots if lot[0] > lot[4] * LOT_DUST_RATIO] or lots  # The clip leaves dust as well.
+    return [lot[:4] for lot in sorted(lots, key=lambda lot: lot[1], reverse=side == "BUY")]
 
 
 def lot_book(

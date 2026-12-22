@@ -1057,6 +1057,28 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             with patch.object(provider, "get_orders", side_effect=RuntimeError("down")):
                 self.assertEqual(judge(149.1, 1.0).reason, "history_unavailable")
 
+    def test_dust_the_wallet_clip_leaves_of_a_lot_is_no_lot_beside_another(self):
+        """TAOUSDC, 19 Dec 2026: 0.0021 TAO left of an 18.14 TAO lot was the only lot in profit, so each sale of
+        assetguardian passed the gate, was cut to that dust and refused by the venue minimum, 249 times in a row."""
+        row = lambda ts, px, qty: {"price": px, "quantity": qty, "timestamp": ts * 1000.0, "clientOrderId": "TA_OR_0001"}
+        buys = [row(1.7e9, 158.697, 18.14), row(1.7e9 + 60, 177.1, 5.0)]
+        clipped = lambda held: [
+            (round(qty, 6), px) for qty, px, _, _ in order_guard.open_lots(buys, [], "SELL", 1.15, (held, 0.0))
+        ]
+        self.assertEqual(clipped(5.002159), [(5.0, 177.1)])
+        self.assertEqual(clipped(5.4), [(0.4, 158.697), (5.0, 177.1)])  # over the dust share it is a lot still
+        self.assertEqual(clipped(0.05), [(0.05, 177.1)])  # all that is held: a sale still answers to its cost
+        provider = _OrdersProvider(orders_by_side={"BUY": buys, "SELL": []})
+        with patch.object(provider, "free_and_locked_balance", return_value=(5.002159, 0.0)), patch.object(
+            order_guard, "_MARGINS", _margins(assetguardian_sell_reference="lots")
+        ):
+            verdict = order_guard.evaluate_math_profit_reference(
+                provider, "TAOUSDC", "SELL", 178.0, 1.15, module="assetguardian", qty=2.0
+            )
+        # Refused with the price of the next lot, the line assetguardian waits for instead of trying again.
+        self.assertEqual((verdict.allowed, verdict.reason), (False, "profit_guard"))
+        self.assertAlmostEqual(order_guard.profit_gate_pass_price("SELL", 178.0, verdict), 177.1 * 1.0115, places=6)
+
     def test_a_loss_sale_closes_its_owners_lots_before_anyone_elses(self):
         row = lambda ts, px, qty, cid: {"price": px, "quantity": qty, "timestamp": ts * 1000.0, "clientOrderId": cid}
         buys = [row(1.7e9, 147.0, 5.0, "TA_OR_0001"), row(1.7e9 + 60, 150.0, 5.0, "AI_intent_1_buy_taousdc")]

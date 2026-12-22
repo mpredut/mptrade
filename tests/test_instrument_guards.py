@@ -744,6 +744,30 @@ class InstrumentGuardsTestCase(TempDirTestCase):
             self.assertEqual(outcome["reason"], "below_min_notional")
             self.assertEqual(business_minimum_flags, [False])
 
+        with self.subTest("a_guard_cut_under_the_minimum_keeps_the_uncut_order_queued"):
+            # TAOUSDC, 22 Dec 2026: the whale guard halved a BUY to under the 50 USDC minimum, and the filter
+            # refusal dropped it for good. The guard can cut less later; the order alone passes the filters.
+            for side in ("BUY", "SELL"):
+                self._clear_state()
+                p = _FakeProvider(
+                    price=100.0,
+                    filter_refusal_fn=lambda _sym, _side, price, qty, **_kw: (
+                        "below_min_notional" if price * qty < 50.0 else None
+                    ),
+                )
+                outcome = {}
+                halved = order_guard.ProfitGuardVerdict(True, suggested_scale=0.5)
+                with patch.object(order_guard, "evaluate_profit_guard", return_value=halved):
+                    order = self._inst(p).place(
+                        side, 100.0, 0.9, smart=False, wait_for_trend=False, _outcome_context=outcome)
+                self.assertIsNone(order)
+                self.assertEqual(p.placed, [])
+                self.assertEqual(outcome["reason"], "qty_zero_after_policy")
+                self.assertEqual(
+                    [(r["side"], r["qty"], r["last_failure_reason"]) for r in oq.load_all()],
+                    [(side, 0.9, "qty_zero_after_policy")],
+                )
+
         with self.subTest("profit_bypass_buy_keeps_the_business_minimum"):
             self._clear_state()
             business_minimum_flags = []
