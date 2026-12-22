@@ -386,10 +386,10 @@ def _same_deferred_stream(left, right):
 def _continue_signal_entry(rec: dict, stream: list, now: float) -> None:
     """Make the new refusal ``rec`` of a signal stream the continuation of its live entries ``stream``: the TTL clock
     stays the first signal's, so a new signal never restarts it, and the counts of the entries it supersedes add up.
-    An entry the worker holds stays beside ``rec`` with its own counts."""
+    An entry the worker holds stays beside ``rec`` with its own counts; the claim does not prolong its clock."""
     if not _is_signal_stream_kind(_record_kind(rec)):
         return
-    for item in (item for item in stream if not is_expired(item, now)):
+    for item in (i for i in stream if not is_expired({**i, "claim_until": 0.0, "submission_state": "refused"}, now)):
         started = safe_pos_float(item.get("ttl_started_ts"), default=None) or safe_pos_float(item.get("created_ts"), default=None)
         if started is not None and started < rec["ttl_started_ts"]:
             rec["ttl_started_ts"] = started

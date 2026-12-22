@@ -2232,6 +2232,16 @@ def test_a_signal_refused_beside_an_entry_the_worker_holds_shares_its_clock_and_
         assert oq.begin_claimed_submit(held, now=1306.0) is None  # The worker finds nothing left to send.
 
 
+@pytest.mark.parametrize("now,clock", [(2079.0, 1000.0), (2085.0, 2085.0)])
+def test_a_claim_does_not_prolong_the_clock_the_next_signal_continues(tmp_path, monkeypatch, now, clock):
+    """An entry whose 1,080 s ended while the worker was sending it is over: the next signal starts its own clock."""
+    _signal_queue(tmp_path, monkeypatch)
+    held = oq.claim([_refused_signal("accel_surge_up", 1000.0, reason="profit_guard")], now=2070.0)[0]
+    assert oq.begin_claimed_submit(held, now=2071.0)
+    late = _refused_signal("trend_confirmed_up", now, reason="profit_guard")
+    assert oq.get(late)["ttl_started_ts"] == clock
+
+
 def test_the_next_signal_merges_two_entries_of_a_stream_and_counts_each_signal_once(tmp_path, monkeypatch):
     _signal_queue(tmp_path, monkeypatch)
     held = oq.claim([_refused_signal("accel_surge_up", 1000.0, reason="profit_guard")], now=1300.0)[0]
