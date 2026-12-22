@@ -18,7 +18,6 @@ from cachepaths import (
     has_equity_suffix,
     safe_float,
     safe_nonneg_float,
-    safe_nonneg_int,
     safe_pos_float,
     safe_pos_int,
 )
@@ -382,19 +381,14 @@ def clamp_event_timestamp_ms(
     raw_ts: object,
     *,
     now_ms: object = None,
-    max_future_ms: int = MAX_FUTURE_TIMESTAMP_SKEW_MS,
     strict_invalid: bool = False,
 ) -> int:
-    """Normalize any venue timestamp (s/ms/us/ns/ISO) to ms and clamp corrupt/future values to ``now_ms``.
+    """Normalize any venue timestamp (s/ms/us/ns/ISO) to ms; an event is never dated after its arrival (``now_ms``).
 
     When ``strict_invalid=True``, non-numeric garbage (e.g. ``'not-an-int'``, ``NaN``, ``Inf``)
-    raises ``ValueError`` while ``None``, booleans, non-positive values, and far-future values
-    (``> now_ms + max_future_ms``) clamp safely to ``now_ms``.
+    raises ``ValueError`` while ``None``, booleans, non-positive and future values become ``now_ms``.
     """
     eff_now_ms = resolve_now_ms(now_ms)
-    eff_skew = safe_nonneg_int(max_future_ms, default=MAX_FUTURE_TIMESTAMP_SKEW_MS)
-    if eff_skew is None:
-        eff_skew = MAX_FUTURE_TIMESTAMP_SKEW_MS
     if raw_ts is None or isinstance(raw_ts, bool):
         return eff_now_ms
     ts_ms = normalize_timestamp_ms(raw_ts, default=None)
@@ -402,9 +396,7 @@ def clamp_event_timestamp_ms(
         if strict_invalid and safe_float(raw_ts, default=None) is None:
             raise ValueError(f"invalid event timestamp: {raw_ts!r}")
         return eff_now_ms
-    if ts_ms <= 0 or ts_ms > eff_now_ms + eff_skew:
-        return eff_now_ms
-    return ts_ms
+    return ts_ms if 0 < ts_ms <= eff_now_ms else eff_now_ms
 
 
 def _ts_ms_to_s(ts_ms: float | int) -> float:
