@@ -52,8 +52,10 @@ backup_local() {
     [ -n "$LIST" ] || { echo "❌ nothing to save"; exit 1; }
 
     rm -rf "$OUT" && mkdir -p "$OUT"
+    # Flush every 20 MiB: unwritten pages from this copy stall every disk write of the live fleet.
     printf '%s\n' "$LIST" | tar cf - --exclude='*.tmp' --exclude='*.tmp.*' --exclude='*.previous' \
-        --warning=no-file-changed --warning=no-file-removed --ignore-failed-read -C "$ROOT" -T - | tar xf - -C "$OUT"
+        --warning=no-file-changed --warning=no-file-removed --ignore-failed-read -C "$ROOT" -T - \
+        | tar xf - -C "$OUT" --checkpoint=2048 --checkpoint-action=exec="sync -f '$OUT'"
 
     # Host-level credentials & configs (.gemini, isolated agy-bot profile, .ssh, .rclone, piatoken.txt)
     if [ -d "$HOME/.gemini" ]; then
