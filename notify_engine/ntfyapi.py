@@ -574,7 +574,10 @@ _SERVER_MARKERS = (
     "ZOMBIE BOT TERMINATED", "PROCESS RESOURCE USAGE RECOVERED",
 )
 _DEADMAN_MARKERS = ("SERVER DOWN", "DEADMAN")
-_NON_LIVE_SELL_MARKERS = ("EXPIRED", "CANCEL", "SHADOW", "REFUSED", "BLOCKED", "SKIPPED", "WOULD ")
+# Title words of a SELL that sold nothing (yet).
+_UNEXECUTED_SELL_MARKERS = (
+    "PLACED", "EXPIRED", "CANCEL", "SHADOW", "REFUSED", "BLOCKED", "SKIPPED", "WOULD ",
+)
 _WORD_SELL_RE = re.compile(r"\bSELL\b", re.IGNORECASE)
 _PRICE_ALERT_SOURCES = ("coinmarketcap", "coingecko", "dexscreener", "pricechecker", "notifier")
 _NOTIFICATION_DISPATCHER_CLS: Any = None
@@ -753,11 +756,12 @@ _XSTOCK_TITLE_TOKEN_RE = re.compile(r"\b[A-Z][A-Z0-9]{0,9}x(?:USD|EUR|USDC|USDT|
 
 
 def should_email_trade_sell_alert(title: str, symbol: str = "", source: str = "") -> bool:
-    """Return True when a live SELL trade notification should also be mirrored to email.
+    """Return True when the notification of an executed SELL should also be mirrored to email.
 
     Matches either any tokenized xStock SELL (regardless of ticker/coin) when
-    ``NOTIFICATION_EMAIL_SELL_XSTOCKS`` is enabled, or any live SELL whose canonical
-    base asset appears in ``NOTIFICATION_EMAIL_SELL_BASES``.
+    ``NOTIFICATION_EMAIL_SELL_XSTOCKS`` is enabled, or any SELL whose canonical
+    base asset appears in ``NOTIFICATION_EMAIL_SELL_BASES``. A SELL that was only
+    placed stays push-only: it may rest for hours, be re-anchored or never execute.
     """
     raw_bases = optional_env("NOTIFICATION_EMAIL_SELL_BASES")
     raw_xstocks = optional_env("NOTIFICATION_EMAIL_SELL_XSTOCKS")
@@ -778,7 +782,7 @@ def should_email_trade_sell_alert(title: str, symbol: str = "", source: str = ""
     t_clean = raw_title_no_owner.upper()
     if not t_clean or not _WORD_SELL_RE.search(t_clean):
         return False
-    if any(m in t_clean for m in _NON_LIVE_SELL_MARKERS):
+    if any(m in t_clean for m in _UNEXECUTED_SELL_MARKERS):
         return False
     if _category_for_title_and_source(title, source) != "TRADES":
         return False
@@ -801,7 +805,7 @@ def notify(title: str, body: str, source: str, symbol: str,
     """Shared bot-event notifier: ntfy (routed by category) plus optional email.
 
     Critical ERROR-category events (``is_critical_email_alert``) reach email automatically through the
-    dispatcher's topic mirror. ``email=True`` or a SELL matching ``NOTIFICATION_EMAIL_SELL_XSTOCKS``
+    dispatcher's topic mirror. ``email=True`` or an executed SELL matching ``NOTIFICATION_EMAIL_SELL_XSTOCKS``
     / ``NOTIFICATION_EMAIL_SELL_BASES`` forces a copy for any other alert.
     """
     if _external_notifications_disabled():

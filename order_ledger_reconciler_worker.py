@@ -4,6 +4,7 @@
 Reconciles local bot/strategy/AI order events (``order_events_YYYY-MM-DD.jsonl``) against live venue
 mirrors owned by ``cacheManager`` (``CacheOrderOpenManager`` and ``CacheOrderFilledManager``), converging
 ``orders_active.json`` toward 1:1 parity with venues and archiving terminal orders to ``orders_closed_YYYY-MM.jsonl``.
+Announces what each ended SELL of a tokenized pair sold.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from botcore import (
     extract_order_price,
     extract_order_side,
     extract_timestamp_ms,
+    format_price_log,
     load_dotenv,
     normalize_epoch_sec,
     required_float_env,
@@ -45,10 +47,12 @@ from cacheaccount import (
 )
 from cachepaths import (
     clean_symbol_key,
+    is_kraken_tokenized_asset,
     normalize_venue_name,
     resolve_cachedb_filepath,
 )
 from instrument_registry import canonical_display_symbol
+from notify_engine import ntfyapi as alert
 from providers.intent_state_store import (
     load_known_ai_order_id_to_intent_map_from_cachedb,
     load_known_ai_order_ids_from_cachedb,
@@ -854,7 +858,27 @@ class OrderLedgerReconciler(FileOrderLedgerBase):
                     "orders": orders,
                 })
 
+        if active_file_exists:  # a snapshot rebuilt from the journal closes the old orders again
+            _announce_tokenized_sales(newly_closed)
         return stats
+
+
+def _announce_tokenized_sales(closed: list[dict[str, Any]]) -> None:
+    """Announce what each SELL that just ended on a tokenized pair sold; ``notify`` also emails it.
+
+    One message per order, however it ended (filled, moved by the AI, expired). Nobody else can send it: the
+    placement alert does not know the fill and ``monitortrades`` reads only the Binance trades.
+    """
+    for row in closed:
+        symbol, sold = row["sym"], row.get("fq")
+        if not sold or row.get("side") != "SELL" or not is_kraken_tokenized_asset(symbol):
+            continue
+        price = row.get("avg_px") or row["px"]
+        alert.emit_trade_notification(
+            alert.notify, "FILLED", "SELL", symbol, format_price_log(price), sold, sold * price,
+            order_id=row.get("vid"), venue=row["v"], owner=row.get("owner"),
+            notify_kwargs={"source": "order_ledger", "symbol": symbol, "price": price},
+        )
 
 
 def _touch_ledger_hb(status: dict, *, poll_sec: float, force: bool = False) -> None:

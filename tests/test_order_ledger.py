@@ -23,6 +23,7 @@ from cachepaths import (
     order_ledger_closed_path,
     order_ledger_events_path,
 )
+from notify_engine import ntfyapi
 from order_ledger_reconciler_worker import (
     OrderLedgerReconciler,
     derive_intent_stale_sec,
@@ -2517,10 +2518,68 @@ def test_wave_c_ledger_scaled_qty_update_recently_closed_isolation_and_replaced_
     assert closed_presubmit_refused["status"] == "refused"
 
 
+def test_each_ended_tokenized_sell_is_announced_once_with_what_it_sold(tmp_path, monkeypatch):
+    orders_dir = tmp_path / "cachedb" / "orders"
+    orders_dir.mkdir(parents=True)
+    cdb = str(tmp_path / "cachedb")
+    writer = OrderLedgerWriter(cachedb_dir=cdb)
+    sent = []
+    monkeypatch.setattr(ntfyapi, "notify", lambda **alert: sent.append(alert))
+    t0 = 1_770_000_000.0
 
+    def _event(ev, at, vid, symbol="NVDAxUSD", side="SELL", **fields):
+        assert writer.record_event(
+            ev, venue="kraken", symbol=symbol, ts=t0 + at, owner="ai_executor", side=side, order_type="LIMIT",
+            vid=vid, **fields,
+        )
 
+    def _reconcile(at):
+        OrderLedgerReconciler(cachedb_dir=cdb, use_singletons=False, reconcile_grace_sec=30.0).reconcile_once(now_ts=t0 + at)
 
+    _reconcile(0)
+    for vid, symbol, side, qty, px in (
+        ("OFULL", "NVDAxUSD", "SELL", 7.0, 136.29),
+        ("OMOVED", "NVDAxUSD", "SELL", 10.0, 136.05),
+        ("OIDLE", "SPCXxUSD", "SELL", 3.0, 139.5),
+        ("OBUY", "NVDAxUSD", "BUY", 2.0, 130.0),
+        ("OCOIN", "HYPEUSD", "SELL", 5.0, 62.0),
+    ):
+        _event(OrderEventType.ACKED, 1, vid, symbol, side, qty=qty, px=px, vst="OPEN")
+    # Kraken's open orders show that OMOVED already sold 4 of its 10.
+    CacheOrderOpenManager.replace_venue_open_orders_snapshot(
+        str(orders_dir / CACHE_KRAKEN_ORDER_OPEN_FILENAME),
+        {
+            "NVDAxUSD": [
+                {
+                    "orderId": "OMOVED", "side": "SELL", "price": 136.05, "origQty": 10.0, "executedQty": 4.0,
+                    "status": "PARTIALLY_FILLED", "timestamp": int((t0 + 2) * 1000),
+                }
+            ]
+        },
+        now_ms=int((t0 + 5) * 1000),
+        verified_ts=t0 + 5,
+    )
+    _reconcile(6)
+    assert sent == []  # placed or partly filled: the order still works
 
+    _event(OrderEventType.STATUS, 8, "OFULL", fq=7.0, avg_px=136.29563, vst="CLOSED")
+    _event(OrderEventType.CANCEL_ACK, 8, "OMOVED")  # the AI moves the order
+    _event(OrderEventType.CANCEL_ACK, 8, "OIDLE", "SPCXxUSD")
+    _event(OrderEventType.STATUS, 8, "OBUY", side="BUY", fq=2.0, avg_px=130.0, vst="CLOSED")
+    _event(OrderEventType.STATUS, 8, "OCOIN", "HYPEUSD", fq=5.0, avg_px=62.0, vst="CLOSED")
+    _reconcile(9)
+    assert [alert["title"] for alert in sent] == [
+        "FILLED SELL NVDA@136.30 ~954 $~ [kraken:auto_cryptotrade_executor]",
+        "FILLED SELL NVDA@136.05 ~544 $~ [kraken:auto_cryptotrade_executor]",
+    ]
+    assert "order: OMOVED" in sent[1]["body"] and "qty: 4" in sent[1]["body"]
+    monkeypatch.setenv("NOTIFICATION_EMAIL_SELL_XSTOCKS", "true")
+    assert all(ntfyapi.should_email_trade_sell_alert(a["title"], a["symbol"], a["source"]) for a in sent)
 
-
-
+    # Neither the next pass nor a snapshot rebuilt from the journal announces the same sales again.
+    _reconcile(12)
+    os.remove(order_ledger_active_path(cachedb_dir=cdb))
+    _reconcile(15)
+    closed = OrderLedgerReader(cachedb_dir=cdb).trace_order("OFULL")["closed_orders"]
+    assert closed and closed[0]["state"] == OrderLedgerState.FILLED.value
+    assert len(sent) == 2

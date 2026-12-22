@@ -1356,7 +1356,7 @@ def resolve_primary_rotation_model(
       keeps its own blocks; both primaries down -> fill serves 24/7); if the fill is also down, fails over to
       the next healthy sibling primary slot.
     - Escalates ``escalate_high_effort`` (e.g. ``gemini-4-neon-medium`` -> ``-high``) and ``escalate_extreme``
-      within the active slot's own family/transport (e.g. ``claude-fable-5-2`` during a Claude Code block,
+      within the active slot's own family/transport (e.g. ``claude_code:opus`` during a Claude Code block,
       ``gemini-4-neon-xhigh`` during a Gemini Neon block).
     """
     slots, eff_hours, eff_sticky = resolve_primary_rotation_config(

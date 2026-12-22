@@ -1568,14 +1568,14 @@ class EmailMirrorTest(TempDirTestCase):
                     self.server._send_ntfy(title, "routine detail", "default", "t-server")
             self.assertEqual(self.sent, [])
 
-            # Live SELL alerts on ANY Kraken tokenized xStock (regardless of ticker) trigger email;
-            # automated T212 equity sells (SPCX_US_EQ), BUY/EXPIRED/REFUSED, and regular crypto SELL do NOT.
-            self.assertTrue(should_email_trade_sell_alert("PLACED SELL SPCX@145.00 ~1450 $~ [kraken:auto_cryptotrade_executor]", "SPCXxUSD", "llm_trader"))
+            # An executed SELL on ANY Kraken tokenized xStock (regardless of ticker) triggers email; one that was
+            # only placed, automated T212 equity sells (SPCX_US_EQ), BUY/EXPIRED/REFUSED, and regular crypto SELL do NOT.
+            self.assertFalse(should_email_trade_sell_alert("PLACED SELL SPCX@145.00 ~1450 $~ [kraken:auto_cryptotrade_executor]", "SPCXxUSD", "llm_trader"))
             self.assertTrue(should_email_trade_sell_alert("FILLED SELL SPCX@145.00 ~1450 $~ [kraken:kraken_bot]", "SPCXxUSD", "kraken"))
-            self.assertTrue(should_email_trade_sell_alert("PLACED SELL ANT@95.00 ~950 $~ [kraken:auto_cryptotrade_executor]", "ANTxUSD", "llm_trader"))
+            self.assertTrue(should_email_trade_sell_alert("FILLED SELL ANT@95.00 ~950 $~ [kraken:auto_cryptotrade_executor]", "ANTxUSD", "order_ledger"))
             self.assertTrue(should_email_trade_sell_alert("FILLED SELL AAPL@250.00 ~1250 $~ [kraken:kraken_bot]", "AAPLxUSD", "kraken"))
             self.assertTrue(should_email_trade_sell_alert("FILLED SELL NVDA@190.00 ~950 $~ [kraken:kraken_bot]", "NVDAxEUR", "kraken"))
-            self.assertTrue(should_email_trade_sell_alert("PLACED SELL TSLAxUSD@310.00 ~1550 $~ [kraken]", "", "kraken"))
+            self.assertTrue(should_email_trade_sell_alert("FILLED SELL TSLAxUSD@310.00 ~1550 $~ [kraken]", "", "kraken"))
             self.assertFalse(should_email_trade_sell_alert("FILLED SELL SPCX@145.00 ~1450 $~ [t212:t212_bot]", "SPCX_US_EQ", "T212"))
             self.assertFalse(should_email_trade_sell_alert("FILLED BUY ANT@95.00 ~950 $~ [kraken:kraken_bot]", "ANTxUSD", "kraken"))
             self.assertFalse(should_email_trade_sell_alert("FILLED BUY SPCX@134.84 ~3300 $~ [t212:t212_bot]", "SPCX_US_EQ", "T212"))
@@ -1585,14 +1585,15 @@ class EmailMirrorTest(TempDirTestCase):
             self.assertFalse(should_email_trade_sell_alert("FILLED SELL AXS@10.00 ~100 $~ [binance:tradeall]", "AXSUSDC", "monitortrades"))
 
             with patch("requests.post", return_value=_WatchdogResp()):
-                notify(
-                    title="PLACED SELL ANT@95.00 ~950 $~ [kraken:auto_cryptotrade_executor]",
-                    body="~950.00 USD \u00b7 LIMIT (qty: 10, order: O1)",
-                    source="llm_trader",
-                    symbol="ANTxUSD",
-                )
+                for verb, source in (("PLACED", "llm_trader"), ("FILLED", "order_ledger")):
+                    notify(
+                        title=f"{verb} SELL ANT@95.00 ~950 $~ [kraken:auto_cryptotrade_executor]",
+                        body="~950.00 USD \u00b7 LIMIT (qty: 10, order: O1)",
+                        source=source,
+                        symbol="ANTxUSD",
+                    )
             self.assertEqual(len(self.sent), 1)
-            self.assertIn("PLACED SELL ANT@95.00", self.sent[0][0]["Subject"])
+            self.assertIn("FILLED SELL ANT@95.00", self.sent[0][0]["Subject"])
 
         # Verify pia_common.sh::pia_region_alert_topic routes dedicated IPs to SERVER and dynamic/empty to ERROR
         res_bash = subprocess.run(

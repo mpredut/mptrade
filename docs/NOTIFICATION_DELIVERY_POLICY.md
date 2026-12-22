@@ -1,6 +1,6 @@
 # Shared notification delivery policy
 
-Updated: 2026-11-27. Policy owner: `notify_engine/ntfypolicy.py` + `notify_engine/ntfyapi.py`, shared by provider bots and
+Updated: 2026-12-22. Policy owner: `notify_engine/ntfypolicy.py` + `notify_engine/ntfyapi.py`, shared by provider bots and
 the Python watchdogs through `orchestratorOS/lib/watchdog_common.py`.
 
 | Delivery | Local daily volume policy | Duplicate suppression |
@@ -30,6 +30,11 @@ including all `order-retry` alerts, is push-only. A new alert that must reach em
 marker there or `email=True` at its call site; explicit `email=True` copies and the xStock SELL
 emails are not filtered.
 
+A SELL on a Kraken tokenized xStock is emailed (`NOTIFICATION_EMAIL_SELL_XSTOCKS`) once it has
+sold: when the order ends, `order_ledger_reconciler_worker.py` announces what it sold, also when
+the AI moved the order or it expired partly filled. The placement alert is push-only, and an order
+that ends without a fill sends no email.
+
 ## Provider limits and fallback
 
 This policy cannot override ntfy or SMTP provider quotas, authentication failures,
@@ -51,10 +56,10 @@ guaranteed-delivery queue. Existing explicit notification-disable switches remai
 
 ## Regression coverage
 
-`tests/test_notification_delivery_policy.py` covers exhausted legacy counters,
-zero routine allowance, unlimited email with old overrides, urgent deduplication,
-provider-quota fallback carrying each original incident, failed fallback reporting,
-and consistent watchdog urgency. Tests mock HTTP/SMTP; they do not send live alerts.
+`tests/test_notify_engine_orchestrator.py` covers topic routing, batching, duplicate
+suppression, the ntfy daily-quota block, which alerts reach email and the email retry;
+`tests/test_order_ledger.py` covers the announcement of an executed xStock SELL. Tests
+mock HTTP/SMTP; they do not send live alerts.
 
 ## Retry expiry incidents
 
