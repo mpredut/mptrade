@@ -250,8 +250,8 @@ class PublicPriceStreamBase(AsyncReconnectStreamBase):
         now_ms: Optional[int] = None,
         strict_invalid: bool = False,
     ) -> int:
-        """Normalize any venue tick timestamp (s/ms/us/ns/ISO) and clamp future/invalid values to ``now_ms``."""
-        return clamp_event_timestamp_ms(raw_ts, now_ms=now_ms, strict_invalid=strict_invalid)
+        """Normalize any venue tick timestamp (s/ms/us/ns/ISO); a price is never dated after its arrival (``now_ms``)."""
+        return clamp_event_timestamp_ms(raw_ts, now_ms=now_ms, max_future_ms=0, strict_invalid=strict_invalid)
 
     @staticmethod
     def _norm_ws_symbol(symbol: object) -> Optional[str]:

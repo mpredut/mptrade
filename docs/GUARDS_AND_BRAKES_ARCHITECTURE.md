@@ -574,8 +574,10 @@ and recovery never depends on a fresh-submission input.
   30 days ahead at $999 marked 10 HYPE up to $9,990 and widened the 20% symbol cap's BTC budget from $730 to
   $2,500 on a $3,650 account. The price cache now refuses a tick dated past now + 60s on entry (`push_price`), and
   `compute_venue_nav_breakdown` holds every quote to the same bound (a missing ts stays admissible), a single
-  candidate and a caller without a clock included. An inadmissible quote falls back to the position's persisted
-  valuation — it can undercount, never inflate a BUY budget. The symbol-cap regression exercises NAV + lots +
+  candidate and a caller without a clock included. A lagging host clock costs no good price: the stream dates a
+  tick that runs ahead of the clock by its arrival (`PublicPriceStreamBase._normalize_tick_timestamp_ms`), so the
+  bots, which refuse a price dated over 5s ahead, still read it. An inadmissible quote falls back to the position's
+  persisted valuation — it can undercount, never inflate a BUY budget. The symbol-cap regression exercises NAV + lots +
   sizing together on a real workspace.
 - **Recovery before fresh-submission validation (P1).** `process_intent` validated the live price before
   reconciling a resumed `PENDING_EXECUTION` intent, so a price-feed outage rejected it terminally

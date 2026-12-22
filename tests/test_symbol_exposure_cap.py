@@ -237,6 +237,26 @@ def test_price_cache_refuses_a_future_dated_tick(tmp_path):
     assert cpm.extract_price_and_ts(cpm.cache.get("HYPEUSDC")) == (65.0, now_ms)
 
 
+@pytest.mark.parametrize("lag_sec", [0, 6, 59, 3600])
+def test_a_lagging_host_clock_never_costs_a_good_price(tmp_path, lag_sec):
+    """Binance sends its own time, ahead of a lagging host clock: the tick is dated by its arrival and stays readable."""
+    import json
+    import time
+
+    from binance_api.bapi_ws import BinancePriceStream
+    from cacheprice import CacheCurrentPriceManager
+
+    cpm = CacheCurrentPriceManager(
+        sync_ts=1.0, symbols=["BTCUSDC"], filename=str(tmp_path / "cache_current_price.json"), read_only=True,
+        data_sync_mode=CacheCurrentPriceManager.MODE_DISK_READER,
+    )
+    stream = BinancePriceStream(["BTCUSDC"])
+    stream.subscribe(cpm)
+    event_ms = int((time.time() + lag_sec) * 1000)
+    stream._process_message(json.dumps({"data": {"E": event_ms, "s": "BTCUSDC", "c": "95000", "b": "94999", "a": "95001"}}))
+    assert cpm.get_cached_price_observation("BTCUSDC", 30.0) == (pytest.approx(time.time(), abs=1.0), 95000.0)
+
+
 def test_symbol_cap_nav_and_sizing_share_the_temporal_admission(tmp_path, monkeypatch):
     """End to end on a real workspace: the poisoned quote cannot widen the BUY budget through
     ``load_live_nav_point`` and ``Instrument._apply_symbol_cap`` (NAV, lots and sizing judged together)."""
