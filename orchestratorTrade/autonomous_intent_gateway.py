@@ -59,6 +59,7 @@ from botcore import (
     resolve_now_ts,
     safe_float,
     safe_nonneg_float,
+    safe_nonneg_int,
     safe_pos_float,
     split_csv,
     us_rth_open_age_min,
@@ -148,8 +149,10 @@ from providers.ai_survival_guard import (
     evaluate_ai_target_ev_guard,
     evaluate_ai_tokenized_equity_sell_guard,
     evaluate_manual_buy_alert,
+    evaluate_manual_buy_peak_alert,
     extract_live_prices_from_cache_payload,
     is_manual_buy_alert_rearmed,
+    manual_buy_reference,
     resolve_ai_gate_reprice,
 )
 from providers.venue_metadata import ProviderVenueMetadataMixin
@@ -198,6 +201,7 @@ from providers.intent_telemetry import (
     extract_frozen_trade_plan_status,
     resolve_symbol_price_bars,
 )
+from providers.ohlc_bar_archive import load_ohlc_archive_bars
 from providers.order_id_context import (
     ScopedOrderIdSet,
     evaluate_order_cancel_policy,
@@ -1412,9 +1416,9 @@ class AutonomousIntentGateway:
         """How far under the last fill of a SELL-only position its BUY alert is due, in percent.
 
         Under a SELL the venue profit margin: the line the BUY profit gate draws under a sale for every bot.
-        Under a BUY a hold-bias symbol waits for the floor of a by=AI sale over the cost
-        (``hold_bias_profit_adr_mult`` x its mean daily range) when that is more, so an ordinary day under the
-        purchase is no alert. As for the sellers' margin, an unknown range leaves the venue margin.
+        Under a BUY, and under a high since the last fill, a hold-bias symbol waits for the floor of a by=AI
+        sale over the cost (``hold_bias_profit_adr_mult`` x its mean daily range) when that is more, so an
+        ordinary day is no alert. As for the sellers' margin, an unknown range leaves the venue margin.
         """
         margin = get_margin_cfg(venue)
         if normalize_side(last_side) != "BUY" or clean_symbol_key(symbol) not in self.hold_bias_symbols:
@@ -1422,74 +1426,105 @@ class AutonomousIntentGateway:
         adr = safe_pos_float((self._load_long_horizon_record(symbol) or {}).get("adr_7d_pct"), default=None)
         return margin if adr is None else max(margin, self.hold_bias_profit_adr_mult * adr)
 
+    def _manual_buy_peak(self, symbol: str, fill_ts_ms: int) -> Optional[Tuple[float, int]]:
+        """``(price, ts_ms)`` of the highest hourly bar opened since the fill at ``fill_ts_ms``; None when unknown."""
+        if not self.cache_dir or fill_ts_ms <= 0:
+            return None
+        bars = [b for b in load_ohlc_archive_bars(self.cache_dir, symbol, timeframe="1h") if b[0] >= fill_ts_ms]
+        top = max(bars, key=lambda bar: bar[2], default=None)
+        return None if top is None else (top[2], safe_nonneg_int(top[0], default=0))
+
     def dispatch_manual_buy_alerts(self, portfolio_summary: Any, *, now_ts: Optional[float] = None) -> List[str]:
         """Email the owner every BUY alert the SELL-only positions of a portfolio snapshot owe; returns the titles.
 
-        ``evaluate_manual_buy_alert`` decides per position from the snapshot and the step of its last fill
-        (``_manual_buy_step_pct``), with no venue call. The last alert of each position is kept in
-        ``manual_buy_alert_state.json``: the next cycles stay silent until the price falls a further step, a
-        newer fill replaces the reference, or the price climbs back over the fill (the kept alert is dropped and
-        the next fall starts over).
+        Under the last fill of a position ``evaluate_manual_buy_alert`` decides, over it
+        ``evaluate_manual_buy_peak_alert`` with the high since that fill, each with its step
+        (``_manual_buy_step_pct``) and no venue call. The last alert of each kind is kept per position in
+        ``manual_buy_alert_state.json`` (``<venue>:<symbol>`` and ``<venue>:<symbol>:peak``): the next cycles stay
+        silent until the price falls a further step or a newer fill or a higher peak replaces the reference. A
+        price back over the fill drops the alert kept under it, so the next fall starts over.
         """
         summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
         if not self.notify_enabled:
             return []
         recent_orders = summary.get("recent_orders") if isinstance(summary.get("recent_orders"), Mapping) else {}
-        rows: Dict[str, Tuple[str, Mapping[str, Any], float]] = {}
+        rows: Dict[str, Tuple[Mapping[str, Any], float, Optional[Tuple[float, int]], float]] = {}
         for pos in summary.get("tradable_positions") or ():
-            venue = normalize_venue_name(clean_scalar_str(pos.get("venue")) or "") if isinstance(pos, Mapping) else ""
-            if venue and (symbol := clean_scalar_str(pos.get("symbol"))):
-                step_pct = self._manual_buy_step_pct(venue, symbol, pos.get("last_action_side"))
-                rows[f"{venue}:{symbol}"] = (venue, pos, step_pct)
-        # The state is opened only when it can matter: a position under the first line of its fill, or alerts kept.
-        if not any(
-            evaluate_manual_buy_alert(pos, margin_pct=margin_pct) is not None for _, pos, margin_pct in rows.values()
-        ) and not ManualBuyAlertStateStore.has_disk_file(ManualBuyAlertStateStore.resolve_path(self.cache_dir)):
+            if (ref := manual_buy_reference(pos)) is None:
+                continue
+            venue, symbol, px, side, fill_px, fill_ts_ms = ref
+            steps = {s: self._manual_buy_step_pct(venue, symbol, s) for s in ("BUY", "SELL")}
+            peak = self._manual_buy_peak(symbol, fill_ts_ms) if px > fill_px else None
+            rows[f"{venue}:{symbol}"] = (pos, steps[side], peak, steps["BUY"])
+
+        def _due_alert(key: str, alerts: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+            pos, fill_step, peak, peak_step = rows[key]
+            return evaluate_manual_buy_alert(
+                pos, margin_pct=fill_step, prior_alert=alerts.get(key)
+            ) or evaluate_manual_buy_peak_alert(
+                pos, peak=peak, margin_pct=peak_step, prior_alert=alerts.get(f"{key}:peak")
+            )
+
+        # The state is opened only when it can matter: a position under its first line, or alerts kept.
+        if not any(_due_alert(key, {}) for key in rows) and not ManualBuyAlertStateStore.has_disk_file(
+            ManualBuyAlertStateStore.resolve_path(self.cache_dir)
+        ):
             return []
         titles: List[str] = []
 
+        def _time_tag(ts_ms: int) -> Optional[str]:
+            return _ntfyapi.AlertNotifier.format_human_readable_time(ts_ms / 1000.0, fmt="%m-%d %H:%M") if ts_ms else None
+
         def _email_due_alerts(alerts: Dict[str, Any]) -> None:
-            for key, (venue, pos, margin_pct) in rows.items():
-                symbol = key.partition(":")[2]
+            for key, (pos, *_) in rows.items():
                 if is_manual_buy_alert_rearmed(pos, alerts.get(key)):
                     del alerts[key]
-                alert = evaluate_manual_buy_alert(pos, margin_pct=margin_pct, prior_alert=alerts.get(key))
+                alert = _due_alert(key, alerts)
                 if alert is None:
                     continue
-                side_key = alert["ref_side"].lower()
+                venue, symbol, px, side, fill_px, fill_ts_ms = manual_buy_reference(pos)
+                ref_side, next_px = alert["ref_side"], alert["next_alert_px"]
+                if ref_side == "PEAK" and next_px <= fill_px:  # Under the fill its own first line comes before.
+                    next_px = fill_px * (1.0 - rows[key][1] / 100.0)
                 fills = recent_orders.get(key) or recent_orders.get(symbol)
-                last_fill = fills.get(f"last_{side_key}") if isinstance(fills, Mapping) else None
+                last_fill = fills.get(f"last_{side.lower()}") if isinstance(fills, Mapping) else None
                 last_fill = last_fill if isinstance(last_fill, Mapping) else {}
-                filled_at = (
-                    _ntfyapi.AlertNotifier.format_human_readable_time(alert["ref_ts_ms"] / 1000.0, fmt="%m-%d %H:%M")
-                    if alert["ref_ts_ms"]
-                    else None
+                fill_tag = ", ".join(t for t in (clean_scalar_str(last_fill.get("actor")), _time_tag(fill_ts_ms)) if t)
+                fill_s = f"the last {side} at {format_notify_price(fill_px, comma=False)}" + (
+                    f" ({fill_tag})" if fill_tag else ""
                 )
-                fill_tag = ", ".join(tag for tag in (clean_scalar_str(last_fill.get("actor")), filled_at) if tag)
+                reference = (
+                    [
+                        f"{alert['drop_pct']:.2f}% under the high at {format_notify_price(alert['ref_px'], comma=False)}"
+                        f" ({_time_tag(alert['ref_ts_ms'])})",
+                        f"{(px / fill_px - 1.0) * 100.0:.2f}% over {fill_s}",
+                    ]
+                    if ref_side == "PEAK"
+                    else [f"{alert['drop_pct']:.2f}% under {fill_s}"]
+                )
                 title, body = _ntfyapi.format_trade_notification(
                     "MANUAL",
                     "BUY",
                     symbol,
                     alert["price"],
-                    # The quantity to buy back is the one sold; how much to add to a position is the owner's call.
-                    safe_pos_float(last_fill.get("qty"), default=0.0) if side_key == "sell" else 0.0,
+                    # Under a sale the quantity to buy back is the one sold; any other size is the owner's call.
+                    safe_pos_float(last_fill.get("qty"), default=0.0) if ref_side == "SELL" else 0.0,
                     None,
                     venue=venue,
                     owner="ai_executor",
                     detail=[
-                        f"{alert['drop_pct']:.2f}% under the last {alert['ref_side']} at "
-                        f"{format_notify_price(alert['ref_px'], comma=False)}" + (f" ({fill_tag})" if fill_tag else ""),
+                        *reference,
                         f"the {venue} API cannot BUY this pair: buy it by hand in the app",
                         f"free {clean_scalar_str(pos.get('quote')) or 'quote'}: "
                         f"{safe_nonneg_float(pos.get('free_quote'), default=0.0):.2f}",
-                        f"next alert at {format_notify_price(round(alert['next_alert_px'], 2), comma=False)}",
+                        f"next alert at {format_notify_price(round(next_px, 2), comma=False)}",
                     ],
                 )
                 _ntfyapi.notify(title=title, body=body, source="llm_trader", symbol=symbol, email=True)
                 logger.info("[LLM TRADER] Manual BUY alert sent: %s | %s", title, body)
-                alerts[key] = {
-                    f"{side_key}_ts_ms": alert["ref_ts_ms"],
-                    f"{side_key}_px": alert["ref_px"],
+                alerts[f"{key}:peak" if ref_side == "PEAK" else key] = {
+                    f"{ref_side.lower()}_ts_ms": alert["ref_ts_ms"],
+                    f"{ref_side.lower()}_px": alert["ref_px"],
                     "alert_px": alert["price"],
                     "alert_ts": round(resolve_now_ts(now_ts), 3),
                 }

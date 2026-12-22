@@ -1,4 +1,5 @@
 """BUY email alert for SELL-only positions (Kraken EU tokenized xStocks): pure evaluator, gateway dedupe, email path."""
+import json
 import os
 import time
 from types import SimpleNamespace
@@ -9,7 +10,12 @@ import pytest
 from notify_engine import ntfymailer as mailer
 from notify_engine.ntfyapi import _category_for_title_and_source
 from orchestratorTrade.autonomous_intent_gateway import AutonomousIntentGateway
-from providers.ai_survival_guard import evaluate_manual_buy_alert, is_manual_buy_alert_rearmed
+from providers.ai_survival_guard import (
+    evaluate_manual_buy_alert,
+    evaluate_manual_buy_peak_alert,
+    is_manual_buy_alert_rearmed,
+)
+from providers.ohlc_bar_archive import ohlc_bar_archive_path
 from state_stores.manual_buy_alert_state import ManualBuyAlertStateStore
 
 MARGIN_PCT = 1.15
@@ -129,6 +135,31 @@ def test_price_back_over_the_sale_rearms_the_alert():
     assert is_manual_buy_alert_rearmed(_position(140.00), {"alert_ts": 1796780000.0}) is False
 
 
+def test_over_the_last_fill_the_alert_counts_from_the_high_since_it():
+    peak = (150.0, SELL_TS_MS + 7_200_000)  # The step of 3.3% draws the line at 145.05.
+
+    def due(price, prior=None, peak=peak, **overrides):
+        return evaluate_manual_buy_peak_alert(_position(price, **overrides), peak=peak, margin_pct=3.3, prior_alert=prior)
+
+    assert due(145.06) is None
+    alert = due(145.04)
+    assert alert is not None
+    assert (alert["ref_side"], alert["ref_px"], alert["ref_ts_ms"], alert["drop_pct"]) == ("PEAK", *peak, 3.31)
+    # At the fill and under it the other rule decides; without a known high there is nothing to count from.
+    assert due(SELL_PX) is None and due(120.0) is None and due(SELL_PX + 0.01) is not None
+    assert due(140.0, peak=None) is None
+    # After a purchase the same rule holds over its price.
+    assert due(140.0, last_action_side="BUY", last_buy_px=BUY_PX, last_buy_ts_ms=BUY_TS_MS) is not None
+
+    prior = {"peak_px": 150.0, "peak_ts_ms": peak[1], "alert_px": 145.0}
+    assert due(140.30, prior) is None and due(140.20, prior) is not None
+    # A lower high (old bars left the archive) is the alerted one still; a higher one starts over.
+    assert due(144.0, prior, peak=(149.0, peak[1])) is None
+    assert due(144.0, prior, peak=(150.5, peak[1] + 3_600_000)) is not None
+    # So does a newer sale, whose high is lower than the one alerted before it.
+    assert due(136.0, prior, peak=(142.0, peak[1] + 7_200_000), last_sell_ts_ms=peak[1] + 3_600_000) is not None
+
+
 @pytest.fixture
 def gateway(tmp_path):
     ws = tmp_path / "workspace"
@@ -244,6 +275,56 @@ def test_gateway_follows_a_manual_buy_back_with_the_wider_step_of_a_held_positio
     assert state == {
         "kraken:SPCXxUSD": {"buy_ts_ms": BUY_TS_MS, "buy_px": BUY_PX, "alert_px": 124.30, "alert_ts": 1796795000.0}
     }
+
+
+def _write_hourly_highs(gw, highs):
+    """An hourly archive: a 170 wick in the hour of the sale itself, then one bar per value of ``highs``."""
+    hour = 3_600_000
+    first = SELL_TS_MS - SELL_TS_MS % hour
+    bars = [[first + i * hour, hi - 1.0, hi, hi - 2.0, hi - 1.0, 10.0] for i, hi in enumerate((170.0, *highs))]
+    path = ohlc_bar_archive_path(gw.cache_dir, "SPCXxUSD", timeframe="1h")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"schema_version": 1, "symbol": "SPCXxUSD", "timeframe": "1h", "interval_min": 60, "bars": bars}, fh)
+
+
+def test_gateway_emails_the_pullback_of_a_sold_pair_that_ran_away(gateway):
+    """SPCX, 22 Dec 2026: sold out, then 8% higher. Only a fall back under the sale would have been alerted."""
+    gateway._load_long_horizon_record = lambda symbol: {"adr_7d_pct": ADR_PCT}
+    with patch("orchestratorTrade.autonomous_intent_gateway._ntfyapi.notify") as notify:
+        assert gateway.dispatch_manual_buy_alerts(_summary(144.0)) == []  # no archive, no high to count from
+        _write_hourly_highs(gateway, (145.0, 150.0, 148.0))
+        # The wick of the hour that contains the sale may be older than the sale: it is not the high since it.
+        assert gateway.dispatch_manual_buy_alerts(_summary(145.10)) == []
+        assert not os.path.exists(_state_path(gateway))
+
+        assert gateway.dispatch_manual_buy_alerts(_summary(145.00), now_ts=1796790000.0) == [
+            "MANUAL BUY SPCX@145.00 [kraken:auto_cryptotrade_executor]"
+        ]
+        sent = notify.call_args.kwargs
+        assert sent["email"] is True and "3.33% under the high at 150.00 (" in sent["body"]
+        assert "7.17% over the last SELL at 135.30 (AI, " in sent["body"] and "qty" not in sent["body"]
+        assert _category_for_title_and_source(sent["title"], "llm_trader") == "TRADES"
+        assert "next alert at 140.22" in sent["body"]
+        assert gateway.dispatch_manual_buy_alerts(_summary(144.00)) == []
+        # One more step would end under the sale, so the email names the first line under the sale instead.
+        assert len(gateway.dispatch_manual_buy_alerts(_summary(139.00), now_ts=1796792000.0)) == 1
+        assert "next alert at 133.74" in notify.call_args.kwargs["body"]
+
+        # Down through the sale: its own rule takes over, and the way back up repeats neither alert.
+        assert len(gateway.dispatch_manual_buy_alerts(_summary(133.60), now_ts=1796795000.0)) == 1
+        assert "under the last SELL" in notify.call_args.kwargs["body"]
+        assert gateway.dispatch_manual_buy_alerts(_summary(138.50)) == []
+        assert notify.call_count == 3
+
+        # A higher high starts the steps over.
+        _write_hourly_highs(gateway, (145.0, 150.0, 148.0, 156.0))
+        assert gateway.dispatch_manual_buy_alerts(_summary(151.00)) == []
+        assert len(gateway.dispatch_manual_buy_alerts(_summary(150.80), now_ts=1796799000.0)) == 1
+
+    state = ManualBuyAlertStateStore.load_state_file(_state_path(gateway), fail_closed=False)
+    assert set(state) == {"kraken:SPCXxUSD:peak"}  # over the sale its own alert was dropped
+    assert (state["kraken:SPCXxUSD:peak"]["peak_px"], state["kraken:SPCXxUSD:peak"]["alert_px"]) == (156.0, 150.80)
 
 
 def test_step_under_a_buy_is_the_hold_bias_floor_and_never_less_than_the_venue_margin(gateway):

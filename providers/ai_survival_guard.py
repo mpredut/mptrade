@@ -1392,7 +1392,7 @@ def evaluate_ai_tokenized_equity_sell_guard(
     return True, "", metrics
 
 
-def _manual_buy_reference(position: Any) -> Optional[tuple[str, str, float, str, float, int]]:
+def manual_buy_reference(position: Any) -> Optional[tuple[str, str, float, str, float, int]]:
     """``(venue, symbol, price, side, fill price, fill ts_ms)`` of a SELL-only position and its last fill."""
     if not isinstance(position, Mapping):
         return None
@@ -1415,6 +1415,31 @@ def _manual_buy_reference(position: Any) -> Optional[tuple[str, str, float, str,
     return ven, sym, px, side, ref_px, safe_nonneg_int(position.get(f"last_{side.lower()}_ts_ms"), default=0)
 
 
+def _manual_buy_step_alert(
+    ref: tuple[str, str, float, str, float, int],
+    ref_side: str,
+    ref_px: float,
+    ref_ts_ms: int,
+    alerted_px: Optional[float],
+    margin_pct: float,
+) -> Optional[dict[str, Any]]:
+    """The alert ``margin_pct`` under the reference, or under the price already alerted for it; None over that line."""
+    ven, sym, px = ref[:3]
+    step = 1.0 - margin_pct / 100.0
+    if px > (ref_px if alerted_px is None else alerted_px) * step:
+        return None
+    return {
+        "venue": ven,
+        "symbol": sym,
+        "price": px,
+        "ref_side": ref_side,
+        "ref_px": ref_px,
+        "ref_ts_ms": ref_ts_ms,
+        "drop_pct": round((ref_px - px) / ref_px * 100.0, 2),
+        "next_alert_px": px * step,
+    }
+
+
 def evaluate_manual_buy_alert(
     position: Mapping[str, Any],
     *,
@@ -1429,36 +1454,51 @@ def evaluate_manual_buy_alert(
     again each time the price is a further ``margin_pct`` under the last alerted price (``prior_alert``); a
     newer fill replaces the reference. The caller sets ``margin_pct`` for the side of that fill.
     """
-    ref = _manual_buy_reference(position)
+    ref = manual_buy_reference(position)
     margin = safe_pos_float(margin_pct, default=None)
     if ref is None or margin is None:
         return None
-    ven, sym, px, side, ref_px, ref_ts_ms = ref
+    side, ref_px, ref_ts_ms = ref[3:]
     prior = prior_alert if isinstance(prior_alert, Mapping) else {}
     same_fill = (
         safe_nonneg_int(prior.get(f"{side.lower()}_ts_ms"), default=0) == ref_ts_ms
         and safe_pos_float(prior.get(f"{side.lower()}_px"), default=None) == ref_px
     )
     alerted_px = safe_pos_float(prior.get("alert_px"), default=None) if same_fill else None
-    step = 1.0 - margin / 100.0
-    line_px = (ref_px if alerted_px is None else alerted_px) * step
-    if px > line_px:
+    return _manual_buy_step_alert(ref, side, ref_px, ref_ts_ms, alerted_px, margin)
+
+
+def evaluate_manual_buy_peak_alert(
+    position: Mapping[str, Any],
+    *,
+    peak: Optional[tuple[float, int]],
+    margin_pct: float,
+    prior_alert: Optional[Mapping[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """The BUY alert of a SELL-only position that rose over its last fill and pulled back, or None.
+
+    ``peak`` is the ``(price, ts_ms)`` of the high since that fill. While the price is over the fill, where
+    ``evaluate_manual_buy_alert`` has nothing to say, the alert is due ``margin_pct`` under the peak, then again
+    each time the price is a further ``margin_pct`` under the last alerted price (``prior_alert``). A higher peak
+    or a newer fill starts the steps over.
+    """
+    ref = manual_buy_reference(position)
+    margin = safe_pos_float(margin_pct, default=None)
+    if ref is None or margin is None or peak is None or ref[2] <= ref[4]:
         return None
-    return {
-        "venue": ven,
-        "symbol": sym,
-        "price": px,
-        "ref_side": side,
-        "ref_px": ref_px,
-        "ref_ts_ms": ref_ts_ms,
-        "drop_pct": round((ref_px - px) / ref_px * 100.0, 2),
-        "next_alert_px": px * step,
-    }
+    peak_px, peak_ts_ms = peak
+    prior = prior_alert if isinstance(prior_alert, Mapping) else {}
+    same_peak = (
+        safe_nonneg_int(prior.get("peak_ts_ms"), default=0) >= ref[5]
+        and (safe_pos_float(prior.get("peak_px"), default=0.0) or 0.0) >= peak_px
+    )
+    alerted_px = safe_pos_float(prior.get("alert_px"), default=None) if same_peak else None
+    return _manual_buy_step_alert(ref, "PEAK", peak_px, peak_ts_ms, alerted_px, margin)
 
 
 def is_manual_buy_alert_rearmed(position: Any, prior_alert: Any) -> bool:
     """True once the price is back over the fill a kept alert was sent for: the next fall starts at the first line again."""
-    ref = _manual_buy_reference(position)
+    ref = manual_buy_reference(position)
     prior = prior_alert if isinstance(prior_alert, Mapping) else {}
     alerted_fill_px = first_pos_float(prior.get("sell_px"), prior.get("buy_px"))
     return ref is not None and alerted_fill_px is not None and ref[2] > alerted_fill_px
@@ -2858,6 +2898,7 @@ __all__ = [
     "evaluate_ai_tokenized_equity_sell_guard",
     "evaluate_filled_trade_plans",
     "evaluate_manual_buy_alert",
+    "evaluate_manual_buy_peak_alert",
     "extract_fill_execution_slippage",
     "extract_limit_passive_offset_bps",
     "extract_live_prices_from_cache_payload",
@@ -2865,6 +2906,7 @@ __all__ = [
     "format_ai_decision_scorecard_line",
     "format_signed_usd",
     "is_manual_buy_alert_rearmed",
+    "manual_buy_reference",
     "match_filled_intent_rows_lifo",
     "match_filled_intent_rows_lifo_in_window",
     "resolve_matched_notional_usd",
