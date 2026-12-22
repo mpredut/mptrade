@@ -542,3 +542,54 @@ Fix chain (all live-verified on PROD, ~30 clean cycles):
 - **Ghost manual orders in `orders_active` (deferred by operator decision, 11 Dec 2026):** app-cancelled manual bids on an unregistered symbol (e.g. HYPE/Binance) can linger as `NEW` in `orders_active.json`. Root cause (confirmed read-only): `order_ledger_reconciler_worker.py` is **network-free** and converges a vanished order only when `UnifiedOrderBookEvidence.proves_symbol_absent` sees a fresh per-symbol `symbol_verified_ts`; that timestamp advances only on a complete per-symbol open-order snapshot (`replace_symbol_open_orders`), never on WS deltas, and the open-order producer polls **registry symbols only** (`sym.symbols_for(venue)`), so an unregistered on-demand symbol stays stale. **Severity LOW:** ghosts do not affect NAV (the whole-account chain above reads balance caches + `unregistered_positions`, not `orders_active`) or trading; they only skew the active-order view. **Not fixed:** the natural insertion point is the account-cache sync loop (`CacheAccountManagerBase.query_remote_and_update_cache`) shared by every venue's balance/trade/open-order caches on the live fleet; per the operator's "no guessing, stop if a change could affect important modules" rule, we deferred rather than risk that shared layer. A future fix must be producer-side (the reconciler is network-free) at an **isolated** insertion point, verified by tests before deploy.
 - **`synthetic_deduct` free/locked split window (pre-existing, deferred):** when unregistered resting locks inflate a venue's reflected locked above the tradable open-order notional, `BalanceSnapshotRecord.synthetic_deduct = min(pre, max(0, total_locked - reflected))` caps to 0, so tradable pre-balance orders are not subtracted from runtime `free` (slight `free`/`max_buy` overstatement in a narrow transient window). The NAV **sum stays conserved** (no invariant violations); the venue rejects any over-sized order. The two cases (reprice with the pre-balance order already reflected vs unregistered-inflated reflected) are indistinguishable from aggregates alone, so a correct general fix needs reliable per-order reflection data — which depends on first cleaning the ghost manual orders above. Deferred together with the ghost fix.
 
+### Cross-component consistency audit (22 Dec 2026): identity, ownership, time and valuation
+
+A read-only audit reproduced eight cases where components interpreted the same financial state by different
+rules although each looked correct in isolation. All eight were verified on `e14025e4` and fixed together;
+each regression was proven to fail on the unfixed code. The unifying principle: **one convention per fact** —
+the lot book closes by one margin, a plan answers to one order identity, time is validated before valuation,
+and recovery never depends on a fresh-submission input.
+
+- **Lot book reconstruction is history, not a verdict (P1).** `evaluate_math_profit_reference` mode `lots`
+  reconstructed the open-lot book with the *candidate's* dynamic hold-bias margin, so the same history closed
+  different lots at different candidate prices: BUY tradeall 1@100 + BUY manual 1@110 + SELL manual 1@102 left
+  the manual 110 lot in `Instrument.open_lots`, yet a SELL at 106 passed against a 100 lot the common book no
+  longer held. The book now closes by the **venue margin** everywhere (`Instrument.open_lots`,
+  `_resolve_window_ref_from_orders`, mode `lots`); the dynamic threshold judges only the candidate in
+  `lot_reference`. Invariant: changing the current price or ADR may change the sell decision, never the owner,
+  quantity or cost of historical lots.
+- **A stop-loss plan answers to the lot's own order identity (P1).** `index_intents_by_order_id` was global:
+  Binance and Kraken both number orders from 1, so a Kraken intent with the same venue-native id overwrote the
+  Binance lot's BUY plan and the gateway authorized a loss sale by a stranger's invalidation level, depending on
+  the file order of the intents. The index is now scoped to the lot's venue+symbol at build time, and the pure
+  `evaluate_ai_stop_loss_scope` refuses a namesake hit even in an unscoped index (fail-closed).
+- **Temporal admission precedes NAV valuation (P1).** A single-candidate live quote was accepted without any
+  timestamp check (and an all-future candidate pool fell back to unvalidated prices), so one HYPE tick dated
+  30 days ahead at $999 marked 10 HYPE up to $9,990 and widened the 20% symbol cap's BTC budget from $730 to
+  $2,500 on a $3,650 account. `extract_current_price_observation_sec` keeps the **last temporally admissible**
+  observation (ts <= now + 60s; a missing ts stays admissible), applied even to a single candidate and even when
+  the caller passes no clock. An inadmissible quote falls back to the position's persisted valuation — it can
+  undercount, never inflate a BUY budget. The symbol-cap regression exercises NAV + lots + sizing together on a
+  real workspace.
+- **Recovery before fresh-submission validation (P1).** `process_intent` validated the live price before
+  reconciling a resumed `PENDING_EXECUTION` intent, so a price-feed outage rejected it terminally
+  (`REJECTED_PRICE_UNAVAILABLE`) while its order sat filled at the venue, unadopted. Reconciliation by
+  `client_order_id` now runs **before** price validation: adopting an existing venue order needs no live price.
+- **Balance chronology: arrival clock + full-verification tombstone (P2).** Far-future distrust was judged
+  against the snapshot's observation time, so a REST response delayed 61s replaced a newer WS balance (the
+  delta looked "far future" relative to the request time). Distrust now uses the **arrival clock**. And because
+  a full snapshot's ghost removal leaves no per-asset trace, a WS delta 1s older than the snapshot resurrected
+  a sold-out asset; `full_verified_ts` keeps the last **full** verification's time (unlike `verified_ts`, which
+  partial WS refreshes also advance) and an older observation cannot reintroduce an absent asset.
+- **Only quantity dust completes a partly sold tier (P2).** AssetGuardian used `is_terminal_filter_refusal`
+  (which includes price-band and tick-grid refusals) to decide the rest of a guard-cut SELL tier was unplaceable:
+  a rest refused at 110.5 over a 110 limit completed the tier and was never proposed again at 109.5.
+  `is_quantity_dust_refusal` is a strict subset — min-notional/lot-size/zero-quantity only; a price-dependent
+  refusal keeps the rest proposed.
+- **One record load per evaluation (P2).** The gateway's hold-bias lot lane re-read `long_horizon_collect.json`
+  per lot through `sell_margin_cfg` (13 reads for 12 HYPE lots). `sell_margin_cfg` accepts the already-loaded
+  record; the per-lot margin stays a pure computation over it.
+- **Chronological replay fidelity (P3).** Kraken `shadow_live` stripped bar timestamps before the replay, so a
+  uniform 5m step aged TTLs differently from the real clock (Kraken skips empty minutes). The window and forward
+  evaluations now hand the bars' real timestamps (and the warmup's) to `run_replay`, matching the CLI backtest.
+

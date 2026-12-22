@@ -7654,6 +7654,113 @@ def test_ai_stop_loss_scope_is_the_ais_own_lots_with_a_confirmed_stop():
     )[:3] == (True, 300.0, "")
 
 
+def test_ai_stop_loss_plan_identity_is_venue_scoped():
+    """A namesake order id on another venue must not lend its stop to this lot (22 Dec 2026 audit, P1).
+
+    Binance and Kraken both number their orders from 1: an unscoped {order id: intent} index lets the
+    Kraken plan overwrite the Binance one, and a loss sale was authorized by a stranger's invalidation
+    level, depending on the order of the intents in the file.
+    """
+    from providers.ai_survival_guard import evaluate_ai_stop_loss_scope
+    from providers.intent_state import index_intents_by_order_id
+
+    now = 1_796_845_500.0
+    binance_buy = {
+        "intent_id": "intent_1_buy_btcusdc", "decision": "BUY", "symbol": "BTCUSDC", "venue": "binance",
+        "invalidation_px": 46000.0, "target_px": 54000.0, "execution_payload": {"orderId": "731"},
+    }
+    kraken_buy = {
+        "intent_id": "intent_2_buy_btcusd", "decision": "BUY", "symbol": "BTCUSD", "venue": "kraken",
+        "invalidation_px": 48000.0, "target_px": 54000.0, "execution_payload": {"orderId": "731"},
+    }
+    lot = [0.01, 50000.0, "ai_executor", _lot_fill("731", "", now - 3600.0)]
+    base = dict(price=47500.0, spot_price=47500.0, margin_pct=1.15, lots=[lot], now_ts=now,
+                symbol="BTCUSDC", venue="binance")
+    # The lot's own stop (46,000) is not confirmed at 47,500: no loss sale, whatever the file order.
+    for intents in ([binance_buy, kraken_buy], [kraken_buy, binance_buy]):
+        scoped = index_intents_by_order_id(intents, venue="binance", symbol="BTCUSDC")
+        assert scoped.get("731") is binance_buy
+        qty, m = evaluate_ai_stop_loss_scope(intents_by_order_id=scoped, **base)
+        assert qty == 0.0 and m["stop_loss_scope_qty"] == 0.01
+    # Even an unscoped index cannot lend the Kraken plan to the Binance lot: the scope check refuses it.
+    unscoped = index_intents_by_order_id([binance_buy, kraken_buy])
+    assert unscoped.get("731") is kraken_buy  # last wins: the collision the scoped index removes
+    assert evaluate_ai_stop_loss_scope(intents_by_order_id=unscoped, **base)[0] == 0.0
+    # The Binance plan's own confirmed stop still sells its lot: scoping hides nothing of the lot's own.
+    confirmed = {**binance_buy, "resolved_plan_status": "INVALIDATED"}
+    scoped = index_intents_by_order_id([confirmed, kraken_buy], venue="binance", symbol="BTCUSDC")
+    assert evaluate_ai_stop_loss_scope(intents_by_order_id=scoped, **base)[0] == 0.01
+
+
+def test_gateway_stop_loss_plan_is_the_lots_own_venue_plan(temp_workspace):
+    """The gateway builds the plan index scoped to the lot's venue and symbol, not over the whole file."""
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+    inst = _make_mock_inst(price=47500.0, free_balance=0.5, place_return={"orderId": "sl_ord", "status": "NEW"})
+    inst.probe_entry_gates.return_value = "profit_guard"
+    inst.entry_gate_pass_price.return_value = 50575.0
+    binance_buy = {"intent_id": "ai_buy_bin", "decision": "BUY", "symbol": "BTCUSDC", "venue": "binance",
+                   "status": "EXECUTED", "invalidation_px": 46000.0, "target_px": 54000.0,
+                   "execution_payload": {"orderId": "731"}}
+    kraken_buy = {"intent_id": "ai_buy_krk", "decision": "BUY", "symbol": "BTCUSD", "venue": "kraken",
+                  "status": "EXECUTED", "invalidation_px": 48000.0, "target_px": 54000.0,
+                  "execution_payload": {"orderId": "731"}}
+    inst.open_lots.return_value = [[0.01, 50000.0, "ai_executor", _lot_fill("731", "", time.time() - 3600.0)]]
+    for queue in ([binance_buy, kraken_buy], [kraken_buy, binance_buy]):
+        gw.save_all_intents(queue)
+        inst.place.reset_mock()
+        with patch.object(gw, "_dispatch_notify", return_value=True), \
+             patch.object(gw, "_resolve_live_kinematics_5m", return_value=(None, None)):
+            rec = gw.process_intent(_lane_intent("SELL", conf=0.93, px=47570.0), instruments_map={"BTC": inst})
+        # The lot's own stop (46,000) is not confirmed at 47,500; the Kraken namesake's 48,000 stop is not its own.
+        assert rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+        assert "ai_sell_lot_scope(" in rec["circuit_breaker_reason"]
+        inst.place.assert_not_called()
+
+
+def test_resumed_intent_adopts_venue_order_while_price_feed_is_down(temp_workspace):
+    """Recovery must not depend on the live price (22 Dec 2026 audit, P1): a PENDING_EXECUTION intent whose
+    order the venue confirms by client_order_id is adopted even when no price can be read. Before the fix the
+    price preflight rejected it terminally (REJECTED_PRICE_UNAVAILABLE) and the filled venue order stayed
+    unadopted, with zero client-id lookups."""
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    inst = _make_mock_inst(price=80000.0, free_balance=0.5, place_return={"orderId": "x", "status": "NEW"})
+    inst.open_orders.return_value = []
+    filled = {"orderId": "731", "clientOrderId": "AI_intent_1795400001_buy_btcusdc", "status": "FILLED",
+              "executedQty": 0.01, "price": 80000.0}
+    inst.order_by_client_id = MagicMock(return_value=filled)
+    intent = {
+        "intent_id": "intent_1795400001_buy_btcusdc", "decision": "BUY", "symbol": "BTCUSDC", "venue": "binance",
+        "confidence": 0.93, "suggested_notional_usd": 800.0, "status": "PENDING_EXECUTION",
+        "order_type": "LIMIT", "limit_price": 80000.0, "_resume_reconcile_cid": True,
+    }
+    with patch.object(gw, "_get_live_price", return_value=None), \
+         patch.object(gw, "_dispatch_notify", return_value=True):
+        rec = gw.process_intent(intent, instruments_map={"BTC": inst})
+    assert rec["status"] == "EXECUTED"
+    assert rec["history"][-1]["action"] == "RECONCILED_CLIENT_ORDER_ID"
+    inst.order_by_client_id.assert_called_once()
+    inst.place.assert_not_called()
+
+
+def test_ai_sellable_lots_reads_the_long_horizon_record_once(temp_workspace):
+    """12 lots of one hold-bias symbol are judged from one ADR/high snapshot, not one disk read per lot
+    (22 Dec 2026 audit, P2: 13 reads of the same cache measured for a single evaluation)."""
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    inst = _make_mock_inst(symbol="HYPEUSDC", base="HYPE", quote="USDC", venue="hyperliquid", price=61.0)
+    lots = [[1.0, 55.0 + i, "tradeall", {}] for i in range(12)]
+    rec = {"adr_7d_pct": 6.2, "high_2d": 63.4}
+    with patch.object(gw, "_is_guard_lane_scope", return_value=True), \
+         patch("orchestratorTrade.autonomous_intent_gateway.load_long_horizon_record", return_value=rec) as gw_load, \
+         patch("order_guard.load_long_horizon_record", return_value=rec) as og_load:
+        gw._ai_sellable_lots(inst, "HYPEUSDC", "hyperliquid", lots, 61.0)
+    assert gw_load.call_count == 1
+    assert og_load.call_count == 0
+
+
 def test_gateway_ai_sell_closes_lots_in_profit_and_its_own_stopped_lots_only(temp_workspace):
     ws, _ = temp_workspace
     gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")

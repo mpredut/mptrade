@@ -189,3 +189,83 @@ def test_unknown_nav_fails_closed(capped_instrument, monkeypatch):
     monkeypatch.setattr(instrument_mod, "load_live_nav_point", lambda workspace_dir: None)
     with pytest.raises(ValueError):
         capped_instrument._apply_symbol_cap(_ctx(5000.0))
+
+
+def test_nav_rejects_a_future_dated_quote_even_as_the_only_observation():
+    """A tick dated past now + 60s must never mark a position up (22 Dec 2026 audit, P1): one corrupt HYPE
+    observation widened the 20% symbol cap's BTC budget from $730 to $2,500 on a $3,650 account."""
+    import time
+
+    from providers.portfolio_valuation import compute_venue_nav_breakdown
+
+    now_s = time.time()
+    now_ms = now_s * 1000.0
+    bal_caches = {"binance": {"venue": "binance", "ts": now_s, "verified_ts": now_s, "items": {
+        "USDC": {"free": 3000.0, "locked": 0.0, "ts": now_s},
+        "HYPE": {"free": 10.0, "locked": 0.0, "ts": now_s},
+    }}}
+    valid_tick = [now_ms - 1000.0, 65.0]
+    future_tick = [now_ms + 30.0 * 86400.0 * 1000.0, 999.0]
+
+    def nav(items, **kw):
+        return compute_venue_nav_breakdown(
+            venue_balance_caches=bal_caches, live_prices={"items": items}, now_ts=now_s, **kw,
+        )["portfolio_total_usd"]
+
+    assert nav({"HYPEUSDC": [valid_tick]}) == pytest.approx(3650.0)
+    # The future tick neither shadows the last admissible observation nor stands alone...
+    assert nav({"HYPEUSDC": [valid_tick, future_tick]}) == pytest.approx(3650.0)
+    assert nav({"HYPEUSDC": [future_tick]}) == pytest.approx(3000.0)
+    # ...and the admission binds even when the caller passes no clock of its own.
+    no_clock = compute_venue_nav_breakdown(
+        venue_balance_caches=bal_caches, live_prices={"items": {"HYPEUSDC": [valid_tick, future_tick]}},
+    )["portfolio_total_usd"]
+    assert no_clock == pytest.approx(3650.0)
+
+
+def test_symbol_cap_nav_and_sizing_share_the_temporal_admission(tmp_path, monkeypatch):
+    """End to end on a real workspace: the poisoned quote cannot widen the BUY budget through
+    ``load_live_nav_point`` and ``Instrument._apply_symbol_cap`` (NAV, lots and sizing judged together)."""
+    import json
+    import time
+    from pathlib import Path
+
+    from cachepaths import (
+        CACHE_BINANCE_BALANCE_FILENAME,
+        CACHE_CURRENT_PRICE_FILENAME,
+        resolve_cachedb_filepath,
+    )
+    from providers.nav_history_store import load_live_nav_point
+
+    now_s = time.time()
+    now_ms = now_s * 1000.0
+    cdb = tmp_path / "cachedb"
+    bal_path = Path(resolve_cachedb_filepath(str(cdb / CACHE_BINANCE_BALANCE_FILENAME)))
+    bal_path.parent.mkdir(parents=True, exist_ok=True)
+    bal_path.write_text(json.dumps({"venue": "binance", "ts": now_s, "verified_ts": now_s, "items": {
+        "USDC": {"free": 3000.0, "locked": 0.0, "ts": now_s},
+        "HYPE": {"free": 10.0, "locked": 0.0, "ts": now_s},
+    }}), encoding="utf-8")
+    cp_path = Path(resolve_cachedb_filepath(str(cdb / CACHE_CURRENT_PRICE_FILENAME)))
+    cp_path.parent.mkdir(parents=True, exist_ok=True)
+    cp_path.write_text(json.dumps({"items": {
+        "HYPEUSDC": [[now_ms - 1000.0, 65.0], [now_ms + 30.0 * 86400.0 * 1000.0, 999.0]],
+    }, "fetchtime": {}}), encoding="utf-8")
+
+    assert load_live_nav_point(str(tmp_path), now_ts=now_s)["nav_usd"] == pytest.approx(3650.0)
+
+    real_loader = instrument_mod.load_live_nav_point
+    monkeypatch.setattr(order_guard, "symbol_cap_cfg", lambda module: 20.0)
+    monkeypatch.setattr(
+        instrument_mod, "load_live_nav_point", lambda workspace_dir: real_loader(str(tmp_path), now_ts=now_s)
+    )
+    monkeypatch.setattr(instrument_mod, "round_provider_qty", lambda provider, symbol, qty: qty)
+    monkeypatch.setattr(instrument_mod, "check_order_filter_refusal", lambda *a, **kw: None)
+    inst = instrument_mod.Instrument.__new__(instrument_mod.Instrument)
+    inst.symbol = "BTCUSDC"
+    inst._provider = SimpleNamespace(name="binance", min_order_notional=lambda symbol, **kw: 5.0)
+    inst.open_lots = lambda side: []
+    inst.held_base_qty = lambda: (0.0, 0.0)
+    ctx = _ctx(2500.0)
+    assert inst._apply_symbol_cap(ctx) is True
+    assert ctx.qty == pytest.approx(730.0)  # 20% of the honest 3,650 NAV, not of the poisoned 12,990

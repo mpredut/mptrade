@@ -22,10 +22,10 @@ from cachepaths import (
 )
 from core.math_coercion import first_pos_float
 from core.time_market import (
-    extract_current_price_item,
-    extract_current_price_timestamp_sec,
+    extract_current_price_observation_sec,
     first_epoch_sec,
     normalize_epoch_sec,
+    resolve_now_ts,
 )
 from instrument_registry import canonical_balance_asset_key, canonical_display_symbol
 
@@ -494,7 +494,9 @@ def compute_venue_nav_breakdown(
     excl_set = {normalize_venue_name(v) or str(v).strip().lower() for v in (exclude_venues or ()) if v}
     scope_norm = str(scope or "all").strip().lower()
     eff_now = normalize_epoch_sec(now_ts, default=None) if now_ts is not None else None
-    max_live_ts = (eff_now + 60.0) if eff_now is not None else None
+    # Temporal admission binds even when the caller passes no clock: a quote dated past now + 60s is corrupt
+    # and must never mark a position up (it would widen every NAV-derived BUY budget).
+    max_live_ts = (eff_now if eff_now is not None else resolve_now_ts(None)) + 60.0
     live_src = (
         live_prices.get("items")
         if isinstance(live_prices, dict) and isinstance(live_prices.get("items"), dict)
@@ -510,12 +512,12 @@ def compute_venue_nav_breakdown(
     for raw_k, raw_v in live_src.items():
         if not (isinstance(raw_k, str) and raw_k.strip()):
             continue
-        if (px := extract_current_price_item(raw_v)) is None:
+        px, ts_v = extract_current_price_observation_sec(raw_v, live_ft.get(raw_k), max_ts=max_live_ts)
+        if px is None:
             continue
         canon_k = canonical_display_symbol(raw_k) or raw_k.strip().upper()
-        ts_v, ts_ok = extract_current_price_timestamp_sec(raw_v, live_ft.get(raw_k))
         live_px_map[canon_k] = px
-        live_px_ts_map[canon_k] = ts_v if (ts_ok and ts_v > 0.0) else None
+        live_px_ts_map[canon_k] = ts_v
 
     disk_pos_rows: list[dict] = []
     disk_cash_items: list[tuple[str, object]] = []
@@ -659,17 +661,14 @@ def compute_venue_nav_breakdown(
                         for ck in cand_keys
                         if ck in live_px_map
                     ]
+                    # Every candidate is already temporally admissible (the map skipped future-dated ticks).
                     if len(matched_cands) == 1:
                         live_px = matched_cands[0][1]
                     elif matched_cands:
-                        ts_cands = [
-                            c
-                            for c in matched_cands
-                            if c[2] is not None and (max_live_ts is None or c[2] <= max_live_ts)
-                        ]
+                        ts_cands = [c for c in matched_cands if c[2] is not None]
                         if ts_cands:
-                            max_cand_ts = max(c[2] for c in ts_cands if c[2] is not None)
-                            pool = [c for c in ts_cands if c[2] is not None and (max_cand_ts - c[2]) <= 600.0]
+                            max_cand_ts = max(c[2] for c in ts_cands)
+                            pool = [c for c in ts_cands if (max_cand_ts - c[2]) <= 600.0]
                         else:
                             pool = matched_cands
                         live_px = pool[0][1]

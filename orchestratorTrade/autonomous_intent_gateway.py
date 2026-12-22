@@ -181,6 +181,7 @@ from providers.intent_state import (
     extract_intent_cancel_order_ids,
     extract_intent_side,
     index_intents_by_order_id,
+    normalize_intent_fields,
     parse_intent_gateway_config,
     parse_pos_epoch_s,
     resolve_hold_cancel_target,
@@ -768,7 +769,10 @@ class AutonomousIntentGateway:
         for lot in lots:
             # The gate's margin at the price the lot would sell at: the sellers' floor of a hold-bias symbol
             # (order_guard.sell_margin_cfg) is lifted in an explosive fall, so it is read there, not at ``px``.
-            margin = sell_margin_cfg(venue, symbol, max(px, lot[1] * (1.0 + venue_margin / 100.0)))
+            # The ADR/high record is the symbol's own, loaded once above, not re-read from disk per lot.
+            margin = sell_margin_cfg(
+                venue, symbol, max(px, lot[1] * (1.0 + venue_margin / 100.0)), long_horizon_rec=hold_rec
+            )
             lot_px, floor_set = max(px, lot[1] * (1.0 + margin / 100.0)), margin > venue_margin
             if hold_rec is not None:
                 hb_ok, _, hb = self._hold_bias_verdict(symbol, venue, lot_px, lot[1] if lane else basis, hold_rec)
@@ -900,7 +904,7 @@ class AutonomousIntentGateway:
                 price=price,
                 margin_pct=get_margin_cfg(venue),
                 lots=lots,
-                intents_by_order_id=index_intents_by_order_id(all_intents),
+                intents_by_order_id=index_intents_by_order_id(all_intents, venue=venue, symbol=symbol),
                 spot_price=spot_px,
                 price_bars=resolve_symbol_price_bars(
                     self._load_price_bars_for_scorecard(all_intents, now_ts=now_ts), venue, symbol
@@ -2235,6 +2239,14 @@ class AutonomousIntentGateway:
         if raw_cap is not None and mode in MODE_RANK:
             mode = min(mode, _normalize_max_mode(raw_cap), key=lambda m: MODE_RANK.get(m, 0))
         now = time.time()
+        if resume_reconcile_cid and mode == "enforce":
+            # Recovery of an order already at the venue must work during a price-feed outage too: adopt its
+            # state before the live-price validation a fresh submission needs (a rejected resume leaves the
+            # filled venue order unadopted and the intent terminal).
+            _, _, r_symbol, r_venue = normalize_intent_fields(intent, now)
+            r_inst = self.resolve_instrument(r_symbol, venue=r_venue, instruments_map=instruments_map)
+            if r_inst is not None and reconcile_open_intent_by_client_id(r_inst, intent, now, log=logger):
+                return intent
         fee_spec_resolver = build_persisted_venue_fee_resolver(
             getattr(self, "cache_dir", None), now_ts=now
         )
@@ -2263,8 +2275,6 @@ class AutonomousIntentGateway:
             log=logger,
         )
         if not ok:
-            return intent
-        if resume_reconcile_cid and mode == "enforce" and reconcile_open_intent_by_client_id(inst, intent, now, log=logger):
             return intent
         if is_limit and mode in ("enforce", "shadow"):
             price = self._reprice_near_miss_bid(inst, intent, decision, symbol, venue, price, confidence, effective_usd)

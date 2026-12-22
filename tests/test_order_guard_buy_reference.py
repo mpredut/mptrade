@@ -1124,3 +1124,50 @@ def test_sell_margin_of_a_hold_bias_symbol_follows_its_daily_range():
         assert og.sell_margin_cfg("hyperliquid", "HYPEUSDC", 63.0) == venue_margin  # never under the venue margin
     with patch.object(og, "load_long_horizon_record", return_value=None):
         assert og.sell_margin_cfg("hyperliquid", "HYPEUSDC", 61.0) == venue_margin  # unknown range
+
+
+def test_lots_book_history_is_invariant_to_the_candidates_dynamic_margin():
+    """The hold-bias sellers' floor judges the candidate SELL only, never the historical lot book.
+
+    BUY tradeall 1@100, BUY manual 1@110, SELL manual 1@102: the historical sale paid for the 100 lot
+    (2% over the venue margin), so the manual 110 lot stays open. Reconstructing the book with the
+    candidate's 5% floor instead let the 102 sale close the owner's own 110 lot and authorized a SELL
+    at 106 against a 100 lot the common book no longer holds (22 Dec 2026 audit, P1).
+    """
+    from unittest.mock import patch
+
+    t0 = 1.7e9
+    row = lambda ts, px, cid, side: {
+        "side": side, "price": px, "quantity": 1.0, "timestamp": ts * 1000.0, "clientOrderId": cid,
+    }
+    buys = [
+        row(t0, 100.0, "TA_OR_0001", "BUY"),
+        row(t0 + 60, 110.0, "and_0877f241ce014e25b389f7f878eb5e7b", "BUY"),
+    ]
+    sells = [row(t0 + 120, 102.0, "and_0877f241ce014e25b389f7f878eb5e7c", "SELL")]
+    provider = _OrdersProvider(name="hyperliquid", orders_by_side={"BUY": buys, "SELL": sells})
+    margins = _margins(
+        hyperliquid_sell_reference="lots",
+        autonomous_trading_hold_bias_symbols="HYPEUSDC",
+        hold_bias_seller_profit_adr_mult=0.5,
+        autonomous_trading_hold_bias_fall_adr_mult=1.0,
+    )
+    with patch.object(order_guard, "_MARGINS", margins), patch.object(
+        order_guard, "load_long_horizon_record", return_value={"adr_7d_pct": 10.0, "high_2d": 110.0}
+    ):
+        book = order_guard.open_lots(buys, sells, "SELL", order_guard.get_margin_cfg("hyperliquid"))
+        assert [(qty, px, owner) for qty, px, owner, _ in book] == [(1.0, 110.0, "manual")]
+        judge = lambda px, margin: order_guard.evaluate_math_profit_reference(
+            provider, "HYPEUSDC", "SELL", px, margin, qty=1.0
+        )
+        # The dynamic floor (0.5 x 10% ADR = 5%) refuses the sale under the remaining 110 lot...
+        refused = judge(106.0, 5.0)
+        assert (refused.allowed, refused.reason) == (False, "profit_guard")
+        assert order_guard.profit_reference_price("SELL", 106.0, refused) == pytest.approx(110.0)
+        # ...and the same book answers a venue-margin candidate: history does not follow the threshold.
+        refused_venue = judge(106.0, 1.15)
+        assert not refused_venue.allowed
+        assert order_guard.profit_reference_price("SELL", 106.0, refused_venue) == pytest.approx(110.0)
+        # The candidate's dynamic threshold still binds: 112 clears the venue margin but not the 5% floor.
+        assert not judge(112.0, 5.0).allowed
+        assert judge(116.0, 5.0).allowed  # 5.45% over the 110 lot

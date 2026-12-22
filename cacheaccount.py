@@ -4440,9 +4440,17 @@ class CacheBalanceManager(CacheAccountManagerBase):
         landed during a slow REST fetch), and a partial refresh (``verified_ts`` is ``None``) merges cleanly into
         existing ``items``. A full snapshot drops assets it omits (sold-out ghosts) only when its observation time
         is at least as new as their last cached observation; ``verified_ts`` never regresses.
+
+        Far-future distrust is judged against the arrival clock, not the snapshot's observation time: a REST
+        response delayed past a newer WS delta still carries its request time, and that delta is legitimate,
+        not corrupt. ``full_verified_ts`` keeps the last full verification's observation time (``verified_ts``
+        also advances on partial WS refreshes): an asset the last full verification did not see cannot be
+        resurrected by an observation older than it, so a WS delta delayed past the snapshot that sold the
+        asset out never reintroduces it.
         """
         target_path = str(cache_file)
         eff_now_s = resolve_now_ts(now_s)
+        wall_now_s = resolve_now_ts(None)
         eff_ver_ts = normalize_epoch_sec(verified_ts, default=None) if verified_ts is not None else None
         if eff_ver_ts is not None and eff_ver_ts > eff_now_s + 60.0:
             eff_ver_ts = eff_now_s
@@ -4453,7 +4461,9 @@ class CacheBalanceManager(CacheAccountManagerBase):
                 loaded = {}
             prev_items = loaded.get("items") if isinstance(loaded.get("items"), dict) else {}
             prev_ver_raw = normalize_epoch_sec(loaded.get("verified_ts"), default=0.0) or 0.0
-            prev_ver = prev_ver_raw if prev_ver_raw <= eff_now_s + 60.0 else 0.0
+            prev_ver = prev_ver_raw if prev_ver_raw <= wall_now_s + 60.0 else 0.0
+            prev_full_raw = normalize_epoch_sec(loaded.get("full_verified_ts"), default=0.0) or 0.0
+            prev_full = prev_full_raw if prev_full_raw <= wall_now_s + 60.0 else 0.0
             prev_bd = loaded.get("breakdown") if isinstance(loaded.get("breakdown"), dict) else {}
 
             items_out: dict[str, dict[str, Any]] = {}
@@ -4467,20 +4477,22 @@ class CacheBalanceManager(CacheAccountManagerBase):
                 if (norm := cls.normalize_balance_entry(raw_entry, default_ts=eff_now_s)) is not None:
                     seen_assets.add(ak_c)
                     new_a_ts = normalize_epoch_sec(norm.get("ts"), default=eff_now_s) or eff_now_s
-                    if new_a_ts > eff_now_s + 60.0:
+                    if new_a_ts > wall_now_s + 60.0:
                         new_a_ts = eff_now_s
                         norm["ts"] = round(eff_now_s, 3)
                     if ak_c in items_out:
                         prev_a_ts = normalize_epoch_sec(items_out[ak_c].get("ts"), default=0.0) or 0.0
-                        if prev_a_ts <= eff_now_s + 60.0 and prev_a_ts > new_a_ts + 1e-6:
+                        if prev_a_ts <= wall_now_s + 60.0 and prev_a_ts > new_a_ts + 1e-6:
                             continue
+                    elif prev_full > 0.0 and new_a_ts < prev_full - 1e-6:
+                        continue
                     items_out[ak_c] = norm
             if eff_ver_ts is not None:
                 for ak_c in list(items_out):
                     if ak_c in seen_assets:
                         continue
                     prev_a_ts = normalize_epoch_sec(items_out[ak_c].get("ts"), default=0.0) or 0.0
-                    if prev_a_ts <= eff_ver_ts + 1e-6 or prev_a_ts > eff_now_s + 60.0:
+                    if prev_a_ts <= eff_ver_ts + 1e-6 or prev_a_ts > wall_now_s + 60.0:
                         del items_out[ak_c]
 
             bd_out: dict[str, dict[str, float]] = {}
@@ -4511,6 +4523,10 @@ class CacheBalanceManager(CacheAccountManagerBase):
                 "verified_ts": next_ver_ts,
                 "items": items_out,
             }
+            if eff_ver_ts is not None:
+                out_obj["full_verified_ts"] = round(max(prev_full, eff_ver_ts), 3)
+            elif prev_full > 0.0:
+                out_obj["full_verified_ts"] = round(prev_full, 3)
             if bd_out:
                 out_obj["breakdown"] = bd_out
             save_json_state(target_path, out_obj, indent=indent, skip_if_unchanged=True)

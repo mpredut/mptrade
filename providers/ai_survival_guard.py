@@ -61,6 +61,7 @@ from .ai_circuit_breaker import (
 from .intent_state import (
     _extract_intent_id,
     _intent_executed_notional_usd,
+    _intent_in_venue_symbol_scope,
     _intent_venue_symbol_side_key,
     collect_canceled_order_ids,
     extract_intent_horizon_hours,
@@ -963,7 +964,10 @@ def evaluate_ai_stop_loss_scope(
             (
                 hit
                 for raw_id in (extract_order_id(fill, default=""), extract_client_order_id(fill, default=""))
-                if raw_id and isinstance(hit := intents_by_order_id.get(str(raw_id).lower()), dict)
+                if raw_id
+                and isinstance(hit := intents_by_order_id.get(str(raw_id).lower()), dict)
+                # A namesake id of another venue/symbol is not this lot's plan, even in an unscoped index.
+                and _intent_in_venue_symbol_scope(hit, venue, symbol)
             ),
             None,
         )

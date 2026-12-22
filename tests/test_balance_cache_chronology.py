@@ -136,7 +136,10 @@ def test_full_snapshot_keeps_absent_asset_observed_newer_than_snapshot(tmp_path)
 
 
 def test_full_snapshot_drops_absent_asset_with_corrupt_far_future_ts(tmp_path):
-    """Ghost cleanup distrusts far-future per-asset ts (no canonical writer can produce one): fail-closed drop."""
+    """Ghost cleanup distrusts far-future per-asset ts (no canonical writer can produce one): fail-closed drop.
+    Far-future is judged against the arrival clock, so the poison is dated past the real now."""
+    import time
+
     from cacheaccount import CacheBalanceManager
     from cachepaths import CACHE_BINANCE_BALANCE_FILENAME
     from state_io import atomic_write_json
@@ -153,7 +156,7 @@ def test_full_snapshot_drops_absent_asset_with_corrupt_far_future_ts(tmp_path):
     )
     # Inject a corrupt far-future observation the canonical writer would have clamped.
     doc = json.loads(bal_path.read_text(encoding="utf-8"))
-    doc["items"]["POISON"] = {"free": 999.0, "locked": 0.0, "ts": t0 + 9999.0}
+    doc["items"]["POISON"] = {"free": 999.0, "locked": 0.0, "ts": time.time() + 9999.0}
     atomic_write_json(str(bal_path), doc)
 
     out = CacheBalanceManager.replace_venue_balances_snapshot(
@@ -166,6 +169,79 @@ def test_full_snapshot_drops_absent_asset_with_corrupt_far_future_ts(tmp_path):
     assert "POISON" not in out["items"]
     assert out["items"]["BTC"]["free"] == pytest.approx(2.0)
     assert out["verified_ts"] == pytest.approx(t0 + 60.0)
+
+
+def test_delayed_rest_full_snapshot_keeps_newer_ws_balance_beyond_60s(tmp_path):
+    """A REST response delayed 61s past a newer WS delta must not replace it (22 Dec 2026 audit, P2).
+
+    The snapshot carries its request time; the newer per-asset observation is legitimate, not a corrupt
+    far-future stamp, so the distrust boundary is the arrival clock, not the snapshot's observation time.
+    """
+    from cacheaccount import CacheBalanceManager
+    from cachepaths import CACHE_BINANCE_BALANCE_FILENAME
+
+    t0 = 1_795_900_000.0
+    bal_path = tmp_path / "orders" / CACHE_BINANCE_BALANCE_FILENAME
+    bal_path.parent.mkdir(parents=True)
+    CacheBalanceManager.replace_venue_balances_snapshot(
+        str(bal_path),
+        {"USDC": (300.0, 0.0)},
+        venue="binance",
+        now_s=t0,
+        verified_ts=t0,
+    )
+    prod_mgr = CacheBalanceManager(60, None, str(bal_path), read_only=False, venue="binance")
+    # The WS delta lands 61s after the REST request started, while the fetch is still in flight.
+    assert prod_mgr.apply_ws_balance_updates({"USDC": {"free": 500.0, "locked": 0.0}}, event_ts=t0 + 61.0) is True
+    out = CacheBalanceManager.replace_venue_balances_snapshot(
+        str(bal_path),
+        {"USDC": (300.0, 0.0)},
+        venue="binance",
+        now_s=t0,
+        verified_ts=t0,
+    )
+    assert out["items"]["USDC"]["free"] == pytest.approx(500.0)
+    assert out["items"]["USDC"]["ts"] == pytest.approx(t0 + 61.0)
+    assert out["verified_ts"] == pytest.approx(t0 + 61.0)
+
+
+def test_older_ws_event_cannot_resurrect_asset_dropped_by_full_snapshot(tmp_path):
+    """A sold-out asset stays gone: a WS delta older than the full verification that dropped it must not
+    reintroduce it (22 Dec 2026 audit, P2). A newer observation still can (a buy after the snapshot)."""
+    from cacheaccount import CacheBalanceManager
+    from cachepaths import CACHE_BINANCE_BALANCE_FILENAME
+
+    t0 = 1_795_900_000.0
+    bal_path = tmp_path / "orders" / CACHE_BINANCE_BALANCE_FILENAME
+    bal_path.parent.mkdir(parents=True)
+    CacheBalanceManager.replace_venue_balances_snapshot(
+        str(bal_path),
+        {"USDC": (500.0, 0.0), "XRP": (3.0, 0.0)},
+        venue="binance",
+        now_s=t0 - 10.0,
+        verified_ts=t0 - 10.0,
+    )
+    # The full snapshot at t0 sells XRP out: the ghost is removed and its absence verified at t0.
+    out = CacheBalanceManager.replace_venue_balances_snapshot(
+        str(bal_path),
+        {"USDC": (800.0, 0.0)},
+        venue="binance",
+        now_s=t0,
+        verified_ts=t0,
+    )
+    assert "XRP" not in out["items"]
+    assert out["full_verified_ts"] == pytest.approx(t0)
+
+    prod_mgr = CacheBalanceManager(60, None, str(bal_path), read_only=False, venue="binance")
+    # A WS delta delayed past the snapshot (observed 1s before it) cannot resurrect the sold-out asset.
+    assert prod_mgr.apply_ws_balance_updates({"XRP": {"free": 3.0, "locked": 0.0}}, event_ts=t0 - 1.0) is True
+    out_late = CacheBalanceManager.read_venue_balances_snapshot(str(bal_path))[0]
+    assert "XRP" not in out_late
+    # A partial refresh does not advance the full-verification tombstone; a newer full snapshot does.
+    assert CacheBalanceManager.read_venue_balances_snapshot(str(bal_path))[1] == pytest.approx(t0)
+    assert prod_mgr.apply_ws_balance_updates({"XRP": {"free": 4.0, "locked": 0.0}}, event_ts=t0 + 1.0) is True
+    out_new = CacheBalanceManager.read_venue_balances_snapshot(str(bal_path))[0]
+    assert out_new["XRP"]["free"] == pytest.approx(4.0)
 
 
 def test_partial_refresh_older_per_asset_ts_still_skipped(tmp_path):

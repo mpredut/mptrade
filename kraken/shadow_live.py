@@ -256,12 +256,15 @@ def _merge_forward_history(pair: str, interval: int, anchor: int, fetched):
     return merged
 
 
-def _run_one(ohlc, params, interval, fee_pct, *, include_decision_trace=False, warmup_ohlc=()):
+def _run_one(ohlc, params, interval, fee_pct, *, include_decision_trace=False, warmup_ohlc=(),
+             timestamps=None, warmup_timestamps=None):
     with contextlib.redirect_stdout(io.StringIO()):
         m = rp.run_replay(
             ohlc, params, fee_pct=fee_pct, bar_minutes=interval,
             warmup_ohlc=warmup_ohlc,
             include_decision_trace=include_decision_trace,
+            timestamps=timestamps,
+            warmup_timestamps=warmup_timestamps,
         )
     return m
 
@@ -283,8 +286,13 @@ def _decision_distance(reference: list[dict], candidate: list[dict]) -> int:
     )
 
 
-def _eval_block(ohlc4, interval, fee_pct, *, include_decision_trace=False, warmup_ohlc=()):
-    """Run every variant over OHLC, returning None when fewer than two bars exist."""
+def _eval_block(ohlc4, interval, fee_pct, *, include_decision_trace=False, warmup_ohlc=(),
+                timestamps=None, warmup_timestamps=None):
+    """Run every variant over OHLC, returning None when fewer than two bars exist.
+
+    ``timestamps``/``warmup_timestamps`` keep the bars' real observation times: Kraken skips empty minutes,
+    so a uniform bar step would age TTLs and timeouts differently from the chronological replay.
+    """
     if len(ohlc4) < 2:
         return None
     variants = _variants(interval)
@@ -300,6 +308,9 @@ def _eval_block(ohlc4, interval, fee_pct, *, include_decision_trace=False, warmu
         run_kw = {"include_decision_trace": include_decision_trace}
         if warmup_list:
             run_kw["warmup_ohlc"] = warmup_list
+        if timestamps is not None:
+            run_kw["timestamps"] = timestamps
+            run_kw["warmup_timestamps"] = warmup_timestamps
         m = _run_one(ohlc4, params, interval, fee_pct, **run_kw)
         net_val = safe_float(m.get("net"), 0.0)
         tot_val = safe_float(m.get("total"), 0.0)
@@ -354,11 +365,13 @@ def snapshot(pair: str, interval: int, fee_pct: float, quiet: bool = False) -> d
         "anchor_ts": anchor,
         "last_close": bars[-1][4],
         "window": {"bars": len(full4), "buyhold_pct": _bh(full4),
-                   "configs": _eval_block(full4, interval, fee_pct)},
+                   "configs": _eval_block(full4, interval, fee_pct, timestamps=[b[0] for b in bars])},
         "forward": {"bars": len(fwd4), "buyhold_pct": _bh(fwd4),
                     "configs": _eval_block(
                         fwd4, interval, fee_pct, include_decision_trace=True,
                         warmup_ohlc=fwd_warmup,
+                        timestamps=[b[0] for b in fwd_bars],
+                        warmup_timestamps=[b[0] for b in merged_w],
                     )},
     }
     if not quiet:

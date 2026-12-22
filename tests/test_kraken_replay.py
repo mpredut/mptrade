@@ -568,3 +568,31 @@ class BaseV2GoldenTest(unittest.TestCase):
         self.assertEqual(res["fills"], 2)
         self.assertEqual(res["funding"]["refused_buys"], 0)
         self.assertGreaterEqual(res["funding"]["final_cash"], 0.0)
+
+
+def test_shadow_live_replay_keeps_the_bars_real_timestamps():
+    """shadow_live must hand the bars' observation times to the replay engine (22 Dec 2026 audit, P3):
+    Kraken skips empty minutes, so a uniform 5m step ages a 10m TTL differently from the real clock.
+    Bars at minutes 0, 20, 25, ...: with timestamps the entry expires on the first bar after the gap."""
+    from types import SimpleNamespace
+
+    from kraken import shadow_live as kr_sl
+
+    bars = [(100.0, 100.5, 99.9, 100.0)]
+    bars += [(p, p * 1.004, p * 0.9995, p) for p in (103.0, 106.0, 109.0, 111.0, 114.0, 117.0)]
+    ts = (0, 1200, 1500, 1800, 2100, 2400, 2700)
+    params = make_spot_test_params(order_ttl_min=10.0)
+
+    def _entries(**kw):
+        m = kr_sl._run_one(bars, params, 5, 0.26, include_decision_trace=True, **kw)
+        return [e["bar"] for e in m["decision_trace"] if e["kind"] == "ENTRY"]
+
+    assert _entries(timestamps=ts) == [0, 1, 4]  # real age: the 20m gap expires the entry at once
+    assert _entries() == [0, 3, 6]  # uniform step: three nominal 5m bars to pass the TTL
+
+    seen = []
+    with patch.object(kr_sl, "_variants", lambda interval: {"current": SimpleNamespace(allocated_budget=lambda: 1000.0)}), \
+         patch.object(kr_sl, "_run_one", lambda *a, **kw: seen.append(kw) or {"net": 0.0, "total": 0.0, "max_drawdown_pct": 0.0, "cycles": 0, "open_qty": 0.0}):
+        kr_sl._eval_block(bars[:2], 5, 0.26, timestamps=ts[:2], warmup_timestamps=(0,))
+    assert seen[-1]["timestamps"] == ts[:2]
+    assert seen[-1]["warmup_timestamps"] == (0,)

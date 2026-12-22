@@ -25,7 +25,7 @@ from providers.order_ohlc_utils import (
 )
 from providers.ssot_bridge import invoke_resolve_accepted_order
 from providers.strategy_executor import SubmissionRefused
-from order_executor import build_producer_place_kwargs, is_terminal_filter_refusal
+from order_executor import build_producer_place_kwargs, is_quantity_dust_refusal
 from order_lifecycle import (
     OrderPreemptionTransaction,
     has_preemptible_open_orders,
@@ -2778,12 +2778,15 @@ def evaluate_symbol(symbol, minutes_back=ASSET_REFERENCE_MINUTES_BACK_DEFAULT):
 
 
 def _complete_sell_tier_on_unplaceable_rest(symbol: str, threshold: float) -> bool:
-    """Complete a partly sold SELL tier whose rest the venue filters can never accept (it is dust)."""
+    """Complete a partly sold SELL tier whose rest is quantity dust the venue can never accept at any price.
+
+    A price-band or tick-grid refusal is not dust: the rest stays proposed and sells when the price moves.
+    """
     reason = _LAST_SUBMIT_OUTCOME.get("reason")
     state = _symbol_campaign(symbol, "sell")
     filled_by_tier = state.get("filled_qty_by_tier")
     filled = filled_by_tier.get(_tier_key(threshold)) if isinstance(filled_by_tier, dict) else None
-    if not is_terminal_filter_refusal(reason) or safe_nonneg_float(filled, default=0.0) <= 0.0:
+    if not is_quantity_dust_refusal(reason) or safe_nonneg_float(filled, default=0.0) <= 0.0:
         return False
     print(f"[{symbol}] SELL tier {threshold:g}% rest cannot be placed ({reason}); tier complete.")
     _complete_campaign_tier(symbol, "sell", state, threshold)

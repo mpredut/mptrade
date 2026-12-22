@@ -365,7 +365,7 @@ def load_long_horizon_record(symbol: str, path: Optional[str] = None) -> Optiona
     return rec if isinstance(rec, dict) else None
 
 
-def sell_margin_cfg(provider_name, symbol: str, price: float) -> float:
+def sell_margin_cfg(provider_name, symbol: str, price: float, *, long_horizon_rec=None) -> float:
     """The profit a SELL of ``symbol`` at ``price`` must clear over a lot, in percent.
 
     The venue margin, raised on a hold-bias symbol (``autonomous_trading_hold_bias_symbols``) to
@@ -373,13 +373,16 @@ def sell_margin_cfg(provider_name, symbol: str, price: float) -> float:
     included, waits for a share of the symbol's own movement, while a BUY keeps the venue margin. As for the
     by=AI floor (``evaluate_ai_hold_bias_sell_guard``) the raise is lifted in an explosive fall and an unknown
     range leaves the venue margin.
+
+    ``long_horizon_rec``, when given, is the symbol's already-loaded ``long_horizon_collect.json`` record
+    (``load_long_horizon_record``): a caller judging many lots of one symbol reads it once, not per lot.
     """
     margin = get_margin_cfg(provider_name)
     conf = _load_margins()
     held = with_adopted_symbols(split_csv(conf["autonomous_trading_hold_bias_symbols"]))
     if clean_symbol_key(symbol) not in held:
         return margin
-    rec = load_long_horizon_record(symbol) or {}
+    rec = (load_long_horizon_record(symbol) if long_horizon_rec is None else long_horizon_rec) or {}
     adr = safe_pos_float(rec.get("adr_7d_pct"), default=None)
     fall_mult = require_nonneg_float(conf["autonomous_trading_hold_bias_fall_adr_mult"], name="hold_bias_fall_adr_mult")
     if adr is None or is_hold_bias_explosive_fall(price, adr, rec.get("high_2d"), fall_mult):
@@ -1622,7 +1625,11 @@ def evaluate_math_profit_reference(
             if fills[0] is None or fills[1] is None:
                 raise ProviderError(f"window_reference({symbol}): failed to read order history")
             lots = open_lots(
-                fills[0], fills[1], side, prof_pct, held_base_qty(provider, symbol) if side == "SELL" else None,
+                # The book closes by the venue margin, the same convention as ``Instrument.open_lots`` and
+                # ``_resolve_window_ref_from_orders``: a candidate's dynamic threshold (hold-bias sellers' floor)
+                # judges the new order in ``lot_reference`` only, never which lots a historical fill closed.
+                fills[0], fills[1], side, get_margin_cfg(provider_name),
+                held_base_qty(provider, symbol) if side == "SELL" else None,
                 # Only an isolated owner counts its own fills (as ``_reference_fills`` has it for the other modes).
                 frozenset()
                 if resolve_caller_module(module) in _order_id_ctx.ISOLATED_FILL_OWNERS

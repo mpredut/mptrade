@@ -73,6 +73,26 @@ TERMINAL_FILTER_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
     "tick size check failed",
 )
 
+# Refusals that prove the QUANTITY alone can never pass venue/local filters (dust), at any price. A strict
+# subset of the terminal filter refusals: price-band, tick-grid and generic refusals resolve when the price
+# moves, so they never prove the rest of a partly sold tier is unplaceable (22 Dec 2026 audit, P2).
+QUANTITY_DUST_REFUSAL_REASONS: frozenset[str] = frozenset({
+    "below_min_notional",
+    "qty_zero_or_negative",
+})
+QUANTITY_DUST_REFUSAL_PREFIXES: tuple[str, ...] = (
+    "filter_lot_size",
+    "binance_filter_refused:quantity",
+)
+QUANTITY_DUST_REFUSAL_SUBSTRINGS: tuple[str, ...] = (
+    "order minimum not met",
+    "volume minimum not met",
+    "cost minimum not met",
+    "minimum value of",
+    "invalid size",
+    "lot_size",
+)
+
 DEFERRAL_REASONS: frozenset[str] = STALE_ACCOUNT_CACHE_REASONS | frozenset({
     "daily_limit",
     "trend_deferred",
@@ -214,6 +234,22 @@ def is_terminal_filter_refusal(reason: object) -> bool:
         low in TERMINAL_FILTER_REFUSAL_REASONS
         or low.startswith(TERMINAL_FILTER_REFUSAL_PREFIXES)
         or any(token in low for token in TERMINAL_FILTER_REFUSAL_SUBSTRINGS)
+    )
+
+
+def is_quantity_dust_refusal(reason: object) -> bool:
+    """Return whether the refused QUANTITY can never pass venue/local filters at any price (it is dust).
+
+    ``is_terminal_filter_refusal`` also counts price-band and tick-grid refusals ("invalid price",
+    "tick size check failed", PRICE_FILTER/PERCENT_PRICE texts): those resolve when the price moves and
+    must not complete a partly sold campaign tier whose rest is still placeable.
+    """
+    value = clean_scalar_str(str(reason) if isinstance(reason, BaseException) else reason) or ""
+    low = value.lower()
+    return (
+        low in QUANTITY_DUST_REFUSAL_REASONS
+        or low.startswith(QUANTITY_DUST_REFUSAL_PREFIXES)
+        or any(token in low for token in QUANTITY_DUST_REFUSAL_SUBSTRINGS)
     )
 
 

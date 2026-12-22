@@ -1593,3 +1593,36 @@ def test_pass1_audit_compound_status_case_insensitive_filter_and_default_post_on
     assert refused_audits
     assert refused_audits[-1].get("order_id") == "hl-rej-100"
     assert refused_audits[-1].get("venue_status") == "BADALOPXREJECTED"
+
+
+def test_quantity_dust_refusal_is_a_strict_subset_of_terminal_filter_refusals():
+    """Only a quantity refusal proves an order rest is dust at any price (22 Dec 2026 audit, P2):
+    price-band, tick-grid and generic refusals resolve when the price moves."""
+    from order_executor.policy import is_quantity_dust_refusal, is_terminal_filter_refusal
+
+    dust = (
+        "below_min_notional",
+        "qty_zero_or_negative",
+        "filter_lot_size_min:0.001<0.05",
+        "binance_filter_refused:quantity 0.5 violates [1, unbounded]",
+        "Binance_Filter_Refused:LOT_SIZE",
+        "place_order(HYPEUSDC) rejected: Order must have minimum value of 10 USDC.",
+        "Order minimum not met",
+        "invalid size",
+    )
+    not_dust = (
+        "binance_filter_refused:price 110.5 violates [0.01, 110]",
+        "invalid price",
+        "tick size check failed",
+        "filter_percent_price",
+        "invalid arguments",
+        "profit_guard",
+        "trend_deferred",
+        "",
+        None,
+    )
+    for reason in dust:
+        assert is_quantity_dust_refusal(reason) is True, reason
+        assert is_terminal_filter_refusal(reason) is True, reason
+    for reason in not_dust:
+        assert is_quantity_dust_refusal(reason) is False, reason

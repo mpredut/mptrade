@@ -1321,6 +1321,21 @@ class AssetGuardianTest(unittest.TestCase):
                         self.assertEqual(ag._complete_sell_tier_on_unplaceable_rest("TAOUSDC", tier), done)
                 self.assertEqual(_completed(), {9.0})
 
+            with self.subTest(msg="a price-band or tick refusal is not dust: the rest stays proposed"):
+                # 22 Dec 2026 audit, P2: a SELL rest refused at 110.5 over the 110 limit was marked complete
+                # and never proposed again at 109.5. Only a quantity refusal proves the rest is unplaceable.
+                ag._save_symbol_campaign("TAOUSDC", "sell", _campaign(guard_scaled_tiers=[9.0]))
+                for reason in (
+                    "binance_filter_refused:price 110.5 violates [0.01, 110]",
+                    "invalid price",
+                    "tick size check failed",
+                    "filter_percent_price",
+                    "invalid arguments",
+                ):
+                    with patch.dict(ag._LAST_SUBMIT_OUTCOME, {"state": "refused", "reason": reason}, clear=True):
+                        self.assertFalse(ag._complete_sell_tier_on_unplaceable_rest("TAOUSDC", 9.0))
+                self.assertEqual(_completed(), set())
+
             for scale, expected in ((0.5, [9.0]), (None, None)):
                 with self.subTest(msg="an accepted order marks its tier only when the guards cut it", scale=scale):
                     def _sell(*_a, _scale=scale, **_k):
