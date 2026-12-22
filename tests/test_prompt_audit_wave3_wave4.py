@@ -800,7 +800,7 @@ def test_sell_lots_of_a_hold_bias_symbol_show_what_the_hold_bias_lets_through():
         hype["price"], spcx["price"] = hype_px, spcx_px
         with patch("orchestratorTrade.autonomous_intent_gateway.get_margin_cfg", return_value=1.15), patch(
             "orchestratorTrade.autonomous_intent_gateway.sell_margin_cfg",
-            side_effect=lambda venue, symbol, price: sellers_floor.get(symbol, 1.15),
+            side_effect=lambda venue, symbol, price, long_horizon_rec=None: sellers_floor.get(symbol, 1.15),
         ), patch("orchestratorTrade.autonomous_intent_gateway.get_profit_guard_mode_cfg", return_value="lots"):
             gw.attach_sell_lots(summary)
         return hype["sell_lots"], spcx["sell_lots"]

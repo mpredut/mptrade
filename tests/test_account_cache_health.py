@@ -945,6 +945,8 @@ def test_inspect_prod_fleet_rejects_corrupt_negative_and_future_health_ts(monkey
 
 def test_pass22_balance_snapshot_heals_future_verified_and_asset_ts_crosscheck_coherence(tmp_path, monkeypatch):
     """Pass 22 pure invariant & cross-check: partial WS balance updates heal corrupt far-future verified_ts/asset ts and clear Rule 2 coherence violations."""
+    import time
+
     import cacheaccount as ca
     from verify_tools.account_cache_coherence import (
         AccountCacheCoherenceSnapshot,
@@ -952,7 +954,9 @@ def test_pass22_balance_snapshot_heals_future_verified_and_asset_ts_crosscheck_c
         evaluate_account_cache_coherence,
     )
 
-    t_now = 1_795_000_000.0
+    # Anchored to the real clock: the writer distrusts far-future stamps against the arrival clock, so a
+    # fixed past t_now would make the +7200s poison look like a legitimate past observation.
+    t_now = time.time()
     bal_path = tmp_path / "cache_balance_binance.json"
 
     # Seed disk balance snapshot poisoned with far-future verified_ts and far-future BTC asset ts
