@@ -13,12 +13,12 @@ SHELL=/bin/bash
 # Idle-gated UI daemon sync (12m = 2x auto_cryptotrade_executor SSOT cadence): surfaces mirrored topic turns into the Web UI daemon when idle
 5-53/12 * * * * cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_agy.sh ui-sync >> logs/manage_agy.log 2>&1
 
-# Weekly agy CLI auto-update (Sunday 04:15; daemon restart is deferred automatically while interactive chats are active)
-15 4 * * 0 cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_agy.sh cron-update >> logs/manage_agy.log 2>&1
+# agy CLI auto-update every two days (04:15; daemon restart is deferred automatically while interactive chats are active)
+15 4 */2 * * cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_agy.sh cron-update >> logs/manage_agy.log 2>&1
 
-# Weekly Qwen/Claude CLI auto-update (Sunday 04:30, after agy; qwen directory swap gated on idle
+# Qwen/Claude CLI auto-update every two days (04:30, after agy; qwen directory swap gated on idle
 # CLI processes + quiet sessions, daemon restarts deferred while conversations are active)
-30 4 * * 0 cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_cli_updates.sh cron-update >> logs/manage_cli_updates.log 2>&1
+30 4 */2 * * cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_cli_updates.sh cron-update >> logs/manage_cli_updates.log 2>&1
 # Hourly retry of deferred CLI updates/restarts (silent no-op when nothing is pending)
 45 * * * * cd $HOME/mptrade && nice -n 15 ./orchestratorOS/admin/manage_cli_updates.sh retry-pending >> logs/manage_cli_updates.log 2>&1
 

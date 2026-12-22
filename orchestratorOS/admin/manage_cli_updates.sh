@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# manage_cli_updates.sh - Weekly auto-update for Qwen Code & Claude Code CLIs (agy pattern).
+# manage_cli_updates.sh - Auto-update for Qwen Code & Claude Code CLIs (agy pattern).
 # Commands: cron-update | retry-pending | status
 #
 # Safety gates (trading LLM transports use these CLIs):
