@@ -854,9 +854,41 @@ def test_pass32_nav_future_quote_isolation_bnb_future_ts_and_quantity_fill_id_in
     assert pos_sum["avg_cost_px"] == pytest.approx(100.0)
 
 
+def test_unpriced_holding_bought_and_later_priced_is_neither_loss_nor_profit():
+    """17-22 Dec 2026: 3,023 USD of NVDAx without a price read as an 18% loss, its first price as a 21% profit."""
+    t0 = datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc).timestamp()
 
+    def _point(ts, usd, nvda_qty, nvda_px, btc_px):
+        caches = {
+            "kraken": {"venue": "kraken", "ts": ts, "verified_ts": ts, "items": {
+                "USD": {"free": usd, "locked": 0.0, "ts": ts}, "NVDAx": {"free": nvda_qty, "locked": 0.0, "ts": ts}}},
+            "binance": {"venue": "binance", "ts": ts, "verified_ts": ts, "items": {
+                "BTC": {"free": 0.2, "locked": 0.0, "ts": ts}}},
+        }
+        prices = {"BTCUSDC": [[int(ts * 1000), btc_px]]}
+        if nvda_px:
+            prices["NVDAxUSD"] = [[int(ts * 1000), nvda_px]]
+        return build_nav_history_point({}, venue_balance_caches=caches, live_prices=prices, now_ts=ts)
 
-
-
-
-
+    steps = [
+        (3327.0, 0.0, None, 50000.0),
+        (304.0, 23.175, None, 50000.0),  # bought: the cash is gone, the holding has no price
+        (304.0, 23.175, None, 49500.0),  # a real 1% fall of BTC still counts
+        (304.0, 23.175, 135.0, 49500.0),  # adopted: the first price arrives
+    ]
+    hist: list[dict] = []
+    for i, step in enumerate(steps):
+        point = _point(t0 + i * 600.0, *step)
+        live = evaluate_nav_drawdown_metrics(hist, current_point=point) if hist else None
+        hist, appended = append_nav_history_point(hist, point)
+        assert appended
+        if live is not None:  # the live point reads the same as the recorded one
+            assert live["daily_nav_return_pct"] == evaluate_nav_drawdown_metrics(hist)["daily_nav_return_pct"]
+    assert hist[-1]["nav_usd"] - hist[-2]["nav_usd"] > 3000.0
+    assert [p.get("repriced_venues") for p in hist] == [None, ["kraken"], None, ["kraken"]]
+    assert [p.get("unpriced_qty") is not None for p in hist] == [False, False, False, True]
+    fall = (304.0 + 9900.0) / (304.0 + 10000.0) * 100.0 - 100.0
+    for scope in ("all", "crypto"):
+        m = evaluate_nav_drawdown_metrics(hist, scope=scope)
+        assert m["daily_nav_return_pct"] == pytest.approx(fall, abs=0.01)
+        assert m["max_drawdown_7d_pct"] == pytest.approx(fall, abs=0.01)

@@ -643,6 +643,7 @@ def compute_venue_nav_breakdown(
     unregistered_positions_out: list[dict[str, Any]] = []
     for (v_name, base_k), grp_list in grouped_pos.items():
         free_val_u = 0.0
+        has_px = False
         locked_by_sym: dict[str, float] = {}
         for idx_g, gp in enumerate(grp_list):
             sym_raw_g = str(gp.get("symbol") or "").strip()
@@ -674,6 +675,9 @@ def compute_venue_nav_breakdown(
                         else:
                             pool = matched_cands
                         live_px = pool[0][1]
+            has_px = has_px or live_px is not None or any(
+                safe_pos_float(gp.get(px_k), None) is not None for px_k in ("price", "value_usd", "locked_base_usd")
+            )
             if live_px is not None and (
                 fb_live := safe_nonneg_float(gp.get("free_base"), None)
             ) is not None:
@@ -716,6 +720,7 @@ def compute_venue_nav_breakdown(
             unreg_entry: dict[str, Any] = {"venue": v_name, "symbol": sym_u0, "qty": round(qty_u, 8), "value_usd": round(val_u, 2)}
             if qty_u > 1e-12 and val_u > 0.0:
                 unreg_entry["px"] = round(val_u / qty_u, 8)
+            unreg_entry["priced"] = has_px
             unregistered_positions_out.append(unreg_entry)
 
     def _parse_cash_entry(c_key: str, c: object) -> tuple[str, str, float, float] | None:

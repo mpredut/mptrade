@@ -63,6 +63,22 @@ def _normalize_venues_map(raw: Any) -> dict[str, float]:
     return out
 
 
+def _normalize_unpriced_qty(raw: Any) -> Optional[dict[str, float]]:
+    """``{"<venue>:<symbol>": qty}`` of the holdings no price was known for; None when the point never recorded it."""
+    if not isinstance(raw, Mapping):
+        return None
+    return {str(k): q for k, v in sorted(raw.items()) if (q := safe_pos_float(v, default=None)) is not None}
+
+
+def _repriced_venues(prev: Mapping[str, Any], cur: Mapping[str, Any]) -> list[str]:
+    """Venues whose holdings without a price changed between two points: the cash paid for such a holding, or its
+    whole value once a price arrives, moves NAV without any profit or loss."""
+    prev_q, cur_q = _normalize_unpriced_qty(prev.get("unpriced_qty")), _normalize_unpriced_qty(cur.get("unpriced_qty"))
+    if prev_q is None or cur_q is None:
+        return []
+    return sorted({k.split(":", 1)[0] for k in prev_q.keys() | cur_q.keys() if prev_q.get(k) != cur_q.get(k)})
+
+
 _MAX_VALID_NAV_EPOCH_SEC: float = 4_102_444_800.0  # 2100-01-01T00:00:00Z
 _MAX_FUTURE_NAV_DRIFT_SEC: float = 3600.0
 
@@ -91,6 +107,10 @@ def _normalize_nav_point(raw: Any) -> Optional[dict[str, Any]]:
         pt["confirmed_cashflow_usd"] = round(conf_cf, 2)
     if _parse_bool_flag(raw.get("venue_set_changed"), False):
         pt["venue_set_changed"] = True
+    if (unpriced := _normalize_unpriced_qty(raw.get("unpriced_qty"))) is not None:
+        pt["unpriced_qty"] = unpriced
+    if isinstance(raw.get("repriced_venues"), list) and raw["repriced_venues"]:
+        pt["repriced_venues"] = [str(v) for v in raw["repriced_venues"]]
     return pt
 
 
@@ -156,6 +176,11 @@ def build_nav_history_point(
     }
     if venues := _normalize_venues_map(nav.get("venues_usd")):
         pt["venues_usd"] = venues
+    pt["unpriced_qty"] = {
+        f"{row['venue']}:{row['symbol']}": row["qty"]
+        for row in nav["unregistered_positions"]
+        if not row["priced"] and row["qty"] > 0.0
+    }
     return pt
 
 
@@ -197,6 +222,10 @@ def append_nav_history_point(
             norm_new["cashflow_delta_usd"] = round(delta_nav, 2)
         elif is_vs:
             norm_new["venue_set_changed"] = True
+        if repriced := _repriced_venues(last, norm_new):
+            norm_new["repriced_venues"] = repriced
+        # Only the next point is compared with it: the list stays on the newest point, not on 90 days of history.
+        last.pop("unpriced_qty", None)
 
     cleaned.append(norm_new)
     return cleaned, True
@@ -237,6 +266,11 @@ def _project_nav_point_to_scope(
     projected = dict(point)
     projected["nav_usd"] = scoped_nav
     projected["venues_usd"] = scoped_venues
+    projected["repriced_venues"] = [v for v in point.get("repriced_venues") or () if is_equity_venue(v) == want_eq]
+    if (unpriced := point.get("unpriced_qty")) is not None:
+        projected["unpriced_qty"] = {
+            k: q for k, q in unpriced.items() if is_equity_venue(k.split(":", 1)[0]) == want_eq
+        }
     was_superset = len(scoped_venues) < len(venues)
     if was_superset:
         projected.pop("venue_set_changed", None)
@@ -307,7 +341,7 @@ def evaluate_nav_drawdown_metrics(
             cur_v = set((pt.get("venues_usd") or {}).keys())
             is_vs_change = bool(prev_v and cur_v and prev_v != cur_v) or (
                 scope_norm == "all" and bool(pt.get("venue_set_changed"))
-            )
+            ) or bool(pt.get("repriced_venues") or _repriced_venues(prev, pt))
             conf_cf = safe_float(pt.get("confirmed_cashflow_usd"), default=None)
             has_conf_cf = (
                 conf_cf is not None
