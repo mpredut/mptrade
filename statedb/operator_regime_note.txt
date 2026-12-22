@@ -20,6 +20,6 @@ TTL: 5d
 [CRYPTO]
 Horizon: multi-day swing; actively deploy idle cash into constructive dips/setups.
 HYPEUSDC: hold multi-day through mild underwater pullbacks; exit at a loss only on a confirmed 4h/1d breakdown.
-ARB: vad ca are rezistenta undeva la 0.9 pe scadere. Incearca sa nu vinzi in pierdere
+ARB: vad ca are rezistenta undeva la 0.09 pe scadere. Incearca sa nu vinzi in pierdere
 BTC: BTC nu va mai scadea sub 42000$ deci pe dipuri mari poti cumpara
 
