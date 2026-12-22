@@ -1,4 +1,4 @@
-"""Buy-back email alert for SELL-only positions (Kraken EU tokenized xStocks): pure evaluator, gateway dedupe, email path."""
+"""BUY email alert for SELL-only positions (Kraken EU tokenized xStocks): pure evaluator, gateway dedupe, email path."""
 import os
 import time
 from types import SimpleNamespace
@@ -16,6 +16,9 @@ MARGIN_PCT = 1.15
 SELL_PX = 135.30
 SELL_TS_MS = 1796775240000
 FIRST_LINE_PX = SELL_PX * (1.0 - MARGIN_PCT / 100.0)  # 133.74405
+BUY_PX = 133.00
+BUY_TS_MS = SELL_TS_MS + 3_600_000
+ADR_PCT = 4.4  # Under a BUY the step is 0.75 x 4.4% = 3.3%: lines at 128.611, then 3.3% under the alerted price.
 
 
 def _position(price, **overrides):
@@ -60,19 +63,20 @@ def test_alert_is_due_one_profit_margin_under_the_last_sale():
         "venue": "kraken",
         "symbol": "SPCXxUSD",
         "price": 133.74,
-        "sell_px": SELL_PX,
-        "sell_ts_ms": SELL_TS_MS,
+        "ref_side": "SELL",
+        "ref_px": SELL_PX,
+        "ref_ts_ms": SELL_TS_MS,
         "drop_pct": 1.15,
         "next_alert_px": pytest.approx(133.74 * (1.0 - MARGIN_PCT / 100.0)),
     }
 
 
-def test_alert_needs_a_sell_only_position_whose_last_fill_is_a_sale():
+def test_alert_needs_a_sell_only_position_with_a_known_last_fill():
     # A pair the venue API can BUY is the bots' and the AI's to buy back, at any depth under its sale.
     crypto = _position(40000.0, venue="binance", symbol="BTCUSDC", last_sell_px=47000.0)
     assert evaluate_manual_buy_alert(crypto, margin_pct=MARGIN_PCT) is None
     assert evaluate_manual_buy_alert(_position(120.0, venue="binance"), margin_pct=MARGIN_PCT) is None
-    # A BUY after the sale (the owner bought back by hand) ends the alert.
+    # After a BUY the sale is no reference any more, and a purchase without a known price is none either.
     assert evaluate_manual_buy_alert(_position(120.0, last_action_side="BUY"), margin_pct=MARGIN_PCT) is None
     for missing in ({"last_sell_px": None}, {"price": None}, {"last_action_side": None}):
         assert evaluate_manual_buy_alert({**_position(120.0), **missing}, margin_pct=MARGIN_PCT) is None
@@ -94,7 +98,25 @@ def test_alert_repeats_a_further_margin_lower_and_restarts_on_a_newer_sale():
     # A newer sale is a new reference: its first line counts again, whatever was alerted for the old one.
     newer_sale = _position(127.00, last_sell_px=128.50, last_sell_ts_ms=SELL_TS_MS + 3_600_000)
     again = evaluate_manual_buy_alert(newer_sale, margin_pct=MARGIN_PCT, prior_alert={**prior, "alert_px": 120.0})
-    assert again is not None and again["sell_px"] == 128.50 and again["drop_pct"] == 1.17
+    assert again is not None and again["ref_px"] == 128.50 and again["drop_pct"] == 1.17
+
+
+def test_a_held_position_is_judged_from_its_last_buy():
+    held = {"last_action_side": "BUY", "last_buy_px": BUY_PX, "last_buy_ts_ms": BUY_TS_MS}
+    assert evaluate_manual_buy_alert(_position(128.62, **held), margin_pct=3.3) is None
+    alert = evaluate_manual_buy_alert(_position(128.60, **held), margin_pct=3.3)
+    assert alert is not None
+    assert (alert["ref_side"], alert["ref_px"], alert["ref_ts_ms"], alert["drop_pct"]) == ("BUY", BUY_PX, BUY_TS_MS, 3.31)
+
+    prior = {"buy_ts_ms": BUY_TS_MS, "buy_px": BUY_PX, "alert_px": 128.60}
+    assert evaluate_manual_buy_alert(_position(124.40, **held), margin_pct=3.3, prior_alert=prior) is None
+    assert evaluate_manual_buy_alert(_position(124.35, **held), margin_pct=3.3, prior_alert=prior) is not None
+    # The alert kept for the sale before the purchase does not count for it, even at the same price and time.
+    sale = {"sell_ts_ms": BUY_TS_MS, "sell_px": BUY_PX, "alert_px": 120.0}
+    assert evaluate_manual_buy_alert(_position(128.60, **held), margin_pct=3.3, prior_alert=sale) is not None
+
+    assert is_manual_buy_alert_rearmed(_position(133.01, **held), prior) is True
+    assert is_manual_buy_alert_rearmed(_position(133.00, **held), prior) is False
 
 
 def test_price_back_over_the_sale_rearms_the_alert():
@@ -185,9 +207,57 @@ def test_gateway_starts_over_after_the_price_climbed_back_over_the_sale(gateway)
         assert notify.call_count == 3
 
 
-def test_gateway_stays_silent_after_a_manual_buy_back_or_with_notifications_off(gateway):
+def _held_summary(price):
+    summary = _summary(price, last_action_side="BUY", last_buy_px=BUY_PX, last_buy_ts_ms=BUY_TS_MS)
+    summary["recent_orders"]["SPCXxUSD"]["last_buy"] = {
+        "price": BUY_PX, "qty": 6.0, "ts_ms": BUY_TS_MS, "actor": "MANUAL",
+    }
+    return summary
+
+
+def test_gateway_follows_a_manual_buy_back_with_the_wider_step_of_a_held_position(gateway):
+    """Sold at 135.30, bought back at 133.00: the next emails count from the purchase, by the daily range."""
+    assert "SPCXXUSD" in gateway.hold_bias_symbols and gateway.hold_bias_profit_adr_mult == 0.75
+    gateway._load_long_horizon_record = lambda symbol: {"adr_7d_pct": ADR_PCT}
     with patch("orchestratorTrade.autonomous_intent_gateway._ntfyapi.notify") as notify:
-        assert gateway.dispatch_manual_buy_alerts(_summary(130.0, last_action_side="BUY")) == []
+        assert len(gateway.dispatch_manual_buy_alerts(_summary(133.60), now_ts=1796780000.0)) == 1
+
+        # 131.00 is a venue margin under the purchase, 128.62 almost its step: an ordinary day, no email.
+        assert gateway.dispatch_manual_buy_alerts(_held_summary(131.00)) == []
+        assert gateway.dispatch_manual_buy_alerts(_held_summary(128.62)) == []
+
+        # No size in the title: how much to add is the owner's call.
+        assert gateway.dispatch_manual_buy_alerts(_held_summary(128.60), now_ts=1796790000.0) == [
+            "MANUAL BUY SPCX@128.60 [kraken:auto_cryptotrade_executor]"
+        ]
+        sent = notify.call_args.kwargs
+        assert sent["email"] is True and "3.31% under the last BUY at 133" in sent["body"]
+        assert "(MANUAL, " in sent["body"] and "qty" not in sent["body"]
+        assert "next alert at 124.36" in sent["body"]
+        assert _category_for_title_and_source(sent["title"], "llm_trader") == "TRADES"
+
+        assert gateway.dispatch_manual_buy_alerts(_held_summary(125.00)) == []
+        assert len(gateway.dispatch_manual_buy_alerts(_held_summary(124.30), now_ts=1796795000.0)) == 1
+        assert notify.call_count == 3
+
+    state = ManualBuyAlertStateStore.load_state_file(_state_path(gateway), fail_closed=False)
+    assert state == {
+        "kraken:SPCXxUSD": {"buy_ts_ms": BUY_TS_MS, "buy_px": BUY_PX, "alert_px": 124.30, "alert_ts": 1796795000.0}
+    }
+
+
+def test_step_under_a_buy_is_the_hold_bias_floor_and_never_less_than_the_venue_margin(gateway):
+    for rec, expected in (({"adr_7d_pct": ADR_PCT}, 3.3), ({"adr_7d_pct": 1.0}, MARGIN_PCT), ({}, MARGIN_PCT), (None, MARGIN_PCT)):
+        gateway._load_long_horizon_record = lambda symbol, rec=rec: rec
+        assert gateway._manual_buy_step_pct("kraken", "SPCXxUSD", "BUY") == pytest.approx(expected)
+        assert gateway._manual_buy_step_pct("kraken", "SPCXxUSD", "SELL") == MARGIN_PCT
+    gateway._load_long_horizon_record = lambda symbol: {"adr_7d_pct": 10.0}
+    assert gateway._manual_buy_step_pct("kraken", "TAOUSD", "BUY") == MARGIN_PCT  # not a hold-bias symbol
+
+
+def test_gateway_stays_silent_over_the_step_or_with_notifications_off(gateway):
+    with patch("orchestratorTrade.autonomous_intent_gateway._ntfyapi.notify") as notify:
+        assert gateway.dispatch_manual_buy_alerts(_held_summary(132.00)) == []
         assert gateway.dispatch_manual_buy_alerts(None) == []
         assert gateway.dispatch_manual_buy_alerts({"tradable_positions": None}) == []
         gateway.notify_enabled = False

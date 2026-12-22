@@ -1,4 +1,4 @@
-"""1:1 SSOT store owner for ``manual_buy_alert_state.json`` (last buy-back alert sent per SELL-only position)."""
+"""1:1 SSOT store owner for ``manual_buy_alert_state.json`` (last BUY alert sent per SELL-only position)."""
 from __future__ import annotations
 
 from cachepaths import MANUAL_BUY_ALERT_STATE_FILENAME

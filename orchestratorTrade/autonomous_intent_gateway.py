@@ -1408,13 +1408,28 @@ class AutonomousIntentGateway:
             logger.debug("Failed notifying via notify_engine: %s", e)
             return False
 
-    def dispatch_manual_buy_alerts(self, portfolio_summary: Any, *, now_ts: Optional[float] = None) -> List[str]:
-        """Email the owner every buy-back alert the SELL-only positions of a portfolio snapshot owe; returns the titles.
+    def _manual_buy_step_pct(self, venue: str, symbol: str, last_side: Any) -> float:
+        """How far under the last fill of a SELL-only position its BUY alert is due, in percent.
 
-        ``evaluate_manual_buy_alert`` decides per position from the snapshot alone (no venue call). The last
-        alert of each position is kept in ``manual_buy_alert_state.json``: the next cycles stay silent until the
-        price falls a further venue profit margin, a newer sale replaces the reference, or the price climbs back
-        over the sale (the kept alert is dropped and the next fall starts over).
+        Under a SELL the venue profit margin: the line the BUY profit gate draws under a sale for every bot.
+        Under a BUY a hold-bias symbol waits for the floor of a by=AI sale over the cost
+        (``hold_bias_profit_adr_mult`` x its mean daily range) when that is more, so an ordinary day under the
+        purchase is no alert. As for the sellers' margin, an unknown range leaves the venue margin.
+        """
+        margin = get_margin_cfg(venue)
+        if normalize_side(last_side) != "BUY" or clean_symbol_key(symbol) not in self.hold_bias_symbols:
+            return margin
+        adr = safe_pos_float((self._load_long_horizon_record(symbol) or {}).get("adr_7d_pct"), default=None)
+        return margin if adr is None else max(margin, self.hold_bias_profit_adr_mult * adr)
+
+    def dispatch_manual_buy_alerts(self, portfolio_summary: Any, *, now_ts: Optional[float] = None) -> List[str]:
+        """Email the owner every BUY alert the SELL-only positions of a portfolio snapshot owe; returns the titles.
+
+        ``evaluate_manual_buy_alert`` decides per position from the snapshot and the step of its last fill
+        (``_manual_buy_step_pct``), with no venue call. The last alert of each position is kept in
+        ``manual_buy_alert_state.json``: the next cycles stay silent until the price falls a further step, a
+        newer fill replaces the reference, or the price climbs back over the fill (the kept alert is dropped and
+        the next fall starts over).
         """
         summary = portfolio_summary if isinstance(portfolio_summary, Mapping) else {}
         if not self.notify_enabled:
@@ -1424,8 +1439,9 @@ class AutonomousIntentGateway:
         for pos in summary.get("tradable_positions") or ():
             venue = normalize_venue_name(clean_scalar_str(pos.get("venue")) or "") if isinstance(pos, Mapping) else ""
             if venue and (symbol := clean_scalar_str(pos.get("symbol"))):
-                rows[f"{venue}:{symbol}"] = (venue, pos, get_margin_cfg(venue))
-        # The state is opened only when it can matter: a position under the first line of its sale, or alerts kept.
+                step_pct = self._manual_buy_step_pct(venue, symbol, pos.get("last_action_side"))
+                rows[f"{venue}:{symbol}"] = (venue, pos, step_pct)
+        # The state is opened only when it can matter: a position under the first line of its fill, or alerts kept.
         if not any(
             evaluate_manual_buy_alert(pos, margin_pct=margin_pct) is not None for _, pos, margin_pct in rows.values()
         ) and not ManualBuyAlertStateStore.has_disk_file(ManualBuyAlertStateStore.resolve_path(self.cache_dir)):
@@ -1440,27 +1456,29 @@ class AutonomousIntentGateway:
                 alert = evaluate_manual_buy_alert(pos, margin_pct=margin_pct, prior_alert=alerts.get(key))
                 if alert is None:
                     continue
+                side_key = alert["ref_side"].lower()
                 fills = recent_orders.get(key) or recent_orders.get(symbol)
-                last_sell = fills.get("last_sell") if isinstance(fills, Mapping) else None
-                last_sell = last_sell if isinstance(last_sell, Mapping) else {}
-                sold_at = (
-                    _ntfyapi.AlertNotifier.format_human_readable_time(alert["sell_ts_ms"] / 1000.0, fmt="%m-%d %H:%M")
-                    if alert["sell_ts_ms"]
+                last_fill = fills.get(f"last_{side_key}") if isinstance(fills, Mapping) else None
+                last_fill = last_fill if isinstance(last_fill, Mapping) else {}
+                filled_at = (
+                    _ntfyapi.AlertNotifier.format_human_readable_time(alert["ref_ts_ms"] / 1000.0, fmt="%m-%d %H:%M")
+                    if alert["ref_ts_ms"]
                     else None
                 )
-                sale_tag = ", ".join(tag for tag in (clean_scalar_str(last_sell.get("actor")), sold_at) if tag)
+                fill_tag = ", ".join(tag for tag in (clean_scalar_str(last_fill.get("actor")), filled_at) if tag)
                 title, body = _ntfyapi.format_trade_notification(
                     "MANUAL",
                     "BUY",
                     symbol,
                     alert["price"],
-                    safe_pos_float(last_sell.get("qty"), default=0.0),
+                    # The quantity to buy back is the one sold; how much to add to a position is the owner's call.
+                    safe_pos_float(last_fill.get("qty"), default=0.0) if side_key == "sell" else 0.0,
                     None,
                     venue=venue,
                     owner="ai_executor",
                     detail=[
-                        f"{alert['drop_pct']:.2f}% under the last SELL at "
-                        f"{format_notify_price(alert['sell_px'], comma=False)}" + (f" ({sale_tag})" if sale_tag else ""),
+                        f"{alert['drop_pct']:.2f}% under the last {alert['ref_side']} at "
+                        f"{format_notify_price(alert['ref_px'], comma=False)}" + (f" ({fill_tag})" if fill_tag else ""),
                         f"the {venue} API cannot BUY this pair: buy it by hand in the app",
                         f"free {clean_scalar_str(pos.get('quote')) or 'quote'}: "
                         f"{safe_nonneg_float(pos.get('free_quote'), default=0.0):.2f}",
@@ -1470,8 +1488,8 @@ class AutonomousIntentGateway:
                 _ntfyapi.notify(title=title, body=body, source="llm_trader", symbol=symbol, email=True)
                 logger.info("[LLM TRADER] Manual BUY alert sent: %s | %s", title, body)
                 alerts[key] = {
-                    "sell_ts_ms": alert["sell_ts_ms"],
-                    "sell_px": alert["sell_px"],
+                    f"{side_key}_ts_ms": alert["ref_ts_ms"],
+                    f"{side_key}_px": alert["ref_px"],
                     "alert_px": alert["price"],
                     "alert_ts": round(resolve_now_ts(now_ts), 3),
                 }

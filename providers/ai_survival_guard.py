@@ -1392,8 +1392,8 @@ def evaluate_ai_tokenized_equity_sell_guard(
     return True, "", metrics
 
 
-def _manual_buy_reference(position: Any) -> Optional[tuple[str, str, float, float, int]]:
-    """``(venue, symbol, price, last sale price, last sale ts_ms)`` of a SELL-only position whose last fill is a SELL."""
+def _manual_buy_reference(position: Any) -> Optional[tuple[str, str, float, str, float, int]]:
+    """``(venue, symbol, price, side, fill price, fill ts_ms)`` of a SELL-only position and its last fill."""
     if not isinstance(position, Mapping):
         return None
     ven = normalize_venue_name(clean_scalar_str(position.get("venue")) or "")
@@ -1405,11 +1405,14 @@ def _manual_buy_reference(position: Any) -> Optional[tuple[str, str, float, floa
         and resolve_symbol_identity(sym, venue=ven).is_tokenized_equity
     ):
         return None
-    px = safe_pos_float(position.get("price"), default=None)
-    sell_px = safe_pos_float(position.get("last_sell_px"), default=None)
-    if normalize_side(position.get("last_action_side")) != "SELL" or px is None or sell_px is None:
+    side = normalize_side(position.get("last_action_side"))
+    if side not in ("BUY", "SELL"):
         return None
-    return ven, sym, px, sell_px, safe_nonneg_int(position.get("last_sell_ts_ms"), default=0)
+    px = safe_pos_float(position.get("price"), default=None)
+    ref_px = safe_pos_float(position.get(f"last_{side.lower()}_px"), default=None)
+    if px is None or ref_px is None:
+        return None
+    return ven, sym, px, side, ref_px, safe_nonneg_int(position.get(f"last_{side.lower()}_ts_ms"), default=0)
 
 
 def evaluate_manual_buy_alert(
@@ -1418,45 +1421,47 @@ def evaluate_manual_buy_alert(
     margin_pct: float,
     prior_alert: Optional[Mapping[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
-    """The buy-back alert a SELL-only position owes its owner now, or None.
+    """The BUY alert a SELL-only position owes its owner now, or None.
 
     The venue API cannot BUY a tokenized equity (Kraken EU xStocks answer ``EGeneral:Permission denied``), so
-    buying back after a SELL is the owner's to do by hand. The alert is due while the last fill of the
-    position is a SELL and the price is at least ``margin_pct`` under it: the line the BUY profit gate draws
-    under a sale for every bot. It is due once per sale, then again each time the price is a further
-    ``margin_pct`` under the last alerted price (``prior_alert``); a BUY after the sale ends it.
+    every purchase is the owner's to do by hand. The alert is due while the price is at least ``margin_pct``
+    under the last fill of the position: a SELL to buy back, or a BUY to add to. It is due once per fill, then
+    again each time the price is a further ``margin_pct`` under the last alerted price (``prior_alert``); a
+    newer fill replaces the reference. The caller sets ``margin_pct`` for the side of that fill.
     """
     ref = _manual_buy_reference(position)
     margin = safe_pos_float(margin_pct, default=None)
     if ref is None or margin is None:
         return None
-    ven, sym, px, sell_px, sell_ts_ms = ref
+    ven, sym, px, side, ref_px, ref_ts_ms = ref
     prior = prior_alert if isinstance(prior_alert, Mapping) else {}
-    same_sale = (
-        safe_nonneg_int(prior.get("sell_ts_ms"), default=0) == sell_ts_ms
-        and safe_pos_float(prior.get("sell_px"), default=None) == sell_px
+    same_fill = (
+        safe_nonneg_int(prior.get(f"{side.lower()}_ts_ms"), default=0) == ref_ts_ms
+        and safe_pos_float(prior.get(f"{side.lower()}_px"), default=None) == ref_px
     )
-    alerted_px = safe_pos_float(prior.get("alert_px"), default=None) if same_sale else None
+    alerted_px = safe_pos_float(prior.get("alert_px"), default=None) if same_fill else None
     step = 1.0 - margin / 100.0
-    line_px = (sell_px if alerted_px is None else alerted_px) * step
+    line_px = (ref_px if alerted_px is None else alerted_px) * step
     if px > line_px:
         return None
     return {
         "venue": ven,
         "symbol": sym,
         "price": px,
-        "sell_px": sell_px,
-        "sell_ts_ms": sell_ts_ms,
-        "drop_pct": round((sell_px - px) / sell_px * 100.0, 2),
+        "ref_side": side,
+        "ref_px": ref_px,
+        "ref_ts_ms": ref_ts_ms,
+        "drop_pct": round((ref_px - px) / ref_px * 100.0, 2),
         "next_alert_px": px * step,
     }
 
 
 def is_manual_buy_alert_rearmed(position: Any, prior_alert: Any) -> bool:
-    """True once the price is back over the sale a kept alert was sent for: the next fall starts at the first line again."""
+    """True once the price is back over the fill a kept alert was sent for: the next fall starts at the first line again."""
     ref = _manual_buy_reference(position)
-    alerted_sale_px = safe_pos_float(prior_alert.get("sell_px"), default=None) if isinstance(prior_alert, Mapping) else None
-    return ref is not None and alerted_sale_px is not None and ref[2] > alerted_sale_px
+    prior = prior_alert if isinstance(prior_alert, Mapping) else {}
+    alerted_fill_px = first_pos_float(prior.get("sell_px"), prior.get("buy_px"))
+    return ref is not None and alerted_fill_px is not None and ref[2] > alerted_fill_px
 
 
 def _iter_symbol_filled_ai_intents(

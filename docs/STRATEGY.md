@@ -93,4 +93,8 @@ without a known cost (paid in EUR, transferred in, bought earlier) are never sol
 sells them. The hold-bias floor of an xStock is firm (`autonomous_trading_hold_bias_firm_symbols`): the AI sells it
 at the raised gain or not at all, also in an explosive fall. A sold xStock stays registered; a section of its own
 with `enabled = no` retires it. `kraken/kraken_xstock_watch.py` only watches IPO allocations and is stopped.
+When to buy reaches the owner as a `MANUAL BUY <symbol>` email (`AutonomousIntentGateway.dispatch_manual_buy_alerts`,
+every executor cycle): the price is one step under the last fill, then again one step lower each time. The step is the
+venue profit margin under a SELL and 0.75 x ADR7 (the hold-bias floor) under a BUY. It is a price rule against the
+owner's own last fill, not a forecast: a price that stays over the last sale sends nothing.
 See also [ARCHITECTURE.md](ARCHITECTURE.md).
