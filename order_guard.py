@@ -97,6 +97,7 @@ from market_regime import MarketRegimeService, MarketRegimeDecision, MarketRegim
 import providers.market_api as _market_api_mod
 import providers.order_id_context as _order_id_ctx
 from providers.ai_survival_guard import is_hold_bias_explosive_fall
+from providers.intent_state_store import load_ai_order_ids
 from providers.ohlc_utils import ProviderError
 from providers.order_ohlc_utils import extract_remaining_qty
 from providers.strategy_executor import SubmissionRefused
@@ -717,6 +718,32 @@ def open_lots(
         excess -= drop
     lots = sorted((lot for lot in lots if lot[0] > 1e-12), key=lambda lot: lot[1], reverse=side == "BUY")
     return [lot[:4] for lot in lots]
+
+
+def lot_book(
+    provider, symbol: str, order_type: str,
+    isolated_owners=_order_id_ctx.ISOLATED_FILL_OWNERS, closings: Optional[list] = None,
+) -> list:
+    """The lots of ``symbol`` still open for an order of ``order_type`` (``open_lots``) on the venue's fills of the
+    profit window: the one book the profit gate, the exposure cap, the AI gateway and the lot audit judge by.
+
+    A fill the durable intents name is the AI executor's also where the venue hides the client id. The book
+    closes by the venue margin: a candidate's own threshold (``sell_margin_cfg``) judges the new order in
+    ``lot_reference`` only, never which lots a past fill closed. A read error propagates.
+    """
+    side = require_buy_sell_side(order_type, name="order_type")
+    venue = normalize_venue_name(provider, default="")
+    window_s = get_window_cfg(venue, symbol, side, reference_mode="lots")
+    ai_ids = load_ai_order_ids(venue, symbol)
+    fills = [
+        [
+            {**row, "owner": _order_id_ctx.AI_OWNER} if _order_id_ctx.resolve_order_actor(row, ai_ids) == "AI" else row
+            for row in provider.get_trade_orders(fill_side, symbol, window_s)
+        ]
+        for fill_side in (opposite_side(side), side)
+    ]
+    held = held_base_qty(provider, symbol) if side == "SELL" else None
+    return open_lots(*fills, side, get_margin_cfg(venue), held, isolated_owners, closings)
 
 
 def lot_reference(lots, order_type: str, price: float, margin_pct: float, order_qty=None):
@@ -1620,22 +1647,10 @@ def evaluate_math_profit_reference(
         return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
 
     if mode == "lots" and hasattr(provider, "get_orders"):
-        window_s = get_window_cfg(provider_name, symbol, side, module=module, reference_mode=mode)
+        isolated = _order_id_ctx.ISOLATED_FILL_OWNERS
         try:
-            fills = [provider.get_orders(symbol, fill_side, window_s) for fill_side in (opp_side, side)]
-            if fills[0] is None or fills[1] is None:
-                raise ProviderError(f"window_reference({symbol}): failed to read order history")
-            lots = open_lots(
-                # The book closes by the venue margin, the same convention as ``Instrument.open_lots`` and
-                # ``_resolve_window_ref_from_orders``: a candidate's dynamic threshold (hold-bias sellers' floor)
-                # judges the new order in ``lot_reference`` only, never which lots a historical fill closed.
-                fills[0], fills[1], side, get_margin_cfg(provider_name),
-                held_base_qty(provider, symbol) if side == "SELL" else None,
-                # Only an isolated owner counts its own fills (as ``_reference_fills`` has it for the other modes).
-                frozenset()
-                if resolve_caller_module(module) in _order_id_ctx.ISOLATED_FILL_OWNERS
-                else _order_id_ctx.ISOLATED_FILL_OWNERS,
-            )
+            # Only an isolated owner counts its own fills (as ``_reference_fills`` has it for the other modes).
+            lots = lot_book(provider, symbol, side, frozenset() if resolve_caller_module(module) in isolated else isolated)
         except Exception as exc:
             print(f"[GUARD] {side} {symbol} (mode=lots): order history unavailable ({exc}) -> BLOCKED")
             return ProfitRefVerdict(False, reason="history_unavailable")

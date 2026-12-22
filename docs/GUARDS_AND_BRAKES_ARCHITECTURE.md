@@ -60,7 +60,7 @@ To ensure absolute transparency between microsecond execution and qualitative re
 * **LLM:** 🚫 **NO LLM** — Deterministic math, $0\text{ ms}$.
 * **Guards & Triggers:**
   1. `GO1` (`daily_limit_guard`): Rolling 24h trade count limit per symbol.
-  2. `G_PROF` (`order_guard.profit_guard`): Mathematical profit reference floor against historical buys (for SELL) and the sales not yet bought back (for BUY). Which fills are still open is one account for every mode and both sides, the lot book (`open_lots`; `active_cycle_window_ref` reads it since 14 Dec 2026, when the BUY side stopped closing the most recent sale whatever its price); a window whose sales are all bought back counts every one of them again. In `dynamic` mode an order of a known quantity is paired with the open lots it would close, the dearest sales first for a `BUY`, and answers to the last one it reaches (`_aggregate_reference_prices`); with no quantity it answers to the strict extreme. In `lots` mode a `SELL` answers to the open buys it would close and is cut to those it is in profit against (`open_lots`, `lot_reference`; see "Who sells at a loss" below). The fills of isolated owners (`ISOLATED_FILL_OWNERS` in `providers/order_id_context.py`: `rtrade`) are no reference for the other callers, here and in the AI's per-symbol risk budget, lot book and flip cooldown (`is_isolated_owner_row`); such an owner still counts every fill in its own reference.
+  2. `G_PROF` (`order_guard.profit_guard`): Mathematical profit reference floor against historical buys (for SELL) and the sales not yet bought back (for BUY). Which fills are still open is one account for every mode and both sides, the lot book (`open_lots`; `active_cycle_window_ref` reads it since 14 Dec 2026, when the BUY side stopped closing the most recent sale whatever its price); a window whose sales are all bought back counts every one of them again. In `dynamic` mode an order of a known quantity is paired with the open lots it would close, the dearest sales first for a `BUY`, and answers to the last one it reaches (`_aggregate_reference_prices`); with no quantity it answers to the strict extreme. In `lots` mode a `SELL` answers to the open buys it would close and is cut to those it is in profit against (`lot_book`, `lot_reference`; see "Who sells at a loss" below). The fills of isolated owners (`ISOLATED_FILL_OWNERS` in `providers/order_id_context.py`: `rtrade`) are no reference for the other callers, here and in the AI's per-symbol risk budget, lot book and flip cooldown (`is_isolated_owner_row`); such an owner still counts every fill in its own reference.
   3. `G_QLIMIT1` (`check_qlimit1_weight_limit`): 24h Gaussian persistence curve ($w(t) = \exp(-\frac{(t-\mu)^2}{2\sigma^2})$ over $0 \dots 1.4 \times T$) scaling allowed daily order volume. BUYs of self-capped bots (`QUANTITY_POLICY_EXEMPT_BUY_BOTS` in `providers/order_id_context.py`: `assetguardian` tiers, `vexecutor` deep bids, the one `rtrade` lot) may skip it; every other BUY keeps it.
      - Per-symbol exposure cap (`order_guard.symbol_cap_qty`, applied in `Instrument._apply_symbol_cap` right after the quantity decision; owner decision of 15 Dec 2026): a bot `BUY` is cut so that the cost of the symbol's open lots (the SELL lot book) plus the order stays within `symbol_cap_nav_pct` of unified NAV, and refused (`symbol_cap`, a queued deferral) when nothing tradable is left. The refusal records what it waits for (`retry_unlock`: the held base quantity and the NAV at which the open lots plus the minimum tradable notional fit, `order_guard.symbol_cap_nav_needed`, or `cap_zero` when `cap_pct == 0`), and the outbox worker (skipping before claim with zero disk writes, stat `skipped_cap`) and `assetguardian` (before preemption) skip blind re-placements until a fill changed the holding or the NAV rises past that level (`order_retry.cap_still_binds`). `symbol_cap_exempt_modules` (`ai_executor`, `rtrade`, `vexecutor`) buy outside it; resting bids are not counted. Evidence: `offline/research/tradeall_entries/`.
      - Profit-reference waiting line: a math-reference refusal reports the price the reference would pass at (`order_guard.profit_gate_pass_price`, `pass_price` in the outcome context). `assetguardian` checks it per symbol and side before preempting lower-priority open orders, against the effective submit price (`resolve_near_market_execution_price` + venue tick rounding), and clears the wait immediately when the effective submit price crosses it (`order_guard.profit_gate_holds`), when a fill changes the held base quantity, or after `RETRY_INTERVAL_SEC`. Queued profit-guard refusals keep their retry cadence: the BREAKEVEN/SALVAGE stages lower the margin and the reference window moves, so a later retry can pass at the same price.
@@ -211,11 +211,12 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   A standalone `CANCEL` only removes `by=AI` orders. Every order removed this way is journaled on the intent
   (`replaced_orders`) with its price.
 - **Who sells at a loss (lot ownership, 10 Dec 2026).** One rule for every seller: a sale closes only lots it is
-  in profit against. `order_guard.open_lots` keeps the lot book of a symbol (the buys of the profit window, each
-  with its owner; a sale closes the lots it cleared the margin against, cheapest first, then its owner's own
-  lots, then the rest; a SELL book larger than the wallet, free plus locked and less what the isolated
-  owners bought and still hold in their exit orders, loses its oldest lots: `held_base_qty`) and
-  `lot_reference` judges an order against the lots it would close: the `lots` profit
+  in profit against. `order_guard.lot_book` is the one lot book of a symbol, read by the gate, the exposure cap,
+  the AI gateway and the audit: `open_lots` over the buys of the profit window, each with its owner (the durable
+  intents name the AI's orders where the venue hides the client id). A sale closes the lots it cleared the margin
+  against, cheapest first, then its owner's own lots, then the rest; a SELL book larger than the wallet, free plus
+  locked and less what the isolated owners bought and still hold in their exit orders, loses its oldest lots
+  (`held_base_qty`). `lot_reference` judges an order against the lots it would close: the `lots` profit
   reference mode cuts a SELL to the quantity in profit (`ProfitRefVerdict.qty_cap`, applied by `Instrument.place`
   through the late scale and by the AI gateway as a notional clamp). The exceptions are loss exits of a lot's own
   buyer: VExecutor's exit, rtrade's time limit, and the by=AI stop-loss, which closes only open lots the AI
@@ -557,9 +558,11 @@ and recovery never depends on a fresh-submission input.
   reconstructed the open-lot book with the *candidate's* dynamic hold-bias margin, so the same history closed
   different lots at different candidate prices: BUY tradeall 1@100 + BUY manual 1@110 + SELL manual 1@102 left
   the manual 110 lot in `Instrument.open_lots`, yet a SELL at 106 passed against a 100 lot the common book no
-  longer held. The book now closes by the **venue margin** everywhere (`Instrument.open_lots`,
-  `_resolve_window_ref_from_orders`, mode `lots`); the dynamic threshold judges only the candidate in
-  `lot_reference`. Invariant: changing the current price or ADR may change the sell decision, never the owner,
+  longer held. The book now closes by the **venue margin** everywhere, and the gate and `Instrument.open_lots`
+  build it in one function (`order_guard.lot_book`); the dynamic threshold judges only the candidate in
+  `lot_reference`. The gate's own copy also missed the AI orders whose client id the venue hides: on TAOUSDC it
+  booked part of their sales against the October lots of an equally unnamed buyer, so 1.41 TAO bought near 288
+  were missing from its book. Invariant: changing the current price or ADR may change the sell decision, never the owner,
   quantity or cost of historical lots.
 - **A stop-loss plan answers to the lot's own order identity (P1).** `index_intents_by_order_id` was global:
   Binance and Kraken both number orders from 1, so a Kraken intent with the same venue-native id overwrote the

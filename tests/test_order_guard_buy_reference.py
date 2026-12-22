@@ -145,8 +145,8 @@ class BuyReferenceSwitchTest(unittest.TestCase):
                     provider, "TAOUSDC", "BUY", 293.0, 1.15, window_ref=216.28))
             # SELL is judged lot by lot on the venue: under an open buy plus the margin it is still blocked
             self.assertEqual(order_guard.get_profit_guard_mode_cfg(provider.name, "SELL"), "lots")
-            bought = lambda _sym, side, _win: [{"price": 276.0, "qty": 1.0, "timestamp": 1.7e12}] if side == "BUY" else []
-            with patch.object(provider, "get_orders", side_effect=bought):
+            bought = lambda side, _sym, _win: [{"price": 276.0, "qty": 1.0, "timestamp": 1.7e12}] if side == "BUY" else []
+            with patch.object(provider, "get_trade_orders", side_effect=bought):
                 self.assertFalse(order_guard.profit_guard(provider, "TAOUSDC", "SELL", 270.0, 1.15))
                 self.assertTrue(order_guard.profit_guard(provider, "TAOUSDC", "SELL", 290.0, 1.15))
 
@@ -524,7 +524,7 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             def __init__(self, held, rows=(buys, sells), venue="binance", symbol="TAOUSDC"):
                 self.held, self.rows, self.provider_name, self.symbol = held, rows, venue, symbol
 
-            def open_lots(self, side, ai_order_ids=frozenset(), closings=None):
+            def open_lots(self, side, closings=None):
                 if self.held is None:
                     raise RuntimeError("history unavailable")
                 return order_guard.open_lots(*self.rows, side, 1.15, self.held, closings=closings)
@@ -543,9 +543,9 @@ class BuyReferenceSwitchTest(unittest.TestCase):
             audit = audit_lot_books(
                 [_Inst((17.0, 0.5)), _Inst(None), _Inst((0.0, 0.0), hashed, "hyperliquid", "HYPEUSDC"),
                  _Inst((1.0, 0.0), venue="kraken")],  # kraken: not judged lot by lot in this config
-                [], first_sale - 1.0,
+                first_sale - 1.0,
             )
-            later = audit_lot_books([_Inst((16.5291, 0.0))], [], first_sale + 1.0)
+            later = audit_lot_books([_Inst((16.5291, 0.0))], first_sale + 1.0)
         self.assertEqual(
             [(b["seller"], round(b["qty"], 4), b["price"], b["lot_price"], b["lot_owner"]) for b in audit["breaches"]],
             [("ai_executor", 1.0753, 149.1, 147.9, "tradeall"), ("ai_executor", 3.6195, 149.1, 153.9, "manual")],
@@ -1171,3 +1171,45 @@ def test_lots_book_history_is_invariant_to_the_candidates_dynamic_margin():
         # The candidate's dynamic threshold still binds: 112 clears the venue margin but not the 5% floor.
         assert not judge(112.0, 5.0).allowed
         assert judge(116.0, 5.0).allowed  # 5.45% over the 110 lot
+
+
+def test_the_gate_the_instrument_and_the_audit_read_one_book_that_knows_the_ai_orders():
+    """Hyperliquid hides the client id: only the durable intents tell which orders are the AI's.
+
+    The AI's stop at 99 closed the lot the AI had bought at 110, so tradeall's 100 lot is still open and a sale
+    at 102 is in profit. The gate used to miss those ids: it took the 100 lot for sold and refused the sale
+    against 110, while the lot audit read the other book. An order of the same id on another venue names
+    nobody, and a saved intent is seen without a restart.
+    """
+    import time
+
+    from cachepaths import get_cachedb_dir
+    from orchestratorOS.lib.lot_book_audit import audit_lot_books
+    from providers.intent_state_store import save_durable_intents_state
+    from state_stores.auto_order_intents_state import AutoOrderIntentsStateStore
+
+    t0 = time.time() - 3600.0
+    row = lambda age, side, px, oid, cid: {
+        "side": side, "price": px, "quantity": 1.0, "timestamp": (t0 + age) * 1000.0,
+        "orderId": oid, "clientOrderId": cid,
+    }
+    inst = Instrument.__new__(Instrument)
+    inst.symbol, inst.provider_name = "HYPEUSDC", "hyperliquid"
+    inst._provider = _OrdersProvider(name="hyperliquid", orders_by_side={
+        "BUY": [row(0, "BUY", 100.0, "501", "TA_OR_0001"), row(60, "BUY", 110.0, "731", "0x34cd5678")],
+        "SELL": [row(120, "SELL", 99.0, "732", "0x12ab5678")],
+    })
+    intents_file = AutoOrderIntentsStateStore.resolve_path(get_cachedb_dir())
+    with patch.object(order_guard, "_MARGINS", _margins(hyperliquid_sell_reference="lots")):
+        for venue, open_lot, allowed, breaches in (
+            ("binance", [1.0, 110.0, "alt:0x34"], False, 1),
+            ("hyperliquid", [1.0, 100.0, "tradeall"], True, 0),
+        ):
+            assert save_durable_intents_state(intents_file, [
+                {"intent_id": f"intent_{oid}", "venue": venue, "symbol": "HYPEUSDC", "execution_payload": {"orderId": oid}}
+                for oid in ("731", "732")
+            ])
+            assert [lot[:3] for lot in inst.open_lots("SELL")] == [open_lot]
+            verdict = order_guard.evaluate_math_profit_reference(inst._provider, "HYPEUSDC", "SELL", 102.0, 1.15, qty=1.0)
+            assert verdict.allowed is allowed
+            assert len(audit_lot_books([inst], t0)["breaches"]) == breaches

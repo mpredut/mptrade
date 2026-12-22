@@ -48,7 +48,6 @@ from botcore import (
     normalize_side,
     obj_attr,
     obj_attr_first,
-    opposite_side,
     resolve_patched_attr,
     safe_float,
     safe_nonneg_float,
@@ -60,7 +59,6 @@ from providers.nav_history_store import load_live_nav_point
 from providers.order_ledger import OrderEventType, get_default_ledger_writer
 from providers.order_status_ssot import (
     STALE_ACCOUNT_CACHE_REASONS,
-    is_non_fill_order_status,
     parse_venue_status_reason,
     zero_fill_terminal_non_fill_status,
 )
@@ -1806,38 +1804,10 @@ class Instrument:
         """``(free, locked)`` of the base asset in the venue wallet (``order_guard.held_base_qty``, read-only)."""
         return order_guard.held_base_qty(self._provider, self.symbol)
 
-    def open_lots(self, side: str, ai_order_ids=frozenset(), closings: Optional[list] = None) -> list:
-        """The opposite-side lots still open for an order of ``side`` (``order_guard.open_lots``), built from the
-        venue's fills of the profit window with their order ids, so a lot can be traced to the order that bought
-        it (read-only). A fill ``ai_order_ids`` names is the AI executor's also where the venue hides the client
-        id; the isolated owners keep their own book, as in the profit reference, and a SELL book is clipped to
-        what the wallet holds beyond their inventory. ``closings`` receives what each fill of ``side`` closed
-        (``order_guard.open_lots``). A read error propagates.
-        """
-        side_u = normalize_side(side)
-        window_s = order_guard.get_window_cfg(self._provider.name, self.symbol, side_u)
-        fills = []
-        for fill_side in (opposite_side(side_u), side_u):
-            fills.append(
-                [
-                    {**row, "owner": order_id_context.AI_OWNER}
-                    if order_id_context.resolve_order_actor(
-                        row, ai_order_ids, venue=self.provider_name, symbol=self.symbol
-                    ) == "AI"
-                    else row
-                    for row in self._provider.get_trade_orders(fill_side, self.symbol, window_s)
-                    if not is_non_fill_order_status(clean_upper_scalar(row.get("status")) or "")
-                ]
-            )
-        return order_guard.open_lots(
-            fills[0],
-            fills[1],
-            side_u,
-            order_guard.get_margin_cfg(self._provider.name),
-            self.held_base_qty() if side_u == "SELL" else None,
-            order_id_context.ISOLATED_FILL_OWNERS,
-            closings,
-        )
+    def open_lots(self, side: str, closings: Optional[list] = None) -> list:
+        """The opposite-side lots still open for an order of ``side``: the book the profit gate judges by
+        (``order_guard.lot_book``, read-only). ``closings`` receives what each fill of ``side`` closed."""
+        return order_guard.lot_book(self._provider, self.symbol, side, closings=closings)
 
     def profit_qty_cap(self, side: str, price: float, qty: float) -> Optional[float]:
         """The quantity the profit gate lets an order of ``qty`` at ``price`` close when that is less than ``qty``

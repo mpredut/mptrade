@@ -6,8 +6,11 @@ Pure schema normalization, ID correlation, and validation live exclusively in ``
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any, Callable, Optional
 
+from cachepaths import get_cachedb_dir
+from state_io import _stat_sig
 from state_stores.auto_order_intents_state import AutoOrderIntentsStateStore
 
 from .intent_state import _extract_intent_id, _intent_order_ids, collect_known_ai_order_ids
@@ -52,6 +55,20 @@ def load_known_ai_order_ids_from_cachedb(cachedb_dir: Optional[str]) -> set[str]
     if not intents:
         return set()
     return {tok.lower() for tok in collect_known_ai_order_ids(intents) if tok}
+
+
+@lru_cache(maxsize=32)
+def _ai_order_ids(cachedb_dir: str, _generation: Any, venue: str, symbol: str) -> frozenset[str]:
+    intents = load_durable_intents_from_cachedb(cachedb_dir)
+    return frozenset(collect_known_ai_order_ids(intents, venue=venue, symbol=symbol))
+
+
+def load_ai_order_ids(venue: str, symbol: str) -> frozenset[str]:
+    """Order ids and venue-native client ids of the AI executor's orders of ``symbol`` on ``venue``, read from the
+    durable intents again only when their file changed."""
+    cachedb_dir = get_cachedb_dir()
+    generation = _stat_sig(AutoOrderIntentsStateStore.resolve_path(cachedb_dir))
+    return _ai_order_ids(cachedb_dir, generation, venue, symbol)
 
 
 def load_known_ai_order_id_to_intent_map_from_cachedb(cachedb_dir: Optional[str]) -> dict[str, str]:
@@ -100,6 +117,7 @@ def upsert_durable_intent(
 
 __all__ = [
     "durable_intents_lock",
+    "load_ai_order_ids",
     "load_durable_intents_from_cachedb",
     "load_durable_intents_state",
     "load_known_ai_order_id_to_intent_map_from_cachedb",

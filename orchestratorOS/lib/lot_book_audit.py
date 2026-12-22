@@ -2,7 +2,7 @@
 
 A sale may close only lots it is in profit against, and only a lot's own buyer sells it lower
 (docs/GUARDS_AND_BRAKES_ARCHITECTURE.md, "Who sells at a loss"). The profit gate enforces that before each
-order. This looks back from the fills, on the lot book the gate reads (``Instrument.open_lots``): the sales
+order. This looks back from the fills, on the lot book the gate reads (``order_guard.lot_book``): the sales
 since a moment that closed another owner's lot without clearing the venue margin, and per instrument what the
 wallet holds beyond the book (no lot, so the gate judges no sale of it). The daily technical run
 (``auto_technical_repair``) puts the one-line result in its notification. Nothing is placed or written.
@@ -17,12 +17,11 @@ from typing import Any, Iterable
 import order_guard
 from botcore import extract_order_price, extract_timestamp_s, profit_diff_pct
 from providers import order_id_context
-from providers.intent_state import collect_known_ai_order_ids
 
 _SHOWN_BREACHES = 3  # the notification names the first few; the count says how many there are
 
 
-def audit_lot_books(instruments: Iterable[Any], intents: Any, since_ts: float) -> dict:
+def audit_lot_books(instruments: Iterable[Any], since_ts: float) -> dict:
     """``{"books": [...], "breaches": [...]}`` over the instruments whose SELL reference is lot by lot.
 
     A book is ``{"symbol", "venue", "book_qty", "held_qty"}`` (``error`` in place of the quantities when it
@@ -36,7 +35,7 @@ def audit_lot_books(instruments: Iterable[Any], intents: Any, since_ts: float) -
             continue
         closings: list = []
         try:
-            lots = inst.open_lots("SELL", collect_known_ai_order_ids(intents, venue=venue, symbol=symbol), closings)
+            lots = inst.open_lots("SELL", closings)
             held = inst.held_base_qty()
         except Exception as exc:  # noqa: BLE001 -- one unreadable book must not hide the others.
             books.append({"symbol": symbol, "venue": venue, "error": f"{type(exc).__name__}: {exc}"[:160]})

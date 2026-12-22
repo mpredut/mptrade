@@ -902,7 +902,7 @@ class AutonomousIntentGateway:
                 return True, effective_usd, "", {}, None
             in_profit_qty = cap
         try:
-            lots = inst.open_lots("SELL", collect_known_ai_order_ids(all_intents, venue=venue, symbol=symbol))
+            lots = inst.open_lots("SELL")
         except Exception as lots_err:
             logger.warning("[LLM TRADER] Open lots unreadable on SELL %s: %s", inst.symbol, lots_err)
             lots = []

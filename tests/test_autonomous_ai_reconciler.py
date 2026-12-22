@@ -521,8 +521,8 @@ def test_the_daily_technical_run_audits_the_lot_books_and_sends_the_line(temp_en
     assert report.sensor_health["lot_audit"] == line and report.notification_sent is True
     assert f"Lot audit: {line}".encode() in http.call_args[0][0].data
     insts.assert_called_once_with(include_closed_rth=True)
-    (audited, intents, since_ts), _ = lot_audit.call_args
-    assert list(audited) == ["inst"] and intents == []
+    (audited, since_ts), _ = lot_audit.call_args
+    assert list(audited) == ["inst"]
     assert before - 24.0 * 3600.0 - 5.0 <= since_ts <= time.time() - 24.0 * 3600.0
 
     quiet = _reconciler(workspace, gemini_auditor=DummyLlmClient(mock_resp), mode="shadow", notify_enabled=False)
