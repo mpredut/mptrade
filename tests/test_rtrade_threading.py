@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+from itertools import chain, repeat
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -924,7 +925,7 @@ class RTradeThreadingTest(TempDirTestCase):
                 first_order = {
                     "orderId": 7, "price": str(expected_price)}
                 with patch.object(
-                        rtrade.api, "get_current_price", return_value=100.0), \
+                        rtrade.api, "get_current_price", side_effect=chain([100.0], repeat(100.5))), \
                      patch.object(
                          rtrade, "_order_fully_filled", return_value=False), \
                      patch.object(
@@ -944,7 +945,7 @@ class RTradeThreadingTest(TempDirTestCase):
                 cancel.assert_not_called()
                 place.assert_called_once()
                 preflight.assert_called_once_with(
-                    "TAOUSDC", side, 100.0, expected_price,
+                    "TAOUSDC", side, 100.0, round(expected_price * 1.005, 4),
                     market=False, kind="rtrade_legacy_quote")
 
     def test_legacy_replacement_uses_terminal_unfilled_remainder(self):
@@ -965,7 +966,7 @@ class RTradeThreadingTest(TempDirTestCase):
                     raise RuntimeError("stop after observing replacement")
 
                 with patch.object(
-                        rtrade.api, "get_current_price", return_value=100.0), \
+                        rtrade.api, "get_current_price", side_effect=chain([100.0], repeat(100.5))), \
                      patch.object(
                          rtrade, "_order_fully_filled", return_value=False), \
                      patch.object(
@@ -1002,7 +1003,7 @@ class RTradeThreadingTest(TempDirTestCase):
                 bot = _bot()
                 first_order = {"orderId": 7, "price": str(first_price)}
                 with patch.object(
-                        rtrade.api, "get_current_price", return_value=100.0), \
+                        rtrade.api, "get_current_price", side_effect=chain([100.0], repeat(100.5))), \
                      patch.object(
                          rtrade, "_order_fully_filled", return_value=False), \
                      patch.object(
@@ -1034,7 +1035,7 @@ class RTradeThreadingTest(TempDirTestCase):
         """The sixth follow-up must not bypass _followup_force."""
         bot = _bot()
         first_order = {"orderId": 7, "price": "101.0"}
-        with patch.object(rtrade.api, "get_current_price", return_value=100.0), \
+        with patch.object(rtrade.api, "get_current_price", side_effect=chain([100.0], repeat(100.5))), \
              patch.object(rtrade, "_order_fully_filled", side_effect=[False, True]), \
              patch.object(rtrade.mkt, "latest_fill_price", return_value=None), \
              patch.object(rtrade, "_cancel_order_confirmed", return_value=False), \
@@ -1047,6 +1048,54 @@ class RTradeThreadingTest(TempDirTestCase):
         self.assertEqual(result, 101.0)
         policy.assert_called_once_with("TAOUSDC", "BUY")
         self.assertFalse(place.call_args_list[1].kwargs["force"])
+
+    def test_unchanged_quote_keeps_the_resting_order(self):
+        """22 Dec 2026: half of the requotes cancelled an order and put it back at the same venue price."""
+        cases = (
+            # Around 162.60, 162.70 is 0.06% away and 162.75 is 0.09%: the order stays. 162.80 is 0.12% away.
+            ("BUY", "repetitive_buy", 170.0, round(162.6 * 0.9936, 4), round(162.8 * 0.9936, 4)),
+            ("SELL", "repetitive_sell", 150.0, round(162.6 * 1.0064, 4), round(162.8 * 1.0064, 4)),
+        )
+        for side, method_name, opposite_fill, first_price, moved_price in cases:
+            with self.subTest(side=side):
+                bot = _bot()
+                placed = []
+
+                def place(*args, **kwargs):
+                    placed.append(args[2])
+                    if len(placed) == 1:
+                        return {"orderId": 7, "price": str(first_price)}
+                    raise RuntimeError("stop after observing replacement")
+
+                resting = OrderStatus("open", 0.0, 0.0, 0.0, "NEW")
+                with patch.object(rtrade.api, "get_current_price", side_effect=chain([162.6, 162.7, 162.75], repeat(162.8))), \
+                     patch.object(rtrade.mkt, "order_status", return_value=resting), \
+                     patch.object(rtrade, "_preflight_routed_order", return_value=object()), \
+                     patch.object(
+                         rtrade, "_cancel_order_confirmed",
+                         return_value=OrderStatus("canceled", 0.0, 0.0, 0.0, "CANCELED")) as cancel, \
+                     patch.object(rtrade.mkt, "place", side_effect=place), \
+                     patch.object(rtrade.time, "sleep", return_value=None):
+                    with self.assertRaisesRegex(RuntimeError, "stop after observing replacement"):
+                        getattr(bot, method_name)(162.6, opposite_fill)
+
+                cancel.assert_called_once_with("TAOUSDC", 7)
+                self.assertEqual(placed, [first_price, moved_price])
+
+    def test_unchanged_quote_replaces_an_order_cancelled_from_outside(self):
+        bot = _bot()
+        gone = OrderStatus("canceled", 0.0, 0.0, 0.0, "CANCELED")
+        with patch.object(rtrade.api, "get_current_price", return_value=162.6), \
+             patch.object(rtrade.mkt, "order_status", return_value=gone), \
+             patch.object(rtrade.mkt, "cancel_order", return_value=None), \
+             patch.object(rtrade, "_preflight_routed_order", return_value=object()), \
+             patch.object(
+                 rtrade.mkt, "place",
+                 side_effect=[{"orderId": 7, "price": "161.5594"}, RuntimeError("stop")]) as place, \
+             patch.object(rtrade.time, "sleep", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "stop"):
+                bot.repetitive_buy(162.6, 170.0)
+        self.assertEqual(place.call_count, 2)
 
     def test_run_exception_cancels_all_rtrade_open_orders(self):
         bot = _bot()

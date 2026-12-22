@@ -104,6 +104,7 @@ RTRADE_FOLLOWUP_OFFSET_PCT = required_float_env("RTRADE_FOLLOWUP_OFFSET_PCT")
 RTRADE_FOLLOWUP_HOURS = required_float_env("RTRADE_FOLLOWUP_HOURS")
 RTRADE_FOLLOWUP_MARKET_FLIP_ENABLED = required_bool_env("RTRADE_FOLLOWUP_MARKET_FLIP_ENABLED")
 RTRADE_BAD_DAY_TOLERANCE_PCT = required_float_env("RTRADE_BAD_DAY_TOLERANCE_PCT")
+RTRADE_REQUOTE_TOLERANCE_PCT = required_float_env("RTRADE_REQUOTE_TOLERANCE_PCT")
 RTRADE_BAD_DAY_MULTIPLIER = required_float_env("RTRADE_BAD_DAY_MULTIPLIER")
 RTRADE_ZERO_EPSILON = required_float_env("RTRADE_ZERO_EPSILON")
 RTRADE_MAX_FAILURES = required_int_env("RTRADE_MAX_FAILURES")
@@ -953,6 +954,11 @@ def _order_fully_filled(symbol, order_id):
     return bool(status is not None and status.fully_filled)
 
 
+def _order_still_resting(symbol, order_id):
+    status = _order_status(symbol, order_id)
+    return bool(status is not None and not status.terminal)
+
+
 def _preflight_routed_order(symbol, side, qty, price=None, *, market=False, kind=None):
     provider_name = mkt.provider_name_for(symbol)
     executor = mkt.provider_by_name(provider_name)
@@ -1374,32 +1380,43 @@ class TradingBot:
                 with self.lock:
                     self._round_placed_order = True
 
-                time.sleep(WAIT_FOR_ORDER)
                 order_id = (
                     placed_order["orderId"]
                     if isinstance(placed_order, dict) and "orderId" in placed_order
                     else extract_order_id(placed_order)
                 )
-                extracted_px = extract_order_price(placed_order, default=0.0)
-                filled_px = round(safe_pos_float(extracted_px if extracted_px > 0 else target_price, 0.0) or 0.0, 4)
-                setattr(self, filled_attr, filled_px)
+                while True:
+                    time.sleep(WAIT_FOR_ORDER)
+                    extracted_px = extract_order_price(placed_order, default=0.0)
+                    filled_px = round(safe_pos_float(extracted_px if extracted_px > 0 else target_price, 0.0) or 0.0, 4)
+                    setattr(self, filled_attr, filled_px)
 
-                if _order_fully_filled(self.symbol, order_id):
-                    print(f"[{self.symbol}] {side} order filled at {format_price_log(filled_px)}")
-                    print(f"[{self.symbol}] Starting {opp_side} follow-up (1)")
-                    return _complete_followup(_filled_qty(order_id, target_qty), filled_px)
+                    if _order_fully_filled(self.symbol, order_id):
+                        print(f"[{self.symbol}] {side} order filled at {format_price_log(filled_px)}")
+                        print(f"[{self.symbol}] Starting {opp_side} follow-up (1)")
+                        return _complete_followup(_filled_qty(order_id, target_qty), filled_px)
 
-                current_price = safe_pos_float(api.get_current_price(self.symbol), 0.0) or current_price
-                bad_day = (
-                    (current_price > filled_opp_price if is_buy else current_price < filled_opp_price)
-                    and not are_close(current_price, filled_opp_price, RTRADE_BAD_DAY_TOLERANCE_PCT)
-                )
-                if bad_day:
-                    print(f"[{self.symbol}] Bad day :-(. Trying {side} at current price {'-' if is_buy else '+'} x2 {format_price_log(current_price)}")
-                    adjustment_percent = RTRADE_BAD_DAY_MULTIPLIER * self.DEFAULT_ADJUSTMENT_PERCENT
-                aborting_unfilled = getattr(self, "_round_aborted", False) and not is_opp_filled()
-                if not aborting_unfilled:
+                    current_price = safe_pos_float(api.get_current_price(self.symbol), 0.0) or current_price
+                    bad_day = (
+                        (current_price > filled_opp_price if is_buy else current_price < filled_opp_price)
+                        and not are_close(current_price, filled_opp_price, RTRADE_BAD_DAY_TOLERANCE_PCT)
+                    )
+                    if bad_day:
+                        print(f"[{self.symbol}] Bad day :-(. Trying {side} at current price {'-' if is_buy else '+'} x2 {format_price_log(current_price)}")
+                        adjustment_percent = RTRADE_BAD_DAY_MULTIPLIER * self.DEFAULT_ADJUSTMENT_PERCENT
+                    aborting_unfilled = getattr(self, "_round_aborted", False) and not is_opp_filled()
                     replacement_price = round(current_price * (1.0 + sign * adjustment_percent), 4)
+                    if (
+                        aborting_unfilled
+                        or is_opp_filled()
+                        or not are_close(target_price, replacement_price, RTRADE_REQUOTE_TOLERANCE_PCT)
+                        or not _order_still_resting(self.symbol, order_id)
+                    ):
+                        break
+                    # About the same quote: a cancel and a new order would only give up its place in the queue.
+                    print(f"[{self.symbol}] {side} order {order_id} at {format_price_log(target_price)} stays, the new quote {format_price_log(replacement_price)} is within {RTRADE_REQUOTE_TOLERANCE_PCT}%")
+                    _touch_rtrade_heartbeat()
+                if not aborting_unfilled:
                     replacement_cache_permit = _preflight_routed_order(
                         self.symbol, side, target_qty, replacement_price, market=False, kind="rtrade_legacy_quote"
                     )

@@ -11,6 +11,8 @@ coordinator described further down stays in the code behind its flag. Since 9 De
 
 1. Entry. Only the sides listed in `RTRADE_PAIR_DIRECTIONS` (now `BUY`) quote, 0.64% away from the
    price, re-centred every 32 seconds, through every guard but the 24h quantity budget (see below).
+   While the new quote is within `RTRADE_REQUOTE_TOLERANCE_PCT` (0.1%) of the resting price, the order stays
+   and keeps its place in the queue (since 22 December 2026); the guards judge the entry again when the quote moves.
    The other side places nothing.
 2. Exit. When the entry fills, its exit is placed `RTRADE_FOLLOWUP_OFFSET_PCT` (0.5%) away from the
    fill, in profit, past the profit guard. The opposite worker follows that order: it puts it back when
