@@ -216,6 +216,34 @@ def parse_open_order_execution_report(
         return None
 
 
+def parse_ended_order_execution_report(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the Order Ledger fields of an order that ended on Binance without a full fill, else ``None``.
+
+    Full fills are left out: the ledger settles them from the filled-order cache, which also knows the fee.
+    On a cancel Binance puts the id of the cancel request in ``c`` and the id of the order itself in ``C``.
+    """
+    status = clean_upper_scalar(event.get("X"))
+    if status == "FILLED" or status not in _OPEN_ORDER_REMOVE_STATUSES:
+        return None
+    symbol, order_id = clean_upper_scalar(event.get("s")), exact_pos_int(event.get("i"), default=None)
+    if symbol is None or order_id is None:
+        return None
+    filled_qty = safe_pos_float(event.get("z"), default=None)
+    filled_quote = safe_pos_float(event.get("Z"), default=None)
+    return {
+        "symbol": symbol,
+        "vid": order_id,
+        "cid": clean_order_id(event.get("C")) or clean_order_id(event.get("c")),
+        "side": extract_order_side(event),
+        "order_type": event.get("o"),
+        "qty": event.get("q"),
+        "px": event.get("p"),
+        "fq": filled_qty,
+        "avg_px": filled_quote / filled_qty if filled_quote and filled_qty else None,
+        "vst": status,
+    }
+
+
 def parse_trade_execution_report(
     event: dict[str, Any],
     *,

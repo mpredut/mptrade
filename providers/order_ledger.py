@@ -650,6 +650,10 @@ def apply_order_event(
                 )
                 if forced_terminal_state is None:
                     return None
+        if ev == OrderEventType.SUBMITTED.value and vid and recently_closed and any(
+            tok in recently_closed for tok in closed_order_tokens(venue, symbol=sym, vid=vid)
+        ):
+            return None  # the request of an order that filled at once is journaled after its fill
         key = _canonical_order_key(venue, symbol=sym, iid=iid, cid=cid, vid=vid, ts=ts)
         rec = {"v": venue, "sym": sym, "state": OrderLedgerState.INTENT.value, "created_ts": round(ts, 3), "updated_ts": round(ts, 3), "events": 0}
         orders[key] = rec

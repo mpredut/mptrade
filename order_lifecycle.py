@@ -388,8 +388,8 @@ class TrackedOrderLifecycle:
                 self._audit("submit_refused", pending, reason=outcome.reason)
             return TrackedOrderResult("refused", pending)
         self._last_refusal_by_intent.pop(refusal_key, None)
-        self._audit("submit_requested", pending, qty=pending["requested_qty"], price=pending.get("requested_price"))
         if outcome.state == "unknown":
+            self._audit("submit_requested", pending, qty=pending["requested_qty"], price=pending.get("requested_price"))
             pending["submit_error"] = outcome.reason
             persist(dict(pending))
             self._audit("submit_ambiguous", pending, error=outcome.reason)
@@ -397,6 +397,8 @@ class TrackedOrderLifecycle:
 
         pending.update(self._order_fields(outcome))
         persist(dict(pending))
+        # Written after the venue answered, so it names the order: the ledger drops it once that order is closed.
+        self._audit("submit_requested", pending, qty=pending["requested_qty"], price=pending.get("requested_price"))
         if clean_order_id(pending.get("order_id")):
             self._audit(
                 "submit_accepted", pending,

@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from binance_api import bapi_ws
 from binance_api.bapi_ws_normalize import (
+    parse_ended_order_execution_report,
     parse_open_order_execution_report,
     parse_order_execution_report,
     parse_outbound_account_position,
@@ -17,6 +18,7 @@ from binance_api.bapi_ws_normalize import (
 )
 from botcore import _parse_bool_flag, normalize_class_name, normalize_epoch_sec, safe_pos_float, safe_pos_int
 from instrument_registry import casefold_get
+from providers.order_ledger import OrderEventType, get_default_ledger_writer
 from providers.ssot_bridge import ProviderSsotBridgeMixin
 import log  # noqa: F401 -- keep print behavior aligned with the rest of the runtime
 
@@ -180,6 +182,18 @@ def apply_open_order_from_execution_report(
         return False
 
 
+def journal_ended_order_from_execution_report(event: dict[str, Any]) -> bool:
+    """Tell the Order Ledger that Binance ended an order without a full fill (canceled, expired, rejected).
+
+    The reconciler closes an absent order only after a complete open-order list of its symbol. Symbols no bot
+    trades on Binance never get one, so a manual order canceled there stayed open in the ledger for good.
+    """
+    fields = parse_ended_order_execution_report(event)
+    return fields is not None and get_default_ledger_writer().record_event(
+        OrderEventType.STATUS, venue="binance", src="user_stream", **fields
+    )
+
+
 def apply_balances_from_outbound_account_position(
     event: dict[str, Any],
     *,
@@ -280,6 +294,7 @@ def handle_binance_ws_event(
                 open_res = bool(apply_open_order_fn(event))
             elif upsert_order_fn is None and append_trade_fn is None:
                 open_res = apply_open_order_from_execution_report(event, cache_getter=getter)
+                journal_ended_order_from_execution_report(event)
             should_persist = not (order_res is False and trade_res is False and open_res is False)
         else:
             order_res = False

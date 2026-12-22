@@ -4,12 +4,15 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 import active_intents
+from binance_api import bapi_ws_bridge
+from binance_api.bapi_ws_normalize import parse_ended_order_execution_report
 from cacheaccount import CacheOrderFilledManager, CacheOrderOpenManager
 from cachepaths import (
     CACHE_BINANCE_ORDER_FILLED_FILENAME,
@@ -24,6 +27,7 @@ from cachepaths import (
     order_ledger_events_path,
 )
 from notify_engine import ntfyapi
+from order_lifecycle import TrackedOrderLifecycle
 from order_ledger_reconciler_worker import (
     OrderLedgerReconciler,
     derive_intent_stale_sec,
@@ -1503,6 +1507,80 @@ def test_scaled_event_journals_scale_and_guard_reason_without_touching_the_order
     reconciler.reconcile_once(now_ts=t0 + 5.0)
     active = [r for r in reader.list_active_orders(apply_tail=False) if r.get("iid") == "outbox-5ca1ed01"]
     assert len(active) == 1 and active[0]["qty"] == 377.4 and "reason" not in active[0]
+
+
+def _closed_rows(cdb, ts):
+    path = order_ledger_closed_path(utc_month_for_ts(ts), cachedb_dir=cdb)
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def test_binance_stream_cancel_closes_a_manual_order_no_open_list_ever_verifies():
+    """18 Dec 2026: a manual HYPE bid canceled in the Binance app stayed OPEN in the ledger for good, since no
+    complete open-order list of a symbol no bot trades there is ever read."""
+    reader, reconciler = OrderLedgerReader(), OrderLedgerReconciler(use_singletons=False, reconcile_grace_sec=30.0)
+    writer = get_default_ledger_writer()
+    t0 = time.time()
+    order = {"venue": "binance", "symbol": "HYPEUSDC", "side": "BUY"}
+    writer.record_event(OrderEventType.ORPHAN_ADOPTED, ts=t0, owner="manual", qty=15.865, px=63.04,
+                        cid="and_2bfa", vid="65899909", vst="NEW", src="adopted", **order)
+    reconciler.reconcile_once(now_ts=t0 + 1.0)
+    assert [r["vid"] for r in reader.list_active_orders()] == ["65899909"]
+
+    report = {"e": "executionReport", "s": "HYPEUSDC", "S": "BUY", "o": "LIMIT", "q": "15.865", "p": "63.04",
+              "i": 65899909, "c": "cancel-request-id", "C": "and_2bfa", "z": "0", "Z": "0"}
+    for status in ("NEW", "FILLED", "CANCELED"):
+        journaled = bapi_ws_bridge.journal_ended_order_from_execution_report({**report, "X": status, "x": status})
+        assert journaled is (status == "CANCELED")
+    # The bot's own cancel confirmation arrives after the stream message and must not add a second row.
+    writer.record_event(OrderEventType.CANCEL_ACK, vid="65899909", cid="and_2bfa", **order)
+    reconciler.reconcile_once(now_ts=time.time() + 1.0)
+
+    assert reader.list_active_orders() == []
+    rows = _closed_rows(None, t0)
+    assert [(r["vid"], r["state"], r["owner"], r["cid"]) for r in rows] == [("65899909", "CANCELED", "manual", "and_2bfa")]
+    assert "fq" not in rows[0]
+
+
+def test_binance_stream_cancel_keeps_the_part_that_filled():
+    report = {"e": "executionReport", "s": "HYPEUSDC", "S": "BUY", "o": "LIMIT", "q": "10", "p": "60", "i": 7,
+              "c": "and_x", "C": "", "z": "4", "Z": "236", "X": "CANCELED", "x": "CANCELED"}
+    fields = parse_ended_order_execution_report(report)
+    assert (fields["fq"], fields["avg_px"], fields["cid"]) == (4.0, 59.0, "and_x")
+    assert parse_ended_order_execution_report({**report, "i": -1}) is None
+
+
+def test_request_journaled_after_an_immediate_fill_does_not_reopen_the_order(tmp_path):
+    """22 Dec 2026: an assetguardian buy filled inside ``place()`` (6,428.7 ARB after the guard cut); the request
+    journaled after it opened a second FILLED row with the 18,873 ARB that were asked for."""
+    cdb = str(tmp_path / "cachedb")
+    writer = OrderLedgerWriter(cachedb_dir=cdb)
+    reconciler = OrderLedgerReconciler(cachedb_dir=cdb, use_singletons=False, reconcile_grace_sec=30.0)
+    t0 = 1_797_903_090.0
+    cid = "AGBd6b8f277a96bf20c79fe7bc167bc6"
+
+    def _place(at, vid, filled):
+        writer.record_event(OrderEventType.ACKED, venue="binance", symbol="ARBUSDC", ts=at, owner="assetguardian",
+                            side="BUY", cid=cid, vid=vid, vst="FILLED", qty=filled, fq=filled, px=0.1031, avg_px=0.1029)
+        audit = MagicMock()
+        audit.record.side_effect = lambda ev, *, intent_id, venue, symbol, **fields: writer.record_audit_event(
+            ev, intent_id=intent_id, venue=venue, symbol=symbol, ts=at + 0.01, fields=fields)
+        lifecycle = TrackedOrderLifecycle(MagicMock(), provider_name="binance", venue="binance", audit=audit,
+                                          missing_confirmations=2, max_age_seconds=900, clock=lambda: at)
+        lifecycle.submit(
+            lifecycle.new_intent(intent_id=cid, client_order_id=cid, symbol="ARBUSDC", side="BUY",
+                                 requested_qty=18873.35, requested_price=0.1029, kind="ASSET_GUARDIAN_BUY_TIER"),
+            persist=lambda _pending: None, submit=lambda: {"orderId": vid, "status": "FILLED"})
+        reconciler.reconcile_once(now_ts=at + 5.0)
+
+    _place(t0, "576471998", 6428.7)
+    assert [(r["vid"], r["qty"], r["fq"]) for r in _closed_rows(cdb, t0)] == [("576471998", 6428.7, 6428.7)]
+
+    # The guardian may reuse the client id for the rest of the tier: that is a new venue order and stays recorded.
+    _place(t0 + 600.0, "576480000", 3000.0)
+    assert [r["vid"] for r in _closed_rows(cdb, t0)] == ["576471998", "576480000"]
 
 
 def test_compound_terminal_non_fill_statuses_and_ai_orphan_iid_adoption(tmp_path):
