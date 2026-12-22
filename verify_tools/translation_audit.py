@@ -258,20 +258,6 @@ def find_first_non_ascii_line(text: str) -> int | None:
     return next((idx for idx, ln in enumerate(text.splitlines(), 1) if not ln.isascii()), 1)
 
 
-def sanitize_file_diacritics(path: str) -> bool:
-    """Strip Romanian diacritics in-place for non-exempt text files; return True if modified."""
-    if is_diacritic_exempt(path):
-        return False
-    source = read_text_file(path, default=None, newline="")
-    if source is None:
-        return False
-    cleaned = strip_romanian_diacritics(source)
-    if cleaned == source:
-        return False
-    atomic_write_text(path, cleaned, newline="", preserve_mode=True)
-    return True
-
-
 def sanitize_file_hygiene(path: str, *, repo_root: str = _ROOT) -> List[str]:
     """Auto-fix LF line endings, prod Python 7-bit ASCII, and Romanian diacritics in-place."""
     source = read_text_file(path, default=None, newline="")

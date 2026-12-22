@@ -366,38 +366,6 @@ def print_mt_buy_hold_footer(
     print_mt_sweep_row("Buy & Hold Benchmark", bh_cells, sum(vals), col_width=col_width)
 
 
-def run_mt_model_sweep_table(
-    models,
-    symbols: list[str],
-    series_map: dict,
-    sig_map: dict,
-    *,
-    title_col: str = "Model Architecture",
-    col_width: int = 34,
-    include_buy_hold: bool = False,
-) -> None:
-    """Evaluate a list of ``(model_name, tape_fn)`` definitions across ``symbols`` and print a comparison table."""
-    width, inc_bh = exact_pos_int(col_width, default=34) or 34, _parse_bool_flag(include_buy_hold, default=False)
-    hdr = print_mt_sweep_header(title_col, symbols, col_width=width)
-
-    bh_by_sym: dict[str, float] = {}
-    with preserve_replay_backtest_caches():
-        for m_name, tape_fn in models:
-            cells = []
-            tot_net = 0.0
-            for sym in symbols:
-                net, bh_val, cell = evaluate_mt_model_symbol_cell(
-                    sym, series_map[sym], sig_map[sym], tape_fn
-                )
-                bh_by_sym[sym] = bh_val
-                tot_net += net
-                cells.append(cell)
-            print_mt_sweep_row(m_name, cells, tot_net, col_width=width)
-
-    if inc_bh:
-        print_mt_buy_hold_footer(symbols, bh_by_sym, hdr, col_width=width)
-
-
 def run_streaming_mt_model_sweep(
     models,
     sig_builder,
