@@ -1085,18 +1085,21 @@ def derive_runtime_portfolio_view(
             if va_c in shared_obs_by_va and c_rec is not None:
                 cash_val["free"] = round(c_rec.runtime_free, 2)
             lq_val = locked_quote_by_vq.get(va_c, 0.0)
-            # Venue-reflected locks also cover orders on instruments outside the tradable registry (e.g. manual
-            # buys on an unregistered coin); locked_quote_by_vq alone misses them, so free cash would drop while
-            # locked stays flat and Unified NAV would jump falsely. max() keeps runtime_free + locked conserved.
-            full_lq = lq_val
-            if c_rec is not None and c_rec.reflected_locked is not None:
-                full_lq = max(lq_val, c_rec.reflected_locked + c_rec.synthetic_deduct)
+            # When the venue reports an atomic (free, reflected_locked) pair, reflected_locked + synthetic_deduct
+            # is the exact locked total that conserves runtime_free + locked == free_raw + reflected_locked:
+            # it covers unregistered manual orders when lq_val is lower AND drops stale canceled open orders
+            # when the balance snapshot already unlocked the funds (avoiding phantom NAV double-counting).
+            full_lq = (
+                c_rec.reflected_locked + c_rec.synthetic_deduct
+                if (c_rec is not None and c_rec.reflected_locked is not None)
+                else lq_val
+            )
             if full_lq > 1e-6:
                 cash_val["locked_quote_usd"] = round(full_lq, 2)
                 c_rec_persist = c_rec or BalanceSnapshotRecord(free_raw=0.0, total_locked=lq_val)
                 if pers_cash_fields := c_rec_persist.to_persisted_cash_fields(
                     decimals=2,
-                    quote_locked=lq_val,
+                    quote_locked=min(lq_val, full_lq),
                     pre_quote_locked=pre_bal_locked_quote_by_vq.get(va_c, 0.0),
                 ):
                     cash_bkey = f"cash:{cv_norm}:{cq_u}"
@@ -1132,7 +1135,17 @@ def derive_runtime_portfolio_view(
                         pos_entry["value_usd"] = round(adj_fb * px_adj, 2)
                     balance_changed = True
         lq_pos = locked_quote_by_vs.get((p_v_norm, p_sym_u), 0.0)
+        if lq_pos > 0.0 and p_quote_u and (q_cap_rec := balance_records_by_va.get(va_q)) is not None and q_cap_rec.reflected_locked is not None:
+            q_cap = q_cap_rec.reflected_locked + q_cap_rec.synthetic_deduct
+            q_tot = locked_quote_by_vq.get(va_q, 0.0)
+            if q_tot > q_cap + 1e-6:
+                lq_pos = lq_pos * (q_cap / q_tot) if q_cap > 1e-6 else 0.0
         lb_pos = locked_base_by_vs.get((p_v_norm, p_sym_u), 0.0)
+        if lb_pos > 0.0 and p_base_u and (b_cap_rec := balance_records_by_va.get(va_b)) is not None and b_cap_rec.reflected_locked is not None:
+            b_cap = b_cap_rec.reflected_locked + b_cap_rec.synthetic_deduct
+            b_tot = locked_base_by_vb.get(va_b, 0.0)
+            if b_tot > b_cap + 1e-12:
+                lb_pos = lb_pos * (b_cap / b_tot) if b_cap > 1e-12 else 0.0
         if balance_changed or lq_pos > 0.0 or lb_pos > 0.0:
             inst_obj = (
                 inst_by_sym.get(f"{p_v_norm}:{p_sym_raw}")
