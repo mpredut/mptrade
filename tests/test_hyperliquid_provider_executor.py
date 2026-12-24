@@ -1304,6 +1304,42 @@ def test_t212client___init___place_market_order_extended_hours_false_and_get_his
     hist = tc.get_historical_order("O1")
     assert "_feeCurrencies" not in hist
 
+def test_t212client_quantity_precision_mismatch_learned_and_retried(monkeypatch):
+    """A definitive quantity-precision rejection places nothing: learn the venue decimals, re-round, retry once.
+
+    Live RGNT (24 Dec 2026) required 1 decimal while the client rounded to 2, so every entry was refused
+    (76.32 -> 'invalid quantity precision 1'). The precision is learned from the rejection and cached.
+    """
+    T212Client = _t212_client_mod.T212Client
+    tc = T212Client(api_key="key", env="demo", min_gap_sec=0, portfolio_ttl_sec=1, order_min_gap_sec=0)
+    monkeypatch.setattr(tc, "_invalidate_order_caches", lambda: None)
+    calls = []
+
+    def fake_post(url, payload=None, headers=None):
+        calls.append(dict(payload))
+        qty = payload["quantity"]
+        if round(qty, 1) != qty:  # the venue requires 1 decimal: reject anything finer
+            return 400, b'{"type":"/api-errors/quantity-precision-mismatch","detail":"invalid quantity precision 1"}'
+        return 201, b'{"id":123}'
+
+    monkeypatch.setattr(_t212_client_mod, "http_post_json", fake_post)
+    status, _data = tc.place_limit_order("RGNT_US_EQ", 76.32, 0.89, validity="GOOD_TILL_CANCEL")
+    assert status == 201
+    assert calls[0]["quantity"] == 76.32  # first attempt at the default 2 decimals
+    assert calls[1]["quantity"] == 76.3  # retried once at the venue's required 1 decimal
+    assert tc._qty_precision["RGNT_US_EQ"] == 1  # learned for next time
+
+    calls.clear()
+    status, _data = tc.place_limit_order("RGNT_US_EQ", 76.32, 0.89, validity="GOOD_TILL_CANCEL")
+    assert status == 201
+    assert len(calls) == 1 and calls[0]["quantity"] == 76.3  # rounded upfront, no rejection round-trip
+
+    calls.clear()
+    status, _data = tc.place_limit_order("RGNT_US_EQ", -30.05, 1.5, validity="DAY")
+    assert status == 201
+    assert calls[0]["quantity"] == -30.0  # a sell rounds toward zero, never beyond the requested quantity
+
+
 def test_hl_stratparams_from_dict_rejects_direction_false_and_out_iter118_s1():
     """[ITER118 #1] HL StratParams.from_dict rejects direction=False and out-of-range sz_decimals; sanitizes currency=True."""
     # 1. HL StratParams.from_dict rejects direction=False and out-of-range sz_decimals; sanitizes currency=True

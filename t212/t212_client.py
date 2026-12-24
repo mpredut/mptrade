@@ -12,7 +12,9 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import math
 import os
+import re
 import sys
 import threading
 import time
@@ -38,6 +40,7 @@ from botcore import (
     required_float_env,
     safe_float,
     safe_nonneg_float,
+    safe_nonneg_int,
     safe_pos_float,
 )
 from cachepaths import (
@@ -74,6 +77,20 @@ _SHARED_ENDPOINT_MIN_GAP_SEC = {
     "_cash_cache": 2.2,
     "_hist_cache": 6.0,
 }
+
+# T212 rejects a quantity whose decimal precision differs from the instrument's requirement with
+# /api-errors/quantity-precision-mismatch and detail "invalid quantity precision N" (N = required decimals).
+# The metadata publishes no precision, so it is learned from that rejection and cached per ticker.
+_QTY_PRECISION_RE = re.compile(r"precision\s+(\d+)")
+
+
+def _round_qty_to_precision(qty: float, decimals: int) -> float:
+    # Buys round to nearest; sells round toward zero so adapting to the venue precision never sells more
+    # than the lot rule permitted.
+    if qty < 0.0:
+        factor = 10 ** decimals
+        return math.ceil(qty * factor) / factor
+    return round(qty, decimals)
 
 
 class T212Client:
@@ -128,6 +145,7 @@ class T212Client:
         self._hist_cache_shared_published: bool = False
         self._hist_cache_trades_synced: bool = False
         self._instr_cache: tuple[float, list] | None = None
+        self._qty_precision: dict[str, int] = {}  # ticker -> venue-required quantity decimals, learned from a rejection
         self._pf_ttl = safe_nonneg_float(
             required_float_env("T212_PORTFOLIO_TTL_SEC", cfg_env) if portfolio_ttl_sec is None else portfolio_ttl_sec,
             default=6.0,
@@ -433,8 +451,12 @@ class T212Client:
         )
 
     # -- Orders. ---------------------------------------------------------------
-    def _place_order(self, endpoint: str, payload: dict) -> tuple[int, dict]:
-        """Send an order without retrying non-idempotent placement endpoints."""
+    def _place_order(self, endpoint: str, payload: dict, *, _precision_retry: bool = False) -> tuple[int, dict]:
+        """Send an order without retrying ambiguous placement failures (a timeout may have placed it).
+
+        The one exception is a definitive quantity-precision rejection, which placed nothing: the venue
+        precision is learned, the quantity re-rounded, and the order retried once.
+        """
         self._pace_order()
         log(f"  [ORDER] payload: {encode_json_payload(payload)}")
         status, body = http_post_json(
@@ -455,6 +477,16 @@ class T212Client:
         # rate limit on subsequent active orders reads.
         if status != 429:
             self._invalidate_order_caches()
+        if not _precision_retry and status == 400 and "quantity-precision-mismatch" in str(data.get("type", "")):
+            match = _QTY_PRECISION_RE.search(str(data.get("detail", "")))
+            qty_f = safe_float(payload.get("quantity"), default=None)
+            if match is not None and qty_f is not None:
+                decimals = safe_nonneg_int(match.group(1), default=None)
+                if decimals is not None and decimals <= 6:
+                    self._qty_precision[str(payload.get("ticker", ""))] = decimals
+                    corrected = _round_qty_to_precision(qty_f, decimals)
+                    if corrected != 0.0 and corrected != qty_f:
+                        return self._place_order(endpoint, {**payload, "quantity": corrected}, _precision_retry=True)
         return status, data
 
     def place_limit_order(
@@ -476,7 +508,7 @@ class T212Client:
         price_f = safe_pos_float(limit_price, default=None)
         if qty_f is None or price_f is None:
             raise ValueError("place_limit_order requires finite quantity and positive limit_price")
-        qty_r = round(qty_f, 2)
+        qty_r = _round_qty_to_precision(qty_f, self._qty_precision.get(clean_ticker, 2))
         price_r = round(price_f, 2)
         if qty_r == 0.0 or price_r <= 0.0:
             raise ValueError("place_limit_order rounded quantity must be non-zero and limit_price positive")
@@ -502,7 +534,7 @@ class T212Client:
         qty_f = safe_float(quantity, default=None)
         if qty_f is None:
             raise ValueError("place_market_order requires finite quantity")
-        qty_r = round(qty_f, 2)
+        qty_r = _round_qty_to_precision(qty_f, self._qty_precision.get(clean_ticker, 2))
         if qty_r == 0.0:
             raise ValueError("place_market_order rounded quantity must be non-zero")
         ext_flag = _parse_bool_flag(extended_hours, default=False)
