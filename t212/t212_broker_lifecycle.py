@@ -292,7 +292,7 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
         )
 
     def _recover_pending_submit(self, real_qty: float,
-                                active_orders: list[dict] | None) -> str:
+                                active_orders: list[dict] | None, real_avg: float = 0.0) -> str:
         """Recover one response-lost T212 submit without blocking the loop."""
         pending = self.s.get("pending_submit")
         if not isinstance(pending, dict) or not pending:
@@ -315,7 +315,12 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
         before = safe_float(pending.get("before_qty"), 0.0)
         side = str(pending.get("side") or "").upper()
         delta = safe_float(real_qty, before) - before
-        if (side == "BUY" and delta > 1e-6) or (side == "SELL" and delta < -1e-6):
+        buy_fill = side == "BUY" and delta > 1e-6
+        # A dust-sized position bought from flat is pre-existing inventory, not a fill of this order (an
+        # entry/DCA fill exceeds the dust threshold); inferring a fill from it would stick a dead submit forever.
+        if buy_fill and before < 1e-9 and self._is_dust(real_qty, real_avg or None):
+            buy_fill = False
+        if buy_fill or (side == "SELL" and delta < -1e-6):
             pending["portfolio_fill_observed"] = True
             self._persist_pending_submit(pending)
             return "filled"
@@ -790,7 +795,7 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
             return False
         real_qty, real_avg = real
         active_orders = self.client.list_active_orders()
-        pending_outcome = self._recover_pending_submit(real_qty, active_orders)
+        pending_outcome = self._recover_pending_submit(real_qty, active_orders, real_avg)
         pending_for_fill = dict(self.s.get("pending_submit") or {}) if pending_outcome == "filled" else None
         if active_orders is None:
             active = {str(o["id"]) for o in self.s["orders"]}
@@ -831,7 +836,9 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
             )
             eff_real_avg = real_avg if real_avg > 0 else (prev_avg if (prev_avg and prev_avg > 0) else fp)
             is_adoption = source_order is None and prev_qty < 1e-9
-            if is_adoption and self._is_dust(real_qty, eff_real_avg):
+            # A pending BUY order must not bypass the dust guard: a genuine entry/DCA fill exceeds the dust
+            # threshold, so a dust position while flat is pre-existing inventory, not a fill of the resting order.
+            if prev_qty < 1e-9 and self._is_dust(real_qty, eff_real_avg):
                 now = self._now()
                 last_dust_log = getattr(self, "_dust_logged", 0.0)
                 if now < last_dust_log or (now - last_dust_log) > 600:

@@ -1301,9 +1301,8 @@ def test_venue_configs_follow_strict_1to1_module_naming_and_no_legacy_fragments(
     t212_conf = ROOT / "t212" / "t212_bot.conf"
     enabled_names = [name for name, _ in parse_ini_profiles(t212_conf, only_enabled=True)]
     all_names = [name for name, _ in parse_ini_profiles(t212_conf, only_enabled=False)]
-    assert enabled_names == ["avgo", "nvda", "spcx"]
+    assert enabled_names == ["avgo", "nvda", "rgnt", "spcx"]
     assert "ant" in all_names and "ant" not in enabled_names
-    assert "rgnt" in all_names and "rgnt" not in enabled_names  # temporarily off: dust-adoption churn loop
     assert env_value(ROOT / "t212", "T212_ENV") == "live"
     assert env_value(ROOT / "t212", "STRAT_TAKEPROFIT_PCT") is None
     assert env_value(ROOT / "binance_api", "BINANCE_BNB_RESERVE_MIN_USDC") == "100.0"

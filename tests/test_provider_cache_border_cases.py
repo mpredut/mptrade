@@ -4656,7 +4656,7 @@ def test_wave27_price_poller_deadlines_canonical_imports_and_border_cases(tmp_pa
     strat_obj.yahoo_sym = "NVDA"
     strat_obj._unconfirmed_zero_polls = None
     strat_obj._portfolio_position = lambda: (0.0, 0.0)
-    strat_obj._recover_pending_submit = lambda _rq, _ao: None
+    strat_obj._recover_pending_submit = lambda _rq, _ao, _ra=0.0: None
     strat_obj._exact_execution_price = lambda *_a, **_kw: None
     strat_obj._avg = lambda: 120.0
     strat_obj._now = lambda: 1_700_000_000.0

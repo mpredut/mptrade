@@ -1657,6 +1657,55 @@ class TestLiveSession(_T212StateFileTestBase):
             self.assertIs(strategy.Strategy(client, self.TICKER, params, dry_run=False)._can_close_dust_cycle(), closes)
 
 
+class TestDustAdoptionDoesNotChurn(_T212StateFileTestBase):
+    """A pre-existing dust holding is not a fill of a pending entry (live RGNT, 24 Dec 2026).
+
+    The bot was flat while the venue held ~3.93 shares (~$3.62, dust). With a BUY entry resting, the
+    portfolio delta was attributed as a fill of that entry, then the dust-close canceled the entry and
+    reset the cycle every ~37s with false FILLED alerts. The bot must stay flat, keep the entry resting,
+    and release a dead submit instead of churning.
+    """
+
+    TICKER = "DUSTCHURN_US_EQ"
+
+    def _strat(self):
+        client = _MockT212Client(ticker=self.TICKER, initial_qty=3.93, initial_avg=1.44)
+        params = self._live_cycle_params(
+            YAHOO_SYMBOL="DUSTCHURN", STRAT_MAX_BUDGET="220", STRAT_ENTRY_PCT="30.77", STRAT_LADDER_MIN_FREE="6.0"
+        )
+        strat = strategy.Strategy(client, self.TICKER, params, dry_run=False)
+        strat.s["qty"] = 0.0  # flat: the bot does not know the venue's pre-existing dust
+        strat._exact_execution_price = lambda *a, **k: None
+        return client, strat
+
+    def test_pending_entry_is_not_filled_by_pre_existing_dust(self):
+        client, strat = self._strat()
+        self.assertTrue(strat._place_buy(68.0, 0.88, kind="ENTRY"))
+        cycle0 = strat.s["cycle"]
+        for _ in range(3):
+            strat._reconcile_real(0.92)
+            self.assertEqual(strat.s["qty"], 0.0)  # no false fill of the dust
+            self.assertEqual(strat.s["cycle"], cycle0)  # no adopt/dust-close churn
+            self.assertEqual(len(client.active), 1)  # the entry keeps resting
+
+    def test_dead_entry_submit_releases_instead_of_sticking(self):
+        client, strat = self._strat()
+        self.assertTrue(strat._place_buy(68.0, 0.88, kind="ENTRY"))
+        cycle0 = strat.s["cycle"]
+        client.active = []  # the entry expired/canceled at the venue
+        canceled = MagicMock()
+        canceled.status = "canceled"
+        canceled.filled_qty = 0.0
+        canceled.cost = 0.0
+        canceled.fee = 0.0
+        strat._tracked_order_status = lambda o, c: canceled
+        for _ in range(3):
+            strat._reconcile_real(0.92)
+        self.assertIsNone(strat.s.get("pending_submit"))  # released, not stuck on a dust delta
+        self.assertEqual(strat.s["qty"], 0.0)
+        self.assertEqual(strat.s["cycle"], cycle0)
+
+
 class TestSlRebuyEndToEnd(_T212StateFileTestBase):
     TICKER = _SLREBUY_TICK
 
