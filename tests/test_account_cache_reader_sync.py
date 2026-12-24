@@ -2113,10 +2113,20 @@ class AccountCacheReaderConfirmationTest(TempDirTestCase):
                 data_sync_mode=cm.CacheManagerInterface.MODE_PRODUCER,
             )
             lmgr._first_sleep = False
+            loop_waits = threading.Event()
+            real_wait = lmgr._wait_for_next_sync
+
+            def _announce_wait(wait_sec):
+                loop_waits.set()
+                return real_wait(wait_sec)
+
+            lmgr._wait_for_next_sync = _announce_wait
 
             def _slow_btc(*, symbol, startTime):
                 if symbol == "BTCUSDC":
-                    time.sleep(0.32)
+                    # Finish only once the loop sleeps, so nothing but the done callback can wake it in time.
+                    loop_waits.wait(timeout=30.0)
+                    time.sleep(0.2)
                     return [{"orderId": 701, "price": 62500.0, "quantity": 0.1, "timestamp": now_ms, "side": "BUY", "_fillId": "701"}]
                 return [{"orderId": 702, "price": 3250.0, "quantity": 0.2, "timestamp": now_ms, "side": "BUY", "_fillId": "702"}]
 
@@ -2124,14 +2134,18 @@ class AccountCacheReaderConfirmationTest(TempDirTestCase):
             try:
                 t0 = time.monotonic()
                 lmgr.periodic_sync(sync_ts=60.0, save_state=True)
-                deadline = time.monotonic() + 3.0
+                # The loop saves its state to disk between the two harvests, so a busy disk can take seconds.
+                # 30 s stays below both ways to finish without the wake-up: sync_ts and the REST hard timeout.
+                wake_limit_sec = 30.0
+                self.assertLess(wake_limit_sec, min(60.0, lmgr._rest_hard_timeout_sec))
+                deadline = time.monotonic() + wake_limit_sec
                 while time.monotonic() < deadline and lmgr._last_complete_sync_at_ms <= 0:
                     time.sleep(0.02)
                 elapsed = time.monotonic() - t0
                 self.assertGreater(lmgr._last_complete_sync_at_ms, 0)
-                self.assertLess(elapsed, 2.5, "periodic_sync must wake on done callback, not sleep sync_ts=60s")
+                self.assertLess(elapsed, wake_limit_sec, "periodic_sync must wake on done callback, not sleep sync_ts=60s")
                 self.assertEqual(lmgr.cache["BTCUSDC"][0]["orderId"], 701)
                 self.assertEqual(lmgr.cache["ETHUSDC"][0]["orderId"], 702)
             finally:
-                self.assertTrue(lmgr.shutdown(timeout=2.0))
+                self.assertTrue(lmgr.shutdown(timeout=30.0))
                 self.assertIsNone(lmgr._rest_sync_pool)

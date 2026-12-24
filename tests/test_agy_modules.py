@@ -5,6 +5,7 @@ import os
 import pytest
 import sqlite3
 import subprocess
+import threading
 import time
 from binance_api import bapi_placeorder as bp
 from datetime import datetime, timezone
@@ -208,7 +209,11 @@ class TestTopics:
         with patch.object(gc.subprocess, "run", mock_run), \
              patch.object(gc, "prepare_topic_session", return_value=TopicSession("cid-perm-1", "", True)), \
              patch.object(gc, "record_topic_turn") as mock_record:
+            threads_before = set(threading.enumerate())
             parsed = client.query_json("Evaluate TAO & BTC", topic_key="auto_trade_executor", timeout_sec=60.0)
+            # /compact runs on its own thread after the answer returns; the doubles must outlive it.
+            for worker in set(threading.enumerate()) - threads_before:
+                worker.join(timeout=30.0)
 
         assert parsed is not None
         assert parsed["market_trading_decision"]["decision"] == "HOLD"
