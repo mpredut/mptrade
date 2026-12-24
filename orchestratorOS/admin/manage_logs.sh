@@ -4,7 +4,7 @@
 # 1. logrotate: caps the size of continuous nohup console logs, ~/agy_store_fix.log and the DEV shadow
 #    forward-test records via copytruncate.
 # 2. retention: age-based compression and deletion for dated files in logger/ and stream archives, and deletion
-#    of aged backtest run folders, dated backtest results, and agy/qwen CLI logs.
+#    of aged agy/qwen CLI logs. Research data (backtests, forward tests) is only compressed, never deleted.
 # 3. disk alert: one push a day while the disk is fuller than DISK_ALERT_USED_PCT.
 # 4. prune_llm_threads.py: runs once daily at 04:00 to conservatively prune expired automated agy-bot threads.
 set -euo pipefail
@@ -63,7 +63,7 @@ EOF
 $ROOT/offline/shadow_runs/*/*.jsonl
 {
     size ${LOGROTATE_MAX_SIZE:-20M}
-    rotate ${LOGROTATE_KEEP:-5}
+    rotate -1
     missingok
     notifempty
     compress
@@ -104,16 +104,18 @@ if [ -d "$LOGGER_DIR" ]; then
         [ -d "$arch_dir" ] && find "$arch_dir" -maxdepth 1 -name "*.gz" -mtime +"$DELETE_AFTER_DAYS" -print0 | xargs -0 -r rm -f
     done
 
-    BACKTEST_RETENTION_DAYS="${LOG_BACKTEST_DELETE_AFTER_DAYS:-14}"
+    # Research data (backtest runs, walk-forward results, suite logs) is compressed in place and never deleted: the
+    # owner decides on it later. Undated reports and databases stay as they are; only empty run folders go.
+    RESEARCH_COMPRESS_DAYS="${RESEARCH_COMPRESS_AFTER_DAYS:-45}"
     for run_dir in "$LOGGER_DIR/backtest" "$ROOT/logs/overnight_runs" "$ROOT/logs/backtest_parallel"; do
-        [ -d "$run_dir" ] && find "$run_dir" -mindepth 1 -maxdepth 1 -mtime +"$BACKTEST_RETENTION_DAYS" -exec rm -rf {} + 2>/dev/null || true
+        [ -d "$run_dir" ] || continue
+        find "$run_dir" -mindepth 1 -type f ! -name "*.gz" -mtime +"$RESEARCH_COMPRESS_DAYS" -print0 | xargs -0 -r gzip -f
+        find "$run_dir" -mindepth 1 -maxdepth 1 -type d -empty -mtime +1 -delete
     done
-
-    # Timestamped baselines and comparisons of the daily DEV suite; reports and databases without a timestamp stay.
-    RESULTS_RETENTION_DAYS="${BACKTEST_RESULTS_DELETE_AFTER_DAYS:-180}"
     if [ -d "$ROOT/offline/results" ]; then
-        find "$ROOT/offline/results" -type f -name "*_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.*" \
-            -mtime +"$RESULTS_RETENTION_DAYS" -print0 | xargs -0 -r rm -f
+        find "$ROOT/offline/results" -type f ! -name "*.gz" \
+            -name "*_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.*" \
+            -mtime +"$RESEARCH_COMPRESS_DAYS" -print0 | xargs -0 -r gzip -f
     fi
 
     ORDER_EVENTS_RETENTION_DAYS="${ORDER_EVENTS_DELETE_AFTER_DAYS:-180}"

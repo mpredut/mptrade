@@ -123,11 +123,12 @@ server first. (The guard in `--supervise` refuses to start on `/home/mariusp`, b
   `~/.gemini`) and the archived qwen daemon logs after `LOG_DELETE_AFTER_DAYS`.
 - **Disk alert:** `manage_logs.sh` sends one push a day, on PROD and DEV, while the disk is fuller than
   `DISK_ALERT_USED_PCT`.
-- **DEV backtests and forward tests:** `manage_logs.sh` runs hourly on DEV too. `offline/shadow_runs/*/*.jsonl`
-  rotates into `offline/shadow_runs/archive/` (`LOGROTATE_KEEP` compressed rotations; `parse_shadow.py` reads the
-  live file, which is empty until the next hourly record after a rotation). Files of `offline/results/` with a UTC
-  timestamp in the name are deleted after 180 days (`BACKTEST_RESULTS_DELETE_AFTER_DAYS`), run folders of
-  `logs/backtest_parallel/` after 14 (`LOG_BACKTEST_DELETE_AFTER_DAYS`).
+- **Research data (backtests, forward tests), never deleted:** `manage_logs.sh` runs hourly on DEV too.
+  `offline/shadow_runs/*/*.jsonl` rotates into `offline/shadow_runs/archive/` and every compressed rotation is kept
+  (`parse_shadow.py` reads the live file, which is empty until the next hourly record after a rotation). Files of
+  `offline/results/` with a UTC timestamp in the name and the runs of `logger/backtest/`, `logs/overnight_runs/` and
+  `logs/backtest_parallel/` are compressed in place after 45 days (`RESEARCH_COMPRESS_AFTER_DAYS`); `gunzip` a file
+  before a script reads it. Only empty run folders are deleted.
 - **tradeall fire trail (always on, every line names its symbol):** `[<SYM> SMALL|BIG] Start of UP|DOWN trend`;
   `[SMALL-WINDOW] <SYM> ... surge|plunge` (the detection with its kinematics, on every evaluation it holds);
   `[TRADEALL] <SYM> BUY|SELL attempt: reason=..., confirms=N` followed by the guard lines and the `order_outcomes` row;

@@ -1866,6 +1866,19 @@ def test_manage_backups_remote_moves_archives_to_dev_only_after_checksum(tmp_pat
         assert "./.env" in tf.getnames()
 
 
+def _run_manage_logs(tmp_path):
+    """Run manage_logs.sh on the fake repo and HOME of tmp_path."""
+    fake_root = tmp_path / "repo"
+    subprocess.run(
+        ["bash", os.path.join(ROOT, "orchestratorOS", "admin", "manage_logs.sh")],
+        env={**os.environ, "HOME": str(tmp_path / "home"), "REPO_ROOT": str(fake_root), "ROOT": str(fake_root)},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    )
+
+
 def _run_manage_logs_with_agy_home(tmp_path, max_size, extra_config=""):
     """Run manage_logs.sh on a fake repo and HOME; return (home, bot log dir, logs/archive)."""
     fake_root = tmp_path / "repo"
@@ -1894,14 +1907,7 @@ def _run_manage_logs_with_agy_home(tmp_path, max_size, extra_config=""):
     ):
         path.write_text("x\n", encoding="utf-8")
         os.utime(path, (now - age_days * 86400,) * 2)
-    subprocess.run(
-        ["bash", os.path.join(ROOT, "orchestratorOS", "admin", "manage_logs.sh")],
-        env={**os.environ, "HOME": str(fake_home), "REPO_ROOT": str(fake_root), "ROOT": str(fake_root)},
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=True,
-    )
+    _run_manage_logs(tmp_path)
     return fake_home, bot_log_dir, fake_root / "logs" / "archive"
 
 
@@ -1915,36 +1921,57 @@ def test_manage_logs_prunes_only_aged_cli_logs(tmp_path):
     assert (home / ".qwen/debug/daemon/daemon.log").exists()
 
 
-def test_manage_logs_bounds_dev_backtest_and_shadow_output(tmp_path):
-    """Aged run folders and timestamped results go, undated results stay; a big shadow file rotates, lossless."""
+def test_manage_logs_compresses_research_data_and_never_deletes_it(tmp_path):
+    """Aged runs and timestamped results are compressed, undated ones stay; only empty run folders go."""
     repo = tmp_path / "repo"
-    old_run, new_run = repo / "logs/backtest_parallel/20260101_000000", repo / "logs/backtest_parallel/20260601_000000"
-    results = repo / "offline/results/kraken_wf"
-    shadow = repo / "offline/shadow_runs/kraken/HYPEUSD_240m.jsonl"
-    for folder in (repo / "logger", old_run, new_run, results / "comparisons", shadow.parent):
-        folder.mkdir(parents=True)
+    runs, results = repo / "logs/backtest_parallel", repo / "offline/results/kraken_wf"
     now = time.time()
-    for path, age_days in (
-        (old_run, 20), (new_run, 5),
-        (results / "comparisons/comparison_20260101T000000Z.json", 200),
-        (results / "baseline_X_20260201T000000Z.json", 100),
-        (results / "sweep_results.json", 400),
-    ):
-        if not path.is_dir():
-            path.write_text("{}", encoding="utf-8")
+    aged = {
+        runs / "20260101_000000/manifest.tsv": 400,
+        repo / "logger/backtest/run_a/pnl.json": 400,
+        repo / "logs/overnight_runs/master_suite_20260101_040001.log": 400,
+        results / "comparisons/comparison_20260101T000000Z.json": 400,
+    }
+    kept = {
+        runs / "20260601_000000/manifest.tsv": 30,
+        results / "baseline_X_20260201T000000Z.json": 30,
+        results / "sweep_results.json": 400,
+    }
+    for path, age_days in {**aged, **kept}.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(path.name, encoding="utf-8")
         os.utime(path, (now - age_days * 86400,) * 2)
-    records = '{"ts": "2026-12-24"}\n' * 200
-    shadow.write_text(records, encoding="utf-8")
-    anchor = shadow.with_suffix(".anchor")
-    anchor.write_text("1787140800", encoding="utf-8")
-    _run_manage_logs_with_agy_home(tmp_path, "1k")
-    assert not old_run.exists() and new_run.exists()
-    assert sorted(p.name for p in results.rglob("*.json")) == ["baseline_X_20260201T000000Z.json", "sweep_results.json"]
-    assert anchor.read_text(encoding="utf-8") == "1787140800"
-    if shutil.which("logrotate") or os.path.exists("/usr/sbin/logrotate"):
-        rotated = repo / "offline/shadow_runs/archive/HYPEUSD_240m.jsonl.1.gz"
+    for name, age_days in (("empty_old", 3), ("empty_new", 0)):
+        (runs / name).mkdir()
+        os.utime(runs / name, (now - age_days * 86400,) * 2)
+    _run_manage_logs_with_agy_home(tmp_path, "20M")
+    for path in aged:
+        assert not path.exists()
+        assert gzip.decompress(path.with_name(path.name + ".gz").read_bytes()).decode("utf-8") == path.name
+    assert all(path.read_text(encoding="utf-8") == path.name for path in kept)
+    assert not (runs / "empty_old").exists() and (runs / "empty_new").exists()
+
+
+@pytest.mark.skipif(
+    not (shutil.which("logrotate") or os.path.exists("/usr/sbin/logrotate")), reason="logrotate not installed"
+)
+def test_manage_logs_keeps_every_shadow_rotation(tmp_path):
+    """A big shadow file rotates without loss, and more rotations than LOGROTATE_KEEP (2) are all kept."""
+    shadow = tmp_path / "repo/offline/shadow_runs/kraken/HYPEUSD_240m.jsonl"
+    shadow.parent.mkdir(parents=True)
+    shadow.with_suffix(".anchor").write_text("1787140800", encoding="utf-8")
+    batches = [f'{{"batch": {n}}}\n' * 200 for n in range(4)]
+    for n, batch in enumerate(batches):
+        shadow.write_text(batch, encoding="utf-8")
+        if n == 0:
+            _run_manage_logs_with_agy_home(tmp_path, "1k")
+        else:
+            _run_manage_logs(tmp_path)
         assert shadow.read_text(encoding="utf-8") == ""
-        assert gzip.decompress(rotated.read_bytes()).decode("utf-8") == records
+    archive = tmp_path / "repo/offline/shadow_runs/archive"
+    rotated = sorted(archive.iterdir(), key=lambda p: int(p.name.split(".")[-2]), reverse=True)
+    assert [gzip.decompress(p.read_bytes()).decode("utf-8") for p in rotated] == batches
+    assert shadow.with_suffix(".anchor").read_text(encoding="utf-8") == "1787140800"
 
 
 @pytest.mark.skipif(
