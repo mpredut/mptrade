@@ -274,7 +274,7 @@ def test_current_execution_policy_is_preserved(tmp_path):
     assert all_syms == [
         "BTCUSDC", "TAOUSDC",
         "HYPEUSDC",
-        "SPCX_US_EQ", "NVDA_US_EQ", "RGNT_US_EQ", "ANT_US_EQ", "AMD_US_EQ",
+        "SPCX_US_EQ", "NVDA_US_EQ", "RGNT_US_EQ", "ANT_US_EQ", "AMD_US_EQ", "AVGO_US_EQ",
         "ARBUSDC", "ETHUSDC", "SOLUSDC",
         "SPCXxUSD",
     ]
@@ -308,6 +308,7 @@ def test_current_execution_policy_is_preserved(tmp_path):
         "RGNT_US_EQ": "t212",
         "ANT_US_EQ": "t212",
         "AMD_US_EQ": "t212",
+        "AVGO_US_EQ": "t212",
         "SPCXxUSD": "kraken",
     }
     arch_syms, arch_prov = registry.tracked_price_instruments(role="archive")
@@ -333,6 +334,7 @@ def test_current_execution_policy_is_preserved(tmp_path):
     tradable_eq = registry.discover_tradable_specs(str(ROOT), asset_scope="equities", include_closed_rth=True)
     assert "T212_AMD" not in tradable_eq
     assert "T212_ANT" not in tradable_eq
+    assert "T212_AVGO" not in tradable_eq  # Held by hand: priced for the NAV, never sold by the AI.
 
     # Even if kraken/kraken_bot.conf, hyperliquid/hl_bot.conf, or t212/t212_bot.conf exist for symbols
     # disabled via enabled = no in instruments.conf, discover_tradable_specs and t212_bot must honor instruments.conf.

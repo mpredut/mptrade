@@ -113,7 +113,7 @@ MPTrade uses stateful multi-turn threads (`agy --conversation <id>`):
 |      - Flow:  sibling spot flow, rvol, cross-venue arb & perp_whale_flow=shared_with |
 +======================================================================================+
 | ### 4. MARKET BELLWETHERS (OBSERVE-ONLY):                                      [G0]  |
-|  Compact Markdown table (ETH -> SOL -> alphabetical; AMD/ANT on equities):           |
+|  Compact Markdown table (ETH -> SOL -> alphabetical; AMD/ANT/AVGO on equities):      |
 |    | Symbol | Price | 15m | 1h | 6h | 24h | Pos24h | Context | Flow & Deriv |        |
 |  Equity quote provenance in Context carries SSOT staleness tags:                   |
 |    [src=..., age=Xm[stale]] during RTH / [market_closed] outside RTH.                |

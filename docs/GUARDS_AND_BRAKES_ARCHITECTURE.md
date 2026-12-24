@@ -590,9 +590,9 @@ their text holds no figure that changes from run to run, so a lasting problem st
 **Why it was rewritten (24 Dec 2026).** The first version judged steps only, for 24h each. It repeated both NVDAx
 steps in 52 runs after the price had arrived, and would have gone silent after a day with a holding still unpriced.
 It never saw a holding bought in orders under 5% or before the history began: AVGO on Trading 212 (418 USD, 2.3% of
-NAV, bought in June) passed as OK. Every deposit or transfer was a problem for a day. And `d33750ae` excluded the
-whole interval for any change of an unpriced quantity, so a real 8% fall read as 0% when a dust balance earned
-interest in the same ten minutes.
+NAV, bought in June) passed as OK; the rewritten check found it and it was registered the same day (`[T212_AVGO]`).
+Every deposit or transfer was a problem for a day. And `d33750ae` excluded the whole interval for any change of an
+unpriced quantity, so a real 8% fall read as 0% when a dust balance earned interest in the same ten minutes.
 
 **Limits.** No cache records deposits and withdrawals (`confirmed_cashflow_usd` has no producer): one of 5% or more is
 reported for an hour and counts in the return. A holding without cached fills, bought before the running cost
