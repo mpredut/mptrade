@@ -9,16 +9,16 @@ from intelligence.sentiment.guards.post_stop_reentry_guard import (
     PostStopReentryGuard,
     clear_post_stop_reentry_cache,
 )
-from market_monitor import pricefetcher
-from market_monitor.alertsconfig import load_config, resolve
-from market_monitor.newcoinsdiscovery import (
+from marketmonitor import pricefetcher
+from marketmonitor.alertsconfig import load_config, resolve
+from marketmonitor.newcoinsdiscovery import (
     DexScreenerSource,
     NewCoinsFactory,
     NewCoinsMonitor,
     is_trackable_symbol,
 )
-from market_monitor.pricechecker import PriceAlert, PriceChecker
-from market_monitor.pricefetcher import (
+from marketmonitor.pricechecker import PriceAlert, PriceChecker
+from marketmonitor.pricefetcher import (
     BinancePricePlatform,
     CacheAllPriceFetcherManager,
     HyperliquidPricePlatform,
@@ -449,14 +449,14 @@ class TestNewCoinsDiscovery(TempDirTestCase):
                 "listedAt": int(time.time() * 1000),
             }
         ]
-        with patch("market_monitor.newcoinsdiscovery.requests.get", return_value=mock_resp):
+        with patch("marketmonitor.newcoinsdiscovery.requests.get", return_value=mock_resp):
             src = DexScreenerSource()
         self.assertEqual(len(src.get_new_coins()), 1)
 
     def test_factory_instantiates_only_enabled_sources(self):
-        with patch("market_monitor.newcoinsdiscovery.CoinGeckoSource") as mock_cg, \
-             patch("market_monitor.newcoinsdiscovery.DexScreenerSource") as mock_dex, \
-             patch("market_monitor.newcoinsdiscovery.BinanceNewListingsSource") as mock_bin:
+        with patch("marketmonitor.newcoinsdiscovery.CoinGeckoSource") as mock_cg, \
+             patch("marketmonitor.newcoinsdiscovery.DexScreenerSource") as mock_dex, \
+             patch("marketmonitor.newcoinsdiscovery.BinanceNewListingsSource") as mock_bin:
             mock_bin_inst = MagicMock()
             mock_bin_inst.is_available.return_value = True
             mock_bin.return_value = mock_bin_inst
@@ -612,7 +612,7 @@ def test_alertnotifiers__parse_bool_flag_default_preservation_iter163_s3():
 
 def test_cache_all_price_fetcher_accepts_data_sync_mode_and_clears_recovered_type_error(tmp_path, monkeypatch, offline_requests):
     monkeypatch.setattr(
-        "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
+        "marketmonitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},
     )
     cache_file = str(tmp_path / "cache_watcher_all_price.json")
@@ -656,7 +656,7 @@ def test_cache_all_price_fetcher_accepts_data_sync_mode_and_clears_recovered_typ
 
 def test_price_checker_hybrid_cooldown_separates_verification_from_escalation(tmp_path):
     """Verification always runs; cooldown_minutes gates notifications while worsening moves escalate."""
-    from market_monitor.pricefetcher import resolve_max_price_history, resolve_price_sync_interval_sec
+    from marketmonitor.pricefetcher import resolve_max_price_history, resolve_price_sync_interval_sec
     from state_io import save_json_state
 
     assert resolve_price_sync_interval_sec(60) == 60
@@ -866,8 +866,8 @@ def test_price_watcher_state_store_migrates_legacy_cooldowns_and_live_conf_btc_t
     assert loaded["BTCUSDC_down"]["tier"] == 1
     assert loaded["BTCUSDC_down"]["last_pct"] == 6.6
 
-    # Verify live market_monitor/pricewatcher.conf parses cleanly with BTC = 6 / 6.5, retention_days = 7, and dynamic max_monitored
-    live_conf = Path(__file__).resolve().parents[1] / "market_monitor" / "pricewatcher.conf"
+    # Verify live marketmonitor/pricewatcher.conf parses cleanly with BTC = 6 / 6.5, retention_days = 7, and dynamic max_monitored
+    live_conf = Path(__file__).resolve().parents[1] / "marketmonitor" / "pricewatcher.conf"
     cfg = load_config(str(live_conf))
     assert cfg["watch"] == ["BTC", "TAO", "HYPE", "SPCX"]
     assert cfg["alert_config"]["per_coin"]["BTC"] == {"up_percent": 6.0, "down_percent": 6.5}
@@ -929,7 +929,7 @@ def test_pricefetcher_carries_forward_legacy_quote_series_and_cleans_legacy_hear
 
     monkeypatch.setenv("CMC_API_KEY", os.environ.get("CMC_API_KEY") or "test-cmc-key")
     monkeypatch.setenv("NTFY_TOPIC_PRICE", os.environ.get("NTFY_TOPIC_PRICE") or "ntfy-price-test")
-    from market_monitor import pricewatcher
+    from marketmonitor import pricewatcher
 
     cache_file = tmp_path / "cache_watcher_all_price.json"
     now_ms = int(time.time() * 1000)
@@ -948,7 +948,7 @@ def test_pricefetcher_carries_forward_legacy_quote_series_and_cleans_legacy_hear
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
+        "marketmonitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},
     )
     mgr = CacheAllPriceFetcherManager(
@@ -994,7 +994,7 @@ def test_pricewatcher_heartbeat_liveness_and_pricefetcher_nonpos_fetchtime_sanit
 
     monkeypatch.setenv("CMC_API_KEY", os.environ.get("CMC_API_KEY") or "test-cmc-key")
     monkeypatch.setenv("NTFY_TOPIC_PRICE", os.environ.get("NTFY_TOPIC_PRICE") or "ntfy-price-test")
-    from market_monitor import pricewatcher
+    from marketmonitor import pricewatcher
 
     alive_thr = SimpleNamespace(is_alive=lambda: True)
     dead_thr = SimpleNamespace(is_alive=lambda: False)
@@ -1037,7 +1037,7 @@ def test_pricewatcher_heartbeat_liveness_and_pricefetcher_nonpos_fetchtime_sanit
 
     # 2. Dependent cross-check on CacheAllPriceFetcherManager.save_state_to_file stripping non-positive fetchtimes & cursors
     monkeypatch.setattr(
-        "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
+        "marketmonitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},
     )
     cache_file = tmp_path / "cache_watcher_all_price.json"
@@ -1074,13 +1074,13 @@ def test_pricewatcher_heartbeat_liveness_and_pricefetcher_nonpos_fetchtime_sanit
     assert meta["rest_sync_cursor"] == {"BTC": save_ms}
 
 
-def test_pass27_market_monitor_rejects_far_future_prices_and_dynamic_coin_timestamps(tmp_path, monkeypatch, offline_requests):
-    """Pass 27 invariant + cross-check: market_monitor rejects far-future ticks/added_time across PriceChecker, PriceFetcher, and NewCoinsMonitor."""
+def test_pass27_marketmonitor_rejects_far_future_prices_and_dynamic_coin_timestamps(tmp_path, monkeypatch, offline_requests):
+    """Pass 27 invariant + cross-check: marketmonitor rejects far-future ticks/added_time across PriceChecker, PriceFetcher, and NewCoinsMonitor."""
     import json
     import pytest
     from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace
-    from market_monitor import newcoinsdiscovery as ncd
+    from marketmonitor import newcoinsdiscovery as ncd
 
     now_s = time.time()
     now_ms = int(now_s * 1000)
@@ -1107,7 +1107,7 @@ def test_pass27_market_monitor_rejects_far_future_prices_and_dynamic_coin_timest
 
     # 2. Pure invariant + cross-check on CacheAllPriceFetcherManager: cleanup_old_prices, cleanup_old_symbols, and _load_symbol_metadata reject far-future timestamps.
     monkeypatch.setattr(
-        "market_monitor.pricefetcher.PricePlatformFactory.check_symbol_support",
+        "marketmonitor.pricefetcher.PricePlatformFactory.check_symbol_support",
         lambda self, sym: {"Binance": True},
     )
     cache_file = tmp_path / "cache_watcher_future.json"

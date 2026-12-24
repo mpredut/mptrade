@@ -264,7 +264,7 @@ def test_alertnotifiers_get_notification_server_registers_canonical_module(monke
 def test_new_coins_monitor_atomic_refresh_and_is_trade_enabled_throttle(tmp_path, monkeypatch):
     """NewCoinsMonitor refreshes atomically under lock; is_trade_enabled advances _CONFIG_LAST_CHECK on unchanged mtime."""
     from core import config as cfg
-    from market_monitor.newcoinsdiscovery import NewCoinsMonitor
+    from marketmonitor.newcoinsdiscovery import NewCoinsMonitor
 
     fake_factory = SimpleNamespace(
         refresh_all=lambda: None,
@@ -895,8 +895,8 @@ def test_pass11_platforms_newcoins_attribution_and_audit_invariants_and_crossche
     """[PASS11] Invariants & cross-checks for price platform failure backoff/cache mtime, newcoins preservation, attribution partial-fill merge, and execution_audit inode cache."""
     import os
     from types import SimpleNamespace
-    import market_monitor.newcoinsdiscovery as ncd
-    import market_monitor.priceplatforms as pp
+    import marketmonitor.newcoinsdiscovery as ncd
+    import marketmonitor.priceplatforms as pp
     from providers.ai_attribution import _evaluate_execution_audit_actors, _merge_audit_order_entry
     import providers.execution_audit as ea
 
@@ -1249,7 +1249,7 @@ def test_wave_g_paper_isolation_spot_engine_watchdog_tradeall_cancel_xstock_and_
     monkeypatch.setenv("CMC_API_KEY", os.environ.get("CMC_API_KEY") or "test-cmc-key")
     monkeypatch.setenv("NTFY_TOPIC_PRICE", os.environ.get("NTFY_TOPIC_PRICE") or "ntfy-price-test")
     import kraken.kraken_xstock_watch as kxw
-    import market_monitor.pricewatcher as pw
+    import marketmonitor.pricewatcher as pw
     import strategies.spot_engine as se
     import strategies.state_store as ss
     import t212.strategy as t212_strat

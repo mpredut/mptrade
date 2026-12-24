@@ -18,11 +18,11 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from market_monitor.pricechecker import PriceChecker
-from market_monitor.pricefetcher import create_cachePriceAll
+from marketmonitor.pricechecker import PriceChecker
+from marketmonitor.pricefetcher import create_cachePriceAll
 
 # Alert orchestration formerly lived in ``run_price_monitor.py``.
-from market_monitor.newcoinsdiscovery import NewCoinsMonitor, NewCoinsFactory, MAX_NEW_COINS_TO_TRACK
+from marketmonitor.newcoinsdiscovery import NewCoinsMonitor, NewCoinsFactory, MAX_NEW_COINS_TO_TRACK
 from notify_engine.ntfyapi import AlertNotifier, format_ntfy_url
 from botcore import (
     add_store_true_cli_args,
@@ -37,7 +37,7 @@ from botcore import (
     touch_module_heartbeat,
 )
 from cachepaths import get_cachedb_dir, resolve_cachedb_filepath
-from market_monitor.alertsconfig import load_config
+from marketmonitor.alertsconfig import load_config
 from state_stores.price_watcher_state import PriceWatcherStateStore
 
 load_env_stack()

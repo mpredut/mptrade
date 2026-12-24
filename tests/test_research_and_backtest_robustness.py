@@ -147,10 +147,10 @@ from kraken import (
 )
 from kraken.kraken_client import KrakenClient
 from core.lock import FileLock
-from market_monitor import alertsconfig as alerts_config, newcoinsdiscovery as ncd, pricefetcher as pf
-from market_monitor.newcoinsdiscovery import NewCoinsMonitor, is_trackable_symbol
-from market_monitor.pricechecker import PriceAlert, PriceChecker
-from market_monitor.pricefetcher import CacheAllPriceFetcherManager, StockYahooPricePlatform
+from marketmonitor import alertsconfig as alerts_config, newcoinsdiscovery as ncd, pricefetcher as pf
+from marketmonitor.newcoinsdiscovery import NewCoinsMonitor, is_trackable_symbol
+from marketmonitor.pricechecker import PriceAlert, PriceChecker
+from marketmonitor.pricefetcher import CacheAllPriceFetcherManager, StockYahooPricePlatform
 from market_regime import MarketRegimeEvaluator
 from notify_engine import ntfymailer as mailer, ntfyapi as alertnotifiers, ntfypolicy as notifygate, ntfydispatcher as server
 from notify_engine.ntfyapi import AlertNotifier
@@ -1995,7 +1995,7 @@ def test_binance_market_data_trades_intent_gateway_and_cli_edge_cases(monkeypatc
     assert psg.check("BTCUSDC", " buy ", 100.0, price_history=[(True, 99.0)]).allowed is True
 
     yp = StockYahooPricePlatform(tickers=["NVDA_US_EQ"])
-    monkeypatch.setattr("market_monitor.pricefetcher.requests.get", lambda *a, **k: MockHttpResponse({"chart": None}))
+    monkeypatch.setattr("marketmonitor.pricefetcher.requests.get", lambda *a, **k: MockHttpResponse({"chart": None}))
     assert yp.get_price("NVDA_US_EQ") is None
 
     # 16. External/Sentiment/Macro collectors, triggers, and guards whitespace/bool/bounds hardening
@@ -2707,7 +2707,7 @@ def test_batch5_hardening():
     assert priceAnalysis.detect_long_term_trend([1000.0, None, "bad", True, 2000.0], [100.0, 101.0, 102.0, 103.0, 104.0]) is None
 
 
-def test_cooldown_and_market_monitor_hardening(tmp_path):
+def test_cooldown_and_marketmonitor_hardening(tmp_path):
 
     # 3. PriceChecker._is_dynamic_symbol rejects NaN/bool/non-positive timestamps and stop_monitoring avoids self-join
     dummy_cache = SimpleNamespace(
@@ -3500,7 +3500,7 @@ def test_batch22_binance_ws_market_data_trailing_stop_and_providers_hardening():
     assert len(rp.get_orders("ETHUSDC", "long", 60.0)) == 1
 
 
-def test_batch23_market_monitor_lock_and_notify_engine_hardening(tmp_path, monkeypatch):
+def test_batch23_marketmonitor_lock_and_notify_engine_hardening(tmp_path, monkeypatch):
 
     # 1. alerts_config.load_config rejects boolean/non-path inputs (preventing os.path.exists(True) fd=1 bug)
     with pytest.raises(ValueError):
@@ -4103,7 +4103,7 @@ def test_batch32_backtests_metrics_evaluation_and_calibration_hardening():
         review("HEAD:config.env", "HEAD:config.env", None)  # type: ignore[arg-type]
 
 
-def test_batch33_market_monitor_kraken_reconciler_and_notifier_hardening(tmp_path, monkeypatch):
+def test_batch33_marketmonitor_kraken_reconciler_and_notifier_hardening(tmp_path, monkeypatch):
 
     # 1. DexScreenerSource.refresh handles seconds and ms timestamps; NewCoinsMonitor normalizes symbols
     now_s = time.time()

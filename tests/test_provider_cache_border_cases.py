@@ -152,9 +152,9 @@ from kraken.kraken_client import KrakenClient
 from kraken.common import load_isolated_kraken_cfg
 from trailing_stop import KrakenTrailing
 import llm_order_guard
-from market_monitor.newcoinsdiscovery import CoinGeckoSource, DexScreenerSource, NewCoinsFactory
-from market_monitor.pricechecker import PriceAlert, PriceChecker
-from market_monitor.pricefetcher import StockYahooPricePlatform
+from marketmonitor.newcoinsdiscovery import CoinGeckoSource, DexScreenerSource, NewCoinsFactory
+from marketmonitor.pricechecker import PriceAlert, PriceChecker
+from marketmonitor.pricefetcher import StockYahooPricePlatform
 from market_regime import (
     MarketRegimeContext,
     MarketRegimeDecision,

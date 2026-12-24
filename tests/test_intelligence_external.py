@@ -2264,13 +2264,13 @@ def test__diskbackedsymbolcollector__fetch_json_dict_and__fetch_latest_json_row_
     assert latest == {"longShortRatio": "1.5"} and len(rows) == 2
 
 
-def test_intelligence_and_market_monitor_zero_venue_sdk_imports_ast():
-    """Enforce zero direct venue SDK imports across all intelligence/ and market_monitor/ modules."""
+def test_intelligence_and_marketmonitor_zero_venue_sdk_imports_ast():
+    """Enforce zero direct venue SDK imports across all intelligence/ and marketmonitor/ modules."""
 
     repo_root = Path(__file__).resolve().parent.parent
     forbidden_venue_sdks = {"binance_api", "kraken", "hyperliquid", "t212"}
 
-    for pkg_name in ("intelligence", "market_monitor"):
+    for pkg_name in ("intelligence", "marketmonitor"):
         pkg_dir = repo_root / pkg_name
         for py_file in sorted(pkg_dir.rglob("*.py")):
             rel = str(py_file.relative_to(repo_root))

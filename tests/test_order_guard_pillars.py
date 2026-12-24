@@ -47,17 +47,17 @@ from intelligence.sentiment.guards.post_stop_reentry_guard import get_post_stop_
 from kraken import shadow_live as kr_sl
 import llm_order_guard as llog
 from llm_order_guard import check_geopolitical_order_guards, check_llm_order_guards
-from market_monitor.alertsconfig import load_config, resolve
-from market_monitor.newcoinsdiscovery import (
+from marketmonitor.alertsconfig import load_config, resolve
+from marketmonitor.newcoinsdiscovery import (
     BinanceNewListingsSource,
     CoinMarketCapSource,
     DexScreenerSource,
     NewCoinsFactory,
     NewCoinsMonitor,
 )
-from market_monitor.pricechecker import PriceAlert, PriceChecker
-import market_monitor.pricefetcher as pf_mod
-from market_monitor.pricefetcher import CoinMarketCapPricePlatform
+from marketmonitor.pricechecker import PriceAlert, PriceChecker
+import marketmonitor.pricefetcher as pf_mod
+from marketmonitor.pricefetcher import CoinMarketCapPricePlatform
 from notify_engine import ntfymailer as mailer
 from notify_engine.ntfypolicy import _load_delivery_state, _save_delivery_state
 from notify_engine.ntfydispatcher import NtfyDispatcher as NotificationServer
@@ -951,7 +951,7 @@ def test_batch39_composite_daemon_and_cli_hardening(tmp_path, monkeypatch):
     assert rep["pillar1_internal"]["trend_survival"]["samples"] == 42
 
 
-def test_batch40_market_monitor_and_notify_engine_hardening(tmp_path, monkeypatch):
+def test_batch40_marketmonitor_and_notify_engine_hardening(tmp_path, monkeypatch):
     """Verify alerts_config case-insensitive keys, new_coins_discovery timestamp/string coercion, pricefetcher CMC .previous recovery, and alertnotifiers delivery state .previous recovery."""
     # 1. alerts_config.load_config normalizes mixed-case keys & resolve handles lowercase per_coin keys and float strings
     conf_file = tmp_path / "alerts.conf"

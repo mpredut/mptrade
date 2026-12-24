@@ -5,8 +5,8 @@ import os
 import time
 from unittest import IsolatedAsyncioTestCase
 from intelligence.macro.lexicon_ssot import discover_dynamic_terms_from_headlines
-from market_monitor.pricechecker import PriceChecker
-from market_monitor.pricefetcher import is_rth_equity_symbol
+from marketmonitor.pricechecker import PriceChecker
+from marketmonitor.pricefetcher import is_rth_equity_symbol
 from notify_engine import ntfymailer as _mailer, ntfyapi as _na, ntfypolicy as _ng, ntfydispatcher as _nd
 from notify_engine.ntfydispatcher import NtfyDispatcher as NotificationServer
 import orchestratorTrade.orchestrator as orchestrator_mod
@@ -401,7 +401,7 @@ class OrchestratorZombieDetectionTest(TempDirTestCase, IsolatedAsyncioTestCase):
             config={"default": {"up_percent": 3.0, "down_percent": 3.0}, "lookback_hours": 24},
         )
         with patch(
-            "market_monitor.pricechecker.is_us_rth_open",
+            "marketmonitor.pricechecker.is_us_rth_open",
             side_effect=lambda ts=None: False if ts is None else (ts >= now_s - 2000),
         ):
             hist = checker._get_price_history_last_hours("SPCX", 24)

@@ -82,7 +82,7 @@ CACHEPRICE_POLLER_ALIASES = frozenset({
     "VenuePriceStreamBase",
     "fetch_price_with_deadline",
 })
-VENUE_LEAF_DIRS = ("binance_api/", "kraken/", "hyperliquid/", "t212/", "market_monitor/")
+VENUE_LEAF_DIRS = ("binance_api/", "kraken/", "hyperliquid/", "t212/", "marketmonitor/")
 VENUE_TOKENS = frozenset({"binance", "kraken", "hyperliquid", "t212", "trading212"})
 VENUE_LITERAL_SUBSTRINGS = ("binance", "kraken", "hyperliquid", "t212")
 VENUE_BRANCH_EXCLUDED_TOP_DIRS = frozenset({

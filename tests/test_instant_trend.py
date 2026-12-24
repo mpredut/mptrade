@@ -23,7 +23,7 @@ from binance_api.bapi_ws import BinancePriceStream
 from cachepaths import migrate_legacy_filename_if_needed
 from cacheprice import HyperliquidPriceStream
 from decimal import Decimal
-from market_monitor import pricefetcher as pf
+from marketmonitor import pricefetcher as pf
 from pricewindow import IncrementalTrendBuffer, instant_trend_from_prices
 from providers.base import extract_order_price, extract_timestamp_ms, extract_timestamp_s
 from providers.order_ohlc_utils import (

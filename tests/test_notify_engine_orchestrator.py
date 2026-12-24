@@ -15,15 +15,15 @@ import subprocess
 import sys
 from collections import defaultdict
 from intelligence.sentiment.llm_client import LlmClient
-from market_monitor import alertsconfig as alerts_config, newcoinsdiscovery as ncd
-from market_monitor.newcoinsdiscovery import (
+from marketmonitor import alertsconfig as alerts_config, newcoinsdiscovery as ncd
+from marketmonitor.newcoinsdiscovery import (
     DexScreenerSource,
     NewCoinsMonitor,
     _safe_days_back,
     safe_float as _safe_num,
 )
-from market_monitor.pricechecker import PRICE_ALERT_CONFIG, PriceAlert, PriceChecker
-from market_monitor.pricefetcher import StockYahooPricePlatform
+from marketmonitor.pricechecker import PRICE_ALERT_CONFIG, PriceAlert, PriceChecker
+from marketmonitor.pricefetcher import StockYahooPricePlatform
 from notify_engine import ntfymailer as mailer, ntfydispatcher as server
 from notify_engine.ntfyapi import (
     AlertNotifier,
@@ -1843,7 +1843,7 @@ def test_dexscreenersource_refresh_rejects_bool_nan_listedat_and_newcoinsmonitor
             {"symbol": "GHI", "listedAt": 1700000000000},
         ]
     }
-    monkeypatch.setattr("market_monitor.newcoinsdiscovery.requests.get", lambda *a, **kw: fake_resp)
+    monkeypatch.setattr("marketmonitor.newcoinsdiscovery.requests.get", lambda *a, **kw: fake_resp)
     dex = DexScreenerSource()
     by_sym = {c["symbol"]: c["added_at"] for c in dex._cache}
     assert by_sym["ABC"] is None
@@ -2038,7 +2038,7 @@ def test_stockyahoopriceplatform_splits_string_tickers_filters_non_strings_and_i
 
     seen_urls = []
     resp = MockHttpResponse({"chart": {"result": [{"indicators": {"quote": [{"close": [125.5]}]}}]}})
-    monkeypatch.setattr("market_monitor.pricefetcher.requests.get", lambda url, **_kw: (seen_urls.append(url), resp)[1])
+    monkeypatch.setattr("marketmonitor.pricefetcher.requests.get", lambda url, **_kw: (seen_urls.append(url), resp)[1])
     assert yahoo.get_price("BRK/B_US_EQ") == 125.5
     assert "BRK%2FB" in seen_urls[0]
 

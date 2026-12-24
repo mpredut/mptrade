@@ -42,8 +42,8 @@ from cachepaths import (
 )
 from providers.portfolio_valuation import compute_venue_nav_breakdown
 from cachetrend import CacheShortTrendManager, _short_trend_symbol_variants
-from market_monitor import pricefetcher
-from market_monitor.pricefetcher import CacheAllPriceFetcherManager
+from marketmonitor import pricefetcher
+from marketmonitor.pricefetcher import CacheAllPriceFetcherManager
 from orchestratorOS.livecheck import os_resources_watchdog
 from pathlib import Path
 from providers.base import AsyncReconnectStreamBase, MarketDataProvider, PublicPriceStreamBase

@@ -1285,8 +1285,8 @@ def test_intent_reconciliation_modularization_and_lazy_compat(tmp_path):
     ]
 
 
-def test_market_monitor_polymorphic_registries_and_soc_split():
-    from market_monitor import newcoinsdiscovery as ncd, priceplatforms as pp, pricefetcher as pf
+def test_marketmonitor_polymorphic_registries_and_soc_split():
+    from marketmonitor import newcoinsdiscovery as ncd, priceplatforms as pp, pricefetcher as pf
 
     assert set(pp.PricePlatformFactory._PLATFORM_REGISTRY) == {
         "binance",

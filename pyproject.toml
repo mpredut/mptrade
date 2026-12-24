@@ -106,7 +106,7 @@ include = [
     "hyperliquid*",
     "intelligence*",
     "kraken*",
-    "market_monitor*",
+    "marketmonitor*",
     "notify_engine*",
     "orchestratorOS*",
     "orchestratorTrade*",

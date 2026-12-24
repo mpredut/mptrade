@@ -1369,7 +1369,7 @@ def test_verify_tools_monitor_night_snapshot_and_watch_decisions():
 
     # 1. monitor_night.load_procs resolves fleet labels and comma-separated hb_log paths
     procs_text = (
-        "market_monitor/price_watcher.py|$ROOT|python market_monitor/price_watcher.py|price_watcher|cachedb/price_watcher.heartbeat,logs/price_watcher.log|180|fleet\n"
+        "marketmonitor/price_watcher.py|$ROOT|python marketmonitor/price_watcher.py|price_watcher|cachedb/price_watcher.heartbeat,logs/price_watcher.log|180|fleet\n"
         "hyperliquid/bot.py|$ROOT/hyperliquid|python bot.py|HL-bot|cachedb/HL-bot.heartbeat,logs/HL-bot.log|600|bot\n"
     )
     with patch.object(monitor_night, "run", return_value=procs_text):
@@ -2124,7 +2124,7 @@ def test_technical_repair_ssot_normalization_and_manifest_unification(tmp_path):
     (tmp_path / "procs.conf").write_text(
         "rtrade.py|$ROOT|python rtrade.py|rtrade|cachedb/rtrade.heartbeat|180|fleet\n"
         "hyperliquid/hl_bot.py|$ROOT/hyperliquid|python hl_bot.py|HL-bot|cachedb/HL-bot.heartbeat|600|bot\n"
-        "market_monitor/price_watcher.py|$ROOT|python market_monitor/price_watcher.py|price_watcher|cachedb/price_watcher.heartbeat|180|fleet\n",
+        "marketmonitor/price_watcher.py|$ROOT|python marketmonitor/price_watcher.py|price_watcher|cachedb/price_watcher.heartbeat|180|fleet\n",
         encoding="utf-8",
     )
 

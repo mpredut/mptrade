@@ -2513,7 +2513,7 @@ def test_guard_producer_consumer_decoupling_and_topic_spec_dag_purity():
         "active_intents.py",
         "rtrade_pair_store.py",
         "monitortrades.py",
-        "market_monitor/alertsconfig.py",
+        "marketmonitor/alertsconfig.py",
         "notify_engine/ntfyapi.py",
         "notify_engine/ntfypolicy.py",
         "notify_engine/ntfydispatcher.py",

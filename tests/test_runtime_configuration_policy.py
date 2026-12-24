@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_market_alerts_and_hyperliquid_provider_use_shared_env_stack():
-    market = (ROOT / "market_monitor/pricewatcher.py").read_text(encoding="utf-8")
+    market = (ROOT / "marketmonitor/pricewatcher.py").read_text(encoding="utf-8")
     provider = (ROOT / "providers/hyperliquid_provider.py").read_text(encoding="utf-8")
     assert "load_env_stack(" in market
     assert "from dotenv import" not in market
@@ -536,7 +536,7 @@ def test_pyproject_python_version_and_active_packages_aligned():
         "hyperliquid*",
         "intelligence*",
         "kraken*",
-        "market_monitor*",
+        "marketmonitor*",
         "notify_engine*",
         "orchestratorOS*",
         "orchestratorTrade*",

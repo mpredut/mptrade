@@ -67,8 +67,8 @@ from intelligence.sentiment.sentiment_advisor import SentimentAdvisor
 from intelligence.sentiment.triggers.market_breadth_trigger import MarketBreadthTrigger
 from intelligence.sentiment.triggers.sentiment_contrarian_trigger import SentimentContrarianTrigger
 from kraken import shadow_live
-from market_monitor import alertsconfig as alerts_config, newcoinsdiscovery as ncd, pricefetcher as pf
-from market_monitor.pricechecker import PriceChecker
+from marketmonitor import alertsconfig as alerts_config, newcoinsdiscovery as ncd, pricefetcher as pf
+from marketmonitor.pricechecker import PriceChecker
 from market_regime import MarketRegimeContext, MarketRegimeDecision, MarketRegimeEvaluator, MarketRegimeService
 import monitororder as mo
 import monitortrades as mt
@@ -406,7 +406,7 @@ def test_trailing_and_shadow_hardening(tmp_path, monkeypatch):
     assert loaded == [(1700000000, 10.0, 12.0, 9.0, 11.0)]
 
 
-def test_market_monitor_and_pricewindow_hardening():
+def test_marketmonitor_and_pricewindow_hardening():
     with pytest.raises(ValueError):
         alerts_config._pair("-5 / 10")
     with pytest.raises(ValueError):

@@ -7,7 +7,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 import time
-import requests  # noqa: F401 -- retained as monkeypatch seam for market_monitor.pricefetcher.requests
+import requests  # noqa: F401 -- retained as monkeypatch seam for marketmonitor.pricefetcher.requests
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -25,7 +25,7 @@ from cachepaths import CACHE_WATCHER_ALL_PRICE_FILENAME
 from cacheManager import CacheFactory
 from cacheprice import CachePriceManagerBase
 from instrument_registry import casefold_get
-from market_monitor.priceplatforms import (
+from marketmonitor.priceplatforms import (
     BinancePricePlatform,
     CoinMarketCapPricePlatform,
     CryptoPricePlatformBase,

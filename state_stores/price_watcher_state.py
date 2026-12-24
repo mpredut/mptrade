@@ -18,7 +18,7 @@ from .base import StateStoreBase
 
 
 class PriceWatcherStateStore(StateStoreBase):
-    """Exclusive 1:1 owner for ``market_monitor/pricewatcher.py`` notification cooldown & escalation state."""
+    """Exclusive 1:1 owner for ``marketmonitor/pricewatcher.py`` notification cooldown & escalation state."""
 
     FILENAME = PRICE_WATCHER_STATE_FILENAME
     SUBDOMAIN = "prices"

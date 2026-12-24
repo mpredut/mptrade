@@ -234,7 +234,7 @@ class NewCoinsFactory:
             eff_cls = resolve_patched_attr(
                 src_cls.__name__,
                 src_cls,
-                modules=("market_monitor.newcoinsdiscovery",),
+                modules=("marketmonitor.newcoinsdiscovery",),
                 require_callable=True,
             )
             self._all_sources[name] = (

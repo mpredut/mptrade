@@ -28,8 +28,8 @@ from botcore import (
 )
 from cachepaths import cache_symbol_variants
 from instrument_registry import casefold_get
-from market_monitor.alertsconfig import resolve as resolve_alert_threshold
-from market_monitor.priceplatforms import get_base_symbol, is_rth_equity_symbol
+from marketmonitor.alertsconfig import resolve as resolve_alert_threshold
+from marketmonitor.priceplatforms import get_base_symbol, is_rth_equity_symbol
 from state_stores.price_watcher_state import PriceWatcherStateStore
 
 # Canonical CoinMarketCap slugs for major symbols. _all_listings is keyed by
