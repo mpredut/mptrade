@@ -273,10 +273,10 @@ def test_hybrid_reentry_rgnt_profile_preservation_and_timestamps(tmp_path, monke
     run_equities.main()
     assert len(seen_calls) == 1
     _, rgnt_params, call_kw = seen_calls[0]
-    # RGNT profile has TP=35%, DCA_DROP=40%, SL=50% (must NOT be clobbered by BASE_CONFIG 8%/1.3%/25%)
+    # RGNT profile has TP=35%, DCA_DROP=40%, no SL (must NOT be clobbered by BASE_CONFIG 8%/1.3%/25%)
     assert rgnt_params.takeprofit_pct == pytest.approx(35.0)
     assert rgnt_params.dca_drop_pct == pytest.approx(40.0)
-    assert rgnt_params.stop_loss_pct == pytest.approx(50.0)
+    assert rgnt_params.stop_loss_pct == 0.0
     assert call_kw["initial_cash"] == 500.0
     assert len(call_kw["timestamps"]) == 40
 

@@ -286,8 +286,9 @@ def _format_equity_supervisor_rules(
     return _render_supervisor_rules(
         stop_close_min=stop_close_min,
         role=(
-            "You are the primary portfolio manager for `t212` US equities (`t212_bot` is observe-only and reconciles fills/positions; "
-            "no competing bot profit/trend gates). You own entries, take-profits, and the stop of your own buys. Maximize risk-adjusted net NAV after FX and spread."
+            "You are the primary portfolio manager for `t212` US equities (no bot profit/trend gates bind you). `t212_bot` trades the same shares "
+            "with a small budget: it buys dips (`by=BOT` resting bids) and sells a holding, your lots included, only in profit. "
+            "You own entries, take-profits, and the stop of your own buys. Maximize risk-adjusted net NAV after FX and spread."
         ),
         priorities_falling_sfx=" or deteriorating macro/earnings tape",
         priorities_flow_lbl="RTH flow/volume",
@@ -318,10 +319,10 @@ def _format_equity_supervisor_rules(
             f" (avoid +2-3% micro-scalps). {_LOT_OWNERSHIP_EXIT_CLAUSE}. "
             "A stop-loss is deferred right after the US cash open."
         ),
-        orders_hdr="ORDERS (`by=AI` vs `by=MANUAL`)",
+        orders_hdr="ORDERS (`by=AI` vs `by=BOT`/`by=MANUAL`)",
         orders_body=(
             "Manage your own resting `DAY` orders via `replace_open_orders: true` or `\"decision\":\"CANCEL\"`+`cancel_order_ids:[...]`. "
-            "Do not cancel `by=MANUAL` operator orders unless an urgent risk-reducing exit requires freeing locked inventory (`cancel_bot_open_orders:true` or `cancel_order_ids:[...]`)."
+            "Do not cancel `by=BOT` or `by=MANUAL` orders unless an urgent risk-reducing exit requires freeing locked inventory (`cancel_bot_open_orders:true` or `cancel_order_ids:[...]`)."
         ),
         entries_body=(
             "Prefer resting `LIMIT` bids at support (`VAL`, `session_vwap`, prior swing low) over chasing 15m/1h impulse highs; "
@@ -335,7 +336,7 @@ def _format_equity_supervisor_rules(
         compact_regime="DOWN on 4h/1d (or weak `SPY`/`QQQ` + negative `ExtVsRTH` gap) = no BUY without a completed base (1h/4h higher low + 1h close above prior swing high on constructive RTH flow: `rvol_1h`/`cvd_15m`/`session_vwap`); a 52w-low break on volume is an exit",
         compact_exits_extra=f"loss SELL only on lots you bought (operator lots leave in profit only); check `Pos52w`/12m chart (`Pos52w<={annual_low_pos52w_pct:g}%` loss SELL needs `conf>={annual_low_min_conf:g}`+HIGH); ",
         compact_tp="TP into resistance/15m-1h fade",
-        compact_orders="Orders: `t212_bot` is observe-only (AI owns entries/exits); manage `by=AI` `DAY` limits, avoid cancelling `by=MANUAL`",
+        compact_orders="Orders: `t212_bot` also buys dips and sells in profit here (`by=BOT`); manage `by=AI` `DAY` limits, avoid cancelling `by=BOT`/`by=MANUAL`",
         compact_entries="resting `LIMIT` at support (`VAL`/`session_vwap`/swing low; `ob_proxy` is 5m proxy, not L2), size to `t212` cash, adds only at a lower level, no 90s/5m triggers, no passive entries near RTH close",
         compact_stops=_EQUITY_STRUCTURAL_INVALIDATION_CLAUSE,
         compact=compact,
@@ -1259,7 +1260,7 @@ def build_supervisor_prompt(
             )
         )
         compact_gate_policy = (
-            "t212_bot observe-only (no bot profit/trend gates); AI survival breakers active"
+            "t212_bot trades alongside (no bot profit/trend gates on you); AI survival breakers active"
             if is_equities
             else (
                 f"bots' profit+trend gates apply to your orders, `conf>={override_conf:g}` lifts only the profit gate; AI survival breakers active"

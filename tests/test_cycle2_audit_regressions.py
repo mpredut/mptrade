@@ -600,6 +600,7 @@ def test_2b_8_t212_lifecycle_floors_sell_qty_and_preserves_adopted_sl_tr_exit_ki
         stop_loss_pct=10.0, yahoo_sym="SPCX", ladder_min_free=6.0, sl_rebuy_enabled=True,
     )
     st = t212_strat.Strategy(fake_cli, "SPCX_US_EQ", params, dry_run=False, state_dir=str(tmp_path))
+    st._permitted_sell_qty = lambda qty, _price: qty  # The lot rule has its own tests (test_t212_mhdsl.py).
     # 8A: _sellable_qty floors (5.4785 - 6/140 = 5.4356 -> 5.43, leaving $6.79 >= $6.00)
     assert st._sellable_qty(5.4785, ref_price=140.0) == pytest.approx(5.43)
     # 8B: _place_sell floors 5.476 -> 5.47 (never rounds UP to 5.48 > 5.476 owned!)

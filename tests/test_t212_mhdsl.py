@@ -1073,6 +1073,7 @@ class TestCycleCompletionAndDust(_T212StateFileTestBase):
         self.client = _MockT212Client(ticker=_CYCLE_TICK, initial_qty=2.9229, initial_avg=150.0)
         self.strat = strategy.Strategy(self.client, _CYCLE_TICK, self.params, dry_run=False,
                                        clock=lambda: self.now_val)
+        self.strat._permitted_sell_qty = lambda qty, _price: qty  # See TestSellsOnlyPermittedLots.
 
     def test_is_dust(self):
         self.assertTrue(self.strat._is_dust(0.0))
@@ -1291,6 +1292,7 @@ class TestTrailingStopAndSellableQty(_T212StateFileTestBase):
         self.client = _MockT212Client(ticker=_TRAIL_TICK, initial_qty=2.92, initial_avg=146.0)
         self.strat = strategy.Strategy(self.client, _TRAIL_TICK, self.params, dry_run=False,
                                        clock=lambda: self.now_val)
+        self.strat._permitted_sell_qty = lambda qty, _price: qty  # See TestSellsOnlyPermittedLots.
         self.strat.s["qty"] = 2.9229
         self.strat.s["cost_usd"] = 426.74
         self.strat.s["pos_peak"] = 175.0
@@ -1537,6 +1539,123 @@ class TestTrailingStopAndSellableQty(_T212StateFileTestBase):
 
 
 # --- Stop-Loss Rebuy End-to-End Execution Path (from test_sl_rebuy.py) -------
+
+class TestSellsOnlyPermittedLots(_T212StateFileTestBase):
+    """A live SELL closes lots in profit, whoever bought them, and the bot's own lots in profit taken together."""
+
+    TICKER = "LOTRULETEST_US_EQ"
+
+    def _strat(self, lots, *, own=(), wallet=None, dry_run=False, margin=1.15, **overrides):
+        """A live strategy over ``lots`` (``{order id: (quantity, price)}``), of which it bought ``own``."""
+        rows = [[qty, px, None, {"orderId": oid}] for oid, (qty, px) in lots.items()]
+        held = sum(qty for qty, _px in lots.values())
+        patcher = patch.dict(
+            strategy.Strategy._permitted_sell_qty.__globals__,
+            lot_book=lambda _provider, _ticker, _side: rows,
+            held_base_qty=lambda _provider, _ticker: (held, 0.0) if wallet is None else wallet or None,
+            sell_margin_cfg=lambda _venue, _ticker, _price: margin,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.client = _MockT212Client(ticker=self.TICKER, initial_qty=held, initial_avg=100.0)
+        strat = strategy.Strategy(
+            self.client, self.TICKER, self._live_cycle_params(YAHOO_SYMBOL="LOTRULE", **overrides), dry_run=dry_run
+        )
+        strat.s.update(qty=held, cost_usd=sum(q * p for q, p in lots.values()), own_buys=list(own))
+        return strat
+
+    def test_other_buyers_lots_leave_only_in_profit(self):
+        strat = self._strat({"ai": (1.0, 90.0), "owner": (2.0, 110.0)})
+        self.assertEqual(strat._permitted_sell_qty(3.0, 100.0), 1.0)
+        self.assertEqual(strat._permitted_sell_qty(3.0, 112.0), 3.0)
+        self.assertEqual(strat._permitted_sell_qty(3.0, 90.5), 0.0)
+
+    def test_own_lots_leave_when_in_profit_taken_together(self):
+        strat = self._strat({"dca": (1.0, 90.0), "entry": (1.0, 100.0)}, own=("dca", "entry"))
+        self.assertEqual(strat._permitted_sell_qty(2.0, 97.5), 2.0)
+        self.assertEqual(strat._permitted_sell_qty(2.0, 95.5), 1.0)
+        self.assertEqual(strat._permitted_sell_qty(2.0, 90.0), 0.0)
+
+    def test_own_profit_never_carries_another_buyers_loss(self):
+        strat = self._strat({"dca": (3.0, 80.0), "ai": (1.0, 105.0)}, own=("dca",))
+        self.assertEqual(strat._permitted_sell_qty(4.0, 100.0), 3.0)
+
+    def test_shares_in_another_order_are_not_for_sale(self):
+        strat = self._strat({"ai": (3.0, 90.0)}, wallet=(1.0, 2.0))
+        self.assertEqual(strat._permitted_sell_qty(3.0, 100.0), 1.0)
+
+    def test_partial_sale_leaves_the_smallest_position_t212_keeps(self):
+        strat = self._strat({"ai": (1.0, 90.0), "owner": (0.03, 110.0)}, STRAT_LADDER_MIN_FREE="6.0")
+        self.assertAlmostEqual(strat._permitted_sell_qty(1.03, 100.0), 0.97)
+
+    def test_unreadable_wallet_sells_nothing(self):
+        strat = self._strat({"ai": (1.0, 90.0)}, wallet=())
+        with self.assertRaisesRegex(Exception, "wallet unreadable"):
+            strat._place_sell(1.0, 100.0, kind="TR", market=True)
+        self.assertEqual(self.client.placed, [])
+
+    def test_paper_sells_without_a_venue_history(self):
+        strat = self._strat({"ai": (1.0, 110.0)}, dry_run=True)
+        self.assertEqual(strat._permitted_sell_qty(1.0, 100.0), 1.0)
+
+    def test_order_carries_the_permitted_quantity_only(self):
+        strat = self._strat({"ai": (1.0, 90.0), "owner": (2.0, 110.0)})
+        self.assertTrue(strat._place_sell(3.0, 100.0, kind="TR", market=True))
+        self.assertEqual([o["quantity"] for o in self.client.placed], [-1.0])
+        held_back = self._strat({"owner": (2.0, 110.0)})
+        self.assertFalse(held_back._place_sell(2.0, 100.0, kind="TR", market=True))
+        self.assertEqual(self.client.placed, [])
+
+    def test_profit_is_judged_at_the_price_not_at_its_cent(self):
+        """0.5057 against a lot bought at 0.5030 is +0.5%; at the rounded 0.51 it would be +1.4%."""
+        strat = self._strat({"ai": (396.0, 0.5030)}, STRAT_TP_MDHTP_ENABLED="true")
+        strat.s["tp_pending_exit"] = {"action": "SELL", "sell_fraction": 1.0, "reason": "test", "time": strat._now()}
+        strat._evaluate_mdhtp_tp(0.5057, 0.5030, 396.0)
+        self.assertFalse(strat._execute_protective_exit("TR", 0.5057, "TRAILING", "tr_fail_until"))
+        self.assertEqual(self.client.placed, [])
+
+    def test_take_profit_with_nothing_to_sell_drops_its_intent(self):
+        strat = self._strat({"owner": (2.0, 110.0)}, STRAT_TP_MDHTP_ENABLED="true")
+        strat.s["tp_pending_exit"] = {"action": "SELL", "sell_fraction": 1.0, "reason": "test", "time": strat._now()}
+        self.assertTrue(strat._evaluate_mdhtp_tp(100.0, 90.0, 2.0))
+        self.assertIsNone(strat.s["tp_pending_exit"])
+        self.assertEqual(self.client.placed, [])
+
+    def test_accepted_buys_are_remembered_until_the_cycle_ends(self):
+        strat = self._strat({"ai": (1.0, 90.0)})
+        self.assertTrue(strat._place_buy(50.0, 99.0, kind="DCA"))
+        self.assertEqual(strat.s["own_buys"], ["LIM-1"])
+        self.assertTrue(strat._place_sell(1.0, 100.0, kind="TR", market=True))
+        self.assertEqual(strat.s["own_buys"], ["LIM-1"])
+        self.assertEqual(strategy._new_state()["own_buys"], [])
+
+
+class TestLiveSession(_T212StateFileTestBase):
+    TICKER = "SESSIONTEST_US_EQ"
+
+    def test_live_strategy_acts_only_in_the_regular_session(self):
+        client = _MockT212Client(ticker=self.TICKER, initial_qty=0.0)
+        params = self._live_cycle_params(YAHOO_SYMBOL="SESSIONTEST", STRAT_REENTRY_HYBRID_ENABLED="false")
+        live = strategy.Strategy(client, self.TICKER, params, dry_run=False)
+        with patch.object(strategy, "is_us_rth_open", lambda: False):
+            live.step(100.0)
+            self.assertEqual(client.placed, [])
+            self.assertIsNotNone(
+                strategy.Strategy(client, self.TICKER, params, dry_run=True)._step_sync_market(100.0)
+            )
+        with patch.object(strategy, "is_us_rth_open", lambda: True):
+            live.step(100.0)
+        self.assertEqual(len(client.placed), 1)
+
+    def test_full_take_profit_closes_the_cycle_although_a_ladder_is_configured(self):
+        """MDHTP sells the whole position at once, so the ladder levels of the profile are never sold."""
+        client = _MockT212Client(ticker=self.TICKER, initial_qty=0.04, initial_avg=150.0)
+        for mdhtp, closes in (("true", True), ("false", False)):
+            params = self._live_cycle_params(
+                YAHOO_SYMBOL="SESSIONTEST", STRAT_TP_LADDER="9:50,20:50", STRAT_TP_MDHTP_ENABLED=mdhtp
+            )
+            self.assertIs(strategy.Strategy(client, self.TICKER, params, dry_run=False)._can_close_dust_cycle(), closes)
+
 
 class TestSlRebuyEndToEnd(_T212StateFileTestBase):
     TICKER = _SLREBUY_TICK

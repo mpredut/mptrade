@@ -3055,7 +3055,7 @@ def test_wave18_sentiment_eval_loader_execution_gate_market_flag_and_duplicate_d
     captured_submits: list[tuple[Any, Any]] = []
     t212_stub = t212_strat_mod.Strategy.__new__(t212_strat_mod.Strategy)
     t212_stub.ticker = "NVDA_US_EQ"
-    t212_stub.s = {"orders": [], "pending_submit": None}
+    t212_stub.s = {"orders": [], "pending_submit": None, "own_buys": []}
     t212_stub._now = lambda: 1_700_000_000.0
     t212_stub._persist_pending_submit = lambda val: t212_stub.s.__setitem__("pending_submit", val)
     t212_stub.executor = SimpleNamespace(
@@ -3203,7 +3203,7 @@ def test_wave19_is_market_order_state_flag_replay_ownership_and_ntfy_border_case
     assert sanitized_lim_bad["pending_submit"] is None
 
     t212_dust = t212_strat_mod.Strategy.__new__(t212_strat_mod.Strategy)
-    t212_dust.p = SimpleNamespace(tp_ladder=[(3.0, 0.5), (6.0, 0.5)])
+    t212_dust.p = SimpleNamespace(tp_ladder=[(3.0, 0.5), (6.0, 0.5)], tp_mdhtp_enabled=False)
     t212_dust.s = {"tp_sold_levels": [3.0], "sl_pending": "false", "sl_pending_exit": "false"}
     assert t212_dust._can_close_dust_cycle() is False
     t212_dust.s["sl_pending_exit"] = {"reason": "mhdsl"}
@@ -4412,7 +4412,7 @@ def test_wave25_guard_decision_unpack_macro_zero_age_and_patch_seam_border_cases
 
     t212_strat_mod = load_venue_modules("t212", "strategy")
     t212_strat = t212_strat_mod.Strategy.__new__(t212_strat_mod.Strategy)
-    t212_strat.p = SimpleNamespace(tp_ladder=[(5.0, 0.5)])
+    t212_strat.p = SimpleNamespace(tp_ladder=[(5.0, 0.5)], tp_mdhtp_enabled=False)
     t212_strat.s = {"tp_sold_levels": None}
     assert t212_strat._can_close_dust_cycle() is False
     t212_strat.s = {"tp_sold_levels": ["5.0", {"bad": 1}]}

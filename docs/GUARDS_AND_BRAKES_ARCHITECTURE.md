@@ -232,6 +232,10 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   (`_is_sell_lot_scope`): Binance, Hyperliquid, Trading 212, and Kraken, whose tokenized shares can only be sold through the
   API and are therefore all lots the operator bought (`kraken_window_h` remembers them for 180 days). Before this rule the AI stop-loss lane closed any lot; since 6 Dec 95% of what
   it sold at a loss had been bought by bots or the operator, within minutes of a local low.
+  The Trading 212 strategy sends its orders itself and cuts each SELL by the same book
+  (`T212BrokerLifecycleMixin._permitted_sell_qty`, 24 Dec 2026): every lot in profit, whoever bought it, plus its own
+  lots (`own_buys` in its state) when those are in profit taken together, as its average-cost take-profit needs. Held
+  to each lot, the two-year replay on 16 shares kept about half of the gain.
   The rule is checked back from the fills once a day: `open_lots` records what each sale closed and the
   technical run reports any sale that closed another owner's lot under the margin
   (`orchestratorOS/lib/lot_book_audit.py`, the `Lot audit` line of its notification; `docs/OPERATIONS.md`).

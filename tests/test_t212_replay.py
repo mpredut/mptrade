@@ -485,7 +485,9 @@ class T212ExactFillReconciliationTest(TempDirTestCase):
 class T212CancellationLifecycleTest(unittest.TestCase):
     @staticmethod
     def _engine(client, **param_overrides):
-        return _make_engine(client, dry_run=False, save_noop=True, **param_overrides)
+        engine = _make_engine(client, dry_run=False, save_noop=True, **param_overrides)
+        engine._permitted_sell_qty = lambda qty, _price: qty  # The lot rule has its own tests (test_t212_mhdsl.py).
+        return engine
 
     @staticmethod
     def _order(**overrides):

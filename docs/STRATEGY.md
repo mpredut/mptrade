@@ -65,13 +65,19 @@ Consolidated in [`strategies/position_exit_manager.py`](file:///home/predut/mptr
 
 
 ## T212 (`t212/t212_bot.py` — one process, one thread per enabled section in `t212_bot.conf`)
-- **Profit guard** (SPCX, NVDA): it sells ONLY at a profit (TP); `STRAT_STOP_LOSS_PCT=30` is the
-  catastrophe net only; it buys ONLY below the last sale (the re-entry guard). It does not sell at a
-  normal loss (the accepted risk: capital locked up during a decline, exiting at a loss only at -30%).
+- **Trades next to the AI executor** since 24 Dec 2026, in the regular US session only, on the same shares.
+  `STRAT_MAX_BUDGET` caps the cost of the whole holding, the AI's and the owner's lots included.
+  `T212_BOT_OBSERVE_ONLY = true` stops it: it cancels its resting orders and only follows the position.
+- **Never sells at a loss** (`STRAT_STOP_LOSS_PCT = 0`): the take-profit and the trailing judge the whole holding by
+  its average cost, then each SELL is cut to the lots it may close: every lot in profit, whoever bought it, and its
+  own lots when those are in profit taken together (`_permitted_sell_qty`; "Who sells at a loss" in
+  [GUARDS_AND_BRAKES_ARCHITECTURE.md](GUARDS_AND_BRAKES_ARCHITECTURE.md)). The accepted risk: capital locked up
+  during a decline. After a sale in profit it buys again only lower, or on a pullback in an uptrend (the re-entry guard).
+- **Its BUYs pass no news, macro or trend brake of the fleet**, only its own trend gate and the budget.
 - **Scale-out TP ladder & Range Distribution** (`STRAT_TP_LADDER`, e.g. `11:33,20:33,30:34` or range format `5-25:5:bell`):
   Supports dynamic generation of ladders using linear, geometric, exponential, front-heavy, back-heavy, or normal bell-curve distributions (`5-25:5:bell` places 5 rungs between +5% and +25% concentrated around the center).
 - **MHDSL & MDHTP Integration:** Configurable via `STRAT_SL_MHDSL_ENABLED=true` and `STRAT_TP_MDHTP_ENABLED=true`, enabling the full PositionExitManager state machine.
-- **Urgent exits:** stop-loss and trailing use MARKET; the TP and the ladder stay LIMIT.
+- **Exits:** MDHTP, trailing and stop-loss use MARKET; the single TP and the ladder, used with MDHTP off, stay LIMIT.
 - **Generic config** (`MAX_BUDGET` plus `STRAT_ENTRY_PCT`/`STRAT_DCA_PCT`, `MAX_DCA_BUYS=auto`):
   change the budget and entry, DCA and the counter scale by themselves.
 - **FX:** the T212 account has a RON base, so orders stay `currency=RON` and the FX

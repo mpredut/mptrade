@@ -33,6 +33,7 @@ from botcore import (  # noqa: E402
     is_market_order,
     log as _default_log,
     normalize_epoch_sec,
+    profit_diff_pct,
     require_pos_float,
     safe_float,
     safe_nonneg_float,
@@ -44,6 +45,7 @@ ensure_local_module_priority(_HERE, "common")
 from cachepaths import same_canonical_base_asset as _t212_tickers_match  # noqa: E402
 from common import notify as _default_notify  # noqa: E402
 from notify_engine.ntfyapi import emit_trade_notification  # noqa: E402
+from order_guard import held_base_qty, lot_book, sell_margin_cfg  # noqa: E402
 from order_lifecycle import restore_cancelled_orders  # noqa: E402
 from providers.broker_history import extract_broker_order_ticker as _order_ticker  # noqa: E402
 from providers.execution_audit import new_intent_id  # noqa: E402
@@ -63,7 +65,7 @@ def _new_state() -> dict:
         "realized_pnl_usd": 0.0, "realized_net_usd": 0.0, "fees_usd": 0.0,
         "loss_band": 0, "tp_sold_levels": [], "orders": [], "pending_submit": None,
         "pos_peak": 0.0, "tr_alerted": False, "tr_armed": False,
-        "tp_pending_exit": None, "sl_pending_exit": None,
+        "tp_pending_exit": None, "sl_pending_exit": None, "own_buys": [],
     }
 
 
@@ -245,6 +247,8 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
         if pending.get("amount") is not None:
             order["amount"] = pending["amount"]
         self.s["orders"].append(order)
+        if order["side"] == "BUY":
+            self.s["own_buys"].append(order["id"])
         self._persist_pending_submit(None)
         return order
 
@@ -353,6 +357,7 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
         }
         return bool(
             not self.p.tp_ladder
+            or self.p.tp_mdhtp_enabled  # It sells the whole position at once: no ladder level is ever sold.
             or {lvl for (lvl, _) in self.p.tp_ladder}.issubset(sold_lvls)
             or self._state_flag("sl_pending")
             or self._state_flag("sl_pending_exit")
@@ -384,6 +389,37 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
                 if held > buf:
                     return min(math.floor((held - buf) * 100.0 + 1e-9) / 100.0, max_qty)
         return max_qty
+
+    def _permitted_sell_qty(self, qty: float, price: float) -> float:
+        """The part of a SELL of ``qty`` at ``price`` the fleet's lot rule lets this bot make
+        (docs/GUARDS_AND_BRAKES_ARCHITECTURE.md, "Who sells at a loss").
+
+        It may close every lot in profit, whoever bought it, and its own lots when those are in profit taken
+        together, which is how its average-cost take-profit leaves a DCA position. Shares another order holds are
+        not for sale, and a partial sale leaves what T212 asks an open position to keep. An unreadable history or
+        wallet raises: nothing is sold and the loop tries again.
+        """
+        if self.dry_run:  # Paper and replay fills are in no venue history.
+            return qty
+        wallet = held_base_qty(self.provider, self.ticker)
+        if wallet is None:
+            raise ProviderError(f"T212 wallet unreadable for {self.ticker}")
+        margin = sell_margin_cfg(self.provider.name, self.ticker, price)
+        permitted = own_rest = own_qty = own_cost = 0.0
+        for lot_qty, lot_px, _owner, fill in lot_book(self.provider, self.ticker, "SELL"):
+            in_profit = profit_diff_pct("SELL", price, lot_px) >= margin
+            if in_profit:
+                permitted += lot_qty
+            if extract_order_id(fill) in self.s["own_buys"]:
+                own_qty += lot_qty
+                own_cost += lot_qty * lot_px
+                own_rest += 0.0 if in_profit else lot_qty
+        if own_rest > 0.0 and profit_diff_pct("SELL", price, own_cost / own_qty) >= margin:
+            permitted += own_rest
+        permitted = min(permitted, wallet[0])
+        if permitted + 1e-9 >= qty:
+            return qty
+        return max(0.0, min(permitted, sum(wallet) - self.p.ladder_min_free / price))
 
     def _notify_trade(
         self, status: str, side: str, price_str: str, qty: float, val: float,
@@ -511,6 +547,10 @@ class T212BrokerLifecycleMixin(BaseSpotMixin):
             return True
         if self.s.get("pending_submit"):
             self._log_msg(f"  [STRAT] SELL {kind}{tag} deferred \u2014 a T212 submit is already pending")
+            return False
+        qty = math.floor(self._permitted_sell_qty(qty, limit) * 100.0 + 1e-9) / 100.0
+        if qty <= 0:
+            self._log_msg(f"  [STRAT] SELL {kind}{tag} held back: no lot this bot may sell at {limit:.2f} USD")
             return False
         pending = self._new_pending_submit(
             side="SELL", qty=qty, limit=limit, amount=None, kind=kind, level=level, market=market

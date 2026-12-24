@@ -27,6 +27,8 @@ from botcore import (  # noqa: E402
     ensure_local_module_priority,
     first_pos_float,
     is_market_order,
+    is_rth_gate_enabled,
+    is_us_rth_open,
     log as _log,
     normalize_epoch_sec,
     required_bool_env,
@@ -200,10 +202,8 @@ class Strategy(T212BrokerLifecycleMixin):
         self.execution_audit = execution_audit or ExecutionAudit()
         dry_run_b = _parse_bool_flag(dry_run, True)
         replay_b = _parse_bool_flag(replay_mode, False) or (clock is not None)
-        self.executor = AuditedStrategyExecutor(
-            T212Provider(client=client, live_enabled=not dry_run_b, order_validity=params.validity),
-            audit=self.execution_audit, venue="T212",
-        )
+        self.provider = T212Provider(client=client, live_enabled=not dry_run_b, order_validity=params.validity)
+        self.executor = AuditedStrategyExecutor(self.provider, audit=self.execution_audit, venue="T212")
         self.fx_to_usd = (
             self._fx_to_usd(params.currency) if fx_to_usd is None else (safe_pos_float(fx_to_usd) or 1.0)
         )
@@ -494,7 +494,7 @@ class Strategy(T212BrokerLifecycleMixin):
             if not self._cancel_and_await_exit_clearance(label, lambda o: o.get("kind") == kind):
                 return False
             target_qty = sell_qty if sell_qty is not None else self._sellable_qty(self.s["qty"], price)
-            if not self._place_sell(target_qty, round(price, 2), kind=kind, market=True):
+            if not self._place_sell(target_qty, price, kind=kind, market=True):
                 if not self.s.get("pending_submit"):
                     self.s[fail_key] = self._now() + 1800
                     log(f"  ! [STRAT] {label} sell failed or refused \u2014 backoff 30 min (retaining TP ladder)")
@@ -647,6 +647,10 @@ class Strategy(T212BrokerLifecycleMixin):
             if not self.dry_run and self.s.get("orders"):
                 self._cancel_all_orders()
             return None
+        # The strategy is calibrated on the regular session, and T212 keeps a market exit sent outside it for the
+        # next open, to fill at any price.
+        if not self.dry_run and is_rth_gate_enabled(rth_fn=is_us_rth_open) and not is_us_rth_open():
+            return None
         disc = 1 - self.p.entry_discount_pct / 100
         in_backoff = self._is_backoff_active("buy_backoff_until", 1800.0)
         return price, held, disc, in_backoff
@@ -734,11 +738,11 @@ class Strategy(T212BrokerLifecycleMixin):
             raw_sf = safe_pos_float(pending_exit.get("sell_fraction"), None)
             sell_fraction = min(1.0, raw_sf) if raw_sf is not None else 1.0
             target_qty = fresh_held * sell_fraction if sell_fraction < 1.0 else fresh_held
-            sell_qty = self._sellable_qty(target_qty, price)
+            exit_px = price * 0.999  # Not rounded: a cent is 1% of a share under a dollar, as much as the lot rule's margin.
+            sell_qty = self._permitted_sell_qty(self._sellable_qty(target_qty, price), exit_px)
             if sell_qty <= 0 or self._is_dust(sell_qty, price):
                 return _clear_exit_intent("  [STRAT] MDHTP exit: no sellable quantity remaining \u2014 clearing exit intent")
 
-            exit_px = round(price * 0.999, 2)
             if self._place_sell(sell_qty, exit_px, kind="TP", market=True):
                 if self.s.get("pending_submit"):
                     log(
@@ -747,7 +751,7 @@ class Strategy(T212BrokerLifecycleMixin):
                     )
                     return True
                 return _clear_exit_intent(
-                    f"  [STRAT] MDHTP EXIT ({pending_exit.get('reason')}) -> reference {exit_px} ({sell_qty} shares)"
+                    f"  [STRAT] MDHTP EXIT ({pending_exit.get('reason')}) -> reference {exit_px:.4g} ({sell_qty} shares)"
                 )
             log(f"  ! [STRAT] MDHTP EXIT order refused/failed ({pending_exit.get('reason')}) \u2014 intent retained for retry")
             return True

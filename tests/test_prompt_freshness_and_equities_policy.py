@@ -57,7 +57,8 @@ def test_equities_cold_header_day_validity_and_real_kinematics_fields():
     assert "REGIME FIRST: Classify each ticker" in eq
     assert "PRIORITIES (earlier wins):" in eq
     assert "Do not enter on 90s/5m kinematics (`vel_90s/5m`, `acc_90s/5m`, `kalman_z`" in eq
-    assert "`t212_bot` is observe-only" in eq
+    assert "`t212_bot` trades the same shares" in eq and "only in profit" in eq
+    assert "Do not cancel `by=BOT` or `by=MANUAL` orders" in eq
     assert "ob_proxy[yahoo_5m_vol_profile]" in eq
     assert "CONTRARIAN DIP ACCUMULATION" not in eq
     assert "spot_cvd_15m" not in eq
@@ -81,7 +82,7 @@ def test_equities_playbook_parity_and_no_crypto_terminology():
     assert "15m-1h fade" in eq_warm
     assert "Pos52w" in eq_warm
     assert "DAY-validity" in eq_warm
-    assert "t212_bot observe-only" in eq_warm
+    assert "t212_bot trades alongside" in eq_warm
     crypto_warm = _render("crypto", compact=True)
     # Two-lane crypto policy: the warm playbook is regime-first, without the dip-size or alt-RISE trim rules
     assert "alt RISE" not in crypto_warm and "when cash ample" not in crypto_warm
