@@ -1866,7 +1866,7 @@ def test_manage_backups_remote_moves_archives_to_dev_only_after_checksum(tmp_pat
         assert "./.env" in tf.getnames()
 
 
-def _run_manage_logs_with_agy_home(tmp_path, max_size):
+def _run_manage_logs_with_agy_home(tmp_path, max_size, extra_config=""):
     """Run manage_logs.sh on a fake repo and HOME; return (home, bot log dir, logs/archive)."""
     fake_root = tmp_path / "repo"
     fake_home = tmp_path / "home"
@@ -1876,7 +1876,8 @@ def _run_manage_logs_with_agy_home(tmp_path, max_size):
     for d in (fake_root, bot_log_dir, ui_log_dir, qwen_log_dir / "archive"):
         d.mkdir(parents=True, exist_ok=True)
     (fake_root / "config.env").write_text(
-        f"LOGROTATE_MAX_SIZE={max_size}\nLOGROTATE_KEEP=2\nLOG_DELETE_AFTER_DAYS=45\nAGY_BOT_HOME=~/agy_bot_home\n",
+        f"LOGROTATE_MAX_SIZE={max_size}\nLOGROTATE_KEEP=2\nLOG_DELETE_AFTER_DAYS=45\nAGY_BOT_HOME=~/agy_bot_home\n"
+        + extra_config,
         encoding="utf-8",
     )
     (fake_home / "agy_store_fix.log").write_text("old line\n" * 500, encoding="utf-8")
@@ -1959,6 +1960,34 @@ def test_manage_logs_rotates_agy_store_fix_log_above_max_size(tmp_path, max_size
     assert archived.exists() is rotated
     if rotated:
         assert gzip.decompress(archived.read_bytes()).decode("utf-8") == content
+
+
+@pytest.mark.parametrize("used, sent_hours_ago, curl_rc, pushes, stamped", [
+    (84, None, 0, 0, False),   # below the limit
+    (84, 1, 0, 0, False),      # recovered: the next crossing alerts at once
+    (85, None, 0, 1, True),
+    (92, 1, 0, 0, True),       # already sent today
+    (92, 25, 0, 1, True),
+    (92, None, 7, 1, False),   # failed push: retried an hour later
+])
+def test_manage_logs_disk_alert_once_a_day(tmp_path, monkeypatch, used, sent_hours_ago, curl_rc, pushes, stamped):
+    """A disk above DISK_ALERT_USED_PCT sends one push a day; the script itself never fails on it."""
+    fake_bin, push_log = tmp_path / "bin", tmp_path / "pushes.log"
+    fake_bin.mkdir()
+    for name, body in (("df", f"printf 'Use%%\\n {used}%%\\n'"), ("curl", f'echo "$*" >> "{push_log}"; exit {curl_rc}')):
+        (fake_bin / name).write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+        (fake_bin / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+    monkeypatch.setenv("OS_NOTIFY_DEDUP_SECONDS", "0")
+    stamp = tmp_path / "repo" / "logs" / ".disk_alert_sent"
+    if sent_hours_ago is not None:
+        stamp.parent.mkdir(parents=True)
+        stamp.touch()
+        os.utime(stamp, (time.time() - sent_hours_ago * 3600,) * 2)
+    _run_manage_logs_with_agy_home(tmp_path, "20M", "DISK_ALERT_USED_PCT=85\nNTFY_TOPIC_ERROR=disk-test\n")
+    sent = push_log.read_text(encoding="utf-8").splitlines() if push_log.exists() else []
+    assert len(sent) == pushes and all("ntfy.sh/disk-test" in s and f"{used}% used" in s for s in sent)
+    assert stamp.exists() is stamped
 
 
 def test_deadman_switch_urgent_priority_and_reboot_alert(tmp_path):

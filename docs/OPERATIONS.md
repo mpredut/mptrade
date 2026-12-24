@@ -121,6 +121,8 @@ server first. (The guard in `--supervise` refuses to start on `/home/mariusp`, b
 - **agy logs outside the repo:** `manage_logs.sh` rotates `~/agy_store_fix.log` into `logs/archive/` above
   `LOGROTATE_MAX_SIZE` and deletes the per-run `cli-*.log` files of both agy stores (`AGY_BOT_HOME` and
   `~/.gemini`) and the archived qwen daemon logs after `LOG_DELETE_AFTER_DAYS`.
+- **Disk alert:** `manage_logs.sh` sends one push a day, on PROD and DEV, while the disk is fuller than
+  `DISK_ALERT_USED_PCT`.
 - **DEV backtests and forward tests:** `manage_logs.sh` runs hourly on DEV too. `offline/shadow_runs/*/*.jsonl`
   rotates into `offline/shadow_runs/archive/` (`LOGROTATE_KEEP` compressed rotations; `parse_shadow.py` reads the
   live file, which is empty until the next hourly record after a rotation). Files of `offline/results/` with a UTC

@@ -5,7 +5,8 @@
 #    forward-test records via copytruncate.
 # 2. retention: age-based compression and deletion for dated files in logger/ and stream archives, and deletion
 #    of aged backtest run folders, dated backtest results, and agy/qwen CLI logs.
-# 3. prune_llm_threads.py: runs once daily at 04:00 to conservatively prune expired automated agy-bot threads.
+# 3. disk alert: one push a day while the disk is fuller than DISK_ALERT_USED_PCT.
+# 4. prune_llm_threads.py: runs once daily at 04:00 to conservatively prune expired automated agy-bot threads.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -137,7 +138,21 @@ for cli_logs in "$(resolve_agy_bot_home)/.gemini/antigravity-cli/log:cli-*.log" 
     find "$cli_log_dir" -maxdepth 1 -type f -name "${cli_logs##*:}" -mtime +"$DELETE_AFTER_DAYS" -print0 | xargs -0 -r rm -f
 done
 
-# 3. Conservative daily retention for expired autonomous LLM CLI threads (04:00 quiet window only)
+# 3. Disk alert, after the clean-up above had its chance
+if [ -n "${DISK_ALERT_USED_PCT:-}" ]; then
+    DISK_ALERT_SENT="$ROOT/logs/.disk_alert_sent"
+    disk_used="$(df --output=pcent "$ROOT" | tail -n 1 | tr -dc '0-9')"
+    if [ "$disk_used" -lt "$DISK_ALERT_USED_PCT" ]; then
+        rm -f "$DISK_ALERT_SENT"
+    elif [ -z "$(find "$DISK_ALERT_SENT" -mmin -1440 2>/dev/null)" ]; then
+        # shellcheck source=../lib/os_notify.sh
+        source "$SCRIPT_DIR/../lib/os_notify.sh"
+        send_os_ntfy "Disk almost full ($(hostname))" "$disk_used% used, alert limit $DISK_ALERT_USED_PCT%." \
+            "high" "$(ntfy_error_topic)" && touch "$DISK_ALERT_SENT" || true
+    fi
+fi
+
+# 4. Conservative daily retention for expired autonomous LLM CLI threads (04:00 quiet window only)
 if [ "$(date +%-H)" -eq 4 ] && [ -f "$ROOT/orchestratorOS/admin/prune_llm_threads.py" ]; then
     echo "  pruning verified-stale automated agy-bot CLI threads (daily 04:00 cycle)..."
     "$ROOT/orchestratorOS/run_python.sh" "$ROOT/orchestratorOS/admin/prune_llm_threads.py" || true
