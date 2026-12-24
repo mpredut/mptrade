@@ -43,6 +43,8 @@ Observability and administration scripts.
 
 - **`deadman_switch.sh`**
   Cron job that continuously pings a `healthchecks.io` URL to prove the PROD machine is online and scheduling jobs. If this ping stops, `healthchecks.io` sends an alert, ensuring major outages are caught even if local `ntfy` fails.
+- **`livecheck/crontab_drift_check.sh`**
+  Alerts when an installed PROD crontab (trading user or root) differs from its rendered `systemd/` template, because auto-deploy pulls a template but never installs it. Called as root by `manage_gitautodeploy.sh` every 10 minutes; one alert per distinct drift, repeated daily, with the differing lines only in `logs/autodeploy.log`. Read-only.
 - **`check_workload.sh`**
   Collects `top`/`ps` metrics of the running bots and dumps a CPU footprint report.
 - **`ntfy_check.sh`**

@@ -55,6 +55,9 @@ shadow_report_and_exit() {  # $1=action_desc
     exit 0
 }
 
+# Before the fetch, because every later exit path (nothing new, dirty tree, fetch error) would skip it.
+[ "$(id -u)" -eq 0 ] && bash "$ROOT/orchestratorOS/livecheck/crontab_drift_check.sh" "$STATE_DIR"
+
 fetched=0
 for _i in 1 2 3; do g fetch --quiet origin "$BRANCH" 2>/dev/null && { fetched=1; break; }; sleep 5; done
 [ "$fetched" = 1 ] || { log "fetch of origin/$BRANCH failed after retries; retrying next run"; exit 0; }
