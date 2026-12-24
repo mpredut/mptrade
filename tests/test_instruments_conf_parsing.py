@@ -334,7 +334,7 @@ def test_current_execution_policy_is_preserved(tmp_path):
     tradable_eq = registry.discover_tradable_specs(str(ROOT), asset_scope="equities", include_closed_rth=True)
     assert "T212_AMD" not in tradable_eq
     assert "T212_ANT" not in tradable_eq
-    assert set(tradable_eq) == {"T212_SPCX", "T212_NVDA", "T212_RGNT", "T212_AVGO"}
+    assert set(tradable_eq) == {"T212_SPCX", "T212_NVDA", "T212_AVGO"}  # RGNT temporarily off (dust-adoption churn)
 
     # Even if kraken/kraken_bot.conf, hyperliquid/hl_bot.conf, or t212/t212_bot.conf exist for symbols
     # disabled via enabled = no in instruments.conf, discover_tradable_specs and t212_bot must honor instruments.conf.
