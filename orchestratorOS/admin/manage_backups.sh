@@ -88,6 +88,7 @@ backup_local() {
 
     local KEEP="${BACKUP_KEEP:-3}" DATED="$OUT-$(date +%Y%m%d).tar.gz"
     ln -f "$OUT.tar.gz" "$DATED"
+    # During a DEV outage this cap also deletes the oldest unsent archives: the disk bound wins over keeping every day for the next ship.
     ls -1t "$OUT"-????????.tar.gz 2>/dev/null | tail -n +"$((KEEP + 1))" | xargs -r rm -f
 
     echo "=== COMPLETE backup: $FILES files -> $OUT.tar.gz (keeping $KEEP) ==="
