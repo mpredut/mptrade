@@ -67,6 +67,15 @@ env_get() {  # $1=KEY [$2=DEFAULT]
   echo "${val:-$default}"
 }
 
+# SSOT helper: resolve the isolated HOME of the automated agy-bot CLI store
+resolve_agy_bot_home() {
+    local raw
+    raw="${AGY_BOT_HOME:-$(env_get AGY_BOT_HOME "$HOME/agy_bot_home")}"
+    raw="${raw//\$HOME/$HOME}"
+    raw="${raw/#\~/$HOME}"
+    echo "${raw:-$HOME/agy_bot_home}"
+}
+
 # SSOT helper: safely export root config.env (and optionally .env when --with-secrets is passed)
 load_root_env_sh() {
   local with_secrets=0

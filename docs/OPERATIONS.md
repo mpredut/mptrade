@@ -118,6 +118,9 @@ server first. (The guard in `--supervise` refuses to start on `/home/mariusp`, b
   `logs/*.log` are short console streams (`LOGROTATE_KEEP` rotations of `LOGROTATE_MAX_SIZE`). A Python process
   writes the same lines to both, so rotating its console log loses nothing; a shell script's log (`autodeploy`,
   `manage_logs`, the watchdogs) exists only in `logs/`.
+- **agy logs outside the repo:** `manage_logs.sh` rotates `~/agy_store_fix.log` into `logs/archive/` above
+  `LOGROTATE_MAX_SIZE` and deletes the per-run `cli-*.log` files of the agy-bot store (`AGY_BOT_HOME`) after
+  `LOG_DELETE_AFTER_DAYS`.
 - **tradeall fire trail (always on, every line names its symbol):** `[<SYM> SMALL|BIG] Start of UP|DOWN trend`;
   `[SMALL-WINDOW] <SYM> ... surge|plunge` (the detection with its kinematics, on every evaluation it holds);
   `[TRADEALL] <SYM> BUY|SELL attempt: reason=..., confirms=N` followed by the guard lines and the `order_outcomes` row;

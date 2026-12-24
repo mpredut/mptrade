@@ -24,14 +24,6 @@ copy_if_exists() {  # $1=src_dir $2=dst_dir $3...=items
     done
 }
 
-resolve_agy_bot_home() {
-    local raw
-    raw="${AGY_BOT_HOME:-$(env_get AGY_BOT_HOME "$HOME/agy_bot_home")}"
-    raw="${raw//\$HOME/$HOME}"
-    raw="${raw/#\~/$HOME}"
-    echo "${raw:-$HOME/agy_bot_home}"
-}
-
 is_storj_backup_enabled() {
     local raw
     raw="${STORJ_BACKUP_ENABLED:-$(env_get STORJ_BACKUP_ENABLED true)}"

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # manage_logs.sh -- combined log rotation, logger/ retention, and daily (04:00) agy-bot thread pruning.
-# 1. logrotate: caps the size of continuous nohup console logs via copytruncate.
-# 2. retention: age-based compression and deletion for dated files in logger/ and stream archives.
+# 1. logrotate: caps the size of continuous nohup console logs and ~/agy_store_fix.log via copytruncate.
+# 2. retention: age-based compression and deletion for dated files in logger/ and stream archives, and deletion
+#    of aged per-run agy-bot CLI logs.
 # 3. prune_llm_threads.py: runs once daily at 04:00 to conservatively prune expired automated agy-bot threads.
 set -euo pipefail
 
@@ -40,6 +41,7 @@ $ROOT/binance_api/*.log
     olddir archive
 }
 $ROOT/*.log
+$HOME/agy_store_fix.log
 {
     size ${LOGROTATE_MAX_SIZE:-20M}
     rotate ${LOGROTATE_KEEP:-5}
@@ -97,6 +99,13 @@ if [ -d "$LOGGER_DIR" ]; then
 
     find /tmp -maxdepth 1 -user "$(id -un)" \( -name "tmp*" -o -name "pytest-of-*" -o -name "binance-tests-*" -o -name "mptrade-tests-*" -o -name "rtrade-*" -o -name "test_reentry_state_*" \) -mtime +1 -exec rm -rf {} + 2>/dev/null || true
     echo "  after retention:  $(du -sh "$LOGGER_DIR" 2>/dev/null | cut -f1)"
+fi
+
+# The agy-bot CLI writes one cli-<timestamp>.log per headless run and never prunes them. The human Web UI store
+# (~/.gemini) is left alone: agy_store_fix.py reads the logs of the running daemon there.
+AGY_BOT_LOG_DIR="$(resolve_agy_bot_home)/.gemini/antigravity-cli/log"
+if [ -d "$AGY_BOT_LOG_DIR" ]; then
+    find "$AGY_BOT_LOG_DIR" -maxdepth 1 -type f -name "cli-*.log" -mtime +"$DELETE_AFTER_DAYS" -print0 | xargs -0 -r rm -f
 fi
 
 # 3. Conservative daily retention for expired autonomous LLM CLI threads (04:00 quiet window only)

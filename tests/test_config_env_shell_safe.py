@@ -5,9 +5,11 @@ must be sourceable from an empty environment. Use `~/...` for user paths (expand
 """
 from datetime import datetime, timezone
 from decimal import Decimal
+import gzip
 import json
 import math
 import os
+import shutil
 import subprocess
 import time
 from types import SimpleNamespace
@@ -1723,6 +1725,7 @@ esac
         ["bash", manage_logs_script],
         env={
             **os.environ,
+            "HOME": str(fake_home),
             "REPO_ROOT": str(fake_root),
             "ROOT": str(fake_root),
             "ORDER_EVENTS_DELETE_AFTER_DAYS": "180",
@@ -1736,6 +1739,61 @@ esac
     assert new_ev.exists()
     assert closed_f.exists()
     assert (fake_root / "statedb" / "orders" / "orders_active.json").exists()
+
+
+def _run_manage_logs_with_agy_home(tmp_path, max_size):
+    """Run manage_logs.sh on a fake repo and HOME; return (home, bot log dir, logs/archive)."""
+    fake_root = tmp_path / "repo"
+    fake_home = tmp_path / "home"
+    bot_log_dir = fake_home / "agy_bot_home" / ".gemini" / "antigravity-cli" / "log"
+    ui_log_dir = fake_home / ".gemini" / "antigravity-cli" / "log"
+    for d in (fake_root, bot_log_dir, ui_log_dir):
+        d.mkdir(parents=True)
+    (fake_root / "config.env").write_text(
+        f"LOGROTATE_MAX_SIZE={max_size}\nLOGROTATE_KEEP=2\nLOG_DELETE_AFTER_DAYS=45\nAGY_BOT_HOME=~/agy_bot_home\n",
+        encoding="utf-8",
+    )
+    (fake_home / "agy_store_fix.log").write_text("old line\n" * 500, encoding="utf-8")
+    now = time.time()
+    for path, age_days in (
+        (bot_log_dir / "cli-20260101_000000.log", 60),
+        (bot_log_dir / "cli-20260201_000000.log", 30),
+        (bot_log_dir / "notes.txt", 60),
+        (ui_log_dir / "cli-20260101_000000.log", 60),
+    ):
+        path.write_text("x\n", encoding="utf-8")
+        os.utime(path, (now - age_days * 86400,) * 2)
+    subprocess.run(
+        ["bash", os.path.join(ROOT, "orchestratorOS", "admin", "manage_logs.sh")],
+        env={**os.environ, "HOME": str(fake_home), "REPO_ROOT": str(fake_root), "ROOT": str(fake_root)},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    )
+    return fake_home, bot_log_dir, fake_root / "logs" / "archive"
+
+
+def test_manage_logs_prunes_only_aged_agy_bot_cli_logs(tmp_path):
+    """Aged agy-bot cli-*.log files go; recent ones, other files, and the human Web UI store stay."""
+    home, bot_log_dir, _archive = _run_manage_logs_with_agy_home(tmp_path, "20M")
+    assert sorted(p.name for p in bot_log_dir.iterdir()) == ["cli-20260201_000000.log", "notes.txt"]
+    assert (home / ".gemini" / "antigravity-cli" / "log" / "cli-20260101_000000.log").exists()
+
+
+@pytest.mark.skipif(
+    not (shutil.which("logrotate") or os.path.exists("/usr/sbin/logrotate")), reason="logrotate not installed"
+)
+@pytest.mark.parametrize("max_size, rotated", [("1k", True), ("20M", False)])
+def test_manage_logs_rotates_agy_store_fix_log_above_max_size(tmp_path, max_size, rotated):
+    """~/agy_store_fix.log is copied to logs/archive and truncated in place only above LOGROTATE_MAX_SIZE."""
+    home, _bot_log_dir, archive = _run_manage_logs_with_agy_home(tmp_path, max_size)
+    content = "old line\n" * 500
+    archived = archive / "agy_store_fix.log.1.gz"
+    assert (home / "agy_store_fix.log").read_text(encoding="utf-8") == ("" if rotated else content)
+    assert archived.exists() is rotated
+    if rotated:
+        assert gzip.decompress(archived.read_bytes()).decode("utf-8") == content
 
 
 def test_deadman_switch_urgent_priority_and_reboot_alert(tmp_path):
