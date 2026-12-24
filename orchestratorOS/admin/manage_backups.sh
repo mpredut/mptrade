@@ -2,7 +2,7 @@
 # manage_backups.sh -- Unified script for backup and disaster recovery.
 # Usage:
 #   ./manage_backups.sh local                     # Create a local full DR backup of secrets, state, and cachedb
-#   ./manage_backups.sh remote                    # Local full DR backup + upload price archive & encrypted statedb to Storj
+#   ./manage_backups.sh remote                    # Full DR backup moved to DEV + upload price archive & encrypted statedb to Storj
 #   ./manage_backups.sh backup-state              # Build & upload encrypted statedb archive only to Storj
 #   ./manage_backups.sh pull-prices               # Download and unpack raw price-only archive from Storj into cachedb/
 #   ./manage_backups.sh pull-state                # Download, decrypt, and unpack statedb archive from Storj into statedb/
@@ -91,6 +91,30 @@ backup_local() {
     ls -1t "$OUT"-????????.tar.gz 2>/dev/null | tail -n +"$((KEEP + 1))" | xargs -r rm -f
 
     echo "=== COMPLETE backup: $FILES files -> $OUT.tar.gz (keeping $KEEP) ==="
+}
+
+# Move every dated archive (oldest first) to the DEV home. A local file is deleted only after DEV confirms its
+# checksum, so a DEV outage leaves the archives here and the next run ships them.
+ship_archives_to_dev() {  # $1=archive path prefix used by backup_local
+    local out="$1" keep="${BACKUP_KEEP:-3}" base f name sum
+    base="$(basename "$out")"
+    if ! (
+        source "$ROOT/offline/runners/load_dev_backtest_env.sh" || exit 1
+        for f in "$out"-????????.tar.gz; do
+            name="$(basename "$f")"
+            sum="$(sha256sum < "$f" | cut -d' ' -f1)"
+            dev_ssh "set -e; umask 077; cd; cat > '$name.tmp'; echo '$sum  $name.tmp' | sha256sum -c --quiet
+                mv -f '$name.tmp' '$name'; ln -f '$name' '$base.tar.gz'" < "$f" || exit 1
+            rm -f "$f"
+            echo "$(date '+%F %T') OK moved $name -> $DEV_HOST"
+        done
+        dev_ssh "cd; ls -1 '$base'-????????.tar.gz | sort -r | tail -n +$((keep + 1)) | xargs -r rm -f"
+    ); then
+        echo "$(date '+%F %T') ERROR: DR backup not moved to DEV; unsent archives stay in $(dirname "$out")" >&2
+        send_os_ntfy "Backup to DEV FAILED" "DR archives stay on $(hostname); see logs/manage_backups.log" || true
+        return 1
+    fi
+    rm -f "$out.tar.gz"
 }
 
 backup_price_data_only() {
@@ -214,9 +238,10 @@ backup_remote() {
     local LOCAL_BACKUP_NAME="${BACKUP_NAME:-$(basename "$ROOT")-secrets-backup}"
 
     if ! is_storj_backup_enabled; then
-        echo "$(date '+%F %T') === backup_remote (local full DR only; Storj uploads disabled via STORJ_BACKUP_ENABLED=false) ==="
+        echo "$(date '+%F %T') === backup_remote (full DR to DEV only; Storj uploads disabled via STORJ_BACKUP_ENABLED=false) ==="
         backup_local "$HOME/$LOCAL_BACKUP_NAME" || return 1
-        echo "$(date '+%F %T') SKIP Storj remote uploads (STORJ_BACKUP_ENABLED=false); local DR backup completed."
+        ship_archives_to_dev "$HOME/$LOCAL_BACKUP_NAME" || return 1
+        echo "$(date '+%F %T') SKIP Storj remote uploads (STORJ_BACKUP_ENABLED=false); DR backup moved to DEV."
         return 0
     fi
 
@@ -229,6 +254,7 @@ backup_remote() {
 
     echo "$(date '+%F %T') === backup_remote (local full DR + Storj price archive + encrypted statedb) ==="
     backup_local "$HOME/$LOCAL_BACKUP_NAME" || return 1
+    ship_archives_to_dev "$HOME/$LOCAL_BACKUP_NAME" || true  # already alerted; the Storj upload must still run
     backup_price_data_only "$PRICE_TAR" || return 1
 
     [[ "$REMOTE" == storj:* ]] && rclone_cmd mkdir "${REMOTE%/}" 2>/dev/null || true

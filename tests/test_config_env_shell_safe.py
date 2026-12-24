@@ -1793,6 +1793,79 @@ def test_manage_backups_local_keeps_three_linked_archives_without_staging_folder
     assert not (fake_home / "repo-secrets-backup").exists()
 
 
+def _prepare_dev_ship(tmp_path, fake_root):
+    """Add a DEV profile plus ssh/curl stubs; ssh runs the remote command with HOME set to the fake DEV home."""
+    fake_bin = tmp_path / "dev_bin"
+    dev_home = tmp_path / "dev_home"
+    runners = fake_root / "offline" / "runners"
+    for d in (fake_bin, dev_home, runners):
+        d.mkdir(parents=True)
+    shutil.copy(os.path.join(ROOT, "offline", "runners", "load_dev_backtest_env.sh"), runners)
+    (runners / "dev_backtest.env").write_text(
+        "DEV_HOST=dev.invalid\nDEV_PORT=22\nDEV_USER=test\nDEV_PATH=mptrade\n"
+        "DEV_CODE_BRANCH=main\nBACKTEST_PROPOSALS_BRANCH=proposals\n",
+        encoding="utf-8",
+    )
+    _write_bash_stub(
+        fake_bin,
+        "ssh",
+        '[ "${FAKE_DEV:-up}" = down ] && exit 255\n'
+        'if [ "${FAKE_DEV:-up}" = truncate ]; then head -c 5 | HOME="$DEV_HOME" bash -c "${!#}"; exit; fi\n'
+        'HOME="$DEV_HOME" exec bash -c "${!#}"',
+    )
+    _write_bash_stub(fake_bin, "curl", 'printf "%s\\n" "$*" >> "$CURL_LOG"; printf 200')
+    return dev_home, {
+        "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
+        "DEV_HOME": str(dev_home),
+        "CURL_LOG": str(tmp_path / "curl.log"),
+    }
+
+
+def test_manage_backups_remote_moves_archives_to_dev_only_after_checksum(tmp_path):
+    """PROD keeps every archive while DEV is down or a transfer is cut; the next good run moves them all."""
+    fake_root = tmp_path / "repo"
+    fake_home = tmp_path / "home"
+    fake_root.mkdir()
+    fake_home.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=fake_root, check=True)
+    (fake_root / ".gitignore").write_text(".env\n", encoding="utf-8")
+    (fake_root / ".env").write_text("DUMMY=1\n", encoding="utf-8")
+    dev_home, ship_env = _prepare_dev_ship(tmp_path, fake_root)
+    prefix = "repo-secrets-backup"
+    yesterday = fake_home / f"{prefix}-20250104.tar.gz"
+    yesterday.write_bytes(b"yesterday")
+    for day in ("20250101", "20250102", "20250103"):
+        (dev_home / f"{prefix}-{day}.tar.gz").write_bytes(day.encode())
+
+    def run(dev_state):
+        env = {**os.environ, "HOME": str(fake_home), "REPO_ROOT": str(fake_root), "ROOT": str(fake_root), **ship_env}
+        env.pop("BACKUP_KEEP", None)
+        env.update({"STORJ_BACKUP_ENABLED": "false", "FAKE_DEV": dev_state})
+        script = os.path.join(ROOT, "orchestratorOS", "admin", "manage_backups.sh")
+        return subprocess.run(["bash", script, "remote"], env=env, capture_output=True, text=True, timeout=30)
+
+    for dev_state in ("down", "truncate"):
+        failed = run(dev_state)
+        assert failed.returncode != 0
+        assert "not moved to DEV" in failed.stderr
+        assert yesterday.read_bytes() == b"yesterday"
+        assert len(list(fake_home.glob(f"{prefix}*.tar.gz"))) == 3
+        assert not (dev_home / yesterday.name).exists()
+        assert not (dev_home / f"{prefix}.tar.gz").exists()
+    assert "Backup to DEV FAILED" in (tmp_path / "curl.log").read_text(encoding="utf-8")
+
+    ok = run("up")
+    assert ok.returncode == 0, ok.stderr
+    assert not list(fake_home.glob(f"{prefix}*"))
+    dated = sorted(dev_home.glob(f"{prefix}-*.tar.gz"))
+    assert [p.name for p in dated[:2]] == [f"{prefix}-20250103.tar.gz", yesterday.name]
+    assert len(dated) == 3 and dated[1].read_bytes() == b"yesterday"
+    assert dated[2].samefile(dev_home / f"{prefix}.tar.gz")
+    assert (dated[2].stat().st_mode & 0o777) == 0o600
+    with tarfile.open(dated[2]) as tf:
+        assert "./.env" in tf.getnames()
+
+
 def _run_manage_logs_with_agy_home(tmp_path, max_size):
     """Run manage_logs.sh on a fake repo and HOME; return (home, bot log dir, logs/archive)."""
     fake_root = tmp_path / "repo"
@@ -2119,6 +2192,8 @@ def test_pass28_manage_backups_and_gitautodeploy_fail_closed_on_errors(tmp_path)
         "RCLONE_REMOTE": str(tmp_path / "remote") + "/",
         "STORJ_BACKUP_ENABLED": "true",
     }
+    dev_home, ship_env = _prepare_dev_ship(tmp_path, fake_root)
+    bk_env.update(ship_env)
     res_pull = subprocess.run(
         ["bash", backup_script, "pull-prices"],
         env=bk_env,
@@ -2171,7 +2246,7 @@ def test_pass28_manage_backups_and_gitautodeploy_fail_closed_on_errors(tmp_path)
     )
     assert res_rem_off.returncode == 0, res_rem_off.stderr
     assert "SKIP Storj remote uploads" in res_rem_off.stdout
-    assert (fake_home / f"{fake_root.name}-secrets-backup.tar.gz").is_file()
+    assert (dev_home / f"{fake_root.name}-secrets-backup.tar.gz").is_file()
 
     res_state_off = subprocess.run(
         ["bash", backup_script, "backup-state"],

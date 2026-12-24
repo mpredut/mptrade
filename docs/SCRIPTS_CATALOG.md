@@ -28,9 +28,9 @@ Administrative and disaster recovery tools.
 - **`vpn_watchdog.sh`**
   Emergency disaster recovery watchdog for `pia.service`. Runs from root cron to heal VPN drops gracefully with backoff and an on-disk alert spool.
 - **`manage_backups.sh`**
-  Unified script for backup and disaster recovery (`local`, `remote`, `pull-prices`, `restore`). Creates the local full DR tarball (`~/mptrade-secrets-backup.tar.gz`), builds and uploads the raw price-only archive (`~/mptrade-price-data.tar.gz`) to Storj (`storj:mptrade-price-data/`), and performs full machine restoration (including automatic Storj price archive fallback).
+  Unified script for backup and disaster recovery (`local`, `remote`, `pull-prices`, `restore`). Creates the full DR tarball (`mptrade-secrets-backup.tar.gz`) and moves it to the DEV home, builds and uploads the raw price-only archive (`~/mptrade-price-data.tar.gz`) to Storj (`storj:mptrade-price-data/`), and performs full machine restoration (including automatic Storj price archive fallback).
 - **`windows/pull-binance-backup.ps1`**
-  Executed daily at `03:45 AM` by the Windows Scheduled Task `BinanceBackupPull`. Downloads `mptrade-secrets-backup.tar.gz` from PROD via SSH, copies it into WSL `Ubuntu-24.04`, and triggers `offline/runners/sync_cache_to.sh wsl --unpack-backup`.
+  Executed daily at `03:45 AM` by the Windows Scheduled Task `BinanceBackupPull`. Downloads `mptrade-secrets-backup.tar.gz` from DEV via SSH, copies it into WSL `Ubuntu-24.04`, and triggers `offline/runners/sync_cache_to.sh wsl --unpack-backup`.
 - **`make_venv_portable.sh`**
   Fixes hardcoded absolute paths inside `.venv/bin/` wrappers when the repository is cloned or moved to a new path.
 - **`manage_agy.sh`**
