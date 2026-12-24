@@ -146,7 +146,9 @@ def backup_file(path: str, stamp: str) -> None:
 
 
 def prune_old_backups(backups_dir: str | None = None, *, keep_count: int | None = None) -> int:
-    """Keep only the newest timestamped backup snapshots in ``~/agy_store_fix_backups`` to bound disk growth."""
+    """Keep only the newest timestamped backup snapshots in ``~/agy_store_fix_backups`` to bound disk growth.
+
+    Of the kept snapshots only the newest ``agy.orig`` survives: each one is a full copy of the agy binary."""
     root = backups_dir or BACKUPS
     if not os.path.isdir(root):
         return 0
@@ -176,6 +178,12 @@ def prune_old_backups(backups_dir: str | None = None, *, keep_count: int | None 
             removed += 1
         except OSError:
             pass
+    binaries = [p for s in stamps[:eff_keep] if os.path.isfile(p := os.path.join(root, s, "agy.orig"))]
+    for old_binary in binaries[1:]:
+        try:
+            os.remove(old_binary)
+        except OSError as e:
+            log.warning("cannot remove %s: %s", old_binary, e)
     return removed
 
 

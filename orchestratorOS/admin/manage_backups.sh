@@ -74,15 +74,23 @@ backup_local() {
     [ -f "$HOME/.config/rclone/rclone.conf" ] && copy_if_exists "$HOME/.config/rclone" "$OUT/.rclone_backup" rclone.conf
     [ -f "$HOME/piatoken.txt" ] && copy_if_exists "$HOME" "$OUT/.host_secrets" piatoken.txt
 
-    tar czf "$OUT.tar.gz" -C "$OUT" .
-    chmod -R go-rwx "$OUT" 2>/dev/null || true
-    chmod 600 "$OUT.tar.gz"
+    # The dated copy is a hard link, so the archive must be replaced by rename and never rewritten in place.
+    local tmp_tar="$OUT.tar.gz.tmp.$$" FILES
+    FILES="$(find "$OUT" -type f | wc -l)"
+    if ! tar czf "$tmp_tar" -C "$OUT" .; then
+        rm -rf "$tmp_tar" "$OUT"
+        echo "ERROR: failed to build $OUT.tar.gz; previous archives kept" >&2
+        return 1
+    fi
+    chmod 600 "$tmp_tar"
+    mv -f "$tmp_tar" "$OUT.tar.gz"
+    rm -rf "$OUT"
 
-    local KEEP="${BACKUP_KEEP:-7}" DATED="$OUT-$(date +%Y%m%d).tar.gz"
-    cp -p "$OUT.tar.gz" "$DATED" && chmod 600 "$DATED"
+    local KEEP="${BACKUP_KEEP:-3}" DATED="$OUT-$(date +%Y%m%d).tar.gz"
+    ln -f "$OUT.tar.gz" "$DATED"
     ls -1t "$OUT"-????????.tar.gz 2>/dev/null | tail -n +"$((KEEP + 1))" | xargs -r rm -f
 
-    echo "=== COMPLETE backup: $(find "$OUT" -type f | wc -l) files -> $OUT.tar.gz (keeping $KEEP) ==="
+    echo "=== COMPLETE backup: $FILES files -> $OUT.tar.gz (keeping $KEEP) ==="
 }
 
 backup_price_data_only() {

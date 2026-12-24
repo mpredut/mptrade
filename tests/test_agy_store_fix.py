@@ -1226,4 +1226,20 @@ def test_mode_post_monotonic_deadline_and_real_active_file_crosscheck(store, tmp
     assert checks[0] == (pytest.approx(1_700_000_000.0 - 15.0), 12345)
 
 
+def test_prune_old_backups_keeps_only_newest_agy_binary(tmp_path):
+    """Only the newest agy.orig (a full binary copy) survives; other files of the kept snapshots stay."""
+    for stamp, has_binary in (
+        ("20261113_100000", True),
+        ("20261123_130000", True),
+        ("20261124_140000", True),
+        ("20261124_213206", False),
+    ):
+        snapshot = tmp_path / stamp
+        snapshot.mkdir()
+        (snapshot / "chat.db").write_text("x", encoding="utf-8")
+        if has_binary:
+            (snapshot / "agy.orig").write_text(stamp, encoding="utf-8")
 
+    assert asf.prune_old_backups(str(tmp_path), keep_count=3) == 1
+    assert [p.parent.name for p in tmp_path.glob("*/agy.orig")] == ["20261124_140000"]
+    assert len(list(tmp_path.glob("*/chat.db"))) == 3

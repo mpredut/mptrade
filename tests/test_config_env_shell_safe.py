@@ -11,6 +11,7 @@ import math
 import os
 import shutil
 import subprocess
+import tarfile
 import time
 from types import SimpleNamespace
 
@@ -1739,6 +1740,57 @@ esac
     assert new_ev.exists()
     assert closed_f.exists()
     assert (fake_root / "statedb" / "orders" / "orders_active.json").exists()
+
+
+def test_manage_backups_local_keeps_three_linked_archives_without_staging_folder(tmp_path):
+    """backup_local leaves only tarballs: today's copy is a hard link, older ones survive a new run or a failure."""
+    fake_root = tmp_path / "repo"
+    fake_home = tmp_path / "home"
+    fake_bin = tmp_path / "bin"
+    for d in (fake_root, fake_home, fake_bin):
+        d.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=fake_root, check=True)
+    (fake_root / ".gitignore").write_text(".env\n", encoding="utf-8")
+    (fake_root / ".env").write_text("DUMMY=1\n", encoding="utf-8")
+    current = fake_home / "repo-secrets-backup.tar.gz"
+
+    def dated(day):
+        return fake_home / f"repo-secrets-backup-{day}.tar.gz"
+
+    def run(path_prefix=""):
+        env = {**os.environ, "HOME": str(fake_home), "REPO_ROOT": str(fake_root), "ROOT": str(fake_root)}
+        env.pop("BACKUP_KEEP", None)
+        env["PATH"] = path_prefix + env["PATH"]
+        script = os.path.join(ROOT, "orchestratorOS", "admin", "manage_backups.sh")
+        return subprocess.run(["bash", script, "local"], env=env, capture_output=True, text=True, timeout=20)
+
+    # Yesterday's dated copy shares its inode with the current archive, as a previous run leaves it.
+    now = time.time()
+    for age_days, day in enumerate(("20250104", "20250103", "20250102", "20250101"), start=1):
+        dated(day).write_bytes(day.encode())
+        os.utime(dated(day), (now - age_days * 86400,) * 2)
+    os.link(dated("20250104"), current)
+
+    res = run()
+    assert res.returncode == 0, res.stderr
+    today = [p for p in fake_home.glob("repo-secrets-backup-*.tar.gz") if "-2025010" not in p.name]
+    assert len(today) == 1 and today[0].samefile(current)
+    assert (current.stat().st_mode & 0o777) == 0o600
+    with tarfile.open(current) as tf:
+        assert "./.env" in tf.getnames()
+    assert dated("20250104").read_bytes() == b"20250104"
+    assert dated("20250103").exists()
+    assert not dated("20250102").exists() and not dated("20250101").exists()
+    assert not (fake_home / "repo-secrets-backup").exists()
+
+    # A failed compression keeps every archive and leaves no temporary file behind.
+    before = {p.name: p.read_bytes() for p in fake_home.glob("*.tar.gz*")}
+    real_tar = shutil.which("tar")
+    _write_bash_stub(fake_bin, "tar", f'#!/usr/bin/env bash\n[ "$1" = czf ] && exit 2\nexec {real_tar} "$@"\n')
+    failed = run(f"{fake_bin}{os.pathsep}")
+    assert failed.returncode != 0
+    assert {p.name: p.read_bytes() for p in fake_home.glob("*.tar.gz*")} == before
+    assert not (fake_home / "repo-secrets-backup").exists()
 
 
 def _run_manage_logs_with_agy_home(tmp_path, max_size):
