@@ -1872,8 +1872,9 @@ def _run_manage_logs_with_agy_home(tmp_path, max_size):
     fake_home = tmp_path / "home"
     bot_log_dir = fake_home / "agy_bot_home" / ".gemini" / "antigravity-cli" / "log"
     ui_log_dir = fake_home / ".gemini" / "antigravity-cli" / "log"
-    for d in (fake_root, bot_log_dir, ui_log_dir):
-        d.mkdir(parents=True)
+    qwen_log_dir = fake_home / ".qwen" / "debug" / "daemon"
+    for d in (fake_root, bot_log_dir, ui_log_dir, qwen_log_dir / "archive"):
+        d.mkdir(parents=True, exist_ok=True)
     (fake_root / "config.env").write_text(
         f"LOGROTATE_MAX_SIZE={max_size}\nLOGROTATE_KEEP=2\nLOG_DELETE_AFTER_DAYS=45\nAGY_BOT_HOME=~/agy_bot_home\n",
         encoding="utf-8",
@@ -1885,6 +1886,10 @@ def _run_manage_logs_with_agy_home(tmp_path, max_size):
         (bot_log_dir / "cli-20260201_000000.log", 30),
         (bot_log_dir / "notes.txt", 60),
         (ui_log_dir / "cli-20260101_000000.log", 60),
+        (ui_log_dir / "cli-20260201_000000.log", 30),
+        (qwen_log_dir / "archive" / "daemon-1.log", 60),
+        (qwen_log_dir / "archive" / "daemon-2.log", 30),
+        (qwen_log_dir / "daemon.log", 60),
     ):
         path.write_text("x\n", encoding="utf-8")
         os.utime(path, (now - age_days * 86400,) * 2)
@@ -1899,11 +1904,46 @@ def _run_manage_logs_with_agy_home(tmp_path, max_size):
     return fake_home, bot_log_dir, fake_root / "logs" / "archive"
 
 
-def test_manage_logs_prunes_only_aged_agy_bot_cli_logs(tmp_path):
-    """Aged agy-bot cli-*.log files go; recent ones, other files, and the human Web UI store stay."""
+def test_manage_logs_prunes_only_aged_cli_logs(tmp_path):
+    """Aged agy cli-*.log (both stores) and archived qwen daemon logs go; recent and other files stay."""
     home, bot_log_dir, _archive = _run_manage_logs_with_agy_home(tmp_path, "20M")
     assert sorted(p.name for p in bot_log_dir.iterdir()) == ["cli-20260201_000000.log", "notes.txt"]
-    assert (home / ".gemini" / "antigravity-cli" / "log" / "cli-20260101_000000.log").exists()
+    ui_log_dir = home / ".gemini" / "antigravity-cli" / "log"
+    assert sorted(p.name for p in ui_log_dir.iterdir()) == ["cli-20260201_000000.log"]
+    assert sorted(p.name for p in (home / ".qwen/debug/daemon/archive").iterdir()) == ["daemon-2.log"]
+    assert (home / ".qwen/debug/daemon/daemon.log").exists()
+
+
+def test_manage_logs_bounds_dev_backtest_and_shadow_output(tmp_path):
+    """Aged run folders and timestamped results go, undated results stay; a big shadow file rotates, lossless."""
+    repo = tmp_path / "repo"
+    old_run, new_run = repo / "logs/backtest_parallel/20260101_000000", repo / "logs/backtest_parallel/20260601_000000"
+    results = repo / "offline/results/kraken_wf"
+    shadow = repo / "offline/shadow_runs/kraken/HYPEUSD_240m.jsonl"
+    for folder in (repo / "logger", old_run, new_run, results / "comparisons", shadow.parent):
+        folder.mkdir(parents=True)
+    now = time.time()
+    for path, age_days in (
+        (old_run, 20), (new_run, 5),
+        (results / "comparisons/comparison_20260101T000000Z.json", 200),
+        (results / "baseline_X_20260201T000000Z.json", 100),
+        (results / "sweep_results.json", 400),
+    ):
+        if not path.is_dir():
+            path.write_text("{}", encoding="utf-8")
+        os.utime(path, (now - age_days * 86400,) * 2)
+    records = '{"ts": "2026-12-24"}\n' * 200
+    shadow.write_text(records, encoding="utf-8")
+    anchor = shadow.with_suffix(".anchor")
+    anchor.write_text("1787140800", encoding="utf-8")
+    _run_manage_logs_with_agy_home(tmp_path, "1k")
+    assert not old_run.exists() and new_run.exists()
+    assert sorted(p.name for p in results.rglob("*.json")) == ["baseline_X_20260201T000000Z.json", "sweep_results.json"]
+    assert anchor.read_text(encoding="utf-8") == "1787140800"
+    if shutil.which("logrotate") or os.path.exists("/usr/sbin/logrotate"):
+        rotated = repo / "offline/shadow_runs/archive/HYPEUSD_240m.jsonl.1.gz"
+        assert shadow.read_text(encoding="utf-8") == ""
+        assert gzip.decompress(rotated.read_bytes()).decode("utf-8") == records
 
 
 @pytest.mark.skipif(

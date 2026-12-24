@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # manage_logs.sh -- combined log rotation, logger/ retention, and daily (04:00) agy-bot thread pruning.
-# 1. logrotate: caps the size of continuous nohup console logs and ~/agy_store_fix.log via copytruncate.
+# Runs hourly on PROD and DEV; a path that a host does not have is skipped.
+# 1. logrotate: caps the size of continuous nohup console logs, ~/agy_store_fix.log and the DEV shadow
+#    forward-test records via copytruncate.
 # 2. retention: age-based compression and deletion for dated files in logger/ and stream archives, and deletion
-#    of aged per-run agy-bot CLI logs.
+#    of aged backtest run folders, dated backtest results, and agy/qwen CLI logs.
 # 3. prune_llm_threads.py: runs once daily at 04:00 to conservatively prune expired automated agy-bot threads.
 set -euo pipefail
 
@@ -52,6 +54,23 @@ $HOME/agy_store_fix.log
     olddir $ROOT/logs/archive
 }
 EOF
+        # Every shadow record repeats the whole forward trace, so the files grow faster every day and compress
+        # about 30 times. Their rotations stay next to them, outside the age-based deletion of the log archives.
+        if [ -d "$ROOT/offline/shadow_runs" ]; then
+            mkdir -p "$ROOT/offline/shadow_runs/archive"
+            cat >> "$CONF" <<EOF
+$ROOT/offline/shadow_runs/*/*.jsonl
+{
+    size ${LOGROTATE_MAX_SIZE:-20M}
+    rotate ${LOGROTATE_KEEP:-5}
+    missingok
+    notifempty
+    compress
+    copytruncate
+    olddir $ROOT/offline/shadow_runs/archive
+}
+EOF
+        fi
         "$LOGROTATE" -s "$ROOT/.logrotate.state" "$CONF"
         rm -f "$CONF"
         echo "✔ logrotate complete."
@@ -85,9 +104,16 @@ if [ -d "$LOGGER_DIR" ]; then
     done
 
     BACKTEST_RETENTION_DAYS="${LOG_BACKTEST_DELETE_AFTER_DAYS:-14}"
-    for run_dir in "$LOGGER_DIR/backtest" "$ROOT/logs/overnight_runs"; do
+    for run_dir in "$LOGGER_DIR/backtest" "$ROOT/logs/overnight_runs" "$ROOT/logs/backtest_parallel"; do
         [ -d "$run_dir" ] && find "$run_dir" -mindepth 1 -maxdepth 1 -mtime +"$BACKTEST_RETENTION_DAYS" -exec rm -rf {} + 2>/dev/null || true
     done
+
+    # Timestamped baselines and comparisons of the daily DEV suite; reports and databases without a timestamp stay.
+    RESULTS_RETENTION_DAYS="${BACKTEST_RESULTS_DELETE_AFTER_DAYS:-180}"
+    if [ -d "$ROOT/offline/results" ]; then
+        find "$ROOT/offline/results" -type f -name "*_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.*" \
+            -mtime +"$RESULTS_RETENTION_DAYS" -print0 | xargs -0 -r rm -f
+    fi
 
     ORDER_EVENTS_RETENTION_DAYS="${ORDER_EVENTS_DELETE_AFTER_DAYS:-180}"
     for orders_dir in "$ROOT/statedb/orders" "$ROOT/cachedb/orders"; do
@@ -101,12 +127,15 @@ if [ -d "$LOGGER_DIR" ]; then
     echo "  after retention:  $(du -sh "$LOGGER_DIR" 2>/dev/null | cut -f1)"
 fi
 
-# The agy-bot CLI writes one cli-<timestamp>.log per headless run and never prunes them. The human Web UI store
-# (~/.gemini) is left alone: agy_store_fix.py reads the logs of the running daemon there.
-AGY_BOT_LOG_DIR="$(resolve_agy_bot_home)/.gemini/antigravity-cli/log"
-if [ -d "$AGY_BOT_LOG_DIR" ]; then
-    find "$AGY_BOT_LOG_DIR" -maxdepth 1 -type f -name "cli-*.log" -mtime +"$DELETE_AFTER_DAYS" -print0 | xargs -0 -r rm -f
-fi
+# agy writes one cli-<timestamp>.log per run, in the bot store and in the human Web UI store, and qwen archives its
+# daemon log; neither prunes them. A running daemon keeps writing its log, so its age stays below the limit.
+for cli_logs in "$(resolve_agy_bot_home)/.gemini/antigravity-cli/log:cli-*.log" \
+                "$HOME/.gemini/antigravity-cli/log:cli-*.log" \
+                "$HOME/.qwen/debug/daemon/archive:daemon-*.log"; do
+    cli_log_dir="${cli_logs%:*}"
+    [ -d "$cli_log_dir" ] || continue
+    find "$cli_log_dir" -maxdepth 1 -type f -name "${cli_logs##*:}" -mtime +"$DELETE_AFTER_DAYS" -print0 | xargs -0 -r rm -f
+done
 
 # 3. Conservative daily retention for expired autonomous LLM CLI threads (04:00 quiet window only)
 if [ "$(date +%-H)" -eq 4 ] && [ -f "$ROOT/orchestratorOS/admin/prune_llm_threads.py" ]; then

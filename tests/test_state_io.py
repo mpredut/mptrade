@@ -1276,6 +1276,7 @@ def test_cache24_jsonl_append_migration_compaction_and_staggered_cron(tmp_path, 
         if ln.strip() and not ln.strip().startswith("#") and "=" not in ln.split()[0]
     ]
     assert any("kraken/shadow_live.py" in ln for ln in dev_cron_lines)
+    assert any("manage_logs.sh" in ln for ln in dev_cron_lines)
     assert any("hyperliquid/shadow_longterm.py" in ln for ln in dev_cron_lines)
     sync_sh_txt = (repo_root / "offline/runners/sync_cache_to.sh").read_text(encoding="utf-8")
     assert "for sub in shadow_live hyperliquid_shadow" not in sync_sh_txt

@@ -119,8 +119,13 @@ server first. (The guard in `--supervise` refuses to start on `/home/mariusp`, b
   writes the same lines to both, so rotating its console log loses nothing; a shell script's log (`autodeploy`,
   `manage_logs`, the watchdogs) exists only in `logs/`.
 - **agy logs outside the repo:** `manage_logs.sh` rotates `~/agy_store_fix.log` into `logs/archive/` above
-  `LOGROTATE_MAX_SIZE` and deletes the per-run `cli-*.log` files of the agy-bot store (`AGY_BOT_HOME`) after
-  `LOG_DELETE_AFTER_DAYS`.
+  `LOGROTATE_MAX_SIZE` and deletes the per-run `cli-*.log` files of both agy stores (`AGY_BOT_HOME` and
+  `~/.gemini`) and the archived qwen daemon logs after `LOG_DELETE_AFTER_DAYS`.
+- **DEV backtests and forward tests:** `manage_logs.sh` runs hourly on DEV too. `offline/shadow_runs/*/*.jsonl`
+  rotates into `offline/shadow_runs/archive/` (`LOGROTATE_KEEP` compressed rotations; `parse_shadow.py` reads the
+  live file, which is empty until the next hourly record after a rotation). Files of `offline/results/` with a UTC
+  timestamp in the name are deleted after 180 days (`BACKTEST_RESULTS_DELETE_AFTER_DAYS`), run folders of
+  `logs/backtest_parallel/` after 14 (`LOG_BACKTEST_DELETE_AFTER_DAYS`).
 - **tradeall fire trail (always on, every line names its symbol):** `[<SYM> SMALL|BIG] Start of UP|DOWN trend`;
   `[SMALL-WINDOW] <SYM> ... surge|plunge` (the detection with its kinematics, on every evaluation it holds);
   `[TRADEALL] <SYM> BUY|SELL attempt: reason=..., confirms=N` followed by the guard lines and the `order_outcomes` row;
