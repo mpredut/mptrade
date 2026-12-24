@@ -84,7 +84,7 @@ Backtesting and simulation execution scripts.
 OS-level provisioning tools.
 
 - **`install_prod.sh`**
-  Executed with `sudo`. Renders the `@TRADING_*@` placeholders and installs the systemd units (`python_orchestrator.service`, `pia.service`, `piavpn.service`), the `/etc` drop-ins (resolved, networkd, needrestart, sshd, sysctl, netplan, logrotate, sudoers), `trading-admin`, `crontab.prod.txt` (as the local user) and `crontab.root.prod.txt` (as root), then restarts the VPN and the fleet.
+  Executed with `sudo`. Renders the `@TRADING_*@` placeholders and installs the systemd units (`python_orchestrator.service`, `pia.service`, `piavpn.service`), the user units (`antigravity-cli-daemon.service`, `claude-rc.service`), the `/etc` drop-ins (resolved, networkd, needrestart, sshd, sysctl, netplan, logrotate, sudoers), `trading-admin`, `crontab.prod.txt` (as the local user) and `crontab.root.prod.txt` (as root), then restarts the VPN and the fleet.
 - **`pia_settings_mtu.sh`**
   Adjusts interface MTU size.
 

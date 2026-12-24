@@ -19,7 +19,8 @@ This directory contains the systemd services, administration tools, and deployme
    - `antigravity-cli-daemon.service.d/override.conf`: Bounded settle gate (`wait_for_vpn.sh`, max `AGY_VPN_WAIT_MAX_SEC=8s`) that prefers binding WebChannel after `wgpia0` routing settles during boot/reconnect without requiring VPN when operating on fallback or direct ISP.
    - `antigravity-cli-daemon.service.d/store-fix.conf`: Runs `orchestratorOS/admin/agy_store_fix.py pre/post` around daemon start to keep the Web UI conversation summary store synchronized.
    - `agy-bot`: Wrapper script installed to `~/.local/bin/agy-bot` that isolates headless bot/supervisor LLM invocations in `~/agy_bot_home` so automated prompts never overwrite the human Web UI summary store.
-7. **Network & System Tuning**:
+7. **`claude-rc.service`**: Systemd user unit that keeps `claude remote-control --name prod-vm` alive in the tmux session `claude` (needs `tmux` and a full-scope `claude auth login`). `manage_cli_updates.sh` restarts it after a CLI update, once no conversation is running.
+8. **Network & System Tuning**:
    - `resolved-20-trading-cache.conf`: Systemd-resolved DNS cache drop-in.
    - `chrony-trading.conf` & `install_clock_sync.sh`: Low-latency multi-source chrony UTC sync (`time.cloudflare.com`, `ro.pool.ntp.org`, `europe.pool.ntp.org`) with zero-downtime install for PROD and DEV.
    - `netplan-99-force-gateway.yaml`: Direct uplink routing bypass for Proxmox hairpinning.

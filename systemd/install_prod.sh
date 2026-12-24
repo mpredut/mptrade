@@ -51,7 +51,7 @@ mkdir -p "$TMP_DIR/antigravity-cli-daemon.service.d"
 for tpl in python_orchestrator.service pia.service piavpn.service crontab.prod.txt \
            crontab.root.prod.txt bashrc sudoers-trading antigravity-cli-daemon.service \
            antigravity-cli-daemon.service.d/override.conf \
-           antigravity-cli-daemon.service.d/store-fix.conf agy-bot; do
+           antigravity-cli-daemon.service.d/store-fix.conf claude-rc.service agy-bot; do
   render "$SYSTEMD_DIR/$tpl" "$TMP_DIR/$tpl"
 done
 
@@ -95,16 +95,18 @@ install -d -o "$TRADING_USER" -g "$TRADING_GROUP" -m 0755 \
   "$TRADING_HOME/.config" "$TRADING_HOME/.config/systemd" "$TRADING_HOME/.config/systemd/user" \
   "$TRADING_HOME/.config/systemd/user/antigravity-cli-daemon.service.d" \
   "$TRADING_HOME/.local" "$TRADING_HOME/.local/bin"
-for u in antigravity-cli-daemon.service antigravity-cli-daemon.service.d/override.conf antigravity-cli-daemon.service.d/store-fix.conf; do
+for u in antigravity-cli-daemon.service antigravity-cli-daemon.service.d/override.conf \
+         antigravity-cli-daemon.service.d/store-fix.conf claude-rc.service; do
   install -o "$TRADING_USER" -g "$TRADING_GROUP" -m 0644 "$TMP_DIR/$u" "$TRADING_HOME/.config/systemd/user/$u"
 done
 install -o "$TRADING_USER" -g "$TRADING_GROUP" -m 0755 "$TMP_DIR/agy-bot" "$TRADING_HOME/.local/bin/agy-bot"
 
-if [ -x "$TRADING_HOME/.local/bin/agy" ]; then
-  TRADING_UID="$(id -u "$TRADING_USER")"
+TRADING_UID="$(id -u "$TRADING_USER")"
+for cli_unit in agy:antigravity-cli-daemon.service claude:claude-rc.service; do
+  [ -x "$TRADING_HOME/.local/bin/${cli_unit%%:*}" ] || continue
   sudo -u "$TRADING_USER" XDG_RUNTIME_DIR="/run/user/$TRADING_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$TRADING_UID/bus" \
-    bash -c 'systemctl --user daemon-reload && systemctl --user enable --now antigravity-cli-daemon.service' 2>/dev/null || true
-fi
+    bash -c 'systemctl --user daemon-reload && systemctl --user enable --now "$1"' _ "${cli_unit#*:}" 2>/dev/null || true
+done
 
 systemctl daemon-reload
 sshd -t
