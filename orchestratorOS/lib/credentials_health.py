@@ -10,7 +10,8 @@ Architecture (Open-Closed Principle & 3-tier polymorphism):
   ``VenueCredentialProbeBase``, ``InfraAccountProbeBase``, ``CREDENTIAL_HEALTH_PROBE_REGISTRY``
 - Level 3 concrete leaf probes: ``AllVenuesCredentialProbe`` (polymorphically invokes
   ``MarketDataProvider.check_execution_auth_health()`` across all configured venues) and
-  ``PiaVpnAccountProbe`` (verifies PIA subscription + Dedicated IP expiry via PIA Client API v2).
+  ``PiaVpnAccountProbe`` (verifies PIA subscription + Dedicated IP expiry via PIA Client API v2) and
+  ``AiCliLoginProbe`` (sign-ins of the Claude Code, agy and Qwen CLIs, read from their local credential files).
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ from cachepaths import clean_scalar_str
 from core.http import http_request, is_waf_block_403
 from core.time_market import normalize_epoch_sec
 from providers.base import MarketDataProvider
-from state_io import parse_json_payload
+from state_io import parse_json_payload, read_json_dict
 from state_stores.credentials_health_state import CredentialsHealthStateStore
 
 CREDENTIAL_HEALTH_PROBE_REGISTRY: dict[str, Type["CredentialHealthProbeBase"]] = {}
@@ -730,6 +731,50 @@ class PiaVpnAccountProbe(InfraAccountProbeBase):
                     critical_days=crit_d,
                 )
             )
+        return reports
+
+
+class AiCliLoginProbe(InfraAccountProbeBase):
+    """Level 3 concrete probe for the AI CLI sign-ins: only Claude Code records a date after which it must sign in again."""
+
+    probe_id: str = "ai_cli_logins"
+    # target, credential file under the home folder, token section, refresh key, sign-in expiry key, how to renew
+    LOGINS: tuple[tuple[str, str, str, str, str, str], ...] = (
+        ("claude_login", ".claude/.credentials.json", "claudeAiOauth", "refreshToken", "refreshTokenExpiresAt",
+         "~/.local/bin/claude auth login"),
+        ("agy_bot_login", "agy_bot_home/.gemini/antigravity-cli/antigravity-oauth-token", "token", "refresh_token", "",
+         "HOME=~/agy_bot_home ~/.local/bin/agy login"),
+        ("agy_ui_login", ".gemini/antigravity-cli/antigravity-oauth-token", "token", "refresh_token", "",
+         "~/.local/bin/agy login"),
+        ("qwen_login", ".qwen/subscription_credentials.json", "tokens", "refresh_token", "",
+         "~/.local/bin/qwen, then /auth"),
+    )
+
+    def __init__(self, home: Optional[str | os.PathLike[str]] = None) -> None:
+        self._home = Path(home) if home is not None else Path.home()
+
+    def probe(self, *, now_ts: float, cfg: Mapping[str, Any]) -> list[dict[str, Any]]:
+        reports: list[dict[str, Any]] = []
+        for target, rel_path, section, refresh_key, expiry_key, renew_cmd in self.LOGINS:
+            tokens = read_json_dict(self._home / rel_path, default={}).get(section)
+            report: dict[str, Any] = {"target": target, "status": "ok", "severity": "ok", "alert": False}
+            if not isinstance(tokens, Mapping) or not clean_scalar_str(tokens.get(refresh_key)):
+                report.update(
+                    status="invalid_key", severity="critical", alert=True,
+                    message=f"No renewable sign-in in ~/{rel_path}. Sign in over SSH on PROD: {renew_cmd}",
+                )
+            elif expiry_key and (expiry := MarketDataProvider.classify_credential_expiry(
+                tokens.get(expiry_key), now_ts=now_ts, warn_days=cfg["warn_days"], critical_days=cfg["critical_days"],
+            )) is not None:
+                status, severity, alert, remaining_days, valid_until_ts = expiry
+                report.update(
+                    status=status, severity=severity, alert=alert, remaining_days=remaining_days, valid_until_ts=valid_until_ts,
+                    message=f"The sign-in ends in {remaining_days:.1f} day(s) and use does not extend it. "
+                            f"Sign in again over SSH on PROD: {renew_cmd}",
+                )
+            reports.append(_normalize_probe_report(
+                report, default_target=target, default_kind=self.kind, checked_ts=now_ts,
+            ))
         return reports
 
 

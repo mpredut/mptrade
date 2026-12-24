@@ -9,6 +9,7 @@ import pytest
 
 from orchestratorOS.admin import monitor_credentials_health as mch
 from orchestratorOS.lib.credentials_health import (
+    AiCliLoginProbe,
     AllVenuesCredentialProbe,
     CREDENTIAL_HEALTH_PROBE_REGISTRY,
     PiaVpnAccountProbe,
@@ -42,6 +43,7 @@ def test_credentials_health_config_validation_and_formulaic_derivations() -> Non
     assert cfg["state_max_age_sec"] == pytest.approx(64800.0)
     assert "venues" in CREDENTIAL_HEALTH_PROBE_REGISTRY
     assert "pia_vpn" in CREDENTIAL_HEALTH_PROBE_REGISTRY
+    assert "ai_cli_logins" in CREDENTIAL_HEALTH_PROBE_REGISTRY
 
     with pytest.raises(KeyError):
         bad = _base_cfg()
@@ -353,6 +355,46 @@ def test_pia_vpn_account_and_dedicated_ip_expiry_probe() -> None:
     assert len(rep_cf) == 1
     assert rep_cf[0]["status"] == "check_error"
     assert rep_cf[0]["alert"] is False
+
+
+def test_ai_cli_login_probe_warns_before_expiry_and_on_a_missing_sign_in(tmp_path) -> None:
+    now_s = 1_798_121_000.0
+    cfg = load_credentials_health_config(_base_cfg())
+
+    def _write(rel_path, payload):
+        path = tmp_path / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def _reports():
+        return {r["target"]: r for r in AiCliLoginProbe(home=tmp_path).probe(now_ts=now_s, cfg=cfg)}
+
+    def _claude(days):
+        _write(".claude/.credentials.json", {"claudeAiOauth": {
+            "refreshToken": "secret-r", "expiresAt": int((now_s - 60) * 1000),
+            "refreshTokenExpiresAt": int((now_s + days * 86400.0) * 1000),
+        }})
+
+    _claude(29.0)
+    # Short-lived access tokens are renewed by the CLI itself: an expired one is not an alert.
+    _write("agy_bot_home/.gemini/antigravity-cli/antigravity-oauth-token",
+           {"token": {"refresh_token": "secret-a", "expiry": "2026-12-14T17:25:03+02:00"}})
+    _write(".gemini/antigravity-cli/antigravity-oauth-token", {"token": {"refresh_token": "secret-u"}})
+    _write(".qwen/subscription_credentials.json", {"tokens": {"refresh_token": "secret-q", "expiresAt": 1}})
+    healthy = _reports()
+    assert set(healthy) == {"claude_login", "agy_bot_login", "agy_ui_login", "qwen_login"}
+    assert not any(r["alert"] for r in healthy.values())
+    assert healthy["claude_login"]["remaining_days"] == pytest.approx(29.0)
+    assert "secret-" not in json.dumps(healthy)
+
+    _claude(10.0)
+    assert (_reports()["claude_login"]["status"], _reports()["claude_login"]["severity"]) == ("expiring_soon", "warning")
+    _claude(-1.0)
+    assert _reports()["claude_login"]["severity"] == "critical"
+
+    (tmp_path / ".qwen/subscription_credentials.json").unlink()
+    assert _reports()["qwen_login"]["alert"] is True
+    assert _reports()["qwen_login"]["severity"] == "critical"
 
 
 def test_all_venues_probe_resolves_market_api_providers_property(monkeypatch) -> None:

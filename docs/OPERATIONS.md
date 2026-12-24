@@ -49,6 +49,8 @@ Read by **all of them**: `healthcheck.sh`, `trade_engine/orchestrator.py`, `rest
 - SSH: DEV (`backtest`) is on Tailscale and relays to PROD port 32238. The Proxmox UI is reachable the same way
   (`ssh -L 8006:192.168.0.2:8006` through DEV), which allows a console or a reset of either VM.
 - Independent of DEV: the Claude Code and agy remote-control daemons on PROD, both outbound connections.
+- A Claude Code sign-in lasts about 30 days and use does not extend it: renew it with `~/.local/bin/claude auth login` over SSH.
+  `monitor_credentials_health.py` alerts from `CREDENTIALS_EXPIRY_WARN_DAYS` before that date, and when the Claude, agy or Qwen sign-in is missing.
 - Root on PROD without a password is limited to `trading-admin`: commit the host change under `systemd/`, let it deploy, then run
   `sudo /usr/local/sbin/trading-admin reinstall` (it restarts the VPN and the fleet).
 
