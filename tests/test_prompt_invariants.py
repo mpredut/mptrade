@@ -4669,3 +4669,32 @@ def test_reverify_p0_cancel_unscoped_sentinel_delayed_fill_and_multivenue_lifo()
     mv_txt = "\n".join(_format_portfolio_section(ps_mv, asset_scope="crypto", now_ts=now_s))
     assert "hyperliquid:HYPEUSDC Last Action=" in mv_txt
     assert not any(v.subject == "Section1.subcycle_lifo_pnl" for v in audit_rendered_prompt_text(mv_txt))
+
+
+def test_venue_cycle_line_numeric_hygiene_flat_avg_and_resting_orders():
+    """A flat cycle renders avg_cost=N/A (not None) and resting orders as a compact summary (not a raw dict).
+
+    Live share executor (24 Dec 2026) flagged PROMPT_NUMERIC_HYGIENE every cycle: avg_cost=None for flat
+    NVDA and resting_orders=[{'side': ...}] for RGNT once the bot went live and rested orders.
+    """
+    from orchestratorOS.supervisor.prompt_sections import _format_venue_cycle_line
+
+    flat = {
+        "qty": 0.0, "cost_usd": 0.0, "avg_cost_px": None, "last_buy_price": 127.4,
+        "last_sell_price": 120.77, "last_exit_kind": "REDUCE", "dca_buys": 0,
+    }
+    full = _format_venue_cycle_line("t212", "NVDA_US_EQ", flat)
+    assert "avg_cost=N/A" in full
+    assert "=None" not in full
+
+    resting = {
+        "qty": 0.0, "cost_usd": 5.64, "avg_cost_px": None, "last_sell_price": 1.5,
+        "last_exit_kind": "TP", "dca_buys": 0,
+        "resting_orders": [{"side": "BUY", "px": 0.88, "sz": 76.9, "role": "ENTRY"}],
+    }
+    compact = _format_venue_cycle_line("t212", "RGNT_US_EQ", resting, compact_in_tradable=True)
+    assert "resting_orders=BUY 76.9@0.88(ENTRY)" in compact
+    assert "{'side'" not in compact and "=None" not in compact
+
+    codes = {v.code for v in audit_rendered_prompt_text(full + "\n" + compact)}
+    assert "PROMPT_NUMERIC_HYGIENE" not in codes

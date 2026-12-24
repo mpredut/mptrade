@@ -233,9 +233,10 @@ def _format_venue_cycle_line(
             extra_parts.append(f"realized_pnl={rp_s} (cum_cycles={format_signed_usd(cum_rp, decimals=2)})")
         else:
             extra_parts.append(f"realized_pnl={rp_s}")
-    for lbl, k in (("tp_sold", "tp_sold_levels"), ("resting_orders", "resting_orders")):
-        if cyc.get(k):
-            extra_parts.append(f"{lbl}={cyc.get(k)}")
+    if cyc.get("tp_sold_levels"):
+        extra_parts.append(f"tp_sold={cyc.get('tp_sold_levels')}")
+    if resting_s := _fmt_resting_orders(cyc.get("resting_orders")):
+        extra_parts.append(f"resting_orders={resting_s}")
     exit_kind = cyc.get("last_exit_kind")
     if compact_in_tradable:
         compact_parts: List[str] = []
@@ -251,7 +252,7 @@ def _format_venue_cycle_line(
             else:
                 compact_parts.append(f"last_exit={exit_kind}")
         compact_parts.extend(extra_parts)
-        body_c = ", ".join(compact_parts) if compact_parts else f"cost=${cyc.get('cost_usd')}, dca_buys={cyc.get('dca_buys')}"
+        body_c = ", ".join(compact_parts) if compact_parts else f"cost=N/A, dca_buys={_fmt_na(cyc.get('dca_buys'))}"
         return f"    - [{venue}] {sym}: {body_c}"
     extra_sfx = f", {', '.join(extra_parts)}" if extra_parts else ""
     exit_kind_sfx = f" ({exit_kind})" if exit_kind else ""
@@ -283,11 +284,13 @@ def _format_venue_cycle_line(
         else:
             lb_pnl_sfx = f" (pnl_vs_last_buy={fmt_signed(lb_pnl)}%)"
     entry_px_part = f"entry_px={cyc.get('entry_price')}, " if cyc.get("entry_price") is not None else ""
+    cost_usd = cyc.get("cost_usd")
+    cost_part = f"cost=${cost_usd}" if cost_usd is not None else "cost=N/A"
     return (
-        f"    - [{venue}] {sym}: qty={_fmt_plain_float(cyc.get('qty'))}, cost=${cyc.get('cost_usd')}, "
-        f"avg_cost={cyc.get('avg_cost_px')}, {entry_px_part}"
-        f"last_buy={cyc.get('last_buy_price')}{lb_pnl_sfx}, last_sell={cyc.get('last_sell_price')}"
-        f"{exit_kind_sfx}, dca_buys={cyc.get('dca_buys')}, {dd_field}{extra_sfx}"
+        f"    - [{venue}] {sym}: qty={_fmt_plain_float(cyc.get('qty'))}, {cost_part}, "
+        f"avg_cost={_fmt_na(cyc.get('avg_cost_px'))}, {entry_px_part}"
+        f"last_buy={_fmt_na(cyc.get('last_buy_price'))}{lb_pnl_sfx}, last_sell={_fmt_na(cyc.get('last_sell_price'))}"
+        f"{exit_kind_sfx}, dca_buys={_fmt_na(cyc.get('dca_buys'))}, {dd_field}{extra_sfx}"
     )
 
 
@@ -342,6 +345,28 @@ def _fmt_plain_float(val: Any, decimals: int = 8, *, compact: bool = False) -> s
         if compact:
             return f"{val:g}"
     return str(val)
+
+
+def _fmt_na(val: Any) -> str:
+    """Render a missing numeric anchor as N/A, never the Python literal None (prompt numeric hygiene)."""
+    return "N/A" if val is None else str(val)
+
+
+def _fmt_resting_orders(orders: Any) -> str:
+    """Compact `SIDE sz@px(role)` summary of resting orders; never a raw Python dict repr in the prompt."""
+    if not isinstance(orders, list):
+        return ""
+    segs: List[str] = []
+    for o in orders:
+        if not isinstance(o, dict):
+            continue
+        side = str(o.get("side") or "?").upper()
+        sz, px = o.get("sz"), o.get("px")
+        seg = f"{side} {'N/A' if sz is None else _fmt_plain_float(sz)}@{'N/A' if px is None else _fmt_plain_float(px)}"
+        if o.get("role"):
+            seg += f"({o.get('role')})"
+        segs.append(seg)
+    return ";".join(segs)
 
 
 def _fmt_px(px_f: float, raw_px: Any = None) -> str:
