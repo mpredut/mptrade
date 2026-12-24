@@ -85,7 +85,8 @@ Consolidated in [`strategies/position_exit_manager.py`](file:///home/predut/mptr
   base — only a NEW account with a USD base escapes the FX cost.
 - **Lessons:** (1) on `selling-not-owned`, check the PENDING orders (a reservation), not just the
   state; (2) in the ladder, the last tranche = held minus the sum of the others AND it must leave
-  ~$5-6 free (`STRAT_LADDER_MIN_FREE`), otherwise T212 rejects it (`min-opened-position`);
+  ~$5-6 free (`STRAT_LADDER_MIN_FREE`), otherwise T212 rejects it (`min-opened-position`); the provider
+  resends such a SELL once, leaving that much (RGNT takes 1 decimal, so selling all leaves a crumb);
   (3) alert ONCE per episode / high-water mark (stop-loss spam exhausted the free ntfy.sh quota -> 429).
 
 ## Kraken xStocks (SPCX and every other one held)

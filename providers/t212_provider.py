@@ -730,6 +730,16 @@ class T212Provider(MarketDataProvider):
             raise SubmissionRefused(f"T212_ORDER_VALIDITY invalid: {validity!r}")
         return self._client().place_limit_order(symbol, signed, price_f, validity=validity)
 
+    def _sell_keeping_minimum_open(self, symbol: str) -> float:
+        """The most of ``symbol`` a SELL may take and still leave open the value T212 asks for (0.0 when unknown)."""
+        position = self._position(symbol) or {}
+        held = safe_pos_float(position.get("quantity"), default=None)
+        price = safe_pos_float(position.get("currentPrice"), default=None)
+        if held is None or price is None:
+            return 0.0
+        scale = 10 ** _VOLUME_DECIMALS
+        return math.trunc((held - self._SELL_DUST_SPEC[1] / price) * scale) / scale
+
     def _execute_t212_order(
         self,
         symbol: str,
@@ -748,6 +758,15 @@ class T212Provider(MarketDataProvider):
             if order_validity is not None:
                 send_kw["order_validity"] = order_validity
             status, data = self._send_order(symbol, side, rounded_qty, price, **send_kw)
+            if (
+                status == 400
+                and "min-opened-position-exceeded" in str(data)
+                and normalize_side(side) == "SELL"
+                and _ORDER_MIN <= (smaller := self._sell_keeping_minimum_open(symbol)) < rounded_qty
+            ):
+                # A sale of everything leaves a crumb when the share takes fewer decimals than the holding has.
+                print(f"[T212] SELL {symbol} qty={rounded_qty} would leave a crumb open; retrying with qty={smaller}")
+                status, data = self._send_order(symbol, side, smaller, price, **send_kw)
         except ProviderError:
             raise
         except ValueError as e:

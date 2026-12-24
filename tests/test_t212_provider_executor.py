@@ -361,6 +361,48 @@ class T212ExecutorContractTest(unittest.TestCase):
         self.assertEqual(mock_mkt.call_args_list[0].args, ("NVDA_US_EQ", 0.44))
         self.assertEqual(mock_mkt.call_args_list[1].args, ("NVDA_US_EQ", 0.41))
 
+    def test_a_sell_refused_for_the_crumb_it_leaves_is_resent_keeping_the_minimum_open(self):
+        crumb = (400, {"type": "/api-errors/min-opened-position-exceeded", "detail": "must have opened position at least 5.00"})
+        self.fake.portfolio_result = [{"ticker": "RGNT_US_EQ", "quantity": 80.83, "averagePrice": 0.91, "currentPrice": 2.0}]
+        for method, market in (("place_market_order", True), ("place_limit_order", False)):
+            with self.subTest(method), patch.object(self.fake, method, side_effect=[crumb, (200, {"id": 77})]) as sent:
+                self.assertEqual(self.provider.submit_order("RGNT_US_EQ", "SELL", 80.83, 2.0, market=market), "77")
+                self.assertEqual([c.args[1] for c in sent.call_args_list], [-80.83, -77.83])
+        for reason, portfolio, side in (
+            ("too small to keep 6 USD", [{"ticker": "RGNT_US_EQ", "quantity": 2.9, "averagePrice": 0.91, "currentPrice": 2.0}], "SELL"),
+            ("holding unreadable", None, "SELL"),
+            ("not a sale", self.fake.portfolio_result, "BUY"),
+        ):
+            self.fake.portfolio_result = portfolio
+            with self.subTest(reason), patch.object(self.fake, "place_market_order", side_effect=[crumb]) as sent:
+                with patch.object(self.provider, "require_account_cache_fresh_for_submit"), self.assertRaises(SubmissionRefused):
+                    self.provider.submit_order("RGNT_US_EQ", side, 80.8, market=True)
+                self.assertEqual(sent.call_count, 1)
+
+    def test_everything_is_sold_when_the_share_takes_fewer_decimals_than_the_holding_has(self):
+        """RGNT on 24 Dec 2026 through the real client: 80.83 held, 1 decimal taken, 5 USD or nothing may stay open."""
+        client = t212_client.T212Client(api_key="key", env="demo", min_gap_sec=0, portfolio_ttl_sec=1, order_min_gap_sec=0)
+        sent = []
+
+        def venue(_url, payload=None, headers=None):
+            qty = payload["quantity"]
+            sent.append(qty)
+            if round(qty, 1) != qty:
+                return 400, b'{"type":"/api-errors/quantity-precision-mismatch","detail":"invalid quantity precision 1"}'
+            if 0 < (80.83 + qty) * 2.0 < 5.0:
+                return 400, b'{"type":"/api-errors/min-opened-position-exceeded","detail":"must have opened position at least 5.00"}'
+            return 200, b'{"id":5}'
+
+        position = [{"ticker": "RGNT_US_EQ", "quantity": 80.83, "averagePrice": 0.91, "currentPrice": 2.0}]
+        with (
+            patch.object(self.provider, "_client", return_value=client),
+            patch.object(client, "get_portfolio", return_value=position),
+            patch.object(client, "_invalidate_order_caches"),
+            patch.object(t212_client, "http_post_json", side_effect=venue),
+        ):
+            self.assertEqual(self.provider.submit_order("RGNT_US_EQ", "SELL", 80.83, market=True), "5")
+        self.assertEqual(sent, [-80.83, -80.8, -77.8])
+
 
 class T212ClientTransportTest(TempDirTestCase):
     def test_the_market_payload_and_the_history_fallback(self):
