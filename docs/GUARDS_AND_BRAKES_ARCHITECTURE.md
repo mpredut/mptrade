@@ -229,7 +229,7 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   (`sell_lots`, plus `sellable_usd` and `next_pass_px` while a lot is held back;
   `AutonomousIntentGateway.attach_sell_lots`) in place of the LIFO lot view, which named costs the gate does
   not judge by. The rule holds wherever the SELL reference is `lots`
-  (`_is_sell_lot_scope`): Binance, Hyperliquid, and Kraken, whose tokenized shares can only be sold through the
+  (`_is_sell_lot_scope`): Binance, Hyperliquid, Trading 212, and Kraken, whose tokenized shares can only be sold through the
   API and are therefore all lots the operator bought (`kraken_window_h` remembers them for 180 days). Before this rule the AI stop-loss lane closed any lot; since 6 Dec 95% of what
   it sold at a loss had been bought by bots or the operator, within minutes of a local low.
   The rule is checked back from the fills once a day: `open_lots` records what each sale closed and the
@@ -242,7 +242,9 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   (240/365/730d add ~nothing; 30d captures ~73% of the protection with minimal clamping). The counterfactual net
   P&L is marginal (+$781, dominated by held buy&hold bag marks) with ~-$2139 realized profit (BTC worse, TAO
   better): the owner chose the protection principle (the operator's no-loss-sale rule) over the marginal realized
-  cost. T212 keeps `default_window_h` (strict reference, stop-loss policy, not backtested here). Evidence:
+  cost. T212 remembers three years, its whole fill history (`t212_window_h`, 24 Dec 2026): AVGO, bought by hand in
+  June, had left the 180-day window, and the average cost that stands in for missing lots is gone after the next
+  buy, so a SELL in profit on the new lot could have closed the operator's lots at a loss. Evidence:
   `offline/research/profit_window/sell_window_{replay,sweep,counterfactual}.py`.
 - **Stop-loss deferral** (`evaluate_ai_stop_loss_deferral`): a by=AI stop-loss is rejected for the cycle in the
   first minutes after the US cash open and while the producer's 5-minute velocity shows a fall of at least one

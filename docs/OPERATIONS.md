@@ -146,7 +146,7 @@ reference is `lots` and looks back over the same hours as the log scan:
   <owner> lot at <lot price> (<time> UTC)` means a sale got past the lot rule (the profit gate refuses such a
   sale before it is placed, so look for a path that skips the gate, or for an order placed by hand). The AI's
   stop of its own lots, rtrade's and VExecutor's exits are a seller's own lots and are not listed.
-- `held without a lot: <symbol> <qty>` is inventory the book has no buy for (older than the 180-day window, or
+- `held without a lot: <symbol> <qty>` is inventory the book has no buy for (older than `<venue>_window_h`, or
   received some other way): the gate judges no sale of it.
 - `unreadable: <symbol>@<venue>` is a book the run could not read that night.
 

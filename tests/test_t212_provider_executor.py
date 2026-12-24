@@ -2035,6 +2035,20 @@ def test_wave_e_t212_bare_ticker_balance_and_presubmit_refusals(monkeypatch):
         tp_live.submit_order("NVDA_US_EQ", "BUY", 1.0, price=120.0, market=False)
 
 
+def test_a_new_buy_does_not_hide_the_shares_the_operator_has_held_for_months(monkeypatch):
+    """AVGO, bought by hand in June 2026, had left the 180-day lot book by 24 Dec. The average cost of the position
+    stood in for it until the next buy: the book then knew the new lot alone, and a SELL in profit on that lot could
+    close the old ones at a loss. The memory the repository gives T212 keeps them in the book."""
+    now = time.time()
 
+    def _buy(days, price, qty):
+        return {"orderId": f"d{days}", "side": "BUY", "price": price, "quantity": qty, "timestamp": (now - days * 86400.0) * 1000.0}
 
-
+    prov = T212Provider(client=SimpleNamespace(get_portfolio=lambda: []), live_enabled=False, order_validity="DAY")
+    monkeypatch.setattr(prov, "_fills_cache_file", lambda: "cache_trade_t212.json")
+    monkeypatch.setattr(prov, "_fills_from_cache", lambda _symbol: [_buy(182, 382.61, 0.95), _buy(1, 370.0, 0.5)])
+    monkeypatch.setattr(prov, "free_and_locked_balance", lambda _asset: (1.45, 0.0))
+    monkeypatch.setattr(order_guard, "_MARGINS", None)  # The repository's order_guard.conf.
+    assert [lot[:2] for lot in order_guard.lot_book(prov, "AVGO_US_EQ", "SELL")] == [[0.5, 370.0], [0.95, 382.61]]
+    verdict = order_guard.evaluate_math_profit_reference(prov, "AVGO_US_EQ", "SELL", 376.0, 1.15, qty=1.45)
+    assert verdict.allowed and verdict.qty_cap == pytest.approx(0.5)

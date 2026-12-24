@@ -35,6 +35,6 @@ SHELL=/bin/bash
 # 6-min 24/7 crypto trade executor on the permanent auto_cryptotrade_executor thread (Binance, Kraken, Hyperliquid;
 # outer timeout 1860s = 1800 + 60 covers extreme-stakes xhigh escalation without interrupting an active run)
 */6 * * * * cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_cryptotrade_executor.lock /usr/bin/timeout 1860 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_cryptotrade_executor >> logs/auto_trade_executor.log 2>&1
-# 30-min staggered US RTH share trade executor on the permanent auto_sharetrade_executor thread (Trading212 SPCX, NVDA, RGNT;
+# 30-min staggered US RTH share trade executor on the permanent auto_sharetrade_executor thread (Trading212 SPCX, NVDA, RGNT, AVGO;
 # outer timeout 1860s = 1800 + 60 covers extreme-stakes xhigh escalation without interrupting an active run)
 3,33 * * * 1-5 cd $HOME/mptrade && /usr/bin/flock -n logs/.auto_sharetrade_executor.lock /usr/bin/timeout 1860 ./orchestratorOS/run_python.sh orchestratorOS/supervisor/autonomous_ai_reconciler.py --topic-key auto_sharetrade_executor >> logs/auto_sharetrade_executor.log 2>&1
