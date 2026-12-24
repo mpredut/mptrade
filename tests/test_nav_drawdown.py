@@ -855,48 +855,131 @@ def test_pass32_nav_future_quote_isolation_bnb_future_ts_and_quantity_fill_id_in
     assert pos_sum["avg_cost_px"] == pytest.approx(100.0)
 
 
+def _nav_point(ts, balances, prices):
+    """The recorder's own NAV point of ``{venue: {asset: qty}}`` balances at ``{symbol: price}``."""
+    caches = {
+        venue: {"venue": venue, "ts": ts, "verified_ts": ts, "items": {
+            asset: {"free": qty, "locked": 0.0, "ts": ts} for asset, qty in items.items()}}
+        for venue, items in balances.items()
+    }
+    live_prices = {symbol: [[int(ts * 1000), px]] for symbol, px in prices.items()}
+    return build_nav_history_point({}, venue_balance_caches=caches, live_prices=live_prices, now_ts=ts)
+
+
+def _record_nav(t0, samples):
+    """Record ``(balances, prices)`` samples ten minutes apart; the history and the problems reported after each."""
+    hist: list[dict] = []
+    problems: list[list[str]] = []
+    for i, (balances, prices) in enumerate(samples):
+        ts = t0 + i * 600.0
+        hist, appended = append_nav_history_point(hist, _nav_point(ts, balances, prices))
+        assert appended
+        problems.append(evaluate_nav_coherence_problems(hist, now_ts=ts))
+    return hist, problems
+
+
 def test_unpriced_holding_bought_and_later_priced_is_neither_loss_nor_profit():
     """17-22 Dec 2026: 3,023 USD of NVDAx without a price read as an 18% loss, its first price as a 21% profit."""
     t0 = datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc).timestamp()
 
-    def _point(ts, usd, nvda_qty, nvda_px, btc_px):
-        caches = {
-            "kraken": {"venue": "kraken", "ts": ts, "verified_ts": ts, "items": {
-                "USD": {"free": usd, "locked": 0.0, "ts": ts}, "NVDAx": {"free": nvda_qty, "locked": 0.0, "ts": ts}}},
-            "binance": {"venue": "binance", "ts": ts, "verified_ts": ts, "items": {
-                "BTC": {"free": 0.2, "locked": 0.0, "ts": ts}}},
-        }
-        prices = {"BTCUSDC": [[int(ts * 1000), btc_px]]}
-        if nvda_px:
-            prices["NVDAxUSD"] = [[int(ts * 1000), nvda_px]]
-        return build_nav_history_point({}, venue_balance_caches=caches, live_prices=prices, now_ts=ts)
+    def _sample(usd, nvda_qty, nvda_px, btc_px):
+        prices = {"BTCUSDC": btc_px, **({"NVDAxUSD": nvda_px} if nvda_px else {})}
+        return {"kraken": {"USD": usd, "NVDAx": nvda_qty}, "binance": {"BTC": 0.2}}, prices
 
-    steps = [
-        (3327.0, 0.0, None, 50000.0),
-        (304.0, 23.175, None, 50000.0),  # bought: the cash is gone, the holding has no price
-        (304.0, 23.175, None, 49500.0),  # a real 1% fall of BTC still counts
-        (304.0, 23.175, 135.0, 49500.0),  # adopted: the first price arrives
+    samples = [
+        _sample(3327.0, 0.0, None, 50000.0),
+        _sample(304.0, 23.175, None, 50000.0),  # bought: the cash is gone, the holding has no price
+        _sample(304.0, 23.175, None, 49500.0),  # a real 1% fall of BTC still counts
+        _sample(304.0, 23.175, 135.0, 49500.0),  # adopted: the first price arrives
     ]
-    hist: list[dict] = []
-    for i, step in enumerate(steps):
-        point = _point(t0 + i * 600.0, *step)
-        live = evaluate_nav_drawdown_metrics(hist, current_point=point) if hist else None
-        hist, appended = append_nav_history_point(hist, point)
-        assert appended
-        if live is not None:  # the live point reads the same as the recorded one
-            assert live["daily_nav_return_pct"] == evaluate_nav_drawdown_metrics(hist)["daily_nav_return_pct"]
+    hist, problems = _record_nav(t0, samples)
+    for i in range(1, len(samples)):  # the live point reads the same as the recorded one
+        before, _ = _record_nav(t0, samples[:i])
+        live = evaluate_nav_drawdown_metrics(before, current_point=_nav_point(t0 + i * 600.0, *samples[i]))
+        assert live["daily_nav_return_pct"] == evaluate_nav_drawdown_metrics(hist[: i + 1])["daily_nav_return_pct"]
     assert hist[-1]["nav_usd"] - hist[-2]["nav_usd"] > 3000.0
-    assert [p.get("repriced_venues") for p in hist] == [None, ["kraken"], None, ["kraken"]]
-    assert [p.get("unpriced_qty") is not None for p in hist] == [False, False, False, True]
+    assert [sum(p.get("unpriced_flow_usd", {}).values()) for p in hist] == pytest.approx([0.0, -3023.0, 0.0, 3128.62], abs=0.01)
+    for name in ("unpriced_qty", "priced_qty", "priced_usd"):  # only the next point needs them
+        assert [name in p for p in hist] == [False, False, False, True]
     fall = (304.0 + 9900.0) / (304.0 + 10000.0) * 100.0 - 100.0
     for scope in ("all", "crypto"):
         m = evaluate_nav_drawdown_metrics(hist, scope=scope)
         assert m["daily_nav_return_pct"] == pytest.approx(fall, abs=0.01)
         assert m["max_drawdown_7d_pct"] == pytest.approx(fall, abs=0.01)
-    # The deterministic coherence audit flags both material steps caused by the holding without a price.
-    coherence = evaluate_nav_coherence_problems(hist, now_ts=t0 + 3 * 600.0)
-    assert [p.split()[0] for p in coherence] == ["nav_reprice", "nav_reprice"]
-    assert all("kraken" in p for p in coherence)
+    # The missing holding is reported while it has no price, not for the steps it caused.
+    alarm = "nav_unpriced_holdings kraken:NVDAxUSD=3023USD missing_from_nav register_observe_only"
+    assert problems == [[], [alarm], [alarm], []]
+
+
+def test_real_loss_counts_while_a_dust_holding_without_a_price_changes():
+    """A dust change neither takes its interval out of the drawdown nor passes for the reason of a loss."""
+    t0 = datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc).timestamp()
+    for dust in (1.01, 0.9):
+        crash = [
+            ({"binance": {"BTC": 0.2, "LDUSDC": 1.0}, "t212": {"USD": 1000.0}}, {"BTCUSDC": 50000.0}),
+            ({"binance": {"BTC": 0.2, "LDUSDC": dust}, "t212": {"USD": 1000.0}}, {"BTCUSDC": 46000.0}),
+        ]
+        hist, problems = _record_nav(t0, crash)
+        assert evaluate_nav_drawdown_metrics(hist, scope="crypto")["daily_nav_drawdown_pct"] == pytest.approx(-8.0)
+        assert evaluate_nav_drawdown_metrics(hist, scope="equities")["daily_nav_drawdown_pct"] == 0.0
+        assert [p.split()[:2] for p in problems[-1]] == [["nav_step_unexplained", "binance"]]
+        assert "cash=+0.00 invested=-800.00" in problems[-1][0]
+
+    # Cash can leave only for a holding that grew: 1,000 USDC gone while the dust shrank is a loss like any other.
+    hist, problems = _record_nav(t0, [
+        ({"binance": {"USDC": 10000.0, "DOGS": 50.0}}, {}),
+        ({"binance": {"USDC": 9000.0, "DOGS": 40.0}}, {}),
+    ])
+    assert evaluate_nav_drawdown_metrics(hist)["daily_nav_drawdown_pct"] == pytest.approx(-10.0)
+    assert "unpriced_flow_usd" not in hist[-1]
+    assert "cash=-1000.00 invested=+0.00" in problems[-1][0]
+
+    # A confirmed deposit of 1,000 USD spent at once is part of both amounts: the interval is left out, not charged twice.
+    first, spent = _nav_point(t0, {"kraken": {"USD": 1000.0}}, {}), _nav_point(t0 + 600.0, {"kraken": {"USD": 800.0, "XYZ": 1.0}}, {})
+    hist, _ = append_nav_history_point([first], {**spent, "confirmed_cashflow_usd": 1000.0})
+    assert hist[-1]["unpriced_flow_usd"] == {"kraken:XYZUSD": -200.0}
+    assert evaluate_nav_drawdown_metrics(hist)["daily_nav_return_pct"] == 0.0
+
+
+def test_unpriced_holding_bought_in_small_orders_is_missing_until_it_is_sold():
+    """The cost adds up over the orders, falls with a partial sale and leaves the market move of an interval alone."""
+    t0 = datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc).timestamp()
+    rows = [  # (USD on Kraken, XYZ held, BTC price)
+        (3300.0, 0.0, 50000.0),
+        (3240.0, 1.0, 50000.0),
+        (3180.0, 2.0, 50000.0),
+        (3120.0, 3.0, 49000.0),  # 180 USD so far: over 1% of NAV, and BTC falls 2% in the same interval
+        (3120.0, 3.003, 49000.0),  # interest is not a trade
+        (3215.0, 1.5, 49000.0),  # half of it sold for 95
+        (3315.0, 0.0, 49000.0),
+    ]
+    hist, problems = _record_nav(t0, [
+        ({"kraken": {"USD": usd, "XYZ": xyz}, "binance": {"BTC": 0.2}}, {"BTCUSDC": btc}) for usd, xyz, btc in rows
+    ])
+    alarm = ["nav_unpriced_holdings kraken:XYZUSD=180USD missing_from_nav register_observe_only"]
+    assert problems == [[], [], [], alarm, alarm, [], []]
+    flows = [p.get("unpriced_flow_usd", {}).get("kraken:XYZUSD", 0.0) for p in hist]
+    assert flows == pytest.approx([0.0, -60.0, -60.0, -60.0, 0.0, 95.0, 100.0])
+    assert "unpriced_cost_usd" not in hist[-1]
+    assert evaluate_nav_drawdown_metrics(hist)["daily_nav_return_pct"] == pytest.approx(-200.0 / 13180.0 * 100.0, abs=0.01)
+
+
+def test_nav_step_alarm_ends_with_the_transfer_or_after_an_hour():
+    """A step is reported with its cash part; the other venue receiving the amount explains it, the same one does not."""
+    t0 = datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc).timestamp()
+
+    def _cash(binance, kraken):
+        return {"binance": {"USDC": binance}, "kraken": {"USD": kraken}}, {}
+
+    sent = "nav_step_unexplained binance 2026-12-22T06:10Z delta=-1500.00USD(15.00%) cash=-1500.00 invested=+0.00"
+    _, transfer = _record_nav(t0, [_cash(9000.0, 1000.0), _cash(7500.0, 1000.0), _cash(7500.0, 2495.0)])
+    assert transfer == [[], [sent], []]
+    hist, wrong_balance = _record_nav(t0, [_cash(9000.0, 1000.0), _cash(7500.0, 1000.0), _cash(9000.0, 1000.0)])
+    assert [len(p) for p in wrong_balance] == [0, 1, 2]
+    assert wrong_balance[-1][0] == sent
+    assert " cash=+1500.00 invested=+0.00" in wrong_balance[-1][1]
+    assert len(evaluate_nav_coherence_problems(hist, now_ts=t0 + 600.0 + 3600.0)) == 2
+    assert evaluate_nav_coherence_problems(hist, now_ts=t0 + 1200.0 + 3601.0) == []
 
 
 def test_nav_coherence_flags_unexplained_material_steps_only():
@@ -917,22 +1000,17 @@ def test_nav_coherence_flags_unexplained_material_steps_only():
     assert "-1000.00USD(10.00%)" in problems[0]
 
 
-def test_nav_coherence_window_and_live_point_fallback():
-    """Only recent steps are audited; an untagged live point is detected against the last recorded unpriced map."""
+def test_points_recorded_before_the_flow_amount_stay_excluded():
+    """17 and 22 Dec 2026 are stored with the venue only: the whole step stays out, and is not a new alarm."""
     t0 = datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc).timestamp()
     old = [
-        {"ts": t0 - 2 * 86400.0, "nav_usd": 10000.0},
-        {"ts": t0 - 2 * 86400.0 + 600.0, "nav_usd": 8000.0},  # -20% but two days old -> outside window
-        {"ts": t0, "nav_usd": 8000.0, "unpriced_qty": {"kraken:NVDAxUSD": 23.175}},
+        {"ts": t0, "nav_usd": 13304.0},
+        {"ts": t0 + 600.0, "nav_usd": 10281.0, "repriced_venues": ["kraken"], "unpriced_qty": {"kraken:NVDAxUSD": 23.175}},
     ]
-    assert evaluate_nav_coherence_problems(old, now_ts=t0) == []
-    live = {"ts": t0 + 600.0, "nav_usd": 11138.0, "unpriced_qty": {}}  # first price arrived, not yet appended
-    problems = evaluate_nav_coherence_problems(old, now_ts=t0 + 600.0, current_point=live)
-    assert len(problems) == 1
-    assert problems[0].startswith("nav_reprice kraken ")
-    # An immaterial (dust) reprice step stays silent.
-    dust = [
-        {"ts": t0, "nav_usd": 10000.0, "unpriced_qty": {}},
-        {"ts": t0 + 600.0, "nav_usd": 9990.0, "unpriced_qty": {"binance:ACHUSD": 119.757}, "repriced_venues": ["binance"]},
-    ]
-    assert evaluate_nav_coherence_problems(dust, now_ts=t0 + 600.0) == []
+    assert evaluate_nav_drawdown_metrics(old)["daily_nav_drawdown_pct"] == 0.0
+    assert evaluate_nav_coherence_problems(old, now_ts=t0 + 600.0) == []
+    # The first point recorded after the upgrade has nothing to compare its holdings with.
+    point = _nav_point(t0 + 1200.0, {"kraken": {"USD": 10281.0, "NVDAx": 24.0}}, {})
+    hist, _ = append_nav_history_point(old, point)
+    assert "unpriced_flow_usd" not in hist[-1]
+    assert hist[-1]["unpriced_qty"] == {"kraken:NVDAxUSD": 24.0}

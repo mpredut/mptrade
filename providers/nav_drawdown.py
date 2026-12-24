@@ -30,6 +30,11 @@ DEFAULT_NAV_SAMPLE_INTERVAL_SEC: float = 600.0
 DEFAULT_NAV_RETENTION_DAYS: float = 90.0
 DEFAULT_CASHFLOW_JUMP_PCT: float = 4.0
 DEFAULT_NAV_COHERENCE_WINDOW_SEC: float = 86400.0
+DEFAULT_NAV_STEP_ALERT_SEC: float = 6.0 * DEFAULT_NAV_SAMPLE_INTERVAL_SEC  # four runs of the 15-minute check
+_UNPRICED_SHARE_OF_LIMIT: float = 0.2  # NAV may miss a fifth of the daily drawdown limit, not more
+_QTY_UNCHANGED_REL_TOL: float = 0.002  # interest credited on a balance is not a trade
+# Only the next point is compared with these: they stay on the newest point, not on 90 days of history.
+_NEWEST_POINT_MAPS: tuple[str, ...] = ("unpriced_qty", "unpriced_cost_usd", "priced_qty", "priced_usd")
 _CASHFLOW_CASH_SHARE_MIN: float = 0.70
 _VALID_NAV_DD_MODES: frozenset[str] = frozenset({"off", "shadow", "enforce"})
 
@@ -64,20 +69,55 @@ def _normalize_venues_map(raw: Any) -> dict[str, float]:
     return out
 
 
-def _normalize_unpriced_qty(raw: Any) -> Optional[dict[str, float]]:
-    """``{"<venue>:<symbol>": qty}`` of the holdings no price was known for; None when the point never recorded it."""
+def _normalize_holdings_map(raw: Any) -> Optional[dict[str, float]]:
+    """``{"<venue>:<symbol>": amount}`` of a point's holdings; None when the point never recorded it."""
     if not isinstance(raw, Mapping):
         return None
     return {str(k): q for k, v in sorted(raw.items()) if (q := safe_pos_float(v, default=None)) is not None}
 
 
-def _repriced_venues(prev: Mapping[str, Any], cur: Mapping[str, Any]) -> list[str]:
-    """Venues whose holdings without a price changed between two points: the cash paid for such a holding, or its
-    whole value once a price arrives, moves NAV without any profit or loss."""
-    prev_q, cur_q = _normalize_unpriced_qty(prev.get("unpriced_qty")), _normalize_unpriced_qty(cur.get("unpriced_qty"))
-    if prev_q is None or cur_q is None:
-        return []
-    return sorted({k.split(":", 1)[0] for k in prev_q.keys() | cur_q.keys() if prev_q.get(k) != cur_q.get(k)})
+def _settle_unpriced_holdings(prev: Mapping[str, Any], cur: dict[str, Any]) -> None:
+    """Record on ``cur`` the NAV that went into (-) or came back from (+) holdings without a price since ``prev``
+    (``unpriced_flow_usd``), and what the ones still held have taken so far (``unpriced_cost_usd``).
+
+    The cash paid for such a holding leaves NAV and its whole value arrives with the first price: neither is a loss
+    or a profit. Per venue, the flow is the part of the NAV change that the holdings priced at both points do not
+    explain, so a market move in the same interval still counts. NAV can only fall for a holding that grew and only
+    rise for one that shrank: any other change is not theirs and stays in the step.
+    """
+    if not all(name in point for point in (prev, cur) for name in ("unpriced_qty", "priced_qty", "priced_usd")):
+        return  # recorded before the holdings were, or built from the runtime view
+    qty0, qty1 = prev["unpriced_qty"], cur["unpriced_qty"]
+    nav0, nav1 = prev.get("venues_usd") or {}, cur.get("venues_usd") or {}
+    growth = {
+        k: (qty1.get(k, 0.0) - qty0.get(k, 0.0)) / max(qty0.get(k, 0.0), qty1.get(k, 0.0))
+        for k in sorted(qty0.keys() | qty1.keys())
+    }
+    cost = {
+        k: usd * min(1.0, qty1[k] / qty0[k])
+        for k, usd in (prev.get("unpriced_cost_usd") or {}).items()
+        if k in qty0 and k in qty1
+    }
+    flow: dict[str, float] = {}
+    for venue in sorted(nav0.keys() & nav1.keys()):
+        traded = [k for k, g in growth.items() if k.startswith(f"{venue}:") and abs(g) > _QTY_UNCHANGED_REL_TOL]
+        if not traded:
+            continue
+        market = sum(
+            usd * prev["priced_qty"][k] / cur["priced_qty"][k] - prev["priced_usd"][k]
+            for k, usd in cur["priced_usd"].items()
+            if k.startswith(f"{venue}:") and k in prev["priced_usd"]
+        )
+        moved = round(nav1[venue] - nav0[venue] - market, 2)
+        key = min(traded, key=lambda k: growth[k] * moved)
+        if growth[key] * moved < 0.0:
+            flow[key] = moved
+            if moved < 0.0:
+                cost[key] = cost.get(key, 0.0) - moved
+    if flow:
+        cur["unpriced_flow_usd"] = flow
+    if cost:
+        cur["unpriced_cost_usd"] = {k: round(usd, 2) for k, usd in cost.items()}
 
 
 _MAX_VALID_NAV_EPOCH_SEC: float = 4_102_444_800.0  # 2100-01-01T00:00:00Z
@@ -108,8 +148,14 @@ def _normalize_nav_point(raw: Any) -> Optional[dict[str, Any]]:
         pt["confirmed_cashflow_usd"] = round(conf_cf, 2)
     if _parse_bool_flag(raw.get("venue_set_changed"), False):
         pt["venue_set_changed"] = True
-    if (unpriced := _normalize_unpriced_qty(raw.get("unpriced_qty"))) is not None:
-        pt["unpriced_qty"] = unpriced
+    for name in _NEWEST_POINT_MAPS:
+        if (holdings := _normalize_holdings_map(raw.get(name))) is not None:
+            pt[name] = holdings
+    if isinstance(raw.get("unpriced_flow_usd"), Mapping):
+        pt["unpriced_flow_usd"] = {
+            str(k): usd for k, v in raw["unpriced_flow_usd"].items() if (usd := safe_float(v, default=None))
+        }
+    # Points recorded before ``unpriced_flow_usd`` name only the venue: the amount is unknown, the step is left out.
     if isinstance(raw.get("repriced_venues"), list) and raw["repriced_venues"]:
         pt["repriced_venues"] = [str(v) for v in raw["repriced_venues"]]
     return pt
@@ -177,11 +223,10 @@ def build_nav_history_point(
     }
     if venues := _normalize_venues_map(nav.get("venues_usd")):
         pt["venues_usd"] = venues
-    pt["unpriced_qty"] = {
-        f"{row['venue']}:{row['symbol']}": row["qty"]
-        for row in nav["unregistered_positions"]
-        if not row["priced"] and row["qty"] > 0.0
-    }
+    rows = {f"{row['venue']}:{row['symbol']}": row for row in nav["unregistered_positions"] if row["qty"] > 0.0}
+    pt["unpriced_qty"] = {k: row["qty"] for k, row in rows.items() if not row["priced"]}
+    pt["priced_qty"] = {k: row["qty"] for k, row in rows.items() if row["priced"]}
+    pt["priced_usd"] = {k: row["value_usd"] for k, row in rows.items() if row["priced"]}
     return pt
 
 
@@ -223,10 +268,9 @@ def append_nav_history_point(
             norm_new["cashflow_delta_usd"] = round(delta_nav, 2)
         elif is_vs:
             norm_new["venue_set_changed"] = True
-        if repriced := _repriced_venues(last, norm_new):
-            norm_new["repriced_venues"] = repriced
-        # Only the next point is compared with it: the list stays on the newest point, not on 90 days of history.
-        last.pop("unpriced_qty", None)
+        _settle_unpriced_holdings(last, norm_new)
+        for name in _NEWEST_POINT_MAPS:
+            last.pop(name, None)
 
     cleaned.append(norm_new)
     return cleaned, True
@@ -268,10 +312,11 @@ def _project_nav_point_to_scope(
     projected["nav_usd"] = scoped_nav
     projected["venues_usd"] = scoped_venues
     projected["repriced_venues"] = [v for v in point.get("repriced_venues") or () if is_equity_venue(v) == want_eq]
-    if (unpriced := point.get("unpriced_qty")) is not None:
-        projected["unpriced_qty"] = {
-            k: q for k, q in unpriced.items() if is_equity_venue(k.split(":", 1)[0]) == want_eq
-        }
+    projected["unpriced_flow_usd"] = {
+        k: usd
+        for k, usd in (point.get("unpriced_flow_usd") or {}).items()
+        if is_equity_venue(k.split(":", 1)[0]) == want_eq
+    }
     was_superset = len(scoped_venues) < len(venues)
     if was_superset:
         projected.pop("venue_set_changed", None)
@@ -290,18 +335,20 @@ def evaluate_nav_drawdown_metrics(
     scope_norm = _normalize_nav_scope(scope)
     explicit_now = resolve_now_ts(now_ts) if now_ts is not None else None
     max_allowed_hist_ts = (explicit_now + _MAX_FUTURE_NAV_DRIFT_SEC) if explicit_now is not None else None
-    scoped_points: list[tuple[dict[str, Any], bool]] = []
+    norm_points: list[dict[str, Any]] = []
     for item in (history if isinstance(history, list) else []):
         if (norm_it := _normalize_nav_point(item)) is not None:
             if max_allowed_hist_ts is not None and norm_it["ts"] > max_allowed_hist_ts:
                 continue
-            if (proj := _project_nav_point_to_scope(norm_it, scope_norm)) is not None:
-                scoped_points.append(proj)
-    scoped_points.sort(key=lambda pair: pair[0]["ts"])
+            norm_points.append(norm_it)
+    norm_points.sort(key=lambda p: p["ts"])
+    scoped_points = [proj for p in norm_points if (proj := _project_nav_point_to_scope(p, scope_norm)) is not None]
 
     cur_norm = _normalize_nav_point(current_point)
     if cur_norm is not None and max_allowed_hist_ts is not None and cur_norm["ts"] > max_allowed_hist_ts:
         cur_norm = None
+    if cur_norm is not None and norm_points:
+        _settle_unpriced_holdings(norm_points[-1], cur_norm)
     cur_proj = _project_nav_point_to_scope(cur_norm, scope_norm) if cur_norm is not None else None
     if cur_proj is not None:
         if not scoped_points or cur_proj[0]["ts"] > scoped_points[-1][0]["ts"]:
@@ -342,14 +389,15 @@ def evaluate_nav_drawdown_metrics(
             cur_v = set((pt.get("venues_usd") or {}).keys())
             is_vs_change = bool(prev_v and cur_v and prev_v != cur_v) or (
                 scope_norm == "all" and bool(pt.get("venue_set_changed"))
-            ) or bool(pt.get("repriced_venues") or _repriced_venues(prev, pt))
+            ) or bool(pt.get("repriced_venues"))
+            unpriced_flow = sum((pt.get("unpriced_flow_usd") or {}).values())
             conf_cf = safe_float(pt.get("confirmed_cashflow_usd"), default=None)
             has_conf_cf = (
                 conf_cf is not None
                 and abs(conf_cf) > 0.0
                 and (scope_norm == "all" or not was_superset)
             )
-            if is_vs_change:
+            if is_vs_change or (has_conf_cf and unpriced_flow):  # a deposit spent at once is part of both amounts
                 cf_events += 1
             elif has_conf_cf and prev["nav_usd"] > 0.0:
                 cf_events += 1
@@ -364,7 +412,8 @@ def evaluate_nav_drawdown_metrics(
                     mkt_nav_cur = max(0.0, pt["nav_usd"] - conf_cf)
                     cur_idx *= mkt_nav_cur / prev["nav_usd"]
             elif prev["nav_usd"] > 0.0:
-                cur_idx *= pt["nav_usd"] / prev["nav_usd"]
+                cf_events += 1 if unpriced_flow else 0
+                cur_idx *= (pt["nav_usd"] - unpriced_flow) / prev["nav_usd"]
         adj_series.append((pt["ts"], _utc_day_str(pt["ts"]), cur_idx, pt))
 
     latest_ts, latest_day, latest_idx, latest_pt = adj_series[-1]
@@ -515,61 +564,62 @@ def format_nav_drawdown_summary_line(metrics: Any) -> str:
 
 
 def evaluate_nav_coherence_problems(
-    history: list[dict[str, Any]],
+    points: list[dict[str, Any]],
     *,
     now_ts: Optional[float] = None,
-    current_point: Optional[Mapping[str, Any]] = None,
-    step_jump_pct: float = DEFAULT_DAILY_NAV_DD_LIMIT_PCT,
-    window_sec: float = DEFAULT_NAV_COHERENCE_WINDOW_SEC,
+    limit_pct: float = DEFAULT_DAILY_NAV_DD_LIMIT_PCT,
 ) -> list[str]:
-    """Deterministic audit of recent Unified NAV steps: every material step must carry an explanation.
+    """Deterministic audit of the Unified NAV points (the live one last) against the daily drawdown limit.
 
-    A step of at least ``step_jump_pct`` of the previous NAV inside ``window_sec`` is material (the jump
-    threshold reuses the daily drawdown guard limit: one interval worth a whole day's limit is extreme).
-    Confirmed cashflows and venue-set changes explain a step; a reprice mark explains the metric math but
-    is itself flagged, because a material NAV move caused by holdings without a price feed means the feed
-    (or an observe-only registration) is missing. An unexplained material step is a coherence violation.
-    Pure over ``(history, config)``; the caller loads the points and prints the problems.
+    What NAV misses is a state: the cost of the holdings without a price (``unpriced_cost_usd`` of the newest point)
+    is a problem from a fifth of the limit up, however small each buy was, until their first price or their sale.
+
+    What moved NAV is an event: a step worth the whole daily limit within one interval, less its confirmed cashflow
+    and its flow into holdings without a price, is reported for ``DEFAULT_NAV_STEP_ALERT_SEC``. A changed venue set
+    explains it, and so does another venue gaining what one venue lost within ``DEFAULT_NAV_COHERENCE_WINDOW_SEC``
+    (a transfer); one venue losing and regaining it is a wrong balance and stays reported. ``cash`` and ``invested``
+    tell the rest apart: cash alone is a deposit, a withdrawal or a wrong balance, invested alone is a market move or
+    a wrong price. Pure over ``(points, config)``; a limit of 0 switches it off, as it does the drawdown guard.
     """
     eff_now = resolve_now_ts(now_ts)
-    jump = safe_pos_float(step_jump_pct, default=None)
-    win = safe_pos_float(window_sec, default=None)
-    if jump is None or win is None:
+    norm = [p for item in points if (p := _normalize_nav_point(item)) is not None]
+    if not norm or limit_pct <= 0.0:
         return []
-    points = [
-        norm
-        for item in (history if isinstance(history, list) else [])
-        if (norm := _normalize_nav_point(item)) is not None
-    ]
-    cur = _normalize_nav_point(current_point)
-    if cur is not None and (not points or cur["ts"] > points[-1]["ts"]):
-        points.append(cur)
-    points.sort(key=lambda r: r["ts"])
-    cutoff = eff_now - win
     problems: list[str] = []
-    for prev, pt in zip(points, points[1:]):
-        if pt["ts"] < cutoff or prev["nav_usd"] <= 0.0:
+    costs = norm[-1].get("unpriced_cost_usd") or {}
+    if sum(costs.values()) / norm[-1]["nav_usd"] * 100.0 >= limit_pct * _UNPRICED_SHARE_OF_LIMIT:
+        # No percentage here: it changes with every price, and the audit groups repeated lines by their text.
+        paid = ",".join(f"{k}={usd:.0f}USD" for k, usd in sorted(costs.items(), key=lambda kv: (-kv[1], kv[0])))
+        problems.append(f"nav_unpriced_holdings {paid} missing_from_nav register_observe_only")
+
+    steps: list[tuple[str, float, dict[str, Any], dict[str, Any]]] = []
+    for prev, pt in zip(norm, norm[1:]):
+        if pt["ts"] < eff_now - DEFAULT_NAV_COHERENCE_WINDOW_SEC:
             continue
-        delta = pt["nav_usd"] - prev["nav_usd"]
-        pct = abs(delta) / prev["nav_usd"] * 100.0
-        if pct < jump:
+        _, venues_differ, _ = _detect_non_market_step(prev, pt)
+        if venues_differ or pt.get("venue_set_changed") or pt.get("repriced_venues"):
             continue
-        day = datetime.fromtimestamp(pt["ts"], timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
-        if repriced := (pt.get("repriced_venues") or _repriced_venues(prev, pt)):
+        cashflow = pt.get("confirmed_cashflow_usd") or pt.get("cashflow_delta_usd") or 0.0
+        move = pt["nav_usd"] - prev["nav_usd"] - cashflow - sum((pt.get("unpriced_flow_usd") or {}).values())
+        limit_usd = prev["nav_usd"] * limit_pct / 100.0
+        if abs(move) < limit_usd:
+            continue
+        nav0, nav1 = prev.get("venues_usd") or {}, pt.get("venues_usd") or {}
+        venue = max(sorted(nav0.keys() & nav1.keys()), key=lambda v: abs(nav1[v] - nav0[v]), default="all")
+        sent = next((s for s in steps if s[0] != venue and abs(s[1] + move) < limit_usd), None)
+        if sent is not None:  # a transfer that arrived
+            steps.remove(sent)
+        else:
+            steps.append((venue, move, prev, pt))
+    for venue, move, prev, pt in steps:
+        if pt["ts"] >= eff_now - DEFAULT_NAV_STEP_ALERT_SEC:
+            at = datetime.fromtimestamp(pt["ts"], timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
             problems.append(
-                f"nav_reprice {','.join(repriced)} {day} delta={fmt_signed(delta, 2)}USD({pct:.2f}%) holdings_without_price"
+                f"nav_step_unexplained {venue} {at}"
+                f" delta={fmt_signed(move, 2)}USD({abs(move) / prev['nav_usd'] * 100.0:.2f}%)"
+                f" cash={fmt_signed(_extract_point_cash_usd(pt) - _extract_point_cash_usd(prev), 2)}"
+                f" invested={fmt_signed(pt['invested_usd'] - prev['invested_usd'], 2)}"
             )
-            continue
-        prev_v = set((prev.get("venues_usd") or {}).keys())
-        cur_v = set((pt.get("venues_usd") or {}).keys())
-        explained = (
-            (bool(prev_v and cur_v and prev_v != cur_v))
-            or _parse_bool_flag(pt.get("external_cashflow"), False)
-            or _parse_bool_flag(pt.get("venue_set_changed"), False)
-            or abs(safe_float(pt.get("confirmed_cashflow_usd"), default=0.0) or 0.0) > 0.0
-        )
-        if not explained:
-            problems.append(f"nav_step_unexplained {day} delta={fmt_signed(delta, 2)}USD({pct:.2f}%)")
     return problems
 
 
@@ -580,6 +630,7 @@ __all__ = [
     "DEFAULT_NAV_COHERENCE_WINDOW_SEC",
     "DEFAULT_NAV_RETENTION_DAYS",
     "DEFAULT_NAV_SAMPLE_INTERVAL_SEC",
+    "DEFAULT_NAV_STEP_ALERT_SEC",
     "append_nav_history_point",
     "build_nav_history_point",
     "evaluate_daily_nav_drawdown_guard",

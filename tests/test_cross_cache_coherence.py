@@ -2955,47 +2955,49 @@ def test_ohlc_24h_coherence_freshness_orphan_detection_and_owner_prune(tmp_path)
     assert not any(pe.get("unresolved_at_tail") for pe in res_rec.persistent_errors)
 
 
-def test_check_nav_coherence_flags_material_reprice_step_and_lists_unpriced(tmp_path, capsys):
-    """The NAV section flags a material step caused by holdings without a price and prints the unpriced inventory."""
-    from state_stores.nav_history_state import NavHistoryStateStore
+def test_check_nav_coherence_values_unpriced_holdings_from_their_fills(tmp_path, capsys):
+    """AVGO on Trading 212: 418 USD bought in June 2026, before the NAV history began, was missing from it unnoticed."""
+    from cachepaths import CACHE_T212_ORDER_FILLED_FILENAME, resolve_cachedb_filepath
+    from providers.nav_history_store import record_nav_history_snapshot
 
     ws = tmp_path / "ws"
     now_s = 1_795_735_000.0
-    points = [
-        {"ts": now_s - 1200.0, "nav_usd": 13327.0},
-        {"ts": now_s - 600.0, "nav_usd": 10304.0, "repriced_venues": ["kraken"]},  # NVDAx-class buy: -22.7%
-        {"ts": now_s, "nav_usd": 10204.0, "unpriced_qty": {"kraken:NVDAxUSD": 23.175}},
-    ]
-    NavHistoryStateStore.save_points_doc(
-        NavHistoryStateStore.resolve_workspace_path(str(ws)), points, updated_ts=now_s,
-    )
-    problems = ccc.check_nav_coherence(str(ws), now_s=now_s)
-    assert len(problems) == 1
-    assert problems[0].startswith("nav_reprice kraken ")
-    out = capsys.readouterr().out
-    assert "-- NAV coherence" in out
-    assert "FAIL nav_reprice kraken" in out
+    fills = [(0.0549, 392.85), (0.0825, 396.88), (0.95, 382.61)]
+    fills_path = Path(resolve_cachedb_filepath(str(ws / "cachedb" / CACHE_T212_ORDER_FILLED_FILENAME)))
+    fills_path.parent.mkdir(parents=True)
+    atomic_write_json(str(fills_path), {"items": {"AVGO_US_EQ": [
+        {"orderId": str(i), "side": "BUY", "price": px, "quantity": qty, "timestamp": int(now_s - 7200 + i) * 1000}
+        for i, (qty, px) in enumerate(fills)
+    ]}})
 
-    # A clean history (small market steps only) passes and still lists the holdings without a price.
-    clean = [
-        {"ts": now_s - 600.0, "nav_usd": 10204.0},
-        {"ts": now_s, "nav_usd": 10150.0, "unpriced_qty": {"t212:AVGO_US_EQ": 1.0874}},
-    ]
-    NavHistoryStateStore.save_points_doc(
-        NavHistoryStateStore.resolve_workspace_path(str(ws)), clean, updated_ts=now_s,
-    )
-    assert ccc.check_nav_coherence(str(ws), now_s=now_s) == []
-    out_ok = capsys.readouterr().out
-    assert "recent NAV steps explained -> OK" in out_ok
-    assert "t212:AVGO_US_EQ=1.0874" in out_ok
+    def _check(prices):
+        balances = {"t212": {"USD": 17600.0, "AVGO_US_EQ": 1.0874}, "hyperliquid": {"USDC": 1.0, "MAX": 17088.6}}
+        caches = {venue: {"venue": venue, "ts": now_s, "verified_ts": now_s, "items": {
+            asset: {"free": qty, "locked": 0.0, "ts": now_s} for asset, qty in items.items()}}
+            for venue, items in balances.items()}
+        record_nav_history_snapshot(
+            str(ws), venue_balances_state={}, venue_balance_caches=caches, live_prices=prices, now_ts=now_s,
+            min_interval_sec=0.0,
+        )
+        return ccc.check_nav_coherence(str(ws), now_s=now_s), capsys.readouterr().out
 
+    problems, out = _check({})
+    assert problems == ["nav_unpriced_holdings t212:AVGO_US_EQ=418USD missing_from_nav register_observe_only"]
+    assert "unpriced holdings (2): " in out
+    assert "t212:AVGO_US_EQ=1.0874(417.79USD)" in out
+    assert "hyperliquid:MAXUSD=17088.6, " in out  # no fills, no cost: listed, not guessed
+    assert f"FAIL {problems[0]}" in out
 
+    # The threshold follows the daily NAV drawdown limit of order_guard.conf.
+    guard_conf = ws / "order_guard.conf"
+    guard_conf.write_text("autonomous_trading_daily_nav_dd_limit_pct = 15.0\n", encoding="utf-8")
+    problems, out = _check({})
+    assert problems == []
+    assert "-- NAV coherence (daily drawdown limit 15.0%; " in out
+    guard_conf.unlink()
 
-
-
-
-
-
-
-
-
+    # Its first price ends the alarm.
+    problems, out = _check({"AVGO_US_EQ": [[int(now_s * 1000), 400.12]]})
+    assert problems == []
+    assert "AVGO" not in out
+    assert "recent NAV steps explained -> OK" in out

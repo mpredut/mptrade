@@ -558,21 +558,54 @@ a material holding without a price — and the daily NAV drawdown guard still em
 missed it: every mechanical check was green because the pipeline recorded the cash-out faithfully. The operator
 asked for a deterministic gate in the existing cross-check ("garda determinista ... cross check-ul de coerenta").
 
-**Design.** `providers/nav_drawdown.py::evaluate_nav_coherence_problems` is pure over `(history, config)` and
-audits the last `DEFAULT_NAV_COHERENCE_WINDOW_SEC` (24h): a step of at least `DEFAULT_DAILY_NAV_DD_LIMIT_PCT`
-(5%, the daily drawdown guard limit — one interval worth a whole day's limit is extreme) of the previous NAV
-must carry an explanation. Confirmed cashflows and venue-set changes pass; a `repriced_venues` step is flagged
-(`nav_reprice <venue> ... holdings_without_price`) because the metric exclusion fixes the math but the missing
-feed still needs an observe-only registration; an unexplained material step is flagged (`nav_step_unexplained`).
-`verify_tools/check_cache_coherence.py` section 6 (`check_nav_coherence`, read-only, default workspace only)
-prints the problems plus the full unpriced-holding inventory every run, so dust stays visible without alarming
-and a new material unpriced buy is flagged within one 15-minute cron tick. Problems join the existing
-`ERROR: cache_coherence PROBLEMS` line, which `technical_repair_ssot` already harvests. The 24h window bounds
-re-flagging; immaterial (dust) reprice steps stay silent.
+**Design.** `providers/nav_drawdown.py::evaluate_nav_coherence_problems` is pure over `(points, config)` and has one
+threshold, the daily NAV drawdown limit of `order_guard.conf` (`autonomous_trading_daily_nav_dd_limit_pct`, 5%).
+A state and an event are two different problems:
 
-**Tests.** `test_nav_drawdown.py::test_nav_coherence_flags_unexplained_material_steps_only`,
-`::test_nav_coherence_window_and_live_point_fallback`, and the 17-22 Dec scenario test asserting both reprice
-steps are flagged; `test_cross_cache_coherence.py::test_check_nav_coherence_flags_material_reprice_step_and_lists_unpriced`.
+- **What NAV misses (`nav_unpriced_holdings`)** is a state. It is reported while the holdings without a price have
+  cost at least a fifth of the limit (1% of NAV), however small each order was, and ends with the first price or
+  with the sale. The fix is an observe-only registration in `instruments.conf`.
+- **What moved NAV (`nav_step_unexplained`)** is an event: one interval worth the whole daily limit, less its
+  confirmed cashflow and its flow into holdings without a price. It is reported for one hour
+  (`DEFAULT_NAV_STEP_ALERT_SEC`, four cron runs) with the venue that moved the most and the `cash=` and `invested=`
+  parts: cash alone is a deposit, a withdrawal or a wrong balance, invested alone is a market move or a wrong price.
+  A changed venue set explains it. So does another venue receiving the amount within 24h (a transfer); the same
+  venue losing and regaining it is a wrong balance (14 Dec, 1,270 USD for ten minutes) and stays reported.
+
+**Flow of a holding without a price.** `_settle_unpriced_holdings` compares every new point with the last recorded
+one. Per venue, the part of the NAV change that the holdings priced at both points do not explain is the flow
+(`unpriced_flow_usd`): the cash paid for such a holding (-), or its proceeds or its whole value once a price arrives
+(+). Return, drawdown and Sharpe leave out exactly this amount, so the market move of the same interval still counts.
+NAV can fall only for a holding that grew and rise only for one that shrank; any other change is not theirs and stays
+in the step. The cash paid adds up in `unpriced_cost_usd`. The quantities, values and costs it needs are kept on the
+newest point only. Points of 17 and 22 Dec carry the older `repriced_venues` tag without an amount: their whole
+interval stays excluded.
+
+`verify_tools/check_cache_coherence.py` section 6 (`check_nav_coherence`, read-only, default workspace only) adds the
+live point, takes the cost from the cached fills where the venue keeps them (exact, and known for holdings bought
+before the running cost existed), and prints every holding without a price, so dust stays visible without alarming.
+Problems join the existing `ERROR: cache_coherence PROBLEMS` line, which `technical_repair_ssot` already harvests;
+their text holds no figure that changes from run to run, so a lasting problem stays one entry there.
+
+**Why it was rewritten (24 Dec 2026).** The first version judged steps only, for 24h each. It repeated both NVDAx
+steps in 52 runs after the price had arrived, and would have gone silent after a day with a holding still unpriced.
+It never saw a holding bought in orders under 5% or before the history began: AVGO on Trading 212 (418 USD, 2.3% of
+NAV, bought in June) passed as OK. Every deposit or transfer was a problem for a day. And `d33750ae` excluded the
+whole interval for any change of an unpriced quantity, so a real 8% fall read as 0% when a dust balance earned
+interest in the same ten minutes.
+
+**Limits.** No cache records deposits and withdrawals (`confirmed_cashflow_usd` has no producer): one of 5% or more is
+reported for an hour and counts in the return. A holding without cached fills, bought before the running cost
+existed, has no known cost: it is listed, not flagged. Two such holdings bought on one venue within the same ten
+minutes are booked on the one that grew the most.
+
+**Tests.** `test_nav_drawdown.py::test_unpriced_holding_bought_and_later_priced_is_neither_loss_nor_profit`,
+`::test_real_loss_counts_while_a_dust_holding_without_a_price_changes`,
+`::test_unpriced_holding_bought_in_small_orders_is_missing_until_it_is_sold`,
+`::test_nav_coherence_flags_unexplained_material_steps_only`,
+`::test_nav_step_alarm_ends_with_the_transfer_or_after_an_hour`,
+`::test_points_recorded_before_the_flow_amount_stay_excluded`;
+`test_cross_cache_coherence.py::test_check_nav_coherence_values_unpriced_holdings_from_their_fills`.
 
 ### Cross-component consistency audit (22 Dec 2026): identity, ownership, time and valuation
 

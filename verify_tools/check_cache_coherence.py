@@ -25,6 +25,7 @@ from botcore import (  # noqa: E402
     first_epoch_sec,
     first_pos_float,
     is_live_network_backfill_enabled,
+    load_key_value_conf,
     summarize_current_price_cache_freshness,
 )
 from orchestratorOS.lib.technical_repair_ssot import (  # noqa: E402
@@ -51,13 +52,11 @@ from instrument_registry import (  # noqa: E402
     monitored_order_symbols,
     symbols_for,
 )
-from providers.nav_drawdown import (  # noqa: E402
-    DEFAULT_DAILY_NAV_DD_LIMIT_PCT,
-    DEFAULT_NAV_COHERENCE_WINDOW_SEC,
-    evaluate_nav_coherence_problems,
-)
+from providers.ai_circuit_breaker import parse_intent_circuit_breaker_config  # noqa: E402
+from providers.nav_drawdown import append_nav_history_point, evaluate_nav_coherence_problems  # noqa: E402
 from providers.nav_history_store import load_live_nav_point, load_nav_history_state  # noqa: E402
-from state_io import read_json_dict  # noqa: E402
+from providers.portfolio_state_store import resolve_venue_trade_cache_position  # noqa: E402
+from state_io import read_json_dict, read_json_dict_cached  # noqa: E402
 from verify_tools.account_cache_coherence import (  # noqa: E402
     evaluate_account_cache_coherence,
     load_account_cache_coherence_snapshot,
@@ -284,33 +283,44 @@ def check_ohlc_24h_coherence(
 
 
 def check_nav_coherence(workspace_dir: str, *, now_s: float) -> list[str]:
-    """Audit recent Unified NAV steps (read-only) and surface the holdings no price is known for.
+    """Audit the Unified NAV (read-only) with ``evaluate_nav_coherence_problems``: the holdings missing from it for
+    want of a price feed, and its unexplained steps.
 
-    A material NAV step caused by holdings without a price feed (the 17-22 Dec 2026 NVDAx fake -18%/+21%
-    class) or left unexplained by cashflow/venue/reprice tags is a coherence problem; the unpriced inventory
-    is printed every run so a missing feed stays visible even while its quantity is unchanged.
+    The holdings without a price are printed every run, with their cost where it is known: the cached fills give it
+    exactly, the running amount of the NAV points covers the holdings whose fills are not cached.
     """
-    history = load_nav_history_state(workspace_dir)
-    live_pt = load_live_nav_point(workspace_dir, now_ts=now_s)
-    nav_problems = evaluate_nav_coherence_problems(history, now_ts=now_s, current_point=live_pt)
-    unpriced = (live_pt or {}).get("unpriced_qty")
-    if unpriced is None and history:
-        unpriced = history[-1].get("unpriced_qty")
-    unpriced = unpriced or {}
-    print(
-        f"-- NAV coherence (steps>={DEFAULT_DAILY_NAV_DD_LIMIT_PCT:.1f}% of NAV in the last "
-        f"{DEFAULT_NAV_COHERENCE_WINDOW_SEC / 3600:.0f}h must be explained; points={len(history)}):"
-    )
+    points = load_nav_history_state(workspace_dir)
+    if (live_pt := load_live_nav_point(workspace_dir, now_ts=now_s)) is not None:
+        points, _ = append_nav_history_point(points, live_pt, min_interval_sec=0.0)
+    newest = points[-1] if points else {}
+    unpriced = newest.get("unpriced_qty") or {}
+    costs = newest.setdefault("unpriced_cost_usd", {})
+    for key, qty in unpriced.items():
+        venue, symbol = key.split(":", 1)
+        position = resolve_venue_trade_cache_position(
+            venue,
+            symbol,
+            os.path.join(workspace_dir, "cachedb"),
+            held_qty=qty,
+            read_json_fn=read_json_dict_cached,
+            now_ts=now_s,
+        )
+        if position is not None and position["cost"] > 0.0:
+            costs[key] = position["cost"]
+    guard_conf = load_key_value_conf(workspace_dir, filenames=("order_guard.conf",))
+    limit_pct = parse_intent_circuit_breaker_config(guard_conf)["daily_nav_dd_limit_pct"]
+    problems = evaluate_nav_coherence_problems(points, now_ts=now_s, limit_pct=limit_pct)
+    print(f"-- NAV coherence (daily drawdown limit {limit_pct:.1f}%; points={len(points)}):")
     if unpriced:
         print(
             f"   unpriced holdings ({len(unpriced)}): "
-            + ", ".join(f"{k}={v:g}" for k, v in sorted(unpriced.items()))
+            + ", ".join(f"{k}={q:g}" + (f"({costs[k]:.2f}USD)" if k in costs else "") for k, q in unpriced.items())
         )
-    for prob in nav_problems:
+    for prob in problems:
         print(f"   FAIL {prob}")
-    if not nav_problems:
-        print("   recent NAV steps explained -> OK")
-    return nav_problems
+    if not problems:
+        print("   nothing material missing from NAV, recent NAV steps explained -> OK")
+    return problems
 
 
 def main() -> int:
@@ -495,7 +505,7 @@ def main() -> int:
         _, clock_problems = check_clock_sync_coherence(auto_repair=True, include_venue_probes=True)
         problems.extend(clock_problems)
 
-    # 6. Unified NAV history coherence (material steps explained; holdings without a price feed visible)
+    # 6. Unified NAV coherence (no material holding without a price; material steps explained)
     if is_default_cache:
         problems.extend(check_nav_coherence(ROOT, now_s=now))
 
