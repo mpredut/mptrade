@@ -86,6 +86,10 @@ if systemctl is-enabled binance.service >/dev/null 2>&1 || systemctl is-active b
   rm -f /etc/systemd/system/binance.service /etc/systemd/system/multi-user.target.wants/binance.service
 fi
 
+# Hardware and desktop daemons with no use on a single-disk VM; masked because D-Bus starts most of them on demand.
+systemctl mask --now multipathd.socket multipathd.service fwupd-refresh.timer fwupd.service \
+  ModemManager.service udisks2.service upower.service 2>/dev/null || true
+
 install -d -o "$TRADING_USER" -g "$TRADING_GROUP" -m 0755 "$ROOT/logs"
 crontab -u "$TRADING_USER" "$TMP_DIR/crontab.prod.txt"
 crontab -u root "$TMP_DIR/crontab.root.prod.txt"

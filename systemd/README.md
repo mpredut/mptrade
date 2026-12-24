@@ -27,6 +27,7 @@ This directory contains the systemd services, administration tools, and deployme
    - `networkd-10-keep-vpn-routing.conf`: Stops `systemd-networkd` from removing the PIA policy rule and routes when it restarts (otherwise traffic leaves through the ISP uplink until the supervisor reconnects).
    - `needrestart-mptrade.conf`: Defers the automatic restart of `python_orchestrator.service` and `systemd-networkd` after unattended library upgrades.
    - `logrotate-pia-daemon.conf`: Caps PIA daemon debug logs to prevent disk exhaustion.
+   - `install_prod.sh` masks `multipathd`, `fwupd`, `ModemManager`, `udisks2` and `upower`, which a single-disk VM does not need (undo with `sudo systemctl unmask <unit>`; needed again only for multipath storage or device passthrough).
    - `pia_settings_mtu.sh`: Pre-start WireGuard MTU clamp.
    - `DNS_RESILIENCE.md`: Hyperliquid DNS resolution resilience runbook (cache + connect-retry).
 
