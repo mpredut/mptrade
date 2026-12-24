@@ -118,9 +118,11 @@ server first. (The guard in `--supervise` refuses to start on `/home/mariusp`, b
   `Instrument.place()` call (accepted or refused, with the reason and the caller's motivation) and per tradeall
   Kalman-gate block; read it first to learn why an order was not placed. The Order Ledger gets a `GUARD_BLOCKED`
   event only for an order that carries an intent or client id or was queued for retry, so a `profit_guard` or
-  `qty_zero_after_policy` refusal of a producer that passes neither (tradeall) is not there. Kept like the bot output.
+  `qty_zero_after_policy` refusal of a producer that passes neither (tradeall) is not there. Never deleted
+  (`logger/archive/order_outcomes_*.log.gz`, read with `zcat`).
 - **AI decisions:** `statedb/orders/auto_order_intents_state.json` keeps every intent (thesis, confidence, size, lane,
-  `size_guard_scaled`); the cycle summaries are in `logger/autonomous_ai_reconciler_YYYY-MM-DD.log`.
+  `size_guard_scaled`); the cycle summaries are in `logger/autonomous_ai_reconciler_YYYY-MM-DD.log`,
+  compressed like the bot output but never deleted.
 - **AI prompts and answers:** the newest `LLM_TRACE_MAX_FILES_PER_TOPIC` per topic stay readable in
   `logs/llm_traces/<topic>/`; older ones move to `logs/archive/llm_trace_<topic>_*.log.gz` and are kept
   `LOG_DELETE_AFTER_DAYS` (read one with `zcat`).

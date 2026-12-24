@@ -99,9 +99,11 @@ if [ -d "$LOGGER_DIR" ]; then
         [ -d "$src_d" ] && find "$src_d" -maxdepth 1 -name "*.log*.gz" -exec mv -f {} "$dst_d/" \;
     done
 
+    # The order outcomes and the AI cycle summaries say why a trade was made or refused: kept for good.
     for arch_dir in "$LOGGER_ARCHIVE_DIR" "${STREAM_DIRS[@]/#/$ROOT/}"; do
         [[ "$arch_dir" != */archive ]] && arch_dir="$arch_dir/archive"
-        [ -d "$arch_dir" ] && find "$arch_dir" -maxdepth 1 -name "*.gz" -mtime +"$DELETE_AFTER_DAYS" -print0 | xargs -0 -r rm -f
+        [ -d "$arch_dir" ] && find "$arch_dir" -maxdepth 1 -name "*.gz" ! -name "order_outcomes_*" \
+            ! -name "autonomous_ai_reconciler_*" -mtime +"$DELETE_AFTER_DAYS" -print0 | xargs -0 -r rm -f
     done
 
     # Research data (backtest runs, walk-forward results, suite logs) is compressed in place and never deleted: the

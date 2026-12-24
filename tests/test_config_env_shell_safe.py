@@ -1922,6 +1922,18 @@ def test_manage_logs_prunes_only_aged_cli_logs(tmp_path):
     assert (home / ".qwen/debug/daemon/daemon.log").exists()
 
 
+def test_manage_logs_keeps_order_outcomes_and_ai_decisions_for_good(tmp_path):
+    """Aged bot archives are deleted; the logs that say why a trade was made or refused are not."""
+    archive = tmp_path / "repo" / "logger" / "archive"
+    archive.mkdir(parents=True)
+    kept = ["autonomous_ai_reconciler_2026-01-01.log.gz", "order_outcomes_2026-01-01.log.gz"]
+    for name in (*kept, "tradeall_2026-01-01.log.gz"):
+        (archive / name).write_bytes(gzip.compress(b"row\n"))
+        os.utime(archive / name, (time.time() - 400 * 86400,) * 2)
+    _run_manage_logs_with_agy_home(tmp_path, "20M")
+    assert sorted(p.name for p in archive.iterdir()) == kept
+
+
 def test_manage_logs_compresses_research_data_and_never_deletes_it(tmp_path):
     """Aged runs and timestamped results are compressed, undated ones stay; only empty run folders go."""
     repo = tmp_path / "repo"
