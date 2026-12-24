@@ -37,11 +37,20 @@ Read by **all of them**: `healthcheck.sh`, `trade_engine/orchestrator.py`, `rest
   (encrypted Storj), `restore.sh`. Details in DISASTER_RECOVERY.md.
 
 ## On REBOOT — everything comes back on its own
-- systemd `binance` (enabled) -> `fleet_supervisor` -> the fleet (after VPN/pia).
-- The crontab persists -> `healthcheck --supervise` (*/5) starts the processes declared
-  active (`role=bot`) within 5 minutes.
-- The commented-out HL entries do **not** restart.
-- No manual intervention is needed for the fleet and the bots declared active.
+- `piavpn.service` + `pia.service` bring the tunnel up; `python_orchestrator.service` starts every active `procs.conf` entry and
+  restarts the ones that die. All three are `enabled` with `Restart=always`.
+- The root cron `vpn_watchdog.sh` (*/5) clears and starts `pia.service` / `python_orchestrator.service` when systemd gave up on them.
+- Both crontabs persist (AI executors, watchdogs, backups, auto-deploy). User lingering starts `claude-rc.service` and the agy daemon without a login.
+- A kernel panic or oops reboots the VM after 30 s (`systemd/sysctl-91-panic-reboot.conf`). Both VMs have `onboot: 1` on Proxmox.
+- `deadman_switch.sh` reports the reboot, and healthchecks.io the absence of a heartbeat.
+- Checked on the unclean boot of 25 Nov 2026: the tunnel was verified 161 s after boot.
+
+### Remote access without the home LAN
+- SSH: DEV (`backtest`) is on Tailscale and relays to PROD port 32238. The Proxmox UI is reachable the same way
+  (`ssh -L 8006:192.168.0.2:8006` through DEV), which allows a console or a reset of either VM.
+- Independent of DEV: the Claude Code and agy remote-control daemons on PROD, both outbound connections.
+- Root on PROD without a password is limited to `trading-admin`: commit the host change under `systemd/`, let it deploy, then run
+  `sudo /usr/local/sbin/trading-admin reinstall` (it restarts the VPN and the fleet).
 
 ### Enabling HL after funding
 

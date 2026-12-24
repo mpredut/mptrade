@@ -73,6 +73,8 @@ install -m 0644 "$SYSTEMD_DIR/needrestart-mptrade.conf" /etc/needrestart/conf.d/
 install -m 0644 "$SYSTEMD_DIR/sshd-20-trading.conf" /etc/ssh/sshd_config.d/20-trading.conf
 install -m 0644 "$SYSTEMD_DIR/sysctl-90-disable-ipv6.conf" /etc/sysctl.d/90-disable-ipv6.conf
 sysctl -p /etc/sysctl.d/90-disable-ipv6.conf >/dev/null 2>&1 || true
+install -m 0644 "$SYSTEMD_DIR/sysctl-91-panic-reboot.conf" /etc/sysctl.d/91-panic-reboot.conf
+sysctl -p /etc/sysctl.d/91-panic-reboot.conf
 install -m 0600 "$SYSTEMD_DIR/netplan-99-force-gateway.yaml" /etc/netplan/99-force-gateway.yaml
 install -m 0644 "$SYSTEMD_DIR/logrotate-pia-daemon.conf" /etc/logrotate.d/pia-daemon
 install -m 0755 "$SYSTEMD_DIR/trading-admin" /usr/local/sbin/trading-admin

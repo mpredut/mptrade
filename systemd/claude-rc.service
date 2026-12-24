@@ -7,6 +7,8 @@ Type=forking
 WorkingDirectory=@TRADING_ROOT@
 ExecStart=/usr/bin/tmux new-session -d -s claude "while true; do @TRADING_HOME@/.local/bin/claude remote-control --name prod-vm; sleep 10; done"
 ExecStop=/usr/bin/tmux kill-session -t claude
+Restart=always
+RestartSec=10
 
 [Install]
 WantedBy=default.target

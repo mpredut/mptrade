@@ -28,6 +28,7 @@ This directory contains the systemd services, administration tools, and deployme
    - `needrestart-mptrade.conf`: Defers the automatic restart of `python_orchestrator.service` and `systemd-networkd` after unattended library upgrades.
    - `logrotate-pia-daemon.conf`: Caps PIA daemon debug logs to prevent disk exhaustion.
    - `install_prod.sh` masks `multipathd`, `fwupd`, `ModemManager`, `udisks2` and `upower`, which a single-disk VM does not need (undo with `sudo systemctl unmask <unit>`; needed again only for multipath storage or device passthrough).
+   - `sysctl-91-panic-reboot.conf`: Reboots the VM 30 s after a kernel panic or oops instead of halting until someone reaches the console.
    - `pia_settings_mtu.sh`: Pre-start WireGuard MTU clamp.
    - `DNS_RESILIENCE.md`: Hyperliquid DNS resolution resilience runbook (cache + connect-retry).
 
