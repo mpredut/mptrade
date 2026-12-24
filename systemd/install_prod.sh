@@ -38,13 +38,16 @@ ROOT_SED="$(escape_replacement "$ROOT")"
 USER_SED="$(escape_replacement "$TRADING_USER")"
 HOME_SED="$(escape_replacement "$TRADING_HOME")"
 PYTHON_SED="$(escape_replacement "$PYTHON")"
+CLAUDE_RC_NAME="${CLAUDE_RC_NAME:-prod-vm}"
+CLAUDE_RC_NAME_SED="$(escape_replacement "$CLAUDE_RC_NAME")"
 
 render() {
   sed -e "s|@TRADING_ROOT@|$ROOT_SED|g" \
       -e "s|@TRADING_USER@|$USER_SED|g" \
       -e "s|@TRADING_HOME@|$HOME_SED|g" \
-      -e "s|@TRADING_PYTHON@|$PYTHON_SED|g" "$1" > "$2"
-  ! grep -q '@TRADING_' "$2" || { echo "Unresolved deployment placeholder in $1" >&2; return 1; }
+      -e "s|@TRADING_PYTHON@|$PYTHON_SED|g" \
+      -e "s|@CLAUDE_RC_NAME@|$CLAUDE_RC_NAME_SED|g" "$1" > "$2"
+  ! grep -qE '@(TRADING_|CLAUDE_RC_)' "$2" || { echo "Unresolved deployment placeholder in $1" >&2; return 1; }
 }
 
 mkdir -p "$TMP_DIR/antigravity-cli-daemon.service.d"
