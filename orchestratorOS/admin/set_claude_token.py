@@ -4,8 +4,9 @@
 Run it over SSH on PROD: ``./orchestratorOS/run_python.sh orchestratorOS/admin/set_claude_token.py``
 
 ``claude setup-token`` shows a link to approve in a browser signed in to the account whose subscription the executors
-use, then prints the token. The token is pasted hidden, tried with one call through the executors' own runner, and only
-then written to the root ``.env`` with the day it ends. Remote Control does not accept such a token.
+use, then prints the token and stores it nowhere. The token is pasted back here, tried with one call through the
+executors' own runner, and only once it works written to the root ``.env`` with the day it ends. Remote Control does not
+accept such a token.
 """
 from __future__ import annotations
 
@@ -14,7 +15,6 @@ import os
 import re
 import subprocess
 import sys
-import termios
 from typing import Any, Callable, Optional
 
 _ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -30,24 +30,6 @@ from intelligence.sentiment.claude_code_runner import (  # noqa: E402
 from state_io import atomic_write_text, read_text_file  # noqa: E402
 
 
-def read_hidden_token() -> str:
-    """Read a pasted token without echo, up to the empty line after it: a terminal may break it over several lines."""
-    fd = sys.stdin.fileno()
-    shown = termios.tcgetattr(fd)
-    hidden = [*shown[:3], shown[3] & ~termios.ECHO, *shown[4:]]
-    termios.tcsetattr(fd, termios.TCSAFLUSH, hidden)
-    try:
-        print("Paste the token (sk-ant-...; it stays hidden), then press Enter twice: ", end="", flush=True)
-        text = ""
-        while (line := sys.stdin.readline()) and (line.strip() or "sk-ant-" not in text):
-            text += line.strip()
-        found = re.search(r"sk-ant-[\w-]+", text)
-        return found.group() if found else ""
-    finally:
-        termios.tcsetattr(fd, termios.TCSAFLUSH, shown)   # drops the rest of a longer paste, or the shell would run it
-        print()
-
-
 def token_refusal(token: str, config: ClaudeCodeConfig, run_fn: Callable[..., Any] = subprocess.run) -> Optional[str]:
     """Return why Claude does not answer with this token, or None when it does."""
     reasons: list[str] = []
@@ -58,6 +40,19 @@ def token_refusal(token: str, config: ClaudeCodeConfig, run_fn: Callable[..., An
         failure_sink=lambda _model_slug, detail: reasons.append(detail),
     )
     return None if answer else "; ".join(reasons) or "no answer"
+
+
+def ask_for_working_token(config: ClaudeCodeConfig) -> str:
+    """Ask until Claude answers with the pasted token. An empty line ends a paste: a terminal may break it over lines."""
+    while True:
+        print("Copy the token (it starts with sk-ant-), paste it here, then press Enter twice:", flush=True)
+        found = re.search(r"sk-ant-[\w-]+", "".join(line.strip() for line in iter(input, "")))
+        if found:
+            print("Trying it with one call...", flush=True)
+        refusal = token_refusal(found.group(), config) if found else "there is no token in that text"
+        if refusal is None:
+            return found.group()
+        print(f"\nNOT STORED YET: {refusal}", flush=True)
 
 
 def store_token(env_path: str, token: str, ends: date) -> None:
@@ -76,18 +71,17 @@ def main() -> int:
     if config is None:
         print("Claude Code is not set up on this host (CLAUDE_CODE_BIN).")
         return 1
+    print("Step 1 of 2: open the link below and approve. Step 2 of 2: paste the token you get back here.", flush=True)
     subprocess.run([config.bin_path, "setup-token"], check=False)
-    token = read_hidden_token()
-    if not token:
-        print("No token was pasted; nothing was changed.")
-        return 1
-    print("Trying the token with one call...", flush=True)
-    if (refusal := token_refusal(token, config)) is not None:
-        print(f"Claude did not accept the token, so nothing was changed: {refusal}")
+    print("\nNOT DONE YET: the token is not stored on this server.", flush=True)
+    try:
+        token = ask_for_working_token(config)
+    except (EOFError, KeyboardInterrupt):
+        print("\nNOT STORED: nothing was changed.")
         return 1
     ends = date.today() + timedelta(days=required_int_env("CLAUDE_CODE_TOKEN_LIFETIME_DAYS"))
     store_token(os.path.realpath(os.path.join(_ROOT_DIR, ".env")), token, ends)
-    print(f"Stored. The token works and ends on {ends.isoformat()}; an alert comes before that day.")
+    print(f"\nDONE: the token works and is stored. It ends on {ends.isoformat()}; an alert comes before that day.")
     return 0
 
 
