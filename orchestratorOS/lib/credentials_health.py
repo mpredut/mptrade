@@ -11,7 +11,8 @@ Architecture (Open-Closed Principle & 3-tier polymorphism):
 - Level 3 concrete leaf probes: ``AllVenuesCredentialProbe`` (polymorphically invokes
   ``MarketDataProvider.check_execution_auth_health()`` across all configured venues) and
   ``PiaVpnAccountProbe`` (verifies PIA subscription + Dedicated IP expiry via PIA Client API v2) and
-  ``AiCliLoginProbe`` (sign-ins of the Claude Code, agy and Qwen CLIs, read from their local credential files).
+  ``AiCliLoginProbe`` (sign-ins of the Claude Code, agy and Qwen CLIs, read from their local credential files) and
+  ``ClaudeTokenProbe`` (the one-year Claude token the AI executors use once that sign-in has ended).
 """
 from __future__ import annotations
 
@@ -776,6 +777,31 @@ class AiCliLoginProbe(InfraAccountProbeBase):
                 report, default_target=target, default_kind=self.kind, checked_ts=now_ts,
             ))
         return reports
+
+
+class ClaudeTokenProbe(InfraAccountProbeBase):
+    """Level 3 concrete probe for the one-year Claude token: it does not tell when it ends, so ``.env`` holds the day."""
+
+    probe_id: str = "claude_token"
+
+    def probe(self, *, now_ts: float, cfg: Mapping[str, Any]) -> list[dict[str, Any]]:
+        if not secret_env("CLAUDE_CODE_TOKEN"):
+            return []
+        expiry = MarketDataProvider.classify_credential_expiry(
+            normalize_epoch_sec(secret_env("CLAUDE_CODE_TOKEN_EXPIRES"), default=None, allow_iso=True),
+            now_ts=now_ts, warn_days=cfg["warn_days"], critical_days=cfg["critical_days"],
+        )
+        status, severity, alert, remaining_days, valid_until_ts = expiry or ("invalid_key", "critical", True, None, None)
+        ends = f"ends in {remaining_days:.1f} day(s)" if expiry else "has no readable CLAUDE_CODE_TOKEN_EXPIRES in .env"
+        return [_normalize_probe_report(
+            {
+                "status": status, "severity": severity, "alert": alert,
+                "remaining_days": remaining_days, "valid_until_ts": valid_until_ts,
+                "message": f"The one-year Claude token of the AI executors {ends}. Store a new one over SSH on PROD: "
+                           "./orchestratorOS/run_python.sh orchestratorOS/admin/set_claude_token.py",
+            },
+            default_target=self.probe_id, default_kind=self.kind, checked_ts=now_ts,
+        )]
 
 
 # ---------------------------------------------------------------------------

@@ -12,6 +12,7 @@ from orchestratorOS.lib.credentials_health import (
     AiCliLoginProbe,
     AllVenuesCredentialProbe,
     CREDENTIAL_HEALTH_PROBE_REGISTRY,
+    ClaudeTokenProbe,
     PiaVpnAccountProbe,
     load_credentials_health_config,
     read_degraded_credentials_summary,
@@ -395,6 +396,22 @@ def test_ai_cli_login_probe_warns_before_expiry_and_on_a_missing_sign_in(tmp_pat
     (tmp_path / ".qwen/subscription_credentials.json").unlink()
     assert _reports()["qwen_login"]["alert"] is True
     assert _reports()["qwen_login"]["severity"] == "critical"
+
+
+def test_claude_token_probe_warns_before_the_stored_end_date(monkeypatch) -> None:
+    now_s = 1_798_121_000.0  # 24 Dec 2026
+    cfg = load_credentials_health_config(_base_cfg())
+
+    def _reports(token, ends):
+        monkeypatch.setenv("CLAUDE_CODE_TOKEN", token)
+        monkeypatch.setenv("CLAUDE_CODE_TOKEN_EXPIRES", ends)
+        return ClaudeTokenProbe().probe(now_ts=now_s, cfg=cfg)
+
+    assert _reports("", "") == []
+    for ends, severity in (("2027-12-24", "ok"), ("2027-01-03", "warning"), ("2026-12-20", "critical"), ("", "critical")):
+        (report,) = _reports("secret-t", ends)
+        assert (report["target"], report["severity"], report["alert"]) == ("claude_token", severity, severity != "ok"), ends
+        assert "set_claude_token.py" in report["message"] and "secret-" not in json.dumps(report)
 
 
 def test_all_venues_probe_resolves_market_api_providers_property(monkeypatch) -> None:

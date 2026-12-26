@@ -16,8 +16,10 @@ import time
 from typing import Any, Callable, Optional
 
 from botcore import (
+    ROOT_DIR,
     clean_scalar_str,
     fetch_public_json,
+    folder_or_env_value,
     is_unmocked_llm_query_allowed,
     normalize_epoch_sec,
     safe_float,
@@ -323,6 +325,17 @@ class ClaudeCodeTransport(HeadlessCliTransportBase):
             ]
         )
         return cmd
+
+    @classmethod
+    def child_env(cls) -> dict[str, str]:
+        """The one-year token of the root ``.env``, once the monthly sign-in has ended or is missing."""
+        login = read_json_dict(_default_claude_credentials_path(), default={}).get("claudeAiOauth")
+        if isinstance(login, dict) and login.get("refreshToken"):
+            ends = normalize_epoch_sec(login.get("refreshTokenExpiresAt"), default=None)
+            if ends is None or ends > time.time():
+                return {}
+        token = folder_or_env_value(ROOT_DIR, "CLAUDE_CODE_TOKEN", respect_empty_env=True)
+        return {"CLAUDE_CODE_OAUTH_TOKEN": token} if token else {}
 
     @classmethod
     def probe_quota(

@@ -19,7 +19,7 @@ import re
 import subprocess
 import tempfile
 import time
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from botcore import (
@@ -461,6 +461,7 @@ def run_headless_cli_chat(
     run_fn: Optional[Callable[..., Any]] = None,
     failure_sink: Optional[Callable[[str, str], None]] = None,
     reject_json_payload: Optional[Callable[[str, Any], bool]] = None,
+    child_env: Optional[Mapping[str, str]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """Attempt a headless CLI query across candidate models via stdin.
 
@@ -488,7 +489,7 @@ def run_headless_cli_chat(
         else tempfile.gettempdir()
     )
     bin_dir = os.path.dirname(os.path.abspath(bin_path))
-    run_env = clone_process_env()
+    run_env = clone_process_env(child_env)
     cur_path = run_env.get("PATH", "")
     if bin_dir and bin_dir not in cur_path.split(os.pathsep):
         run_env["PATH"] = f"{bin_dir}{os.pathsep}{cur_path}" if cur_path else bin_dir
@@ -562,6 +563,11 @@ class HeadlessCliTransportBase(LlmTransportBase):
         return False
 
     @classmethod
+    def child_env(cls) -> dict[str, str]:
+        """Environment variables for the CLI process on top of this process's own (none by default)."""
+        return {}
+
+    @classmethod
     def query_chat(
         cls,
         prompt: str,
@@ -598,6 +604,7 @@ class HeadlessCliTransportBase(LlmTransportBase):
             run_fn=run_fn,
             failure_sink=failure_sink,
             reject_json_payload=cls.reject_json_payload,
+            child_env=cls.child_env(),
         )
 
 

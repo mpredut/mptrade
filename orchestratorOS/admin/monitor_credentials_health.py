@@ -6,7 +6,8 @@ Runs decoupled from live trading bots and AI trading agents via cron (``24 */6 *
      (Hyperliquid 180-day API agent wallet, Binance API restrictions/IP whitelist/Ed25519 WS key,
       Kraken API key profile(s), Trading 212 API credentials).
   2. Probes Private Internet Access (PIA) VPN subscription and Dedicated IP token expiration via PIA Client API v2.
-  3. Reads the local sign-ins of the Claude Code, agy and Qwen CLIs (expiry date where the CLI records one).
+  3. Reads the local sign-ins of the Claude Code, agy and Qwen CLIs (expiry date where the CLI records one) and the
+     end date of the one-year Claude token (``set_claude_token.py``).
   4. Persists structured status and alert cooldowns in ``statedb/system/credentials_health_state.json`` and
      dispatches ntfy + email alerts via ``notify_engine.ntfyapi``.
 """

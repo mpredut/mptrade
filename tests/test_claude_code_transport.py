@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from intelligence.sentiment import claude_code_runner as runner_mod
 from intelligence.sentiment import llm_client as gc_mod
 from intelligence.sentiment.claude_code_runner import (
     CLAUDE_CODE_MODEL_PREFIX,
@@ -184,6 +185,30 @@ def test_runner_candidates_sink_and_json_gate(tmp_path):
 
     text2, model2 = query_claude_code_chat("Evaluate", cfg, require_json=True, run_fn=_fake_run)
     assert text2 is None and model2 is None
+
+
+def test_the_one_year_token_takes_over_only_once_the_sign_in_has_ended(tmp_path, monkeypatch):
+    credentials = tmp_path / ".credentials.json"
+    monkeypatch.setattr(runner_mod, "_default_claude_credentials_path", lambda: str(credentials))
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    config = ClaudeCodeConfig(bin_path="/opt/claude", models=("opus",))
+    now_ms = time.time() * 1000
+
+    def token_given(login, stored):
+        credentials.write_text(json.dumps({"claudeAiOauth": login}), encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_CODE_TOKEN", stored)
+        seen = []
+        run = lambda _cmd, **kw: seen.append(kw["env"].get("CLAUDE_CODE_OAUTH_TOKEN")) or SimpleNamespace(
+            returncode=0, stdout=json.dumps({"type": "result", "result": "OK"}), stderr="")
+        assert query_claude_code_chat("p", config, run_fn=run)[0] == "OK"
+        return seen[0]
+
+    assert token_given({"refreshToken": "r", "refreshTokenExpiresAt": now_ms + 60_000}, "year") is None
+    assert token_given({"refreshToken": "r"}, "year") is None  # an older CLI records no end date
+    ended = {"refreshToken": "r", "refreshTokenExpiresAt": now_ms - 60_000}
+    assert token_given(ended, "year") == "year"
+    assert token_given(None, "year") == "year"  # signed out
+    assert token_given(ended, "") is None
 
 
 def test_config_resolution_and_registry(dual_transport_env, monkeypatch):

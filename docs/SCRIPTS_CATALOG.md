@@ -35,6 +35,8 @@ Administrative and disaster recovery tools.
   Fixes hardcoded absolute paths inside `.venv/bin/` wrappers when the repository is cloned or moved to a new path.
 - **`manage_agy.sh`**
   Unified lifecycle and update manager for Antigravity CLI (`agy`). Supports `update` (manual update + daemon cycle as `prod-vm`), `watchdog` (runs every 2 minutes via cron to self-heal and revive `prod-vm` if stopped), `cron-update` (unattended update, every two days on PROD), `restart`, `status`, and `stop`.
+- **`set_claude_token.py`**
+  Run by hand over SSH on PROD, once a year. Creates a one-year Claude token (`claude setup-token`), tries it with one call and stores it with its end date in the root `.env`; the AI executors use it once the monthly Claude sign-in has ended.
 - **`manage_cli_updates.sh`**
   Unattended auto-update for Qwen Code & Claude Code CLIs (04:30 cron, after agy: every two days on PROD, Sunday on DEV). `cron-update` runs `qwen update` only in a quiet window (no non-daemon qwen processes; with `qwen-serve` present, session files idle ≥10 min) and `claude update` unconditionally (atomic symlink flip); daemon restarts (`qwen-serve`, `claude-rc`) are deferred while conversations are active. `retry-pending` (hourly cron) retries deferred updates/restarts and failed restarts via pending files in `$XDG_RUNTIME_DIR`; `status` shows versions, daemons, busy PIDs, and pending deferrals. ntfy alerts on version changes and failures.
 
