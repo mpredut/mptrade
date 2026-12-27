@@ -1461,6 +1461,12 @@ class MacroAndNewsSensorsCollector(MacroTelemetryCollectorBase):
             gt_dig_s = str(gt_cur.get("headlines_digest") or "").strip()
             gt_dig_low = gt_dig_s.lower()
             gt_dig_titles = split_headlines_digest(gt_dig_s) if gt_dig_s else []
+            shown_titles = {
+                t
+                for bn in (breaking_news or ())
+                if isinstance(bn, dict)
+                and (t := _strip_headline_publisher_suffix(str(bn.get("title") or "")).strip().lower())
+            }
             fresh_unassessed_hs: List[Dict[str, Any]] = []
             for n in valid_news:
                 if not _parse_bool_flag(n.get("is_high_severity"), False):
@@ -1469,9 +1475,11 @@ class MacroAndNewsSensorsCollector(MacroTelemetryCollectorBase):
                 if n_ts <= gt_ts_f or (now_ts - n_ts) >= 5400.0:
                     continue
                 n_title = str(n.get("title") or "").strip()
-                if not n_title:
+                if not n_title or is_off_topic_general_news_title(n_title):
                     continue
                 n_clean = _strip_headline_publisher_suffix(n_title).strip()
+                if shown_titles and n_clean.lower() not in shown_titles and n_title.lower() not in shown_titles:
+                    continue
                 if n_title.lower() in gt_dig_low or (n_clean and n_clean.lower() in gt_dig_low):
                     continue
                 if gt_dig_titles and any(headlines_are_semantic_duplicates(n_title, dt) for dt in gt_dig_titles):
