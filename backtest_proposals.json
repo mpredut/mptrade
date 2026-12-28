@@ -1,1 +1,16 @@
-[]
+[
+  {
+    "ts": "2026-12-28T13:06:12+00:00",
+    "full_key": "BINANCE_TAO.mt.gain",
+    "section": "BINANCE_TAO",
+    "key": "mt.gain",
+    "symbol": "TAOUSDC",
+    "current_on_dev": 11.7812,
+    "winner_value": 12.0,
+    "margin_vs_current": {
+      "half1": 203.59,
+      "half2": 4.98
+    },
+    "dev_commit": "7edfcd65"
+  }
+]
