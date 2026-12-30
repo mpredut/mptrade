@@ -863,7 +863,8 @@ def run_credentials_health_check(
             and not target_filter
             and prev_run_ts > 0.0
             and eff_now >= prev_run_ts
-            and not is_interval_due(eff_now, prev_run_ts, eff_cfg["interval_sec"], force=False)
+            # Cron fires once per interval: keep 10% slack so start jitter never skips a scheduled run.
+            and not is_interval_due(eff_now, prev_run_ts, eff_cfg["interval_sec"] * 0.9, force=False)
         ):
             return {
                 "status": "not_due",
