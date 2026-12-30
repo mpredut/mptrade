@@ -1,1 +1,16 @@
-[]
+[
+  {
+    "ts": "2026-12-30T01:06:11+00:00",
+    "full_key": "BINANCE_TAO.mt.maxage_days",
+    "section": "BINANCE_TAO",
+    "key": "mt.maxage_days",
+    "symbol": "TAOUSDC",
+    "current_on_dev": 26.1875,
+    "winner_value": 14.0,
+    "margin_vs_current": {
+      "half1": 187.74,
+      "half2": 403.3
+    },
+    "dev_commit": "5ca7cd72"
+  }
+]
