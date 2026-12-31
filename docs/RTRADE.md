@@ -21,6 +21,9 @@ coordinator described further down stays in the code behind its flag. Since 9 De
    order instead of placing a second one (since 31 December 2026).
 3. Time limit. `RTRADE_FOLLOWUP_HOURS` (12) after the entry fill, what is left is closed at market
    past every guard, at a loss if that is where the price is. The next round starts from the new state.
+   That close has its moment: it is tried for `RTRADE_DEFAULT_ORDER_TTL_SEC` (5 minutes) and never later
+   (owner decision, 31 December 2026). A lot that missed it stays, joins the lot book of the other bots
+   (`order_guard.ISOLATED_LOT_HOLD_SEC`) and is sold by whoever is in profit against it.
 
 Since 9 December 2026 the lot is also kept apart from the rest of the fleet. One lot of
 `RTRADE_NOTIONAL_USDC` at a time is rtrade's own cash cap, so the 24h quantity budget (`G_QLIMIT1`)
@@ -28,14 +31,17 @@ sizes neither its entry nor its exit (`QUANTITY_POLICY_EXEMPT_BUY_BOTS`); free c
 its fills are no profit reference for the other bots (`ISOLATED_FILL_OWNERS`): an rtrade exit is not a
 sale they must buy back under, an rtrade entry neither buys back their sales nor counts as their cost.
 The AI executor does not count them either: not in its per-symbol risk budget (fills and the resting
-entry), an rtrade lot is not in the lot book its sales are judged on, and an rtrade sale starts no flip cooldown.
+entry), an rtrade lot is not in the lot book its sales are judged on while rtrade may still sell it, and an
+rtrade sale starts no flip cooldown.
 rtrade's own profit reference still reads every fill, so its entry waits until its bid is the margin
 under the fleet's last or average open sale. Binance fills carry the owner in the client order id; the
 daily order count (`GO1`) and the bots' 24h budget still count every fill (a finished round trip nets
 to zero in that budget).
 
-A restart adopts the resting exit (its placement time stays the start of the time limit) and cancels
-any other leftover order. `monitororder` leaves rtrade orders alone for the follow-up hours plus
+A restart adopts the resting exit and cancels any other leftover order. The fills name the lot that is
+still unsold (`order_guard.lot_book`): its fill time stays the start of the time limit, and a lot without a
+resting exit gets a new one. Until 31 December 2026 such a lot was forgotten: five of them, 7.2969 TAO, were
+in the wallet and in no lot book. `monitororder` leaves rtrade orders alone for the follow-up hours plus
 `RTRADE_DEFAULT_ORDER_TTL_SEC`. The regime filter still keeps the bot out of a directional market, but
 only before an entry: a lot waiting for its exit is followed through any regime.
 

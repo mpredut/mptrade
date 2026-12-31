@@ -1,6 +1,7 @@
 """Characterisation and regressions for worker management in rtrade."""
 import contextlib
 import json
+import math
 import os
 from itertools import chain, repeat
 import threading
@@ -1387,6 +1388,39 @@ class RTradeThreadingTest(TempDirTestCase):
         self.assertFalse(bot2.is_sell_filled)
         self.assertEqual(mock_cancel2.call_count, 2)
 
+    def test_startup_finds_the_unsold_lot_in_the_fills_and_gives_it_an_exit(self):
+        # Four of the five lots lost in December were bought before a restart that found no resting exit.
+        now = 1_798_700_000.0
+        fill = lambda age_h, side, px, cid: {
+            "side": side, "price": px, "quantity": 1.5, "timestamp": (now - age_h * 3600.0) * 1000.0, "clientOrderId": cid,
+        }
+        rows = [fill(30.0, "BUY", 176.6, "RT_0001"), fill(4.0, "BUY", 150.0, "TA_OR_0001"), fill(3.0, "BUY", 152.3, "RT_0002")]
+        provider = SimpleNamespace(
+            name="binance", resolve_venue_instrument_spec=lambda name, symbol: None,
+            get_trade_orders=lambda side, symbol, since_s: [row for row in rows if row["side"] == side],
+        )
+
+        def restart(resting):
+            bot = _bot()
+            with patch.object(rtrade.mkt, "provider_by_name", return_value=provider), \
+                 patch.object(rtrade.time, "time", return_value=now), \
+                 patch.object(rtrade.api, "get_current_price", return_value=151.0), \
+                 patch.object(rtrade.api, "get_open_orders",
+                              side_effect=lambda side, sym, allowed_owners=None: resting if side == "SELL" else {}):
+                bot._reconcile_startup_from_cache()
+            return bot
+
+        # The latest lot, for the time it has left since its fill. The one bought 30 hours ago is the fleet's.
+        bot = restart({})
+        self.assertEqual(bot._exit, {"order_id": None, "qty": 1.5, "price": 153.0615, "entry_ts": now - 3 * 3600.0})
+        self.assertTrue(bot.is_buy_filled)
+        # A resting exit is adopted with the time of the fill, not of its last placement.
+        resting = {9: {"price": 153.1, "origQty": 1.5, "timestamp": now - 60.0, "clientOrderId": "RT_sell"}}
+        self.assertEqual(restart(resting)._exit, {"order_id": 9, "qty": 1.5, "price": 153.1, "entry_ts": now - 3 * 3600.0})
+        # Once it is sold there is nothing to follow.
+        rows.append(fill(1.0, "SELL", 153.1, "RT_0003"))
+        self.assertIsNone(restart({})._exit)
+
     def test_early_abort_short_circuits_stage3_profit_guard_when_opposite_leg_already_aborted(self):
         bot = _bot()
         bot._pair_precheck_pending = {"BUY", "SELL"}
@@ -1505,7 +1539,7 @@ class RTradeThreadingTest(TempDirTestCase):
         self.assertTrue(bot.is_sell_filled)
         self.assertIsNone(bot._exit)
 
-    def test_follow_exit_retries_a_refused_exit_and_leaves_the_lot_only_after_the_time_limit(self):
+    def test_follow_exit_retries_a_refused_exit_and_leaves_a_lot_that_missed_its_close_to_the_fleet(self):
         bot = _bot()
         bot._exit = {"order_id": None, "qty": 10.0, "price": 100.5, "entry_ts": 1_000.0}
         now = [1_100.0]
@@ -1516,7 +1550,6 @@ class RTradeThreadingTest(TempDirTestCase):
             now[0] = max(now[0] + sec, 1_000.0 + 12 * 3600.0)
 
         with patch.object(rtrade, "RTRADE_FOLLOWUP_HOURS", 12), \
-             patch.object(rtrade, "RTRADE_MAX_FAILURES", 2), \
              patch.object(rtrade.api, "get_open_orders", return_value={}), \
              patch.object(rtrade.time, "time", side_effect=lambda: now[0]), \
              patch.object(rtrade.time, "sleep", side_effect=fake_sleep), \
@@ -1524,13 +1557,28 @@ class RTradeThreadingTest(TempDirTestCase):
              patch.object(rtrade.mkt, "place", return_value=None) as place:
             self.assertIsNone(bot._follow_exit("SELL", bot.mark_sell_filled))
 
-        # Before the limit a refusal only waits and tries again; past it, three refused market closes end it.
-        self.assertEqual([call.kwargs["force"] for call in place.call_args_list], [False, True, True, True])
+        # Before the limit a refusal only waits and tries again; past it the market close is tried on every wait
+        # for as long as the lot is rtrade's (5 minutes), and then never again: it would sell at a loss, late.
+        attempts = [call.kwargs["force"] for call in place.call_args_list]
+        close_window = rtrade.ISOLATED_LOT_HOLD_SEC["rtrade"] - 12 * 3600.0
+        self.assertEqual(attempts, [False] + [True] * math.ceil(close_window / rtrade.WAIT_FOR_ORDER))
         self.assertEqual(set(place.call_args_list[0].kwargs["bypass_guards"]), {"G_PROF", "GLLM1", "G_QLIMIT1"})
         self.assertEqual(set(place.call_args_list[1].kwargs["bypass_guards"]), {"all"})
-        self.assertGreaterEqual(sum(sleeps), 2 * rtrade.RTRADE_PLACE_FAILURE_BACKOFF_SEC)
         self.assertEqual(set(sleeps), {rtrade.WAIT_FOR_ORDER})
         self.assertFalse(bot.is_sell_filled)
+        self.assertIsNone(bot._exit)
+
+    def test_a_lot_past_its_time_is_never_closed_at_market(self):
+        # rtrade was down when the 12 hours ended: the resting exit goes and nothing is sold at a loss.
+        bot = _bot()
+        bot._exit = {"order_id": 7, "qty": 10.0, "price": 100.5, "entry_ts": 1_000.0}
+        with patch.object(rtrade.time, "time", return_value=1_000.0 + 14 * 3600.0), \
+             patch.object(rtrade.time, "sleep"), \
+             patch.object(rtrade, "_cancel_order_confirmed", return_value=OrderStatus("canceled", 0.0, 0.0, 0.0)) as cancel, \
+             patch.object(rtrade.mkt, "place") as place:
+            self.assertIsNone(bot._follow_exit("SELL", bot.mark_sell_filled))
+        cancel.assert_called_once_with("TAOUSDC", 7)
+        place.assert_not_called()
         self.assertIsNone(bot._exit)
 
     def _follow_exit_on_a_clock(self, bot, *, open_orders, statuses, places):

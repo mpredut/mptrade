@@ -1551,6 +1551,7 @@ class InstrumentGuardsTestCase(TempDirTestCase):
              patch("order_guard.daily_limit_guard", return_value=(False, "daily_limit")), \
              patch.object(vx.mkt, "place", side_effect=lambda symbol, side, price, qty, **kw: inst.place(side, price, qty, **kw)), \
              patch.object(vx.mkt, "provider_name_for", return_value=p.name.lower()), \
+             patch.object(vx.mkt, "provider_by_name", return_value=p), \
              patch.object(vx.VexecutorStateStore, "save_state"), \
              patch.object(vx, "_lifecycle", side_effect=lambda symbol, validity_sec: TrackedOrderLifecycle(
                  SimpleNamespace(), provider_name=p.name.lower(), max_age_seconds=validity_sec)):

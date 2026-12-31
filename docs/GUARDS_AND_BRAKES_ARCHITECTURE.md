@@ -222,7 +222,13 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   through the late scale and by the AI gateway as a notional clamp). The exceptions are loss exits of a lot's own
   buyer: VExecutor's exit, rtrade's time limit, and the by=AI stop-loss, which closes only open lots the AI
   bought whose stop is confirmed by a closed bar (`evaluate_ai_stop_loss_scope`: the `invalidation_px` of the
-  lot's BUY plan). No setting lets a seller close another buyer's lot at a loss: the list that allowed it and
+  lot's BUY plan). `Instrument.place` holds every market SELL that skips the profit gate to the same rule
+  (`_apply_loss_exit_scope`, 31 Dec 2026): it is cut to the seller's own lots plus those in profit
+  (`order_guard.loss_exit_qty`), or refused as `profit_guard`; where the venue hides the client id the Order Ledger
+  names the buyer. VExecutor also asks the book every cycle what is left of its lot (`unsold_lot_qty`) and cuts or
+  cancels its resting exit: on 30 Dec 2026 others had sold its 7.7546 TAO in profit, and the exit would have sold as
+  much of `tradeall`'s lots at a loss. An rtrade lot that missed its market close joins the book as a lot like any
+  other (`ISOLATED_LOT_HOLD_SEC`), so it leaves only in profit. No setting lets a seller close another buyer's lot at a loss: the list that allowed it and
   the stop kept for such positions (HELD plan lines, `ai_position_stop_state.json`) were removed on 14 Dec 2026,
   unused since the rule went live. Everything else is refused with the price at which a profit sale passes
   (`evaluate_ai_sell_lot_scope`). The AI plans on the same book: its prompt shows it on each position line

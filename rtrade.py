@@ -20,6 +20,7 @@ from botcore import (
     exact_nonneg_int,
     extract_order_id,
     extract_order_price,
+    extract_timestamp_s,
     first_epoch_sec,
     first_pos_float,
     format_price_log,
@@ -43,7 +44,7 @@ from instrument_registry import single_symbol_for
 from market_regime import MarketRegimeDecision
 from order_executor import build_producer_intent_and_kwargs, build_producer_place_kwargs
 from order_executor.policy import is_defer_wait_reason, is_terminal_filter_refusal
-from order_guard import LOT_DUST_RATIO
+from order_guard import ISOLATED_LOT_HOLD_SEC, LOT_DUST_RATIO, lot_book
 from order_lifecycle import (
     StrategyExecutorLifecycleApi,
     TrackedOrderLifecycle,
@@ -1169,6 +1170,8 @@ class TradingBot:
         exit of this bot is followed before a new one is placed: two of them would sell the lot twice.
         Once RTRADE_FOLLOWUP_HOURS have passed since the entry fill, what is left is closed at market past
         every guard, at a loss if that is where the price is. Until then the lot stays this bot's only one.
+        That close has its moment (``ISOLATED_LOT_HOLD_SEC``): a lot that missed it is not sold at a loss any
+        more. It joins the lots of the fleet, which sells it only in profit.
         """
         with self.lock:
             pending = dict(self._exit or {})
@@ -1176,11 +1179,12 @@ class TradingBot:
         qty = safe_pos_float(pending.get("qty"), default=0.0) or 0.0
         dust = qty * LOT_DUST_RATIO
         entry_ts = safe_pos_float(pending.get("entry_ts"), default=None) or time.time()
-        failures, retry_at = 0, 0.0
+        retry_at = 0.0
         while True:
             _touch_rtrade_heartbeat()
             now = time.time()
             overdue = now - entry_ts >= RTRADE_FOLLOWUP_HOURS * 3600.0
+            missed = now - entry_ts >= ISOLATED_LOT_HOLD_SEC["rtrade"]
             if not order_id:
                 for order_id, order in api.get_open_orders(side, self.symbol, allowed_owners={"rtrade"}).items():
                     price = extract_order_price(order, default=price)
@@ -1199,7 +1203,11 @@ class TradingBot:
                 order_id = None
                 if not overdue:
                     retry_at = now + WAIT_FOR_ORDER  # Whoever cancelled it may be about to put it back.
-            if now < retry_at:
+            if missed:
+                print(f"[{self.symbol}] {side} market close missed its time; leaving {qty} to the fleet, sold only in profit.")
+                result = None
+                break
+            if now < retry_at and not overdue:
                 time.sleep(WAIT_FOR_ORDER)
                 continue
             if overdue:
@@ -1212,10 +1220,6 @@ class TradingBot:
             order_id = extract_order_id(order, default=None)
             if overdue and order is not None:
                 result = mark_filled(price)
-                break
-            if overdue and (failures := failures + 1) > RTRADE_MAX_FAILURES:
-                print(f"[{self.symbol}] {side} market exit refused {failures} times; leaving the lot to the fleet.")
-                result = None
                 break
             if order is None:  # Waited out in short steps: one long sleep read as a hang and the lot lost its exit.
                 retry_at = now + RTRADE_PLACE_FAILURE_BACKOFF_SEC
@@ -1809,12 +1813,25 @@ class TradingBot:
         api.cancel_open_orders("SELL", self.symbol, allowed_owners={"rtrade"})
         api.cancel_open_orders("BUY", self.symbol, allowed_owners={"rtrade"})
 
+    def _own_unsold_lot(self):
+        """``(quantity, price, fill time)`` of the latest lot this bot bought and still has to sell, from the fills
+        (``order_guard.lot_book``); None without one. A lot past ``ISOLATED_LOT_HOLD_SEC`` is the fleet's."""
+        provider = mkt.provider_by_name(resolve_symbol_provider_name(self.symbol, market_api=mkt, lowercase=True))
+        since = time.time() - ISOLATED_LOT_HOLD_SEC["rtrade"]
+        own = [
+            (extract_timestamp_s(fill, default=0.0), qty, px)
+            for qty, px, owner, fill in lot_book(provider, self.symbol, "SELL", seller="rtrade") if owner == "rtrade"
+        ]
+        fill_ts, qty, px = max(own, default=(0.0, 0.0, 0.0))
+        return (qty, px, fill_ts) if fill_ts > since else None
+
     def _reconcile_startup_from_cache(self):
-        """Reconcile open RT_ orders from the cached API on reboot.
+        """Reconcile open RT_ orders and the unsold lot from the cached API on reboot.
 
         A single open order on the exit side of an enabled entry direction is the resting exit of a lot
         entered before the restart: it is adopted and followed again, its placement time staying the start
-        of the allotted time. Anything else is a leftover quote and is cancelled.
+        of the allotted time when the fills do not show the lot. Anything else is a leftover quote and is
+        cancelled. A lot the fills show without a resting exit gets a new one.
         """
         try:
             open_by_side = {
@@ -1824,7 +1841,12 @@ class TradingBot:
             print(f"[{self.symbol}] startup cache check warning: {exc}")
             return
         open_by_side = {side: orders for side, orders in open_by_side.items() if isinstance(orders, dict) and orders}
-        if not open_by_side:
+        try:
+            lot = self._own_unsold_lot() if "BUY" in RTRADE_PAIR_DIRECTIONS else None
+        except Exception as exc:
+            print(f"[{self.symbol}] startup lot check warning: {exc}")
+            lot = None
+        if not open_by_side and lot is None:
             return
         try:
             if len(open_by_side) == 1:
@@ -1834,8 +1856,9 @@ class TradingBot:
                 px = safe_pos_float(order.get("price"), default=None) if isinstance(order, dict) else None
                 qty = safe_pos_float(order.get("origQty"), default=None) if isinstance(order, dict) else None
                 if len(orders) == 1 and ("BUY" if is_buy_entry else "SELL") in RTRADE_PAIR_DIRECTIONS and px and qty:
+                    entry_ts = lot[2] if is_buy_entry and lot else order.get("timestamp")
                     with self.lock:
-                        self._exit = {"order_id": order_id, "qty": qty, "price": px, "entry_ts": order.get("timestamp")}
+                        self._exit = {"order_id": order_id, "qty": qty, "price": px, "entry_ts": entry_ts}
                     offset = RTRADE_FOLLOWUP_OFFSET_PCT if is_buy_entry else -RTRADE_FOLLOWUP_OFFSET_PCT
                     (self.mark_buy_filled if is_buy_entry else self.mark_sell_filled)(round(px / (1.0 + offset), 4))
                     print(
@@ -1843,11 +1866,22 @@ class TradingBot:
                         f"at {format_price_log(px)} again."
                     )
                     return
-            print(
-                f"[{self.symbol}] startup recovery: cancelling "
-                f"{sum(len(orders) for orders in open_by_side.values())} leftover RT_ order(s)."
-            )
-            self._cancel_all_rtrade_open_orders()
+            if open_by_side:
+                print(
+                    f"[{self.symbol}] startup recovery: cancelling "
+                    f"{sum(len(orders) for orders in open_by_side.values())} leftover RT_ order(s)."
+                )
+                self._cancel_all_rtrade_open_orders()
+            if lot is not None:
+                qty, entry_px, entry_ts = lot
+                exit_px = _followup_exit_price(self.symbol, "SELL", entry_px)
+                with self.lock:
+                    self._exit = {"order_id": None, "qty": qty, "price": exit_px, "entry_ts": entry_ts}
+                self.mark_buy_filled(entry_px)
+                print(
+                    f"[{self.symbol}] startup recovery: {qty} bought at {format_price_log(entry_px)} has no exit; "
+                    f"placing it at {format_price_log(exit_px)}."
+                )
         except Exception as exc:
             print(f"[{self.symbol}] startup order cleanup warning: {exc}")
 

@@ -25,6 +25,7 @@ from botcore import (
     clean_scale,
     clean_upper_scalar,
     exact_nonneg_int,
+    extract_order_id,
     extract_order_price,
     extract_order_qty,
     extract_timestamp_ms,
@@ -40,6 +41,7 @@ from botcore import (
     require_nonneg_float,
     require_pos_float,
     required_bool_env,
+    required_float_env,
     resolve_now_ts,
     resolve_order_notional,
     resolve_patched_attr,
@@ -99,6 +101,7 @@ import providers.order_id_context as _order_id_ctx
 from providers.ai_survival_guard import is_hold_bias_explosive_fall
 from providers.intent_state_store import load_ai_order_ids
 from providers.ohlc_utils import ProviderError
+from providers.order_ledger import OrderLedgerReader
 from providers.order_ohlc_utils import extract_remaining_qty
 from providers.strategy_executor import SubmissionRefused
 import qlimit_order_guard as _qlimit_order_guard
@@ -649,10 +652,50 @@ def held_base_qty(provider, symbol: str) -> Optional[tuple]:
 
 LOT_DUST_RATIO = 0.02  # A remnant of a lot, or a closing of one, under this share of the lot is dust.
 
+# How long a lot of an isolated owner (``ISOLATED_FILL_OWNERS``) stays that owner's alone. An rtrade lot has its
+# exit for RTRADE_FOLLOWUP_HOURS and RTRADE_DEFAULT_ORDER_TTL_SEC on top for the market close. One still unsold then
+# missed its moment: it joins the lots of the fleet, which sells it only in profit (owner's rule, 31 Dec 2026).
+ISOLATED_LOT_HOLD_SEC = {
+    "rtrade": required_float_env("RTRADE_FOLLOWUP_HOURS") * 3600.0 + required_float_env("RTRADE_DEFAULT_ORDER_TTL_SEC"),
+}
+# The rule starts here: the sales before it closed the lots they closed, and are not matched again.
+ISOLATED_LOTS_SHARED_SINCE_TS = required_float_env("ISOLATED_LOTS_SHARED_SINCE_TS")
+
+
+def _isolated_lots(events, isolated_owners) -> list:
+    """What the isolated owners bought and have not sold, as ``(fill time, quantity, price, owner, fill)``.
+
+    Each keeps a book of its own: its sale closes the latest of its buys, and a round that began with the SELL is
+    closed by its next buy."""
+    left = []
+    for owner, hold_s in isolated_owners.items():
+        lots, short_qty, short_ts = [], 0.0, 0.0
+        for ts, is_same, qty, px, fill in events:
+            if _order_id_ctx.fill_owner(fill) != owner:
+                continue
+            if ts - short_ts > hold_s:
+                short_qty = 0.0  # Its buy is not in this history: it is not the next one's to close.
+            if not is_same:
+                closed = min(qty, short_qty)
+                short_qty -= closed
+                if qty - closed > qty * LOT_DUST_RATIO:
+                    lots.append([ts, qty - closed, px, owner, fill, qty])
+                continue
+            while lots and qty > 1e-12:
+                sold = min(qty, lots[-1][1])
+                qty -= sold
+                lots[-1][1] -= sold
+                if lots[-1][1] <= lots[-1][5] * LOT_DUST_RATIO:
+                    lots.pop()
+            short_qty, short_ts = short_qty + qty, ts
+        left += [tuple(lot[:5]) for lot in lots]
+    return left
+
 
 def open_lots(
     opp_orders, same_orders, order_type: str, margin_pct: float, held: Optional[tuple] = None,
-    isolated_owners=frozenset(), closings: Optional[list] = None,
+    isolated_owners=(), closings: Optional[list] = None,
+    seller: Optional[str] = None, now_ts: Optional[float] = None,
 ) -> list:
     """Opposite-side fills still open for an order of ``order_type``, as ``[qty, price, owner, fill]`` lots, the
     most favourable first (for a SELL the cheapest buys).
@@ -670,10 +713,12 @@ def open_lots(
     a wallet of 0.19. Dust the clip leaves of a lot goes too, unless it is the only lot left: on 19 Dec 2026 a
     remnant of 0.0021 TAO was the only lot in profit, so the gate passed 249 sales cut to a size no venue takes.
 
-    ``isolated_owners`` (``ISOLATED_FILL_OWNERS`` for every other caller) keep a book of their own: their fills
-    open and close no lot here, and what they bought and have not sold is not this book's to hold. It rests in
-    their exit orders, so it comes off the locked part only: a fill the history has not caught up with can never
-    take the free part out of the book. Left in, 1.64 TAO rtrade had just bought let 1.55 TAO of gone lots back.
+    ``isolated_owners`` (``ISOLATED_LOT_HOLD_SEC``: owner -> seconds) keep a book of their own: their fills open and
+    close no lot here, and what they bought and have not sold is not this book's to hold. It rests in their exit
+    orders, so it comes off the locked part only: a fill the history has not caught up with can never take the
+    free part out of the book. Left in, 1.64 TAO rtrade had just bought let 1.55 TAO of gone lots back. In a SELL
+    book a lot such an owner has not sold within its seconds is a lot like any other from then on. ``seller``, the
+    owner who asks, also sees its lots that still have time: only its own sales close them.
     """
     side = require_buy_sell_side(order_type, name="order_type")
     events = []
@@ -682,13 +727,23 @@ def open_lots(
             ts, qty, px = _order_ts_qty_price(o)
             if ts > 0 and qty > 0 and px > 0:
                 events.append((ts, is_same, qty, px, o))
+    events.sort(key=lambda ev: ev[:2])
+    isolated_qty, own_lots = 0.0, []  # What the isolated owners still hold as theirs; the part ``seller`` holds.
+    if isolated_owners:
+        isolated = _isolated_lots(events, isolated_owners) if side == "SELL" else ()
+        events = [ev for ev in events if _order_id_ctx.fill_owner(ev[4]) not in isolated_owners]
+        for ts, qty, px, owner, fill in isolated:
+            shared_ts = max(ts + isolated_owners[owner], ISOLATED_LOTS_SHARED_SINCE_TS)
+            if shared_ts <= resolve_now_ts(now_ts):
+                events.append((shared_ts, 0, qty, px, fill))
+            elif owner == seller:
+                own_lots.append([qty, px, owner, fill, qty, ts])
+            else:
+                isolated_qty += qty
+        events.sort(key=lambda ev: ev[:2])
     lots: list = []  # [remaining qty, price, owner, fill, initial qty, fill time]
-    isolated_qty = 0.0  # what the isolated owners bought and have not sold (a SELL book: the opposite side buys)
-    for ts, is_same, qty, px, fill in sorted(events, key=lambda ev: ev[:2]):
+    for ts, is_same, qty, px, fill in events:
         owner = _order_id_ctx.fill_owner(fill)
-        if owner in isolated_owners:
-            isolated_qty += -qty if is_same else qty
-            continue
         if not is_same:
             lots.append([qty, px, owner, fill, qty, ts])
             continue
@@ -708,9 +763,10 @@ def open_lots(
             if qty <= 1e-12:
                 break
         lots = [lot for lot in lots if lot[0] > lot[4] * LOT_DUST_RATIO + 1e-12]
+    lots += own_lots
     excess = 0.0
     if held is not None:
-        excess = sum(lot[0] for lot in lots) - held[0] - max(held[1] - max(isolated_qty, 0.0), 0.0)
+        excess = sum(lot[0] for lot in lots) - held[0] - max(held[1] - isolated_qty, 0.0)
     for lot in sorted(lots, key=lambda lot: lot[5]):  # The oldest lots are the ones no longer in the wallet.
         if excess <= 1e-12:
             break
@@ -724,7 +780,8 @@ def open_lots(
 
 def lot_book(
     provider, symbol: str, order_type: str,
-    isolated_owners=_order_id_ctx.ISOLATED_FILL_OWNERS, closings: Optional[list] = None,
+    isolated_owners=ISOLATED_LOT_HOLD_SEC, closings: Optional[list] = None,
+    seller: Optional[str] = None,
 ) -> list:
     """The lots of ``symbol`` still open for an order of ``order_type`` (``open_lots``) on the venue's fills of the
     profit window: the one book the profit gate, the exposure cap, the AI gateway and the lot audit judge by.
@@ -745,7 +802,36 @@ def lot_book(
         for fill_side in (opposite_side(side), side)
     ]
     held = held_base_qty(provider, symbol) if side == "SELL" else None
-    return open_lots(*fills, side, get_margin_cfg(venue), held, isolated_owners, closings)
+    return open_lots(*fills, side, get_margin_cfg(venue), held, isolated_owners, closings, seller)
+
+
+def unsold_lot_qty(provider, symbol: str, client_order_id: str) -> Optional[float]:
+    """How much of what one BUY order bought is still an open lot (``lot_book``): what its bot may still sell as its
+    own. None while the history does not show the fill of that order."""
+    native_ids = _order_id_ctx.all_venue_native_client_order_ids(client_order_id)
+    closings: list = []
+    lots = lot_book(provider, symbol, "SELL", closings=closings)
+    own = [
+        qty for qty, lot in [(lot[0], lot) for lot in lots] + [(0.0, closed[1]) for closed in closings]
+        if str(_order_id_ctx.extract_client_order_id(lot[3])).lower() in native_ids
+    ]
+    return sum(own) if own else None
+
+
+def loss_exit_qty(provider, symbol: str, price: float, margin_pct: float, seller: Optional[str]) -> float:
+    """The quantity a sale of ``seller`` that skips the profit gate may close at ``price``: the lots it bought itself
+    and the lots in profit by ``margin_pct``. Nobody but its buyer sells a lot at a loss (owner's rule, 10 Dec 2026).
+    Without another buyer's lot at a loss there is nothing to keep, so no limit: as for the gate, what no lot covers
+    has no reference. Where a venue hides the client order id of its fills, the Order Ledger names the buyer."""
+    lots = lot_book(provider, symbol, "SELL", seller=seller)
+    hidden = any(lot[2].startswith("alt:") for lot in lots)
+    origins = OrderLedgerReader().load_recent_order_origins() if hidden else {}
+    own = [
+        lot[0] for lot in lots
+        if profit_diff_pct("SELL", price, lot[1]) >= margin_pct
+        or (seller is not None and seller in (lot[2], origins.get(extract_order_id(lot[3]), (None, None))[0]))
+    ]
+    return sum(own) if len(own) < len(lots) else math.inf
 
 
 def lot_reference(lots, order_type: str, price: float, margin_pct: float, order_qty=None):
@@ -1649,10 +1735,10 @@ def evaluate_math_profit_reference(
         return ProfitRefVerdict(True, diff_pct=diff, threshold_pct=prof_pct)
 
     if mode == "lots" and hasattr(provider, "get_orders"):
-        isolated = _order_id_ctx.ISOLATED_FILL_OWNERS
+        isolated = ISOLATED_LOT_HOLD_SEC
         try:
             # Only an isolated owner counts its own fills (as ``_reference_fills`` has it for the other modes).
-            lots = lot_book(provider, symbol, side, frozenset() if resolve_caller_module(module) in isolated else isolated)
+            lots = lot_book(provider, symbol, side, () if resolve_caller_module(module) in isolated else isolated)
         except Exception as exc:
             print(f"[GUARD] {side} {symbol} (mode=lots): order history unavailable ({exc}) -> BLOCKED")
             return ProfitRefVerdict(False, reason="history_unavailable")

@@ -1301,6 +1301,34 @@ class Instrument:
         ctx.qty = capped
         return True
 
+    def _apply_loss_exit_scope(self, ctx: _PlaceContext) -> bool:
+        """Cut a market SELL that skips the profit gate to the lots it may close (``order_guard.loss_exit_qty``);
+        False when nothing tradable is left. A lot book that cannot be read raises, and ``place()`` fails closed.
+        The gateway judges the AI's loss exits, by the stop each lot was bought with."""
+        if (
+            ctx.side_u != "SELL" or not ctx.is_market or not ctx.bypass_profit_guard
+            or ctx.caller_module == order_id_context.AI_OWNER
+            or order_guard.get_profit_guard_mode_cfg(self._provider.name, "SELL") != "lots"
+        ):
+            return True
+        allowed = order_guard.loss_exit_qty(
+            self._provider, self.symbol, ctx.quantity_price,
+            self._profit_margin_pct("SELL", ctx.quantity_price), ctx.caller_module,
+        )
+        if allowed >= ctx.qty * (1.0 - order_guard.LOT_DUST_RATIO):
+            return True
+        capped = round_provider_qty(self._provider, self.symbol, allowed)
+        print(f"[{self.symbol}] SELL at market past the profit gate ({ctx.caller_module}): the rest is another "
+              f"buyer's at a loss, qty {ctx.qty} -> {capped}")
+        if capped <= 0 or check_order_filter_refusal(
+            self._provider, self.symbol, "SELL", ctx.quantity_price, capped,
+            market=True, enforce_business_minimum=ctx.enforce_business_minimum,
+        ):
+            ctx.reason = "profit_guard"
+            return False
+        ctx.qty = capped
+        return True
+
     def _resolve_weighted_quantity_and_trend_gates(
         self,
         ctx: _PlaceContext,
@@ -1487,6 +1515,8 @@ class Instrument:
 
     def _run_post_sizing_guards(self, ctx: _PlaceContext) -> bool:
         # Stage 3: Post-sizing Profit & Intelligence Guards.
+        if not ctx.reason and not self._apply_loss_exit_scope(ctx):
+            return False
         if not ctx.reason and not ctx.bypass_profit_guard and ctx.qty > 0:
             guard_price = ctx.quantity_price if ctx.is_market else ctx.price
             pg_kwargs = self._build_profit_guard_kwargs(

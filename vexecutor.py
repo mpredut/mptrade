@@ -32,6 +32,7 @@ import time
 
 import numpy as np
 
+import order_guard
 import vsignal
 from botcore import (
     load_root_config,
@@ -68,6 +69,7 @@ load_root_config()
 
 MODULE = "vexecutor"
 RISE_OWNER = "vexecutor_rise"
+BID_CID_PREFIX = "VX_"  # The deep bid and its exit.
 # G_QLIMIT1: the trend-weighted 24h budget sits at its floor during a fall. GI_WHALE and GLLM1 scale down
 # or veto a BUY under net taker selling, yet on five years of data the heavier the selling before the
 # trigger, the better the bid paid (BTC: 80-88% positive under a 0.85 buy/sell ratio, 68% above it).
@@ -275,6 +277,18 @@ def _free_cash(symbol: str) -> tuple[str, float | None]:
     return quote_asset, safe_pos_float(mkt.provider_by_name(pname).free_balance(quote_asset), default=None)
 
 
+def _client_order_id(owner: str, prefix: str, symbol: str, episode_ts: float, salt: str = "") -> str:
+    """One client order ID per order: a refused attempt is retried under the same ID."""
+    return prefix + hashlib.sha256(f"{owner}:{symbol}:{math.trunc(episode_ts)}{salt}".encode("utf-8")).hexdigest()[:28]
+
+
+def _unsold_bid_qty(symbol: str, episode_ts: float) -> float | None:
+    """What is left of the lot the bid of an episode bought (``order_guard.unsold_lot_qty``): others may sell it in
+    profit. None while the history does not show its fill."""
+    provider = mkt.provider_by_name(mkt.provider_name_for(symbol))
+    return order_guard.unsold_lot_qty(provider, symbol, _client_order_id(MODULE, BID_CID_PREFIX, symbol, episode_ts))
+
+
 def _submit_order(
     symbol: str, kind: str, plan: dict, episode_ts: float, root: dict, path: str, *,
     owner: str, cid_prefix: str, order_kind: str, price: float, qty: float, crossing: bool, reference_price=None,
@@ -285,9 +299,7 @@ def _submit_order(
     The entries are BUYs, one per episode. With ``exit_seq`` the order is the SELL of a filled bid: its
     state lives in the exit record of the episode and each order the venue has held takes the next number.
     """
-    # One client order ID per order: a refused attempt is retried under the same ID.
-    salt = "" if exit_seq is None else f":exit:{exit_seq}"
-    cid = cid_prefix + hashlib.sha256(f"{owner}:{symbol}:{math.trunc(episode_ts)}{salt}".encode("utf-8")).hexdigest()[:28]
+    cid = _client_order_id(owner, cid_prefix, symbol, episode_ts, "" if exit_seq is None else f":exit:{exit_seq}")
     pname = mkt.provider_name_for(symbol)
     # The time an exit has left differs every cycle: its attempts share the lifecycle of the full exit
     # validity, which audits a refusal that repeats once. The accepted order is reconciled on its own.
@@ -348,7 +360,7 @@ def _submit_bid(symbol: str, budget_usd: float, fall: dict, episode_ts: float, r
     qty = min(budget_usd, free_cash * MAX_FREE_CASH_RATIO) / bid_price
     result = _submit_order(
         symbol, vsignal.FALL, fall, episode_ts, root, path,
-        owner=MODULE, cid_prefix="VX_", order_kind="VEXECUTOR_DEEP_BID", price=bid_price, qty=qty, crossing=False,
+        owner=MODULE, cid_prefix=BID_CID_PREFIX, order_kind="VEXECUTOR_DEEP_BID", price=bid_price, qty=qty, crossing=False,
     )
     print(
         f"[{symbol}] fall {fall['fall_pct']:.2f}% in {fall['window_min']:g}m -> BUY {qty:.8f} @ {bid_price:.8g} "
@@ -448,17 +460,23 @@ def _evaluate_exits(symbol: str, root: dict, path: str, now_ts: float) -> None:
 
     The SELL rests at the exit price and is put back when something cancels or refuses it. Once the
     validity of the exit is over, what is left is sold at the market, at a loss if that is where the price
-    is. A record ends when its order has filled, when what is left can never pass the venue filters, or
-    when the wallet has not held the lot for ``VX_ORDER_MISSING_CONFIRMATIONS`` attempts in a row: someone
-    else sold it, and an exit kept open would later sell what another bot buys.
+    is. The exit sells no more than is left of the lot in the lot book: what another bot sold of it in profit
+    comes off the exit, which would otherwise sell the lots of others (30 Dec 2026: 7.75 TAO). A record ends when
+    nothing is left of its lot, when what is left can never pass the venue filters, or when the wallet has not
+    held the lot for ``VX_ORDER_MISSING_CONFIRMATIONS`` attempts in a row.
     """
     for key in [k for k in root if k.startswith(_state_key(symbol, EXIT) + ":")]:
         entry = root[key]
+        unsold = _unsold_bid_qty(symbol, entry["episode_ts"])
         pending = entry.get("pending")
         if isinstance(pending, dict) and pending:
-            result = _lifecycle(symbol, pending[EXIT.lower()]["validity_sec"]).reconcile(
-                pending, persist=_persistor(root, path, key)
-            )
+            persist = _persistor(root, path, key)
+            result = _lifecycle(symbol, pending[EXIT.lower()]["validity_sec"]).reconcile(pending, persist=persist)
+            if (
+                result.outcome == "active" and result.status is not None and unsold is not None
+                and unsold < (entry["qty"] - result.status.filled_qty) * (1.0 - order_guard.LOT_DUST_RATIO)
+            ):  # Its order would sell the lots of others: it is cancelled now, not at the end of its validity.
+                result = _lifecycle(symbol, CHECK_INTERVAL_SECONDS).reconcile(result.intent, persist=persist)
             if result.outcome == "active":
                 continue
             print(f"[{symbol}] exit order {pending.get('client_order_id')} closed: {result.outcome}")
@@ -468,13 +486,13 @@ def _evaluate_exits(symbol: str, root: dict, path: str, now_ts: float) -> None:
             root[key] = entry
             VexecutorStateStore.save_state(root, path)
         overdue = now_ts >= entry["deadline_ts"]
-        qty = safe_pos_float(entry["qty"], default=None)
-        reason = "sold"
+        qty = safe_pos_float(entry["qty"] if unsold is None else min(entry["qty"], unsold), default=None)
+        reason = "its lot is sold"
         if qty is not None:
             plan = {"validity_sec": EXIT_VALIDITY_SECONDS if overdue else entry["deadline_ts"] - now_ts}
             result = _submit_order(
                 symbol, EXIT, plan, entry["episode_ts"], root, path,
-                owner=MODULE, cid_prefix="VX_", order_kind="VEXECUTOR_EXIT_CLOSE" if overdue else "VEXECUTOR_EXIT",
+                owner=MODULE, cid_prefix=BID_CID_PREFIX, order_kind="VEXECUTOR_EXIT_CLOSE" if overdue else "VEXECUTOR_EXIT",
                 price=entry["price"], qty=qty, crossing=False, side="SELL", market=overdue, exit_seq=entry["seq"],
             )
             reason = result.intent.get("refusal_reason") or ""

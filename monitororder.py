@@ -102,8 +102,8 @@ VEXECUTOR_DEFAULT_ORDER_TTL_SEC = max(
     required_float_env("VX_EXIT_VALIDITY_HOURS") * 3600.0,
 )
 MODULE_ORDER_TTLS = {
-    # An rtrade exit rests for RTRADE_FOLLOWUP_HOURS; the 5 minutes on top clear an orphan after a crash.
-    "rtrade": required_float_env("RTRADE_FOLLOWUP_HOURS") * 3600.0 + required_float_env("RTRADE_DEFAULT_ORDER_TTL_SEC"),
+    # An rtrade exit rests while its lot is rtrade's alone; this clears an orphan after a crash.
+    "rtrade": order_guard.ISOLATED_LOT_HOLD_SEC["rtrade"],
     "tradeall": required_float_env("TRADEALL_DEFAULT_ORDER_TTL_SEC"),       # 2 hours
     "spot_dca": required_float_env("SPOT_DCA_DEFAULT_ORDER_TTL_SEC"),     # 24 hours
     "manual": required_float_env("MANUAL_DEFAULT_ORDER_TTL_SEC"),         # 24 hours

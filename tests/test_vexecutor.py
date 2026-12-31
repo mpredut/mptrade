@@ -96,6 +96,7 @@ class _Venue:
         self.spot = _AT_LAST_SAMPLE
         self.armed = {vsignal.FALL: (500.0, ANCHOR_PCT)}
         self.saved = None  # The state as last written to disk.
+        self.fills = []  # The rows of the venue's fill history: ``add_fill``.
 
     def place(self, symbol, side, price, qty, **kwargs):
         self.places.append({"symbol": symbol, "side": side, "price": price, "qty": qty, **kwargs})
@@ -118,6 +119,17 @@ class _Venue:
     def cancel_order(self, symbol, order_id, *, provider_name=None):
         self.cancelled.append(order_id)
         self.status = OrderStatus("canceled", self.cancel_fill, 0.0, 0.0)
+
+    def add_fill(self, side, price, qty, client_order_id):
+        self.fills.append({
+            "side": side, "price": price, "quantity": qty, "timestamp": self.now * 1000.0, "clientOrderId": client_order_id,
+        })
+
+    def provider(self, _name="binance"):
+        return SimpleNamespace(
+            name="binance", free_balance=lambda asset: 200.0, resolve_venue_instrument_spec=lambda name, symbol: None,
+            get_trade_orders=lambda side, symbol, since_s: [row for row in self.fills if row["side"] == side],
+        )
 
     def series(self):
         return (
@@ -154,7 +166,7 @@ def venue(monkeypatch):
         lambda symbol: float(vx._read_series(symbol, [], v.now)[1][-1]) if v.spot is _AT_LAST_SAMPLE else v.spot,
     )
     monkeypatch.setattr(vx.mkt, "provider_name_for", lambda symbol: "binance")
-    monkeypatch.setattr(vx.mkt, "provider_by_name", lambda name: SimpleNamespace(free_balance=lambda asset: 200.0))
+    monkeypatch.setattr(vx.mkt, "provider_by_name", v.provider)
     return v
 
 
@@ -349,6 +361,33 @@ def test_an_exit_ends_once_the_wallet_has_not_held_the_lot_for_the_confirmations
     venue.refuse_reason = None  # The wallet holds the asset again: it is another bot's.
     venue.step(root)
     assert len(venue.places) == attempts
+
+
+def test_an_exit_never_sells_more_than_is_left_of_its_lot(venue):
+    """30 Dec 2026: 7.7546 TAO bought at 161.2 were sold in profit by the AI and tradeall while the exit rested at
+    176.6. Kept, it would have sold as much of tradeall's lots at the market, at a loss, 72 hours after the buy."""
+    root = {}
+    bid = _fill_bid(venue, root)
+    qty, px = bid["qty"], bid["price"]
+    venue.step(root)
+    assert not venue.cancelled  # The history does not show the bid yet: nothing is known, nothing changes.
+    venue.add_fill("BUY", px, qty, bid["client_order_id"])
+    venue.add_fill("BUY", px * 0.99, qty, "TA_OR_0001")
+    venue.step(root)
+    assert not venue.cancelled and len(venue.places) == 2
+    # Sold in profit: first the cheaper lot of tradeall, then a quarter of this one. The exit is cut to the rest.
+    venue.add_fill("SELL", px * 1.03, qty * 1.25, "AI_intent_1")
+    venue.step(root)
+    assert venue.cancelled == ["778"] and len(venue.places) == 3
+    rest = venue.places[-1]
+    assert rest["kind"] == "VEXECUTOR_EXIT" and rest["qty"] == pytest.approx(qty * 0.75)
+    venue.status = OrderStatus("open", 0.0, 0.0, 0.0)
+    venue.add_fill("BUY", px * 1.02, qty, "TA_OR_0002")  # Another bot's lot: not this exit's to sell.
+    venue.add_fill("SELL", px * 1.025, qty * 0.75, "TA_OR_0003")
+    venue.step(root)
+    assert venue.cancelled == ["778", "779"] and not _exit_records(root)
+    venue.step(root, vx.EXIT_VALIDITY_SECONDS)
+    assert len(venue.places) == 3
 
 
 def test_one_balance_refusal_does_not_end_an_exit_before_or_after_its_validity(venue):

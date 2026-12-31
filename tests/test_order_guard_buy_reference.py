@@ -6,6 +6,7 @@ margin); after a rise that anchor blocked every automated Binance buy for two we
 Switching it off for a venue must leave the SELL reference untouched."""
 
 import order_guard
+import math
 import unittest
 from external_order_guard import check_external_order_guards
 from instrument import Instrument
@@ -961,12 +962,14 @@ class BuyReferenceSwitchTest(unittest.TestCase):
         # An isolated owner keeps its own book: what rtrade bought and has not sold is in the wallet and not in
         # these lots, so the wallet is counted without it. Left in, it lets as much of the gone lots back.
         rt_buy = {**buys[-1], "price": 150.6, "quantity": 1.6404, "clientOrderId": "RT_rtrade-TAOUSDC_0_MXGJQ22M0V"}
+        rt_buy["timestamp"] += 23.0 * 3600e3  # Within the time an rtrade lot is rtrade's alone.
         rt_buy.pop("owner", None)
         rt_sell = {**rt_buy, "side": "SELL", "price": 151.4, "timestamp": rt_buy["timestamp"] + 1000.0}
         others = lambda held, rt_sells=(): [
             (round(qty, 4), px)
             for qty, px, _, _ in order_guard.open_lots(
-                [*buys, rt_buy], [*sells, *rt_sells], "SELL", 1.15, held, oic.ISOLATED_FILL_OWNERS
+                [*buys, rt_buy], [*sells, *rt_sells], "SELL", 1.15, held, order_guard.ISOLATED_LOT_HOLD_SEC,
+                now_ts=rt_buy["timestamp"] / 1000.0 + 60.0,
             )
         ]
         self.assertEqual(others((3.0, 1.6404)), clipped(3.0))  # rtrade holds its lot, locked in its exit order
@@ -1235,3 +1238,124 @@ def test_the_gate_the_instrument_and_the_audit_read_one_book_that_knows_the_ai_o
             verdict = order_guard.evaluate_math_profit_reference(inst._provider, "HYPEUSDC", "SELL", 102.0, 1.15, qty=1.0)
             assert verdict.allowed is allowed
             assert len(audit_lot_books([inst], t0)["breaches"]) == breaches
+
+
+def _rtrade_fills(t0):
+    """A round trip begun with the SELL, one round trip, then the lots of 26 and 30 Dec 2026 that lost their exit."""
+    row = lambda age_h, side, px, qty, cid: {
+        "side": side, "price": px, "quantity": qty, "timestamp": (t0 + age_h * 3600.0) * 1000.0, "clientOrderId": cid,
+        "orderId": f"{side}{age_h}",
+    }
+    return {
+        "BUY": [
+            row(1.0, "BUY", 170.0, 1.4, "RT_0002"), row(20.0, "BUY", 175.0, 1.4, "RT_0003"),
+            row(30.0, "BUY", 176.6, 1.4943, "RT_0005"), row(40.0, "BUY", 157.28, 7.0, "TA_OR_0001"),
+            row(70.0, "BUY", 155.9, 1.5127, "RT_0006"), row(71.0, "BUY", 152.3, 1.5119, "RT_0007"),
+        ],
+        "SELL": [
+            row(0.0, "SELL", 171.0, 1.4, "RT_0001"), row(21.0, "SELL", 175.9, 1.4, "RT_0004"),
+            row(72.0, "SELL", 156.7, 1.5, "RT_0008"),
+        ],
+    }
+
+
+def test_an_rtrade_lot_that_missed_its_exit_joins_the_lots_the_fleet_sells_in_profit(monkeypatch):
+    """rtrade's fills are its own while its exit has time; a lot still unsold after that is a lot like any other. On
+    31 Dec 2026 five of them, 7.2969 TAO, were in the wallet and in no lot book: nobody could sell them."""
+    hold = order_guard.ISOLATED_LOT_HOLD_SEC
+    assert set(hold) == oic.ISOLATED_FILL_OWNERS
+    t0 = 1.79e9
+    monkeypatch.setattr(order_guard, "ISOLATED_LOTS_SHARED_SINCE_TS", t0)
+    fills = _rtrade_fills(t0)
+    book = lambda age_h, **kw: [
+        (round(qty, 4), px, owner) for qty, px, owner, _ in order_guard.open_lots(
+            fills["BUY"], fills["SELL"], "SELL", 1.15, None, hold, now_ts=t0 + age_h * 3600.0, **kw)
+    ]
+    ta, old, mid = (7.0, 157.28, "tradeall"), (1.4943, 176.6, "rtrade"), (1.5127, 155.9, "rtrade")
+    # The sale at 156.7 closed the latest buy (152.3), not tradeall's lot; what it left of it is dust.
+    assert book(41.0) == [ta]
+    assert book(73.0) == [ta, old]
+    assert book(70.0 + hold["rtrade"] / 3600.0 + 0.01) == [mid, ta, old]
+    # rtrade itself sees its lot from the fill, whatever the others sell meanwhile, and a BUY book never holds one.
+    assert book(73.0, seller="rtrade") == [mid, ta, old]
+    fills["SELL"].append({**fills["SELL"][0], "price": 165.0, "quantity": 7.0, "clientOrderId": "TA_OR_0002",
+                          "timestamp": (t0 + 72.5 * 3600.0) * 1000.0})
+    assert book(73.0, seller="rtrade") == [mid, old] and book(73.0) == [old]
+    assert [lot[2] for lot in order_guard.open_lots(fills["SELL"], (), "BUY", 1.15, None, hold)] == ["tradeall"]
+    # From then on it is closed like any other lot. A sale from before the rule closed the lot it closed: matched
+    # again it would hand the rtrade lot to the past and bring a lot of the AI back, for the AI to sell at a loss.
+    ai_buy = {**fills["BUY"][3], "price": 177.0, "quantity": 1.4943, "clientOrderId": "AI_intent_1"}
+    ta_sell = {**ai_buy, "side": "SELL", "price": 180.0, "timestamp": ai_buy["timestamp"] + 36e6,  # 10 h later
+               "clientOrderId": "TA_OR_0003"}
+    fills = {"BUY": [fills["BUY"][2], ai_buy], "SELL": [ta_sell]}
+    assert book(80.0) == [(1.4943, 177.0, "ai_executor")]
+    monkeypatch.setattr(order_guard, "ISOLATED_LOTS_SHARED_SINCE_TS", t0 + 60.0 * 3600.0)
+    assert book(80.0) == [old] and book(59.0) == []
+
+
+@pytest.mark.parametrize("venue", ("binance", "hyperliquid"))
+def test_only_the_buyer_of_a_lot_sells_it_at_a_loss_past_the_profit_gate(venue, monkeypatch):
+    """A market SELL that skips the profit gate closes its seller's own lots and the lots in profit, nothing else.
+    Hyperliquid hides the client order id of a fill: there the Order Ledger names the buyer."""
+    import time
+
+    from providers.order_ledger import get_default_ledger_writer
+
+    now = time.time()
+    native = lambda cid: oic.derive_venue_128bit_client_order_id("hyperliquid", cid) if venue == "hyperliquid" else cid
+    row = lambda age_s, side, px, qty, cid, oid: {
+        "side": side, "price": px, "quantity": qty, "timestamp": (now - age_s) * 1000.0, "clientOrderId": native(cid),
+        "orderId": oid,
+    }
+    buys = [
+        row(9000.0, "BUY", 161.2, 7.75, "VX_deadbeef", "901"), row(8000.0, "BUY", 157.28, 7.0, "TA_OR_0001", "902"),
+        row(7000.0, "BUY", 150.0, 1.0, "TA_OR_0002", "903"),
+    ]
+    provider = _OrdersProvider(name=venue, orders_by_side={"BUY": buys, "SELL": []})
+    for owner, cid, oid in (("vexecutor", "VX_deadbeef", "901"), ("tradeall", "TA_OR_0001", "902")):
+        assert get_default_ledger_writer().record_event(
+            "ACKED", venue=venue, symbol="TAOUSDC", owner=owner, side="BUY", cid=cid, vid=oid, qty=7.0, px=160.0)
+    with patch.object(order_guard, "_MARGINS", _margins(**{f"{venue}_sell_reference": "lots"})):
+        may_close = lambda seller: order_guard.loss_exit_qty(provider, "TAOUSDC", 155.5, 1.15, seller)
+        assert may_close("vexecutor") == pytest.approx(8.75)  # its own lot and the one bought at 150
+        assert may_close("tradeall") == pytest.approx(8.0)
+        assert may_close("trailing_stop") == may_close(None) == pytest.approx(1.0)
+        # The lot is found by the order that bought it, and is gone once others sold it in profit.
+        assert order_guard.unsold_lot_qty(provider, "TAOUSDC", "VX_deadbeef") == pytest.approx(7.75)
+        assert order_guard.unsold_lot_qty(provider, "TAOUSDC", "VX_not_in_the_history") is None
+        sells = [row(60.0, "SELL", 165.0, 15.75, "AI_intent_1", "904")]
+        provider.get_trade_orders = lambda side, symbol, since_s: buys if side == "BUY" else sells
+        assert order_guard.unsold_lot_qty(provider, "TAOUSDC", "VX_deadbeef") == 0.0
+        assert may_close("vexecutor") == math.inf  # No lot is left to keep from it: the wallet is the limit.
+        buys.append(row(30.0, "BUY", 160.0, 7.0, "TA_OR_0003", "905"))
+        assert may_close("vexecutor") == 0.0
+
+
+def test_the_common_door_cuts_or_refuses_a_loss_sale_of_another_buyers_lot(monkeypatch):
+    import instrument as instrument_mod
+
+    monkeypatch.setattr(instrument_mod, "round_provider_qty", lambda provider, symbol, qty: round(qty, 4))
+    monkeypatch.setattr(
+        instrument_mod, "check_order_filter_refusal",
+        lambda provider, symbol, side, price, qty, **kw: "below_min_notional" if qty * price < 10.0 else None,
+    )
+    inst = Instrument.__new__(Instrument)
+    inst.symbol, inst._provider = "TAOUSDC", SimpleNamespace(name="binance")
+    inst._profit_margin_pct = lambda side, price: 1.15
+
+    def door(allowed, **over):
+        ctx = SimpleNamespace(**{
+            "side_u": "SELL", "is_market": True, "bypass_profit_guard": True, "caller_module": "vexecutor",
+            "quantity_price": 155.5, "qty": 7.7546, "enforce_business_minimum": False, "reason": None, **over,
+        })
+        monkeypatch.setattr(order_guard, "loss_exit_qty", lambda *args: allowed)
+        return inst._apply_loss_exit_scope(ctx), ctx.qty, ctx.reason
+
+    with patch.object(order_guard, "_MARGINS", _margins(binance_sell_reference="lots")):
+        assert door(7.7546) == (True, 7.7546, None)
+        assert door(3.0) == (True, 3.0, None)
+        assert door(0.0) == (False, 7.7546, "profit_guard")
+        assert door(0.05) == (False, 7.7546, "profit_guard")  # Under the venue minimum: nothing tradable is left.
+        # A resting limit, a sale the profit gate judges and the AI's own judged stop are not this check's.
+        for over in ({"is_market": False}, {"bypass_profit_guard": False}, {"caller_module": "ai_executor"}, {"side_u": "BUY"}):
+            assert door(0.0, **over) == (True, 7.7546, None)
