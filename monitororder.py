@@ -41,6 +41,7 @@ from order_executor.policy import (
 from order_executor.submission import build_producer_place_kwargs
 import order_retry
 import order_lifecycle
+import resting_sells
 from state_stores.monitororder_state import MonitororderStateStore
 from botcore import (
     OrderedIdSet,
@@ -1453,6 +1454,7 @@ def monitor_open_orders_by_type(symbol, order_type, *, accepted_maps: dict | Non
 
     replace_bypass_guards = sorted(REPLACE_BYPASS_GUARDS)
     replace_wait_for_trend = False
+    ai_sells: dict = {}
 
     for order_id in list(orders.keys()):
         order = orders[order_id]
@@ -1513,6 +1515,8 @@ def monitor_open_orders_by_type(symbol, order_type, *, accepted_maps: dict | Non
         )
         if expired_handled:
             continue
+        if order_type == "SELL" and effective_owner == rc.AI_OWNER:
+            ai_sells[oid_str] = order
 
         if not rc.is_order_repriceable_by_monitororder(cid, resolved_owner=effective_owner):
             print(f"Order {order_id} (owner='{effective_owner}', cid='{cid}') is protected from monitororder repricing; skipping.")
@@ -1689,6 +1693,8 @@ def monitor_open_orders_by_type(symbol, order_type, *, accepted_maps: dict | Non
         if len(tracked_set) > MAX_TRACKED_ORDER_IDS:
             tracked_set.trim(5000)
     save_monitororder_state()
+    if ai_sells:
+        resting_sells.keep_within_lots(symbol, _resolve_provider(symbol, provider_name), ai_sells)
 
 
 def _clear_initial_order_price(initial_prices: dict, order_id: object, oid_str: str) -> None:

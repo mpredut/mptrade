@@ -1251,7 +1251,37 @@ def test_manual_orders_use_unified_adaptive_band_and_bypass_g_prof(monkeypatch):
     monitororder.reset_monitororder_state_for_test()
 
 
-
-
-
-
+def test_only_the_resting_sells_of_the_ai_are_held_against_the_lots():
+    monitororder.reset_monitororder_state_for_test()
+    now_s = 1_796_000_000.0
+    row = lambda oid, cid, side, age_s: {
+        "orderId": oid, "clientOrderId": cid, "side": side, "price": "160.7", "origQty": "2.0",
+        "timestamp": int((now_s - age_s) * 1000),
+    }
+    rows = [
+        row("1", "AI_intent_1_sell_taousdc", "SELL", 60.0), row("2", "AI_intent_2_sell_taousdc", "SELL", 9000.0),
+        row("3", "VX_deadbeef", "SELL", 60.0), row("4", "AI_intent_3_buy_taousdc", "BUY", 60.0),
+    ]
+    held, canceled = [], []
+    with (
+        patch.object(monitororder.time, "time", return_value=now_s),
+        patch.object(monitororder.mkt, "open_orders", side_effect=lambda _s, **_kw: list(rows)),
+        patch.object(monitororder.mkt, "get_current_price", return_value=158.5),
+        patch.object(monitororder.mkt, "cancel_order", side_effect=lambda sym, oid: canceled.append(oid)),
+        patch.object(monitororder.mkt, "price_tick_size", return_value=0.1),
+        patch.object(monitororder, "_resolve_provider_name", return_value="binance"),
+        patch.object(monitororder, "_resolve_provider", return_value="the binance provider"),
+        patch.object(monitororder, "_accepted_order_maps", return_value=({"1": 3600.0, "2": 3600.0}, {}, {})),
+        patch.object(monitororder.order_retry, "resolve_accepted_order", return_value=None),
+        patch.object(monitororder, "_notify_order_expired"),
+        patch.object(
+            monitororder.resting_sells, "keep_within_lots",
+            side_effect=lambda symbol, provider, orders: held.append((symbol, provider, sorted(orders))),
+        ),
+    ):
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "BUY")
+        assert held == []
+        monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
+    # The expired one is gone, VExecutor watches its own exit.
+    assert canceled == ["2"] and held == [("TAOUSDC", "the binance provider", ["1"])]
+    monitororder.reset_monitororder_state_for_test()

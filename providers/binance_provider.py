@@ -1087,6 +1087,14 @@ class BinanceProvider(MarketDataProvider):
             f"cancel_order({order_id}): the venue did not confirm the cancellation"
         )
 
+    def reduce_order(self, symbol: str, order_id: str, qty: float, *, client_order_id: str) -> None:
+        self._require_execution_enabled()
+        oid = require_int_order_id(order_id, f"reduce_order({order_id})")
+        try:
+            _get_bapi().reduce_order(symbol, oid, qty, client_order_id)
+        except Exception as e:  # noqa: BLE001
+            raise ProviderError(f"reduce_order({order_id}): {e}") from e
+
     resolve_default_api_client = staticmethod(bind_module_importer("binance_api.bapi"))
     resolve_allorders_module = staticmethod(bind_module_importer("binance_api.bapi_allorders"))
     resolve_ws_bridge_module = staticmethod(bind_module_importer("binance_api.bapi_ws_bridge"))

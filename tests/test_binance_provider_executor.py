@@ -194,6 +194,31 @@ class BinanceExecutorContractTest(unittest.TestCase):
         with self.assertRaises(ProviderError):
             self.p.cancel_order("BTCUSDC", "42")
 
+    def test_reduce_order_amends_the_total_quantity_in_place(self):
+        from binance_api import bapi
+
+        sent = []
+
+        class AmendClient:
+            def _put(self, path, signed, data):
+                sent.append((path, signed, data))
+                if data["newQty"] == "9":
+                    raise ValueError("newQty must be less than the order's quantity")
+
+        self.fake.reduce_order = bapi.reduce_order
+        with patch.object(bapi, "client", AmendClient()):
+            self.p.reduce_order("TAOUSDC", "745991506", 4.4335, client_order_id="AI_intent_1_sell_taousdc")
+            self.assertEqual(sent, [("order/amend/keepPriority", True, {
+                "symbol": "TAOUSDC", "orderId": 745991506, "newClientOrderId": "AI_intent_1_sell_taousdc",
+                "newQty": "4.4335",
+            })])
+            with self.assertRaisesRegex(ProviderError, "newQty must be less"):
+                self.p.reduce_order("TAOUSDC", "745991506", 9.0, client_order_id="AI_intent_1_sell_taousdc")
+            with patch.object(bapi_placeorder.cfg, "is_trade_enabled", return_value=False):
+                with self.assertRaises(SubmissionRefused):
+                    self.p.reduce_order("TAOUSDC", "745991506", 1.0, client_order_id="AI_intent_1_sell_taousdc")
+        self.assertEqual(len(sent), 2)
+
     def test_open_orders_keeps_the_identity_for_recovery(self):
         self.fake.client.open = [{
             "orderId": 77, "clientOrderId": "RT_abc", "side": "buy",

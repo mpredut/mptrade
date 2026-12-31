@@ -227,7 +227,15 @@ two lanes ([`autonomous_intent_gateway.py`](file:///home/predut/mptrade/orchestr
   (`order_guard.loss_exit_qty`), or refused as `profit_guard`; where the venue hides the client id the Order Ledger
   names the buyer. VExecutor also asks the book every cycle what is left of its lot (`unsold_lot_qty`) and cuts or
   cancels its resting exit: on 30 Dec 2026 others had sold its 7.7546 TAO in profit, and the exit would have sold as
-  much of `tradeall`'s lots at a loss. An rtrade lot that missed its market close joins the book as a lot like any
+  much of `tradeall`'s lots at a loss. The gate judges an order once, when it is placed, and the AI's limits go on
+  resting for hours. `resting_sells.py`, called by the open-order pass of `order_executor_worker.py`, holds them
+  against the book again every `RESTING_SELL_CHECK_SEC` (31 Dec 2026): the lowest price takes its lots first
+  (`order_guard.resting_sell_cover`), and an order larger than what is left for it at two checks in a row is
+  reduced in place where the venue can (Binance) and canceled otherwise. On 23 Dec 2026 an AI limit of 5.5779 TAO
+  at 173.9 filled after `assetguardian` had sold part of the lot of 170.8 it was sized by, and took 1.4 of
+  `tradeall`'s lot of 175.1. Two AI limits must not count one lot twice either: a new by=AI SELL leaves the lots
+  that the AI's own SELLs at or under its price close
+  (`AutonomousIntentGateway._resting_ai_sell_qty`). An rtrade lot that missed its market close joins the book as a lot like any
   other (`ISOLATED_LOT_HOLD_SEC`), so it leaves only in profit. No setting lets a seller close another buyer's lot at a loss: the list that allowed it and
   the stop kept for such positions (HELD plan lines, `ai_position_stop_state.json`) were removed on 14 Dec 2026,
   unused since the rule went live. Everything else is refused with the price at which a profit sale passes

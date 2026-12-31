@@ -1796,5 +1796,24 @@ def test_wave_b_open_order_owner_map_non_binance_and_compound_fill_aggregation()
     assert order_ohlc_utils.extract_executed_qty(by_id["hl-mc-2"]) == pytest.approx(1.2)
 
 
+def test_reduce_order_is_journaled_only_when_the_venue_took_it():
+    from providers.order_ledger import OrderLedgerReader, get_default_ledger_writer
 
+    taken = []
 
+    class Venue(BinanceProvider):
+        def reduce_order(self, symbol, order_id, qty, *, client_order_id):
+            taken.append((symbol, order_id, qty, client_order_id))
+
+    order = dict(venue="binance", symbol="TAOUSDC", owner="ai_executor", side="SELL", px=161.2, qty=6.2034)
+    for vid in ("745991506", "745991507"):
+        assert get_default_ledger_writer().record_event("ACKED", cid=f"AI_{vid}", vid=vid, **order)
+    MarketApi([Venue()]).reduce_order("TAOUSDC", "745991506", 4.4335, client_order_id="AI_745991506", reason="lots_sold")
+    assert taken == [("TAOUSDC", "745991506", 4.4335, "AI_745991506")]
+    # A venue without the call refuses before anything is sent, and the ledger keeps the quantity.
+    with patch.object(BinanceProvider, "reduce_order", MarketDataProvider.reduce_order):
+        with pytest.raises(sexec.SubmissionRefused, match="reduce_unsupported"):
+            MarketApi([BinanceProvider()]).reduce_order(
+                "TAOUSDC", "745991507", 4.4335, client_order_id="AI_745991507", reason="lots_sold")
+    rows = {row["vid"]: (row["state"], row["qty"]) for row in OrderLedgerReader().list_active_orders(venue="binance")}
+    assert rows == {"745991506": ("OPEN", 4.4335), "745991507": ("OPEN", 6.2034)}

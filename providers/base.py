@@ -579,6 +579,11 @@ class MarketDataProvider(ProviderSsotBridgeMixin, ProviderVenueMetadataMixin, AB
         """Natively replace one resting LIMIT order; the base contract never touches the old order."""
         raise SubmissionRefused("replace_not_attempted")
 
+    def reduce_order(self, symbol: str, order_id: str, qty: float, *, client_order_id: str) -> None:
+        """Reduce the total quantity of one resting order to ``qty`` in place; the base contract cannot, and never
+        touches the order."""
+        raise SubmissionRefused("reduce_unsupported")
+
     def guards_internally(self) -> bool:
         return False
 

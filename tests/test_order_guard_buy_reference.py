@@ -1359,3 +1359,24 @@ def test_the_common_door_cuts_or_refuses_a_loss_sale_of_another_buyers_lot(monke
         # A resting limit, a sale the profit gate judges and the AI's own judged stop are not this check's.
         for over in ({"is_market": False}, {"bypass_profit_guard": False}, {"caller_module": "ai_executor"}, {"side_u": "BUY"}):
             assert door(0.0, **over) == (True, 7.7546, None)
+
+
+def test_resting_sells_of_one_seller_share_the_lots_they_close():
+    """TAOUSDC, 31 Dec 2026: two AI limits, 7.0628 at 160.7 and 6.2034 at 161.2, over 11.4963 in profit. The second
+    would have closed 1.77 of the guardian's lot of 161.5 at a loss."""
+    lots = [
+        [4.4087, 157.2778, "tradeall", {}], [7.0876, 157.6, "tradeall", {}],
+        [2.139, 161.5, "assetguardian", {}], [7.0905, 166.6, "assetguardian", {}],
+    ]
+    cover = lambda lots, *sells: order_guard.resting_sell_cover(lots, sells, 1.15, oic.AI_OWNER)
+    dear, cheap = ("dear", 161.2, 6.2034), ("cheap", 160.7, 7.0628)
+    assert cover(lots, dear, cheap) == pytest.approx({"cheap": 7.0628, "dear": 4.4335})
+    # A bot sells the lot of 157.28 meanwhile: what is left goes to the order that fills first.
+    assert cover(lots[1:], dear, cheap) == pytest.approx({"cheap": 7.0628, "dear": 0.0248})
+    assert cover(lots[2:], dear, cheap) == {"cheap": 0.0, "dear": 0.0}
+    # A dearer order reaches more lots, and only what the cheaper one leaves of them.
+    assert cover(lots, cheap, ("top", 163.4, 9.0)) == pytest.approx({"cheap": 7.0628, "top": 6.5725})
+    # The AI may sell its own lot under its price; where nobody else's lot is under the margin there is no limit.
+    own = [[1.0, 100.0, "tradeall", {}], [2.0, 110.0, oic.AI_OWNER, {}], [3.0, 112.0, "manual", {}]]
+    assert cover(own, ("1", 102.0, 5.0)) == {"1": 3.0}
+    assert cover(own[:2], ("1", 102.0, 5.0)) == cover([], ("1", 102.0, 5.0)) == {"1": 5.0}

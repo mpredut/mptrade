@@ -8814,3 +8814,51 @@ def test_p1_followup_post_cancel_budget_credit_mandatory_crypto_buy_plan_and_ven
     assert scan_errs and "open_orders timeout" in scan_errs[0]
     assert [r["id"] for r in order_retry.load_all()] == ["bn_retry_target"]
 
+
+def test_a_new_ai_sell_leaves_the_lots_its_own_resting_sells_close(temp_workspace):
+    """TAOUSDC, 31 Dec 2026: with 7.0628 resting at 160.7 a second AI limit of 6.2034 at 161.2 passed the gate alone,
+    over the same 11.4963 in profit. Placed again after each cut of ``resting_sells.py`` it would never settle."""
+    ws, _ = temp_workspace
+    gw = AutonomousIntentGateway(workspace_dir=ws, cache_dir="cachedb", mode="enforce")
+    gw.guard_override_min_confidence = 0.92
+    inst = _make_mock_inst("TAOUSDC", base="TAO", price=158.5, free_balance=30.0,
+                           place_return={"orderId": "S2", "status": "NEW"})
+    inst.probe_entry_gates.return_value = None
+    inst.entry_gate_pass_price.return_value = None
+    # The gate: 11.4963 in profit at the price asked, and no cap on an order that fits.
+    inst.profit_qty_cap.side_effect = lambda side, price, qty: 11.4963 if qty > 11.4963 else None
+    inst.open_lots.return_value = [[11.4963, 157.6, "tradeall", {}], [2.139, 161.5, "assetguardian", {}]]
+    row = lambda oid, cid, px, qty, side="SELL": {
+        "orderId": oid, "clientOrderId": cid, "side": side, "price": px, "origQty": qty, "executedQty": 0.0}
+    resting = row("745994816", "AI_intent_1_sell_taousdc", 160.7, 7.0628)
+    others = [
+        row("1", "AI_intent_2_sell_taousdc", 169.8, 4.3), row("2", "TA_OR_0001", 160.0, 3.0),
+        row("3", "AI_intent_3_buy_taousdc", 150.0, 9.0, "BUY"),
+    ]
+
+    def _sell(qty, open_orders, **extra):
+        inst.place.reset_mock()
+        inst.open_orders.side_effect = open_orders if isinstance(open_orders, Exception) else None
+        inst.open_orders.return_value = open_orders
+        with patch.object(gw, "_dispatch_notify", return_value=True), \
+             patch.object(gw, "_cancel_prior_orders_or_abort", return_value=(True, [])):
+            rec = gw.submit(
+                {"decision": "SELL", "symbol": "TAOUSDC", "venue": "binance", "order_type": "LIMIT", "limit_price": 161.2,
+                 "confidence": 0.9, "suggested_notional_usd": qty * 161.2, **extra},
+                source="auto_cryptotrade_executor", max_mode="enforce", instruments_map={"TAOUSDC": inst},
+            )
+        return rec, (inst.place.call_args.kwargs["qty"] if inst.place.called else None)
+
+    # Only the AI's own sell that fills first counts, not its dearer one, not a bot's, not a bid.
+    rec, placed = _sell(6.2034, [resting, *others])
+    assert placed == pytest.approx(4.4335) and rec["lot_scope_clamped"].startswith("ai_sell_lot_scope_clamped(TAOUSDC@binance")
+    assert _sell(6.2034, others)[1] == pytest.approx(6.2034)
+    # An order this intent replaces frees its lots.
+    assert _sell(6.2034, [resting], replace_open_orders=True)[1] == pytest.approx(6.2034)
+    assert _sell(6.2034, [resting], cancel_order_ids=["745994816"])[1] == pytest.approx(6.2034)
+    # Nothing left, or nobody can tell: refused, and told why.
+    rec, placed = _sell(6.2034, [{**resting, "origQty": 11.49}])
+    assert placed is None and rec["status"] == "REJECTED_AI_CIRCUIT_BREAKER"
+    assert rec["circuit_breaker_reason"].endswith("your resting SELLs at or under this price (11.49) already close the lots in profit)")
+    rec, placed = _sell(6.2034, RuntimeError("Binance -2015"))
+    assert placed is None and rec["circuit_breaker_reason"].startswith("ai_sell_lot_scope(TAOUSDC@binance: $0 sellable")

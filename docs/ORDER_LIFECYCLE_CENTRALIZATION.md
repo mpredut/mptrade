@@ -34,7 +34,8 @@ There are two ways of using the same domain:
 `TrackedOrderLifecycle` is not, and does not start, a separate process. It is a state
 machine called once per tick by AssetGuardian, spot-DCA and trailing. The fleet's
 continuous process is `order_executor_worker.py`: its outbox pass consumes only the global outbox and
-its open-order pass (`monitororder.py`) expires orders at their TTL and chases the near-market ones.
+its open-order pass (`monitororder.py`) expires orders at their TTL, chases the near-market ones and cuts the
+AI's resting SELLs to the lots left for them (`resting_sells.py`).
 The worker is a separate OS process, not a thread started by `Instrument.place`.
 Placement does no polling and does not wait for the terminal status: it finishes after
 persistence, the guards and a single submit call to the provider.

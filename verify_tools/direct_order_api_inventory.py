@@ -23,7 +23,7 @@ from verify_tools.ownership_inventory import create_root_cli_parser
 SENSITIVE_METHODS = {
     "create_order", "order_limit_buy", "order_limit_sell",
     "order_market_buy", "order_market_sell", "add_order", "spot_order",
-    "place_limit_order", "place_market_order", "cancel_order",
+    "place_limit_order", "place_market_order", "cancel_order", "reduce_order",
 }
 EXCLUDED_PARTS = {"archive", "offline", "tests", "verify_tools", ".venv", "myenv"}
 
@@ -47,13 +47,14 @@ APPROVED_BOUNDARIES = {
     "instrument.py": {"cancel_order"},
     "monitororder.py": {"cancel_order"},
     "orchestratorOS/lib/technical_repair_ssot.py": {"cancel_order"},
-    "providers/binance_provider.py": {"cancel_order"},
+    "providers/binance_provider.py": {"cancel_order", "reduce_order"},
     "providers/hyperliquid_provider.py": {"spot_order"},
     "providers/kraken_provider.py": {"add_order", "cancel_order"},
-    "providers/market_api.py": {"cancel_order"},
+    "providers/market_api.py": {"cancel_order", "reduce_order"},
     "providers/t212_provider.py": {
         "place_limit_order", "place_market_order", "cancel_order",
     },
+    "resting_sells.py": {"reduce_order"},
 }
 
 

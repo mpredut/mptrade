@@ -24,6 +24,7 @@ from providers.order_ohlc_utils import (
     filter_and_normalize_open_orders,
     iter_expired_open_order_ids,
 )
+from providers.quantity import format_fixed_decimal
 from providers.ssot_bridge import ProviderSsotBridgeMixin, should_raise_live_price_errors
 
 load_dotenv()
@@ -218,6 +219,15 @@ def cancel_order(symbol, order_id):
         _LAST_CANCEL_ERROR.error = e
         print(f"Error canceling order {order_id}: {e}")
         return False
+
+
+def reduce_order(symbol, order_id, qty, client_order_id):
+    """Reduce the total quantity of a resting order to ``qty`` (Order Amend Keep Priority): it keeps its id, its client
+    id and its place in the queue. The venue's refusal propagates; the order is then unchanged."""
+    return client._put("order/amend/keepPriority", True, data={
+        "symbol": symbol, "orderId": order_id, "newClientOrderId": client_order_id, "newQty": format_fixed_decimal(qty),
+    })
+
 
 def cancel_open_orders(order_type, symbol, allowed_owners=None):
     order_type = _validate_side(order_type, symbol)

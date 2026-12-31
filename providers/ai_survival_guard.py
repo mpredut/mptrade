@@ -999,12 +999,15 @@ def evaluate_ai_sell_lot_scope(
     in_profit_qty: float,
     stop_loss_qty: float,
     gate_pass_px: Optional[float] = None,
+    resting_qty: float = 0.0,
 ) -> tuple[bool, float, str, dict[str, Any]]:
     """Pure: cut a by=AI SELL to the lots it may close. Returns ``(allowed, effective_usd, reason, metrics)``.
 
-    ``in_profit_qty`` is what the profit gate lets the order close (the lots it is in profit against) and
-    ``stop_loss_qty`` what ``evaluate_ai_stop_loss_scope`` adds. Less than ``min_notional_usd`` in total refuses
-    the order and names the price at which a profit sale passes (``gate_pass_px``); a larger order is clamped.
+    ``in_profit_qty`` is what the profit gate lets the order close (the lots it is in profit against, less what the
+    AI's own SELLs resting before it close: ``resting_qty``) and ``stop_loss_qty`` what
+    ``evaluate_ai_stop_loss_scope`` adds. Less than ``min_notional_usd`` in total refuses the order and names what
+    stands in its way: the resting SELLs, or the price at which a profit sale passes (``gate_pass_px``); a larger
+    order is clamped.
     """
     usd = safe_nonneg_float(effective_usd, default=0.0) or 0.0
     scope_usd = (max(0.0, in_profit_qty) + max(0.0, stop_loss_qty)) * price
@@ -1012,6 +1015,8 @@ def evaluate_ai_sell_lot_scope(
     if scope_usd < max(safe_nonneg_float(min_notional_usd, default=0.0) or 0.0, 1e-9):
         pass_px = safe_pos_float(gate_pass_px, default=None)
         hint = f"; a profit sale passes at {_passing_line(pass_px, 'SELL')}" if pass_px is not None else ""
+        if resting_qty > 0.0:
+            hint = f"; your resting SELLs at or under this price ({resting_qty:.6g}) already close the lots in profit"
         return (
             False,
             usd,

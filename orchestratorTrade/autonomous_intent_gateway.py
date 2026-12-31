@@ -885,9 +885,11 @@ class AutonomousIntentGateway:
         gate_reason: Optional[str],
         all_intents: List[Dict[str, Any]],
         now_ts: float,
+        intent: Dict[str, Any],
     ) -> Tuple[bool, float, str, Dict[str, Any], Optional[str]]:
         """Cut a by=AI SELL to the lots it may close: those it is in profit against (the profit gate's quantity
-        cap) plus the lots it bought itself whose stop is confirmed (``evaluate_ai_stop_loss_scope``).
+        cap) and its own resting SELLs leave (``_resting_ai_sell_qty``) plus the lots it bought itself whose stop is
+        confirmed (``evaluate_ai_stop_loss_scope``).
 
         Returns the verdict of ``evaluate_ai_sell_lot_scope`` and the gate reason the lanes then see:
         ``profit_guard`` (the stop-loss lane) when the order reaches into the loss lots, else None. Lots that
@@ -897,14 +899,19 @@ class AutonomousIntentGateway:
         qty = _notional_qty(effective_usd, price)
         if qty is None:
             return True, effective_usd, "", {}, gate_reason
-        in_profit_qty = 0.0
+        in_profit_qty = ahead_qty = 0.0
         if gate_reason is None:
-            cap = inst.profit_qty_cap("SELL", price, qty)
+            try:
+                ahead_qty = self._resting_ai_sell_qty(inst, symbol, venue, price, intent, all_intents)
+                cap = inst.profit_qty_cap("SELL", price, qty + ahead_qty)
+            except Exception as orders_err:
+                logger.warning("[LLM TRADER] Open orders unreadable on SELL %s: %s", inst.symbol, orders_err)
+                cap = 0.0
             if not isinstance(cap, float):  # The gate lets all of it through.
                 if resolve_symbol_identity(symbol, venue=venue).is_tokenized_equity:
                     return self._cut_to_known_cost(inst, symbol, venue, price, effective_usd)
                 return True, effective_usd, "", {}, None
-            in_profit_qty = cap
+            in_profit_qty = max(cap - ahead_qty, 0.0)
         try:
             lots = inst.open_lots("SELL")
         except Exception as lots_err:
@@ -941,8 +948,28 @@ class AutonomousIntentGateway:
             gate_pass_px=self._probe_ai_gate_pass_price(
                 inst, "SELL", price, spot_px, gate_reason or "profit_guard", effective_usd
             ),
+            resting_qty=ahead_qty,
         )
         return ok, usd, reason, {**scope_metrics, **metrics}, ("profit_guard" if usd > in_profit_qty * price else None)
+
+    @staticmethod
+    def _resting_ai_sell_qty(
+        inst: Any, symbol: str, venue: str, price: float, intent: Dict[str, Any], all_intents: List[Dict[str, Any]],
+    ) -> float:
+        """The quantity of the AI's own SELLs that rest at or under ``price`` and that ``intent`` does not replace. They
+        fill first, so the lots they close are not this order's to close too: without this the AI would place again
+        in every cycle what ``resting_sells.py`` has just cut."""
+        if _parse_bool_flag(intent.get("replace_open_orders"), False):
+            return 0.0
+        named = normalize_cancel_target_ids(extract_intent_cancel_order_ids(intent))
+        ai_ids = collect_known_ai_order_ids(all_intents, venue=venue, symbol=symbol)
+        return sum(
+            extract_remaining_qty(o) for o in inst.open_orders()
+            if normalize_side(extract_order_side(o)) == "SELL"
+            and extract_order_price(o) <= price
+            and extract_order_id(o, default="").lower() not in named
+            and resolve_order_actor(o, known_ai_order_ids=ai_ids, venue=venue, symbol=symbol) == "AI"
+        )
 
     def _cut_to_known_cost(
         self, inst: Any, symbol: str, venue: str, price: float, effective_usd: float
@@ -2026,7 +2053,7 @@ class AutonomousIntentGateway:
             # operator/bot/xStock lots are held. A failed read never lets an unjudged loss sale through.
             if lots_on and gate_reason in (None, "profit_guard", "profit_below_margin", "gate_unavailable"):
                 scope_ok, scope_usd, scope_reason, scope_metrics, gate_reason = self._resolve_ai_sell_lot_scope(
-                    inst, symbol, venue, price, live_spot_px, effective_usd, gate_reason, all_intents, now_ts
+                    inst, symbol, venue, price, live_spot_px, effective_usd, gate_reason, all_intents, now_ts, intent
                 )
                 if not scope_ok:
                     return _block(scope_reason, scope_metrics)

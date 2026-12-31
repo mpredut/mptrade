@@ -650,6 +650,19 @@ class MarketApi:
         )
         return cancel_res if isinstance(cancel_res, dict) else None
 
+    def reduce_order(
+        self, symbol: str, order_id: str, qty: float, *, client_order_id: str, reason: str, provider_name=None
+    ) -> None:
+        """Reduce the total quantity of one resting order to ``qty`` in place and journal it; raises ``ProviderError``
+        where the venue cannot or refuses, and the order is then unchanged."""
+        provider = self._provider_explicit_or_routed(symbol, provider_name)
+        oid_str = self._clean_order_id_arg(order_id, provider.name)
+        provider.reduce_order(symbol, oid_str, qty, client_order_id=client_order_id)
+        get_default_ledger_writer().record_event(
+            OrderEventType.SCALED, venue=provider.name, symbol=symbol, vid=oid_str, qty=qty, scale_reason=reason,
+            src="market_api",
+        )
+
     def _validate_open_order_side_and_symbol(
         self, order_type: str, symbol: str, *, provider_name=None
     ) -> str:

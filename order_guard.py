@@ -818,20 +818,37 @@ def unsold_lot_qty(provider, symbol: str, client_order_id: str) -> Optional[floa
     return sum(own) if own else None
 
 
-def loss_exit_qty(provider, symbol: str, price: float, margin_pct: float, seller: Optional[str]) -> float:
-    """The quantity a sale of ``seller`` that skips the profit gate may close at ``price``: the lots it bought itself
-    and the lots in profit by ``margin_pct``. Nobody but its buyer sells a lot at a loss (owner's rule, 10 Dec 2026).
-    Without another buyer's lot at a loss there is nothing to keep, so no limit: as for the gate, what no lot covers
-    has no reference. Where a venue hides the client order id of its fills, the Order Ledger names the buyer."""
-    lots = lot_book(provider, symbol, "SELL", seller=seller)
-    hidden = any(lot[2].startswith("alt:") for lot in lots)
-    origins = OrderLedgerReader().load_recent_order_origins() if hidden else {}
+def closable_qty(lots, price: float, margin_pct: float, seller: Optional[str], origins=None) -> float:
+    """The quantity of ``lots`` a sale of ``seller`` may close at ``price``: the lots it bought itself and the lots in
+    profit by ``margin_pct``. Nobody but its buyer sells a lot at a loss (owner's rule, 10 Dec 2026). Without another
+    buyer's lot under the margin there is nothing to keep, so no limit: as for the gate, what no lot covers has no
+    reference. ``origins`` (order id -> (owner, ...)) names the buyer where the venue hides the client order id."""
     own = [
         lot[0] for lot in lots
         if profit_diff_pct("SELL", price, lot[1]) >= margin_pct
-        or (seller is not None and seller in (lot[2], origins.get(extract_order_id(lot[3]), (None, None))[0]))
+        or (seller is not None and seller in (lot[2], (origins or {}).get(extract_order_id(lot[3]), (None, None))[0]))
     ]
     return sum(own) if len(own) < len(lots) else math.inf
+
+
+def loss_exit_qty(provider, symbol: str, price: float, margin_pct: float, seller: Optional[str]) -> float:
+    """``closable_qty`` of the open lots for a sale of ``seller`` that skips the profit gate. Where a venue hides the
+    client order id of its fills, the Order Ledger names the buyer."""
+    lots = lot_book(provider, symbol, "SELL", seller=seller)
+    hidden = any(lot[2].startswith("alt:") for lot in lots)
+    origins = OrderLedgerReader().load_recent_order_origins() if hidden else None
+    return closable_qty(lots, price, margin_pct, seller, origins)
+
+
+def resting_sell_cover(lots, sells, margin_pct: float, seller: Optional[str]) -> dict:
+    """``{order id: quantity}``: how much of each resting SELL of ``seller`` (``(order id, price, quantity)``) the open
+    ``lots`` still cover (``closable_qty``). The lowest price fills first, and what one order closes is gone for the
+    next."""
+    covered, taken = {}, 0.0
+    for order_id, price, qty in sorted(sells, key=lambda sell: sell[1]):
+        covered[order_id] = min(qty, max(closable_qty(lots, price, margin_pct, seller) - taken, 0.0))
+        taken += covered[order_id]
+    return covered
 
 
 def lot_reference(lots, order_type: str, price: float, margin_pct: float, order_qty=None):
