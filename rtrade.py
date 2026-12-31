@@ -43,6 +43,7 @@ from instrument_registry import single_symbol_for
 from market_regime import MarketRegimeDecision
 from order_executor import build_producer_intent_and_kwargs, build_producer_place_kwargs
 from order_executor.policy import is_defer_wait_reason, is_terminal_filter_refusal
+from order_guard import LOT_DUST_RATIO
 from order_lifecycle import (
     StrategyExecutorLifecycleApi,
     TrackedOrderLifecycle,
@@ -1163,7 +1164,9 @@ class TradingBot:
     def _follow_exit(self, side: str, mark_filled):
         """Follow the exit of a filled entry until the lot is closed; return the exit price, None if it could not be.
 
-        The exit rests at its profit target and is put back when something cancels it or a guard refuses it.
+        The exit rests at its profit target and is put back when something cancels it, a guard refuses it or a
+        guard placed only part of it. A bot that preempts the exit restores it under a new order ID, so an open
+        exit of this bot is followed before a new one is placed: two of them would sell the lot twice.
         Once RTRADE_FOLLOWUP_HOURS have passed since the entry fill, what is left is closed at market past
         every guard, at a loss if that is where the price is. Until then the lot stays this bot's only one.
         """
@@ -1171,22 +1174,34 @@ class TradingBot:
             pending = dict(self._exit or {})
         order_id, price = pending.get("order_id"), pending.get("price")
         qty = safe_pos_float(pending.get("qty"), default=0.0) or 0.0
+        dust = qty * LOT_DUST_RATIO
         entry_ts = safe_pos_float(pending.get("entry_ts"), default=None) or time.time()
-        failures = 0
+        failures, retry_at = 0, 0.0
         while True:
             _touch_rtrade_heartbeat()
-            overdue = time.time() - entry_ts >= RTRADE_FOLLOWUP_HOURS * 3600.0
+            now = time.time()
+            overdue = now - entry_ts >= RTRADE_FOLLOWUP_HOURS * 3600.0
+            if not order_id:
+                for order_id, order in api.get_open_orders(side, self.symbol, allowed_owners={"rtrade"}).items():
+                    price = extract_order_price(order, default=price)
+                    print(f"[{self.symbol}] following the resting {side} exit {order_id} at {format_price_log(price)}")
+                    break
             if order_id:
                 status = _cancel_order_confirmed(self.symbol, order_id) if overdue else _order_status(self.symbol, order_id)
                 if status is None or not status.terminal:
                     time.sleep(WAIT_FOR_ORDER)
                     continue
                 qty = max(0.0, qty - status.filled_qty)
-                if status.fully_filled or qty <= 1e-12:
+                if qty <= dust:
                     print(f"[{self.symbol}] {side} exit filled at {format_price_log(price)}")
                     result = mark_filled(price)
                     break
                 order_id = None
+                if not overdue:
+                    retry_at = now + WAIT_FOR_ORDER  # Whoever cancelled it may be about to put it back.
+            if now < retry_at:
+                time.sleep(WAIT_FOR_ORDER)
+                continue
             if overdue:
                 price = safe_pos_float(api.get_current_price(self.symbol), default=None) or price
                 print(f"[{self.symbol}] {side} exit not filled in {RTRADE_FOLLOWUP_HOURS}h: closing {qty} at market")
@@ -1202,7 +1217,9 @@ class TradingBot:
                 print(f"[{self.symbol}] {side} market exit refused {failures} times; leaving the lot to the fleet.")
                 result = None
                 break
-            time.sleep(WAIT_FOR_ORDER if order is not None else RTRADE_PLACE_FAILURE_BACKOFF_SEC)
+            if order is None:  # Waited out in short steps: one long sleep read as a hang and the lot lost its exit.
+                retry_at = now + RTRADE_PLACE_FAILURE_BACKOFF_SEC
+            time.sleep(WAIT_FOR_ORDER)
         with self.lock:
             self._exit = None
         return result

@@ -16,7 +16,9 @@ coordinator described further down stays in the code behind its flag. Since 9 De
    The other side places nothing.
 2. Exit. When the entry fills, its exit is placed `RTRADE_FOLLOWUP_OFFSET_PCT` (0.5%) away from the
    fill, in profit, past the profit guard. The opposite worker follows that order: it puts it back when
-   something cancels it or a guard refuses it, and rtrade opens no other lot meanwhile.
+   something cancels it, a guard refuses it or a guard placed only part of it, and rtrade opens no other
+   lot meanwhile. A bot that preempts the exit restores it under a new order id; the worker follows that
+   order instead of placing a second one (since 31 December 2026).
 3. Time limit. `RTRADE_FOLLOWUP_HOURS` (12) after the entry fill, what is left is closed at market
    past every guard, at a loss if that is where the price is. The next round starts from the new state.
 

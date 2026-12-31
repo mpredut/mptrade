@@ -6,6 +6,7 @@ from itertools import chain, repeat
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
@@ -1480,10 +1481,12 @@ class RTradeThreadingTest(TempDirTestCase):
 
         def fake_sleep(sec):
             sleeps.append(sec)
+            now[0] += sec
             if len(sleeps) == 2:  # The second wait runs past the time limit.
                 now[0] = 1_000.0 + 12 * 3600.0
 
         with patch.object(rtrade, "RTRADE_FOLLOWUP_HOURS", 12), \
+             patch.object(rtrade.api, "get_open_orders", return_value={}), \
              patch.object(rtrade.time, "time", side_effect=lambda: now[0]), \
              patch.object(rtrade.time, "sleep", side_effect=fake_sleep), \
              patch.object(rtrade.api, "get_current_price", return_value=97.0), \
@@ -1510,10 +1513,11 @@ class RTradeThreadingTest(TempDirTestCase):
 
         def fake_sleep(sec):
             sleeps.append(sec)
-            now[0] = 1_000.0 + 12 * 3600.0
+            now[0] = max(now[0] + sec, 1_000.0 + 12 * 3600.0)
 
         with patch.object(rtrade, "RTRADE_FOLLOWUP_HOURS", 12), \
              patch.object(rtrade, "RTRADE_MAX_FAILURES", 2), \
+             patch.object(rtrade.api, "get_open_orders", return_value={}), \
              patch.object(rtrade.time, "time", side_effect=lambda: now[0]), \
              patch.object(rtrade.time, "sleep", side_effect=fake_sleep), \
              patch.object(rtrade.api, "get_current_price", return_value=97.0), \
@@ -1524,9 +1528,70 @@ class RTradeThreadingTest(TempDirTestCase):
         self.assertEqual([call.kwargs["force"] for call in place.call_args_list], [False, True, True, True])
         self.assertEqual(set(place.call_args_list[0].kwargs["bypass_guards"]), {"G_PROF", "GLLM1", "G_QLIMIT1"})
         self.assertEqual(set(place.call_args_list[1].kwargs["bypass_guards"]), {"all"})
-        self.assertEqual(sleeps, [rtrade.RTRADE_PLACE_FAILURE_BACKOFF_SEC] * 3)
+        self.assertGreaterEqual(sum(sleeps), 2 * rtrade.RTRADE_PLACE_FAILURE_BACKOFF_SEC)
+        self.assertEqual(set(sleeps), {rtrade.WAIT_FOR_ORDER})
         self.assertFalse(bot.is_sell_filled)
         self.assertIsNone(bot._exit)
+
+    def _follow_exit_on_a_clock(self, bot, *, open_orders, statuses, places):
+        """Run ``_follow_exit`` on a clock the sleeps move; return ``(result, placed, longest heartbeat gap)``."""
+        now, beats, placed = [1_100.0], [1_100.0], []
+
+        def fake_place(_symbol, side, price, qty, **_kwargs):
+            placed.append((side, price, qty, now[0]))
+            now[0] += 5.0  # The guards and the venue take seconds, on top of the wait that follows.
+            return places.pop(0)
+
+        with patch.object(rtrade, "RTRADE_FOLLOWUP_HOURS", 12), \
+             patch.object(rtrade.time, "time", side_effect=lambda: now[0]), \
+             patch.object(rtrade.time, "sleep", side_effect=lambda sec: now.__setitem__(0, now[0] + sec)), \
+             patch.object(rtrade, "_touch_rtrade_heartbeat", side_effect=lambda: beats.append(now[0])), \
+             patch.object(rtrade.api, "get_open_orders",
+                          side_effect=lambda side, sym, allowed_owners=None: open_orders(now[0])), \
+             patch.object(rtrade.mkt, "place", side_effect=fake_place), \
+             patch.object(rtrade.mkt, "order_status", side_effect=lambda _sym, oid: statuses[oid].pop(0)):
+            result = bot._follow_exit("SELL", bot.mark_sell_filled)
+        return result, placed, max(b - a for a, b in zip(beats, beats[1:] + [now[0]]))
+
+    def test_follow_exit_keeps_the_heartbeat_alive_while_it_waits_out_a_refusal(self):
+        # 30 Dec 2026: seven restarts in a day, each 180 s after a deferred exit, and the lot lost its exit.
+        bot = _bot()
+        bot._exit = {"order_id": None, "qty": 10.0, "price": 100.5, "entry_ts": 1_000.0}
+        result, placed, longest_gap = self._follow_exit_on_a_clock(
+            bot, open_orders=lambda _now: {}, places=[None, {"orderId": 8}],
+            statuses={"8": [OrderStatus("closed", 10.0, 1005.0, 0.0)]},
+        )
+        stale_after = next(
+            float(line.split("|")[5]) for line in Path(rtrade.__file__).with_name("procs.conf").read_text().splitlines()
+            if line.startswith("rtrade.py|")
+        )
+        self.assertLess(longest_gap, stale_after / 2)
+        self.assertGreaterEqual(placed[1][3] - placed[0][3], rtrade.RTRADE_PLACE_FAILURE_BACKOFF_SEC)
+        self.assertEqual(result, 100.5)
+
+    def test_follow_exit_follows_an_exit_another_bot_put_back_under_a_new_id(self):
+        # tradeall preempts the exit and restores it ~20 s later: a second exit would sell the lot twice.
+        bot = _bot()
+        bot._exit = {"order_id": 7, "qty": 10.0, "price": 100.5, "entry_ts": 1_000.0}
+        result, placed, _gap = self._follow_exit_on_a_clock(
+            bot, open_orders=lambda now: {9: {"price": 100.5}} if now >= 1_120.0 else {}, places=[],
+            statuses={"7": [OrderStatus("canceled", 0.0, 0.0, 0.0)],
+                      "9": [OrderStatus("open", 0.0, 0.0, 0.0), OrderStatus("closed", 10.0, 1005.0, 0.0)]},
+        )
+        self.assertEqual(placed, [])
+        self.assertEqual(result, 100.5)
+        self.assertTrue(bot.is_sell_filled)
+
+    def test_follow_exit_sells_the_rest_of_a_lot_a_guard_scaled_down(self):
+        # 30 Dec 2026 14:26: a guard halved the exit, its fill read as the whole lot and 1.51 TAO stayed behind.
+        bot = _bot()
+        bot._exit = {"order_id": 7, "qty": 10.0, "price": 100.5, "entry_ts": 1_000.0}
+        result, placed, _gap = self._follow_exit_on_a_clock(
+            bot, open_orders=lambda _now: {}, places=[{"orderId": 8}],
+            statuses={"7": [OrderStatus("closed", 5.0, 502.5, 0.0)], "8": [OrderStatus("closed", 4.99, 501.5, 0.0)]},
+        )
+        self.assertEqual([p[:3] for p in placed], [("SELL", 100.5, 5.0)])
+        self.assertEqual(result, 100.5)
 
     def test_run_keeps_a_pending_exit_through_a_strong_trend_and_an_error(self):
         bot = _bot()
