@@ -1417,6 +1417,9 @@ class RTradeThreadingTest(TempDirTestCase):
         # A resting exit is adopted with the time of the fill, not of its last placement.
         resting = {9: {"price": 153.1, "origQty": 1.5, "timestamp": now - 60.0, "clientOrderId": "RT_sell"}}
         self.assertEqual(restart(resting)._exit, {"order_id": 9, "qty": 1.5, "price": 153.1, "entry_ts": now - 3 * 3600.0})
+        # A guard had placed only part of the lot (30 Dec 2026: 1.5111 of 3.0238): the whole lot is followed.
+        resting[9]["origQty"] = 0.75
+        self.assertEqual(restart(resting)._exit["qty"], 1.5)
         # Once it is sold there is nothing to follow.
         rows.append(fill(1.0, "SELL", 153.1, "RT_0003"))
         self.assertIsNone(restart({})._exit)
@@ -1595,7 +1598,7 @@ class RTradeThreadingTest(TempDirTestCase):
              patch.object(rtrade.time, "sleep", side_effect=lambda sec: now.__setitem__(0, now[0] + sec)), \
              patch.object(rtrade, "_touch_rtrade_heartbeat", side_effect=lambda: beats.append(now[0])), \
              patch.object(rtrade.api, "get_open_orders",
-                          side_effect=lambda side, sym, allowed_owners=None: open_orders(now[0])), \
+                          side_effect=lambda side, sym, strict=False, allowed_owners=None: open_orders(now[0])), \
              patch.object(rtrade.mkt, "place", side_effect=fake_place), \
              patch.object(rtrade.mkt, "order_status", side_effect=lambda _sym, oid: statuses[oid].pop(0)):
             result = bot._follow_exit("SELL", bot.mark_sell_filled)
@@ -1629,6 +1632,18 @@ class RTradeThreadingTest(TempDirTestCase):
         self.assertEqual(placed, [])
         self.assertEqual(result, 100.5)
         self.assertTrue(bot.is_sell_filled)
+
+    def test_follow_exit_places_nothing_while_the_open_orders_cannot_be_read(self):
+        # A failed read is not "no exit is resting": a second exit would sell another buyer's lot.
+        bot = _bot()
+        bot._exit = pending = {"order_id": None, "qty": 10.0, "price": 100.5, "entry_ts": 1_000.0}
+        with patch.object(rtrade.mkt, "open_orders", side_effect=RuntimeError("-2015")), \
+             patch.object(rtrade.time, "time", return_value=1_100.0), \
+             patch.object(rtrade.time, "sleep"), \
+             patch.object(rtrade.mkt, "place", side_effect=AssertionError("a second exit")), \
+             self.assertRaisesRegex(RuntimeError, "-2015"):
+            bot._follow_exit("SELL", bot.mark_sell_filled)
+        self.assertEqual(bot._exit, pending)  # The main loop follows it again.
 
     def test_follow_exit_sells_the_rest_of_a_lot_a_guard_scaled_down(self):
         # 30 Dec 2026 14:26: a guard halved the exit, its fill read as the whole lot and 1.51 TAO stayed behind.

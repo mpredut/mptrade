@@ -1186,7 +1186,9 @@ class TradingBot:
             overdue = now - entry_ts >= RTRADE_FOLLOWUP_HOURS * 3600.0
             missed = now - entry_ts >= ISOLATED_LOT_HOLD_SEC["rtrade"]
             if not order_id:
-                for order_id, order in api.get_open_orders(side, self.symbol, allowed_owners={"rtrade"}).items():
+                # strict: a failed read raises, and the next round asks again. It is not "no exit is resting".
+                resting = api.get_open_orders(side, self.symbol, strict=True, allowed_owners={"rtrade"})
+                for order_id, order in resting.items():
                     price = extract_order_price(order, default=price)
                     print(f"[{self.symbol}] following the resting {side} exit {order_id} at {format_price_log(price)}")
                     break
@@ -1857,6 +1859,8 @@ class TradingBot:
                 qty = safe_pos_float(order.get("origQty"), default=None) if isinstance(order, dict) else None
                 if len(orders) == 1 and ("BUY" if is_buy_entry else "SELL") in RTRADE_PAIR_DIRECTIONS and px and qty:
                     entry_ts = lot[2] if is_buy_entry and lot else order.get("timestamp")
+                    if is_buy_entry and lot:
+                        qty = max(qty, lot[0])  # A guard may have placed only part of the lot: the rest is owed an exit.
                     with self.lock:
                         self._exit = {"order_id": order_id, "qty": qty, "price": px, "entry_ts": entry_ts}
                     offset = RTRADE_FOLLOWUP_OFFSET_PCT if is_buy_entry else -RTRADE_FOLLOWUP_OFFSET_PCT
