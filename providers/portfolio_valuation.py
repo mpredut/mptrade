@@ -352,8 +352,8 @@ def compose_unified_portfolio_state(
             c_entry: dict[str, Any] = {"venue": v_n, "asset": a_k, "free": round(obs.free, 2)}
             if obs.ts is not None:
                 c_entry["ts"] = round(obs.ts, 3)
-            if obs.reflected_locked is not None and obs.reflected_locked > 1e-6:
-                c_entry["locked_quote_usd"] = round(obs.reflected_locked, 2)
+            if obs.reflected_locked is not None:
+                c_entry["locked_quote_usd"] = round(obs.reflected_locked, 2) if obs.reflected_locked > 1e-6 else 0.0
             out[f"cash:{v_n}:{a_k}"] = c_entry
     for (v_n, q_u), bd in cache_bds.items():
         out[f"breakdown:{v_n}:{q_u}"] = dict(bd)
@@ -390,6 +390,14 @@ def compose_unified_portfolio_state(
                     entry["free_quote"] = round(q_obs.free, 2)
                     if q_obs.ts is not None:
                         entry["quote_bal_ts"] = round(q_obs.ts, 3)
+                    if q_obs.reflected_locked is not None:
+                        if q_obs.reflected_locked <= 1e-6:
+                            entry.pop("locked_quote_usd", None)
+                        elif (
+                            (prev_lq := safe_nonneg_float(entry.get("locked_quote_usd"), default=None)) is not None
+                            and prev_lq > q_obs.reflected_locked + 1e-6
+                        ):
+                            entry["locked_quote_usd"] = round(q_obs.reflected_locked, 2)
     return out
 
 
