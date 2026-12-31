@@ -374,22 +374,24 @@ class TestMonitororderNotifications(unittest.TestCase):
         sell_orders = {
             9005: {
                 "price": 100.60,
-                "quantity": 1.0,
+                "quantity": 3.0,
                 "remainingQty": 1.0,
                 "clientOrderId": "TA_OR_clamp_spot_0",
             }
         }
+        judged = []
         with _replacement_env(
             sell_orders, 100.00, order_id=9006, complete_claim=True, silence_notify=True
         ) as (_, placed), patch.object(
             monitororder,
             "_reprice_clears_profit_reference",
-            side_effect=lambda _s, _side, px, _p, _o: px >= 100.00,
+            side_effect=lambda _s, _side, px, _p, _o, qty: judged.append(qty) or px >= 100.00,
         ):
             monitororder.monitor_open_orders_by_type("TAOUSDC", "SELL")
 
         self.assertEqual(len(placed), 1)
         self.assertAlmostEqual(placed[0][2], 100.00, places=6)
+        self.assertEqual(judged, [1.0, 1.0])  # What is left of the order is what moves.
         self.assertFalse(placed[0][4]["post_only"])
 
     def test_dynamic_reprice_bounds_scale_with_venue_tick_size(self):

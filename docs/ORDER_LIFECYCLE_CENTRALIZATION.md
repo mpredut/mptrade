@@ -85,7 +85,7 @@ Every tradeall impulse signal of a symbol and side is one stream, whatever its k
 - a new signal still tries at once through `Instrument.place`; when it is refused, its
   entry continues the one it supersedes: price and reason are the new ones, the TTL clock
   (`ttl_started_ts`) stays the first signal's, so the entry expires as the first signal
-  would have and the BREAKEVEN/SALVAGE stages are not pushed back. A deferral does not
+  would have and the BREAKEVEN/SALVAGE stages of a BUY are not pushed back. A deferral does not
   pause or restart that clock either (for the other kinds it does);
 - the entry counts the signals that wanted it, `signals = {name: {"n", "last"}}`; every
   attempt is also in `logger/order_outcomes_<date>.log`;

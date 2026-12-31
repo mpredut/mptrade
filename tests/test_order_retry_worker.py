@@ -1252,8 +1252,9 @@ class ProcessOnceTest(TempDirTestCase):
     def test_age_staged_retry_progression(self):
         # Total TTL is 302,400s (3.5 days / 84h).
         # Stage 1: progress < 0.50 (e.g. at 20h) -> standard profit margin, no math_reference bypass.
-        # Stage 2: 0.50 <= progress < 0.75 (e.g. at 50h) -> profit_margin=0.15, wait_for_trend=True.
-        # Stage 3: progress >= 0.75 (e.g. at 70h) -> SELL gets math_reference bypass, allow_math_reference_sell=True, wait_for_trend=True.
+        # Stage 2: 0.50 <= progress < 0.75 (e.g. at 50h) -> a BUY gets profit_margin=0.15, wait_for_trend=True.
+        # Stage 3: progress >= 0.75 (e.g. at 70h) -> the same for a BUY.
+        # A SELL has no stages: it clears the full margin until it expires (owner's rule, 31 Dec 2026).
         prev_ttl = oq.RETRY_TTL_SEC
         oq.RETRY_TTL_SEC = 302400.0
         try:
@@ -1275,7 +1276,7 @@ class ProcessOnceTest(TempDirTestCase):
 
             # 2. Breakeven (Stage 2): 50 hours in (progress ~ 0.595, in [0.50, 0.75))
             oq.rewrite([])
-            oq.enqueue("TAOUSDC", "SELL", 1.0, {"bypass_guards": ["GO1"]}, requested_price=500.0, now=t0)
+            oq.enqueue("TAOUSDC", "BUY", 1.0, {"bypass_guards": ["GO1"]}, requested_price=500.0, now=t0)
             mkt2 = FakeMkt(price=500.0, succeed=True)
             t_stage2 = t0 + 50 * 3600.0
             stats2 = worker.process_once(mkt2, now=t_stage2)
@@ -1287,11 +1288,10 @@ class ProcessOnceTest(TempDirTestCase):
             self.assertFalse(kw2.get("allow_math_reference_sell", False))
             self.assertTrue(kw2.get("wait_for_trend"))
 
-            # 3. Controlled Salvage (Stage 3): 70 hours in (progress ~ 0.833 >= 0.75)
-            # Tightens profit_margin to breakeven (0.15) WITHOUT silently bypassing G_PROF/math_reference
-            # unless policy.allow_salvage_loss_bypass=True (or monitor_order_replace after preflight).
+            # 3. Salvage (Stage 3): 70 hours in (progress ~ 0.833 >= 0.75)
+            # Lowers profit_margin to 0.15 WITHOUT silently bypassing G_PROF/math_reference.
             oq.rewrite([])
-            oq.enqueue("TAOUSDC", "SELL", 1.0, {"bypass_guards": ["GO1"], "profit_margin": None}, requested_price=500.0, now=t0)
+            oq.enqueue("TAOUSDC", "BUY", 1.0, {"bypass_guards": ["GO1"], "profit_margin": None}, requested_price=500.0, now=t0)
             mkt3 = FakeMkt(price=500.0, succeed=True)
             t_stage3 = t0 + 70 * 3600.0
             stats3 = worker.process_once(mkt3, now=t_stage3)
@@ -1304,6 +1304,16 @@ class ProcessOnceTest(TempDirTestCase):
             self.assertEqual(kw3.get("profit_margin"), 0.15)
             # Crucial requirement: wait_for_trend MUST REMAIN TRUE!
             self.assertTrue(kw3.get("wait_for_trend"))
+
+            # 3a. A SELL as old keeps the margin of its venue and symbol: no margin of its own reaches the gate.
+            for age_h in (50, 70, 83):
+                oq.rewrite([])
+                oq.enqueue("TAOUSDC", "SELL", 1.0, {"bypass_guards": ["GO1"]}, requested_price=500.0, now=t0)
+                mkt3a = FakeMkt(price=500.0, succeed=True)
+                worker.process_once(mkt3a, now=t0 + age_h * 3600.0)
+                self.assertEqual(len(mkt3a.calls), 1)
+                self.assertNotIn("profit_margin", mkt3a.calls[0]["kw"])
+                self.assertEqual(mkt3a.calls[0]["kw"].get("bypass_guards"), ["GO1"])
 
             # 3b. monitor_order_replace already preflighted G_PROF so it preserves G_PROF/math_reference bypass
             oq.rewrite([])

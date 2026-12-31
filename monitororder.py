@@ -415,7 +415,7 @@ def _native_replace_enabled_for(symbol: str, provider_name: str) -> bool:
 
 
 def _reprice_clears_profit_reference(
-    symbol: str, order_type: str, new_price: float, provider_name: str, owner: str
+    symbol: str, order_type: str, new_price: float, provider_name: str, owner: str, quantity: float
 ) -> bool:
     # The replace path bypasses G_PROF downstream so a post-cancel fallback submit cannot strand
     # the position; re-apply the profit reference here, before any cancel.
@@ -426,20 +426,27 @@ def _reprice_clears_profit_reference(
     provider = _resolve_provider(symbol, provider_name)
     if provider is None:
         return True
+    is_sell = normalize_side(order_type) == "SELL"
     margin = (
         order_guard.sell_margin_cfg(provider.name, symbol, new_price)
-        if normalize_side(order_type) == "SELL"
+        if is_sell
         else order_guard.get_margin_cfg(provider.name)
     )
+    # A SELL answers for all it would close: in profit against only a part of its lots, it keeps its price.
+    # A BUY without a quantity answers to the lowest open sale, the strictest reference.
+    qty = quantity if is_sell else None
     mod = order_guard.resolve_caller_module(owner)
     try:
-        return order_guard.check_math_profit_reference(
-            provider, symbol, order_type, new_price, margin, module=mod
+        verdict = order_guard.resolve_math_profit_reference_verdict(
+            provider, symbol, order_type, new_price, margin, module=mod, qty=qty
         )
     except KeyError:
-        return order_guard.check_math_profit_reference(
-            provider, symbol, order_type, new_price, margin, module=None
+        verdict = order_guard.resolve_math_profit_reference_verdict(
+            provider, symbol, order_type, new_price, margin, qty=qty
         )
+    return verdict.allowed and (
+        verdict.qty_cap is None or verdict.qty_cap >= quantity * (1.0 - order_guard.LOT_DUST_RATIO)
+    )
 
 
 def _record_replacement_success(
@@ -1566,7 +1573,7 @@ def monitor_open_orders_by_type(symbol, order_type, *, accepted_maps: dict | Non
                 market_escalation_max_drift_pct=adverse_drift_cap_pct,
             )
             pg_ok = _reprice_clears_profit_reference(
-                symbol, order_type, current_price, provider_name, effective_owner
+                symbol, order_type, current_price, provider_name, effective_owner, quantity
             )
             esc_ok, esc_reason = should_escalate_to_market(
                 exec_policy,
@@ -1618,14 +1625,18 @@ def monitor_open_orders_by_type(symbol, order_type, *, accepted_maps: dict | Non
                 )
                 continue
 
-            if not _reprice_clears_profit_reference(symbol, order_type, new_price, provider_name, effective_owner):
+            if not _reprice_clears_profit_reference(
+                symbol, order_type, new_price, provider_name, effective_owner, quantity
+            ):
                 spot_improves_fill, _ = _improves_fill_monotonically(
                     symbol, order_type, current_price, price_f
                 )
                 if (
                     use_crossing
                     and spot_improves_fill
-                    and _reprice_clears_profit_reference(symbol, order_type, current_price, provider_name, effective_owner)
+                    and _reprice_clears_profit_reference(
+                        symbol, order_type, current_price, provider_name, effective_owner, quantity
+                    )
                 ):
                     new_price = current_price
                 else:

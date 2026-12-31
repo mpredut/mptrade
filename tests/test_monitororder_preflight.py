@@ -793,10 +793,11 @@ class SellRepriceProfitHelperTest(TempDirTestCase):
             ) as chk,
         ):
             ok = monitororder._reprice_clears_profit_reference(
-                "BTCUSDC", "SELL", 99.0, "Binance", "tradeall")
+                "BTCUSDC", "SELL", 99.0, "Binance", "tradeall", 0.5)
         self.assertFalse(ok)
         margin.assert_called_once_with("binance")
-        chk.assert_called_once_with(prov, "BTCUSDC", "SELL", 99.0, 0.15, module="tradeall")
+        self.assertEqual(chk.call_args.args, (prov, "BTCUSDC", "SELL", 99.0, 0.15))
+        self.assertEqual((chk.call_args.kwargs["module"], chk.call_args.kwargs["qty"]), ("tradeall", 0.5))
 
     def test_unconfigured_module_falls_back_to_venue_default(self):
         prov = SimpleNamespace(name="binance")
@@ -809,16 +810,45 @@ class SellRepriceProfitHelperTest(TempDirTestCase):
             ) as chk,
         ):
             ok = monitororder._reprice_clears_profit_reference(
-                "BTCUSDC", "SELL", 99.0, "Binance", "unspecified")
+                "BTCUSDC", "SELL", 99.0, "Binance", "unspecified", 0.5)
         self.assertTrue(ok)
         self.assertEqual(chk.call_count, 2)
-        self.assertIsNone(chk.call_args_list[1].kwargs["module"])
+        self.assertNotIn("module", chk.call_args_list[1].kwargs)
 
     def test_without_provider_allows(self):
         with patch.object(monitororder, "_resolve_provider", return_value=None):
             self.assertTrue(
                 monitororder._reprice_clears_profit_reference(
-                    "BTCUSDC", "SELL", 99.0, "Binance", "tradeall"))
+                    "BTCUSDC", "SELL", 99.0, "Binance", "tradeall", 0.5))
+
+    def test_a_sell_is_repriced_only_where_all_its_lots_clear_the_margin(self):
+        """22 Dec 2026: tradeall's 0.6278 TAO was moved to 166.7 and sold 0.1812 of the lot of 165.0 at +1.09%."""
+        prov = SimpleNamespace(name="binance", get_orders=lambda *_a, **_kw: [])
+        lots = [[0.4466, 164.5, "tradeall", {}], [0.1812, 165.0, "tradeall", {}], [2.0, 171.5, "manual", {}]]
+        with (
+            patch.object(monitororder, "_resolve_provider", return_value=prov),
+            patch.object(monitororder.order_guard, "lot_book", return_value=lots),
+            patch.object(monitororder.order_guard, "get_margin_cfg", return_value=1.15),
+        ):
+            def clears(price, qty):
+                return monitororder._reprice_clears_profit_reference(
+                    "TAOUSDC", "SELL", price, "Binance", "tradeall", qty)
+
+            self.assertFalse(clears(166.8, 0.6278))
+            self.assertTrue(clears(166.9, 0.6278))  # 165.0 + 1.15% = 166.8975
+            self.assertTrue(clears(166.8, 0.4466))  # The first lot alone is in profit by the margin.
+            self.assertTrue(clears(166.8, 0.45))  # 0.8% over it is dust.
+            self.assertFalse(clears(166.3, 0.4466))
+
+    def test_a_buy_is_judged_without_its_quantity(self):
+        prov = SimpleNamespace(name="binance")
+        with (
+            patch.object(monitororder, "_resolve_provider", return_value=prov),
+            patch.object(monitororder.order_guard, "check_math_profit_reference", return_value=True) as chk,
+        ):
+            self.assertTrue(monitororder._reprice_clears_profit_reference(
+                "BTCUSDC", "BUY", 99.0, "Binance", "tradeall", 0.5))
+        self.assertNotIn("qty", chk.call_args.kwargs)
 
 
 class AuditNativeReplaceAndCarryoverTest(TempDirTestCase):

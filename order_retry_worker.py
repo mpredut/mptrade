@@ -247,7 +247,9 @@ def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: f
     else:
         kwargs["wait_for_trend"] = _parse_bool_flag(kwargs.get("wait_for_trend"), True)
         cur_pm_f = safe_float(kwargs.get("profit_margin"), default=None)
-        if age_progress >= 0.50:
+        # Only a BUY gets closer to its reference as it ages. A SELL clears the full margin over every lot it closes
+        # for as long as it waits (owner's rule, 31 Dec 2026): the lots may be another buyer's.
+        if side_u == "BUY" and age_progress >= 0.50:
             retry_stage = "salvage" if age_progress >= 0.75 else "breakeven"
             if cur_pm_f is None or cur_pm_f > 0.15:
                 kwargs["profit_margin"] = 0.15
