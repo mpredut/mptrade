@@ -1,1 +1,16 @@
-[]
+[
+  {
+    "ts": "2026-12-31T03:54:07+00:00",
+    "full_key": "BINANCE_TAO.mt.lost",
+    "section": "BINANCE_TAO",
+    "key": "mt.lost",
+    "symbol": "TAOUSDC",
+    "current_on_dev": 6.1421,
+    "winner_value": 3.9,
+    "margin_vs_current": {
+      "half1": 168.54,
+      "half2": 143.23
+    },
+    "dev_commit": "fd51b927"
+  }
+]
