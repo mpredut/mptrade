@@ -4631,9 +4631,7 @@ def test_iter82_late_intelligence_scale_retry_worker_kind_and_guard_hierarchy(mo
         "place_kwargs": {"kind": "monitor_order_replace_sell"},
     }
     kw = {"kind": "monitor_order_replace_sell"}
-    side_u, _age, _prog, stage = order_retry_worker._prepare_retry_placement_kwargs(rec, kw, "binance", 1700000100.0)
-    assert side_u == "SELL"
-    assert stage == "standard"
+    assert order_retry_worker._prepare_retry_placement_kwargs(rec, kw, "binance") == "SELL"
     assert kw.get("wait_for_trend") is True
     assert kw.get("allow_math_reference_sell") is True
     assert "G_PROF" in kw.get("bypass_guards", [])

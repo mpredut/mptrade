@@ -1249,109 +1249,48 @@ class ProcessOnceTest(TempDirTestCase):
                 worker._ALERTED_QUEUE_CORRUPTIONS.clear()
             self.assertEqual(len(alerts), 2)
 
-    def test_age_staged_retry_progression(self):
-        # Total TTL is 302,400s (3.5 days / 84h).
-        # Stage 1: progress < 0.50 (e.g. at 20h) -> standard profit margin, no math_reference bypass.
-        # Stage 2: 0.50 <= progress < 0.75 (e.g. at 50h) -> a BUY gets profit_margin=0.15, wait_for_trend=True.
-        # Stage 3: progress >= 0.75 (e.g. at 70h) -> the same for a BUY.
-        # A SELL has no stages: it clears the full margin until it expires (owner's rule, 31 Dec 2026).
+    def test_a_retry_keeps_the_full_margin_however_old_it_is(self):
+        """Owner's rule, 31 Dec 2026: the same 1.15% until the order expires, for a SELL over its lots and for a BUY
+        under the last sale. Before it a retry passed at 0.15% in the second half of its TTL."""
         prev_ttl = oq.RETRY_TTL_SEC
-        oq.RETRY_TTL_SEC = 302400.0
+        oq.RETRY_TTL_SEC = 302400.0  # 84 hours
         try:
             t0 = 10000.0
+            for side in ("BUY", "SELL"):
+                for age_h in (20, 50, 70, 83):
+                    with self.subTest(side=side, age_h=age_h):
+                        oq.rewrite([])
+                        oq.enqueue("TAOUSDC", side, 1.0, {"bypass_guards": ["GO1"]}, requested_price=500.0, now=t0)
+                        mkt = FakeMkt(price=500.0, succeed=True)
+                        stats = worker.process_once(mkt, now=t0 + age_h * 3600.0)
+                        self.assertEqual(stats["succeeded"], 1)
+                        kw = mkt.calls[0]["kw"]
+                        self.assertNotIn("profit_margin", kw)
+                        self.assertEqual(kw.get("bypass_guards"), ["GO1"])
+                        self.assertFalse(kw.get("allow_math_reference_sell", False))
+                        self.assertTrue(kw.get("wait_for_trend"))
 
-            # 1. Fresh (Stage 1): 20 hours in (progress ~ 0.238 < 0.50)
+            # A margin the producer set itself reaches the gate unchanged.
             oq.rewrite([])
-            oq.enqueue("TAOUSDC", "SELL", 1.0, {"bypass_guards": ["GO1"]}, requested_price=500.0, now=t0)
-            mkt1 = FakeMkt(price=500.0, succeed=True)
-            t_stage1 = t0 + 20 * 3600.0
-            stats1 = worker.process_once(mkt1, now=t_stage1)
-            self.assertEqual(stats1["succeeded"], 1)
-            self.assertEqual(len(mkt1.calls), 1)
-            kw1 = mkt1.calls[0]["kw"]
-            self.assertNotIn("profit_margin", kw1)
-            self.assertEqual(kw1.get("bypass_guards"), ["GO1"])
-            self.assertFalse(kw1.get("allow_math_reference_sell", False))
-            self.assertTrue(kw1.get("wait_for_trend"))
+            oq.enqueue("TAOUSDC", "BUY", 1.0, {"profit_margin": 2.0}, requested_price=500.0, now=t0)
+            mkt = FakeMkt(price=500.0, succeed=True)
+            worker.process_once(mkt, now=t0 + 70 * 3600.0)
+            self.assertEqual(mkt.calls[0]["kw"]["profit_margin"], 2.0)
 
-            # 2. Breakeven (Stage 2): 50 hours in (progress ~ 0.595, in [0.50, 0.75))
-            oq.rewrite([])
-            oq.enqueue("TAOUSDC", "BUY", 1.0, {"bypass_guards": ["GO1"]}, requested_price=500.0, now=t0)
-            mkt2 = FakeMkt(price=500.0, succeed=True)
-            t_stage2 = t0 + 50 * 3600.0
-            stats2 = worker.process_once(mkt2, now=t_stage2)
-            self.assertEqual(stats2["succeeded"], 1)
-            self.assertEqual(len(mkt2.calls), 1)
-            kw2 = mkt2.calls[0]["kw"]
-            self.assertEqual(kw2.get("profit_margin"), 0.15)
-            self.assertEqual(kw2.get("bypass_guards"), ["GO1"])
-            self.assertFalse(kw2.get("allow_math_reference_sell", False))
-            self.assertTrue(kw2.get("wait_for_trend"))
-
-            # 3. Salvage (Stage 3): 70 hours in (progress ~ 0.833 >= 0.75)
-            # Lowers profit_margin to 0.15 WITHOUT silently bypassing G_PROF/math_reference.
-            oq.rewrite([])
-            oq.enqueue("TAOUSDC", "BUY", 1.0, {"bypass_guards": ["GO1"], "profit_margin": None}, requested_price=500.0, now=t0)
-            mkt3 = FakeMkt(price=500.0, succeed=True)
-            t_stage3 = t0 + 70 * 3600.0
-            stats3 = worker.process_once(mkt3, now=t_stage3)
-            self.assertEqual(stats3["succeeded"], 1)
-            self.assertEqual(len(mkt3.calls), 1)
-            kw3 = mkt3.calls[0]["kw"]
-            self.assertNotIn("G_PROF", kw3.get("bypass_guards", []))
-            self.assertNotIn("math_reference", kw3.get("bypass_guards", []))
-            self.assertFalse(kw3.get("allow_math_reference_sell", False))
-            self.assertEqual(kw3.get("profit_margin"), 0.15)
-            # Crucial requirement: wait_for_trend MUST REMAIN TRUE!
-            self.assertTrue(kw3.get("wait_for_trend"))
-
-            # 3a. A SELL as old keeps the margin of its venue and symbol: no margin of its own reaches the gate.
-            for age_h in (50, 70, 83):
-                oq.rewrite([])
-                oq.enqueue("TAOUSDC", "SELL", 1.0, {"bypass_guards": ["GO1"]}, requested_price=500.0, now=t0)
-                mkt3a = FakeMkt(price=500.0, succeed=True)
-                worker.process_once(mkt3a, now=t0 + age_h * 3600.0)
-                self.assertEqual(len(mkt3a.calls), 1)
-                self.assertNotIn("profit_margin", mkt3a.calls[0]["kw"])
-                self.assertEqual(mkt3a.calls[0]["kw"].get("bypass_guards"), ["GO1"])
-
-            # 3b. monitor_order_replace already preflighted G_PROF so it preserves G_PROF/math_reference bypass
+            # monitor_order_replace already preflighted G_PROF so it preserves G_PROF/math_reference bypass
             oq.rewrite([])
             oq.enqueue(
                 "TAOUSDC", "SELL", 1.0,
                 {"bypass_guards": ["GO1"], "kind": "monitor_order_replace"},
                 requested_price=500.0, kind="monitor_order_replace", now=t0,
             )
-            mkt3b = FakeMkt(price=500.0, succeed=True)
-            stats3b = worker.process_once(mkt3b, now=t0 + 600.0)
-            self.assertEqual(stats3b["succeeded"], 1)
-            kw3b = mkt3b.calls[0]["kw"]
-            self.assertIn("G_PROF", kw3b.get("bypass_guards", []))
-            self.assertIn("math_reference", kw3b.get("bypass_guards", []))
-            self.assertIn("intelligence", kw3b.get("bypass_guards", []))
-            self.assertIn("llm", kw3b.get("bypass_guards", []))
-            self.assertIn("daily_limit", kw3b.get("bypass_guards", []))
-            self.assertTrue(kw3b.get("allow_math_reference_sell"))
-
-            # 4. Non-failure deferral (e.g. trend_deferred / GT_S) must NOT consume age_progress
-            # or prematurely trigger Stage 2 breakeven / Stage 3 salvage before active TTL starts.
-            oq.rewrite([])
-            oq.enqueue(
-                "TAOUSDC", "SELL", 1.0,
-                {"bypass_guards": ["GO1"], "profit_margin": None},
-                requested_price=500.0, now=t0,
-                failure_reason="trend_deferred",
-            )
-            mkt4 = FakeMkt(price=500.0, succeed=True)
-            t_deferred = t0 + 70 * 3600.0
-            stats4 = worker.process_once(mkt4, now=t_deferred)
-            self.assertEqual(stats4["succeeded"], 1)
-            self.assertEqual(len(mkt4.calls), 1)
-            kw4 = mkt4.calls[0]["kw"]
-            self.assertNotIn("math_reference", kw4.get("bypass_guards", []))
-            self.assertFalse(kw4.get("allow_math_reference_sell", False))
-            self.assertIsNone(kw4.get("profit_margin"))
-            self.assertTrue(kw4.get("wait_for_trend"))
+            mkt = FakeMkt(price=500.0, succeed=True)
+            stats = worker.process_once(mkt, now=t0 + 600.0)
+            self.assertEqual(stats["succeeded"], 1)
+            kw = mkt.calls[0]["kw"]
+            for guard in ("G_PROF", "math_reference", "intelligence", "llm", "daily_limit"):
+                self.assertIn(guard, kw.get("bypass_guards", []))
+            self.assertTrue(kw.get("allow_math_reference_sell"))
         finally:
             oq.RETRY_TTL_SEC = prev_ttl
 

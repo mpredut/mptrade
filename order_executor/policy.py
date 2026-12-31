@@ -355,7 +355,6 @@ def _make_profile(
             if quantity_policy_exempt_buy is None
             else quantity_policy_exempt_buy
         ),
-        allow_salvage_loss_bypass=False,
         allow_terminal_resubmit=allow_terminal_resubmit,
         market_escalation_enabled=False,
         market_escalation_respect_profit_guard=market_escalation_respect_profit_guard,

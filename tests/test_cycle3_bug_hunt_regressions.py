@@ -473,7 +473,7 @@ def test_order_retry_market_ref_price_and_multi_deferral_ttl(tmp_path, monkeypat
     rec_mkt = {"side": "SELL", "requested_price": None, "ref_price": 100.0, "place_kwargs": {"smart": False}}
     assert oq.price_gate_ok(rec_mkt, 100.5) is True
     kw: dict = {}
-    orw._prepare_retry_placement_kwargs(rec_mkt, kw, "binance", now=1000.0)
+    orw._prepare_retry_placement_kwargs(rec_mkt, kw, "binance")
     assert kw["_retry_requested_price"] == 100.0
 
     # Multi-tick deferral after 1 failure must shift ttl_started_ts by the FULL deferral span

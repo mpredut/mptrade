@@ -219,7 +219,9 @@ def _audit_status_event(record, event: str, status, **fields) -> None:
     )
 
 
-def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: float) -> tuple[str, float, float, str]:
+def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name) -> str:
+    """Complete the placement arguments of a retry in ``kwargs``; return its side. Its profit margin is the one of a
+    new order until it expires (owner's rule, 31 Dec 2026)."""
     kwargs["caller_owns_retry"] = True
     fixed_limit = oq.is_fixed_limit_record(r)
     if not oq.is_retry_price_exempt(r):
@@ -228,38 +230,17 @@ def _prepare_retry_placement_kwargs(r: dict, kwargs: dict, provider_name, now: f
         kwargs["_retry_price_tolerance"] = oq.RETRY_PRICE_TOL
     if provider_name is not None:
         kwargs["provider_name"] = provider_name
+    kwargs["wait_for_trend"] = _parse_bool_flag(kwargs.get("wait_for_trend"), not fixed_limit)
 
-    ttl_started = (
-        safe_pos_float(r.get("ttl_started_ts"), default=None)
-        or safe_pos_float(r.get("created_ts"), default=None)
-        or now
-    )
-    age_sec = 0.0 if oq.is_non_failure_deferral(r.get("last_failure_reason")) else max(0.0, now - ttl_started)
-    total_ttl = safe_pos_float(oq.resolve_record_ttl(r), default=302400.0)
-    age_progress = min(1.0, max(0.0, age_sec / total_ttl))
     side_u = normalize_side(r.get("side")) or (clean_upper_scalar(r.get("side")) or "")
-
-    retry_stage = "standard"
     eff_kind = clean_scalar_str(r.get("kind")) or clean_scalar_str(kwargs.get("kind")) or ""
-    is_replace = "monitor_order_replace" in eff_kind
-    if is_replace or fixed_limit:
-        kwargs["wait_for_trend"] = _parse_bool_flag(kwargs.get("wait_for_trend"), not fixed_limit)
-    else:
-        kwargs["wait_for_trend"] = _parse_bool_flag(kwargs.get("wait_for_trend"), True)
-        cur_pm_f = safe_float(kwargs.get("profit_margin"), default=None)
-        # Only a BUY gets closer to its reference as it ages. A SELL clears the full margin over every lot it closes
-        # for as long as it waits (owner's rule, 31 Dec 2026): the lots may be another buyer's.
-        if side_u == "BUY" and age_progress >= 0.50:
-            retry_stage = "salvage" if age_progress >= 0.75 else "breakeven"
-            if cur_pm_f is None or cur_pm_f > 0.15:
-                kwargs["profit_margin"] = 0.15
-    if is_replace:
+    if "monitor_order_replace" in eff_kind:
         kwargs["bypass_guards"] = sorted(
             _normalize_bypass_set(kwargs.get("bypass_guards")) | REPLACE_BYPASS_GUARDS
         )
         if side_u == "SELL":
             kwargs["allow_math_reference_sell"] = True
-    return side_u, age_sec, age_progress, retry_stage
+    return side_u
 
 
 def _classify_outbox_records(mkt, snapshot, now):
@@ -664,7 +645,7 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         stats["skipped_cap"] += 1
         return
 
-    side_u, age_sec, age_progress, retry_stage = _prepare_retry_placement_kwargs(r, kwargs, provider_name, now)
+    side_u = _prepare_retry_placement_kwargs(r, kwargs, provider_name)
     outcome_context = {}
     kwargs["_outcome_context"] = outcome_context
     dispatch_claim = oq.begin_claimed_submit(r, now=now)
@@ -714,11 +695,6 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
         # never allow live-spot fallback pricing to worsen past requested_price.
         submit_px = max(sub_px_f, req_px_f) if side_u == "SELL" else (min(sub_px_f, req_px_f) if side_u == "BUY" else sub_px_f)
     try:
-        if retry_stage != "standard":
-            print(
-                f"[order_retry] {side_u} {symbol} retrying under Stage {retry_stage.upper()} "
-                f"(age={age_sec / 3600:.1f}h, progress={age_progress * 100:.1f}%)"
-            )
         order = mkt.place(symbol, r.get("side"), submit_px, r.get("qty"), **kwargs)
     except Exception as e:
         print(f"[order_retry] retry {r.get('side')} {symbol} raised ({e}) \u2014 treating it as a failure")
@@ -735,10 +711,7 @@ def _process_retry_claim(mkt, r, symbol, provider_name, now, stats):
             order = _hydrate_missing_order_orig_qty(mkt, symbol, recovered, provider_name=provider_name)
             accepted = True
             stats["reconciled"] += 1
-    req_audit_kw = {
-        "qty": req_qty_before_place, "price": submit_px, "attempt": next_attempt_num,
-        "retry_stage": retry_stage, "age_progress": round(age_progress, 3),
-    }
+    req_audit_kw = {"qty": req_qty_before_place, "price": submit_px, "attempt": next_attempt_num}
     if accepted:
         stats["succeeded"] += 1
         oq.complete_claim(r, "accepted", now, order=order, provider_name=provider_name)

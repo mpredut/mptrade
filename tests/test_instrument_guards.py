@@ -2642,7 +2642,7 @@ def test_place_judges_a_sell_of_a_hold_bias_symbol_by_the_sellers_floor(monkeypa
     # More than one daily range under the two-day high (110 x (1 - 6.2%) = 103.18): the floor is lifted
     hype.place("SELL", 103.0, 1.0, **opts)
     assert seen[-1] == ("HYPEUSDC", "SELL", pytest.approx(venue_margin))
-    # A margin the caller sets itself (the retry worker's salvage stage) is kept
+    # A margin the caller sets itself (tradeall's loss cap) is kept
     hype.place("SELL", 105.0, 1.0, profit_margin=0.15, **opts)
     assert seen[-1] == ("HYPEUSDC", "SELL", pytest.approx(0.15))
     btc.place("SELL", 105.0, 1.0, **opts)

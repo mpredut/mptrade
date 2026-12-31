@@ -69,7 +69,6 @@ def test_policy_registry_matches_repriceable_and_qty_exempt_ssot() -> None:
     for bot in REPRICEABLE_BOTS:
         pol = resolve_execution_policy(bot)
         assert pol.reprice_mode == RepriceMode.CHASE
-        assert pol.allow_salvage_loss_bypass is False
 
     for bot in QUANTITY_POLICY_EXEMPT_BUY_BOTS:
         pol = resolve_execution_policy(bot)
