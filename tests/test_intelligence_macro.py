@@ -136,25 +136,25 @@ SAMPLE_RSS_XML_WAR = b"""<?xml version="1.0" encoding="UTF-8"?>
     <item>
       <title>Breaking: Major military strike hits energy pipeline in Middle East</title>
       <link>https://news.example.com/item1</link>
-      <pubDate>Sun, 04 Oct 2026 10:00:00 GMT</pubDate>
+      <pubDate>Sun, 04 Oct 2099 10:00:00 GMT</pubDate>
       <source>Reuters</source>
     </item>
     <item>
       <title>Oil embargo declared amid escalating war in critical shipping corridor</title>
       <link>https://news.example.com/item2</link>
-      <pubDate>Sun, 04 Oct 2026 09:30:00 GMT</pubDate>
+      <pubDate>Sun, 04 Oct 2099 09:30:00 GMT</pubDate>
       <source>Bloomberg</source>
     </item>
     <item>
       <title>Strait of Hormuz tensions spike after naval clash</title>
       <link>https://news.example.com/item3</link>
-      <pubDate>Sun, 04 Oct 2026 09:00:00 GMT</pubDate>
+      <pubDate>Sun, 04 Oct 2099 09:00:00 GMT</pubDate>
       <source>Al Jazeera</source>
     </item>
     <item>
       <title>Central banks meet to discuss ordinary quarterly rate path</title>
       <link>https://news.example.com/item4</link>
-      <pubDate>Sun, 04 Oct 2026 08:00:00 GMT</pubDate>
+      <pubDate>Sun, 04 Oct 2099 08:00:00 GMT</pubDate>
       <source>Financial Times</source>
     </item>
   </channel>
