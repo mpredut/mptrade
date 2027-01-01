@@ -8602,7 +8602,7 @@ def test_institutional_quant_desk_layers_tca_risk_engine_basis_and_kraken_pairs(
 
     # 1. Live Macro Calendar FOMC date recognition + Actual vs Consensus Surprise Z-Score (Layer II.2)
     fomc_day_cal = resolve_macro_economic_calendar(
-        now_ts=datetime(2026, 11, 5, 18, 30, tzinfo=timezone.utc).timestamp(),  # 2026-11-05 is an official FOMC date
+        now_ts=datetime(2026, 12, 9, 18, 30, tzinfo=timezone.utc).timestamp(),  # 2026-12-09 is an official FOMC date
         breaking_news=[{"title": "US CPI YoY Actual 2.9% vs Consensus 3.1%, Prior 3.2%"}],
     )
     assert fomc_day_cal["fomc_today"] is True

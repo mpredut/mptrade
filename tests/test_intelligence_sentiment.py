@@ -4695,8 +4695,8 @@ def test_sentiment_advisor_subdomain_cache_dir_pretrade_walls_fills_and_tracebac
 
     # Wave 13: Discrepancies AV & AW
 
-    # AV: On FOMC day (2026-11-05 at 00:05 EET = 2026-11-04 22:05 UTC), upcoming_windows includes the 21:00 EET FOMC window
-    cal_av = resolve_macro_economic_calendar(datetime(2026, 11, 4, 22, 5, 0, tzinfo=timezone.utc).timestamp())
+    # AV: On FOMC day (2026-12-09 at 00:05 EET = 2026-12-08 22:05 UTC), upcoming_windows includes the 21:00 EET FOMC window
+    cal_av = resolve_macro_economic_calendar(datetime(2026, 12, 8, 22, 5, 0, tzinfo=timezone.utc).timestamp())
     assert cal_av["fomc_today"] is True
     assert any("FOMC Rate Decision" in w for w in cal_av["upcoming_windows"])
 

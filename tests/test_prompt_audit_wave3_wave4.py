@@ -116,7 +116,7 @@ def test_macro_calendar_line_is_bounded_in_active_windows_and_lists_each_event_o
     # Quiet hour (13:05 EET): the next window leads, two transitions follow, one FOMC field.
     mc_quiet, ln_quiet = line_at(2026, 12, 7, 11, 5)
     assert len(mc_quiet["upcoming_windows"]) == 3
-    assert "fomc_today" not in ln_quiet and 'next_fomc_date="2026-12-16"' in ln_quiet
+    assert "fomc_today" not in ln_quiet and 'next_fomc_date="2026-12-09"' in ln_quiet
 
     # Active routine window (15:35 EET): it takes the leading slot, so two transitions follow, not three.
     mc_active, ln_active = line_at(2026, 12, 7, 13, 35)
@@ -124,7 +124,7 @@ def test_macro_calendar_line_is_bounded_in_active_windows_and_lists_each_event_o
     assert len(mc_active["upcoming_windows"]) == 2
 
     # FOMC day inside an active window: the confirmed release replaces the last routine transition, listed once.
-    mc_fomc, ln_fomc = line_at(2026, 12, 16, 13, 35)
+    mc_fomc, ln_fomc = line_at(2026, 1, 28, 13, 35)
     assert len(mc_fomc["upcoming_windows"]) == 2
     assert mc_fomc["upcoming_windows"][-1] == "FOMC Rate Decision [HIGH] at 21:00 EET in 5h25m"
     assert ln_fomc.count("FOMC Rate Decision") == 1

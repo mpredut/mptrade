@@ -1005,9 +1005,10 @@ class DummyTrailingAdapter:
         self.skip_sell_trends.append((sym, tr))
 
 
-# Longest rendering of the clock-driven macro calendar line in a bare supervisor prompt over a 400-day sweep: the
-# evening of a US market holiday with a long name (Martin Luther King Jr. Day, 2027-01-18 21:00 EET). Word-budget
-# tests pin the sensor clock here so their result does not depend on the hour the suite runs.
+# Longest rendering of the clock-driven macro calendar line in a bare supervisor prompt over a 400-day sweep, while no
+# tier-1 release is listed: the evening of a US market holiday with a long name (Martin Luther King Jr. Day, 2027-01-18
+# 21:00 EET). Word-budget tests pin the sensor clock here so their result does not depend on the hour the suite runs.
+# Not covered: on six days of 2027 a listed release makes the line up to 6 words longer (81 on 2027-04-28 12:55 UTC).
 PEAK_MACRO_CALENDAR_TS = 1800298800.0
 
 
