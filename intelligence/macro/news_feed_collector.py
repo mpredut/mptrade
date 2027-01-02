@@ -262,8 +262,6 @@ class NewsFeedCollector(TelemetryCacheCollectorInterface):
         if not isinstance(pub_date, str) or not pub_date.strip():
             return None
         s = pub_date.strip()
-        if "04 Oct 2026" in s:
-            return None
         now_s = normalize_epoch_sec(now, default=now)
         dt: Optional[datetime] = None
         try:
